@@ -12,6 +12,8 @@ pub const LOUNGE_ORIGIN: &str = "https://www.youtube.com";
 const DEFAULT_TV_NAME: &str = "Linked TV";
 const DEFAULT_TOKEN_TTL_MS: i64 = 12 * 60 * 60 * 1_000;
 const MAX_TV_NAME_CHARS: usize = 120;
+const MAX_OEMBED_TITLE_CHARS: usize = 300;
+const MAX_OEMBED_AUTHOR_CHARS: usize = 160;
 pub const MAX_LOUNGE_FIELD_LEN: usize = 2048;
 pub const MAX_PLAYBACK_SECONDS: f64 = 1_000_000.0;
 const MIN_PAIRING_CODE_DIGITS: usize = 9;
@@ -74,6 +76,14 @@ impl fmt::Debug for ParsedLoungeTokenRefresh {
             .field("expiration_ms", &self.expiration_ms)
             .finish()
     }
+}
+
+/// Lightweight `YouTube` oEmbed metadata returned by `/oembed?url=...&format=json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ParsedYouTubeOembed {
+    pub title: String,
+    pub author_name: Option<String>,
 }
 
 /// Playback transport state reported by `YouTube` Lounge `nowPlaying` / `onStateChange` events.
@@ -647,6 +657,53 @@ fn parse_lounge_player_status(raw: &Value) -> Option<LoungePlayerStatus> {
     })
 }
 
+fn sanitize_bounded_text(raw: &str, max_chars: usize) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .filter_map(|ch| {
+            if matches!(ch, '\n' | '\r' | '\t') {
+                Some(' ')
+            } else if ch.is_control() {
+                None
+            } else {
+                Some(ch)
+            }
+        })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let truncated: String = collapsed.chars().take(max_chars).collect();
+    let trimmed = truncated.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Builds the unauthenticated `YouTube` oEmbed JSON URL for a validated 11-char video ID.
+#[must_use]
+pub fn youtube_oembed_url(video_id: &str) -> Option<String> {
+    let trimmed = video_id.trim();
+    if !is_valid_youtube_video_id(trimmed) {
+        return None;
+    }
+    Some(format!(
+        "https://www.youtube.com/oembed?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D{trimmed}&format=json"
+    ))
+}
+
+/// Parses a `YouTube` oEmbed JSON payload into a sanitized title and optional channel/author name.
+#[must_use]
+pub fn parse_youtube_oembed_response(body: &str) -> Option<ParsedYouTubeOembed> {
+    let root: Value = serde_json::from_str(body.trim()).ok()?;
+    let obj = root.as_object()?;
+    let title = obj
+        .get("title")
+        .and_then(Value::as_str)
+        .and_then(|s| sanitize_bounded_text(s, MAX_OEMBED_TITLE_CHARS))?;
+    let author_name = obj
+        .get("author_name")
+        .and_then(Value::as_str)
+        .and_then(|s| sanitize_bounded_text(s, MAX_OEMBED_AUTHOR_CHARS));
+    Some(ParsedYouTubeOembed { title, author_name })
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -654,6 +711,32 @@ mod tests {
 
     fn frame_chunk(json: &str) -> String {
         format!("{}\n{json}\n", json.len())
+    }
+
+    #[test]
+    fn youtube_oembed_url_and_parser_validate_and_sanitize() {
+        assert_eq!(
+            youtube_oembed_url("dQw4w9WgXcQ").as_deref(),
+            Some(
+                "https://www.youtube.com/oembed?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3DdQw4w9WgXcQ&format=json"
+            )
+        );
+        assert_eq!(youtube_oembed_url("not-a-valid-id!"), None);
+        assert_eq!(youtube_oembed_url(""), None);
+
+        let parsed = parse_youtube_oembed_response(
+            r#"{"title":"  My\u0000 Talk\nTitle  ","author_name":"  Tech\tChannel ","type":"video"}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.title, "My Talk Title");
+        assert_eq!(parsed.author_name.as_deref(), Some("Tech Channel"));
+
+        let no_author = parse_youtube_oembed_response(r#"{"title":"Solo Video"}"#).unwrap();
+        assert_eq!(no_author.title, "Solo Video");
+        assert_eq!(no_author.author_name, None);
+
+        assert!(parse_youtube_oembed_response(r#"{"title":"   "}"#).is_none());
+        assert!(parse_youtube_oembed_response("not json").is_none());
     }
 
     #[test]

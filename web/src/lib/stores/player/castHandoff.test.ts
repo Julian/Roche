@@ -49,12 +49,14 @@ function createHarness(initialTrack: AudioTrack | null = makeTrack()) {
 
   const cast: CastBackend & { isConnected: boolean; duration: number; hooks: () => ChromecastHooks } = {
     isConnected: true,
+    deviceName: 'Living Room Speaker',
     duration: 1800,
     setHooks: vi.fn((next: ChromecastHooks) => {
       hooks = next;
     }),
     requestCast: vi.fn().mockResolvedValue(true),
     loadMedia: vi.fn().mockResolvedValue(true),
+    claimRemoteMedia: vi.fn(),
     seekTo: vi.fn(),
     setPlaybackRate: vi.fn(),
     disconnect: vi.fn(),
@@ -125,6 +127,7 @@ describe('PlayerCastHandoff', () => {
     expect(h.host.pauseLocalAudioSilently).toHaveBeenCalledTimes(1);
     expect(h.host.clearError).toHaveBeenCalledTimes(1);
     expect(h.cast.loadMedia).toHaveBeenCalledWith({
+      itemId: 'ep-cast-1',
       audioUrl: 'https://cdn.example/ep1.mp3',
       title: 'Castable Episode',
       subtitle: 'Podcast Show',
@@ -223,6 +226,7 @@ describe('PlayerCastHandoff', () => {
 
   it('disconnects Cast when switching to a track without a public stream URL and rejects requestCast', async () => {
     const h = createHarness(makeTrack({ audioUrl: null }));
+    h.handoff.markOwnsActiveCastSession(true);
 
     await h.handoff.requestCast();
     expect(h.cast.requestCast).not.toHaveBeenCalled();
@@ -236,6 +240,7 @@ describe('PlayerCastHandoff', () => {
 
   it('handles Cast disconnect by flushing Cast time and seeking local audio back to resume point', () => {
     const h = createHarness(makeTrack({ currentTime: 40, duration: 1800 }));
+    h.handoff.markOwnsActiveCastSession(true);
     h.audioEl.currentTime = 5;
 
     h.cast.hooks().onDisconnected?.(345);
@@ -249,6 +254,7 @@ describe('PlayerCastHandoff', () => {
 
   it('applies pending Cast skip-intro seek on time update and forwards normal progress updates', () => {
     const h = createHarness(makeTrack({ currentTime: 0, duration: 0 }));
+    h.handoff.markOwnsActiveCastSession(true);
     h.seek.planNewTrack({
       explicitStartSec: null,
       progress: 0,
@@ -269,11 +275,83 @@ describe('PlayerCastHandoff', () => {
 
   it('flushes on Cast pause and triggers episode completion on Cast media ended', () => {
     const h = createHarness();
+    h.handoff.markOwnsActiveCastSession(true);
     h.cast.hooks().onPlayStateChange?.(false);
     expect(h.isPlaying()).toBe(false);
     expect(h.host.flushProgress).toHaveBeenCalledWith(false);
 
     h.cast.hooks().onMediaEnded?.();
     expect(h.host.handleEpisodeEnded).toHaveBeenCalledWith('ep-cast-1', false);
+  });
+
+  it('claims remote media ownership when connecting to a Chromecast already playing the matching track', () => {
+    const h = createHarness();
+    const matchingMedia = {
+      contentId: 'https://cdn.example/ep1.mp3',
+      mediaId: 'ep-cast-1',
+      title: 'Castable Episode',
+      subtitle: 'Podcast Show',
+      artworkUrl: null,
+      currentTime: 420,
+      duration: 1800,
+      playerState: 'PLAYING',
+      isPaused: false,
+      isExternal: true,
+    };
+
+    h.cast.hooks().onConnected?.('Living Room Speaker', matchingMedia);
+    expect(h.cast.loadMedia).not.toHaveBeenCalled();
+    expect(h.cast.claimRemoteMedia).toHaveBeenCalledWith('ep-cast-1', 'https://cdn.example/ep1.mp3');
+    expect(h.handoff.ownsActiveCastSession).toBe(true);
+    expect(h.getTrack()?.currentTime).toBe(420);
+    expect(h.isPlaying()).toBe(true);
+  });
+
+  it('does not auto-blast a paused local track on passive connect from Cast modal', () => {
+    const h = createHarness();
+    h.host.getIsPlaying = () => false;
+
+    h.cast.hooks().onConnected?.('Living Room Speaker', null);
+    expect(h.cast.loadMedia).not.toHaveBeenCalled();
+    expect(h.handoff.ownsActiveCastSession).toBe(false);
+  });
+
+  it('does not overwrite active external Chromecast media on passive connect and raises conflict when user requested Cast', async () => {
+    const conflicts: unknown[] = [];
+    const h = createHarness();
+    h.host.onCastConflict = (c) => conflicts.push(c);
+
+    const externalMedia = {
+      contentId: 'https://other.example/other.mp3',
+      mediaId: 'other-ep',
+      title: 'Other Podcast',
+      subtitle: 'Other Show',
+      artworkUrl: null,
+      currentTime: 240,
+      duration: 1200,
+      playerState: 'PLAYING',
+      isPaused: false,
+      isExternal: true,
+    };
+
+    // Passive connect (e.g. from Cast modal or session resume): must NOT load local track or clobber
+    h.cast.hooks().onConnected?.('Living Room Speaker', externalMedia);
+    expect(h.cast.loadMedia).not.toHaveBeenCalled();
+    expect(conflicts).toHaveLength(0);
+
+    // User explicitly clicks Cast on local track while Chromecast is busy with external audio
+    h.cast.isConnected = false;
+    await h.handoff.requestCast();
+    h.cast.isConnected = true;
+    h.cast.hooks().onConnected?.('Living Room Speaker', externalMedia);
+    expect(h.cast.loadMedia).not.toHaveBeenCalled();
+    expect(conflicts).toHaveLength(1);
+
+    // External time/ended updates must NOT be attributed to local track
+    (h.cast as unknown as { remoteMedia: typeof externalMedia }).remoteMedia = externalMedia;
+    h.cast.hooks().onTimeUpdate?.(300, 1200);
+    h.cast.hooks().onMediaEnded?.();
+    expect(h.host.recordPlaybackProgress).not.toHaveBeenCalled();
+    expect(h.host.handleEpisodeEnded).not.toHaveBeenCalled();
   });
 });

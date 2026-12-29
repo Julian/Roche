@@ -19,11 +19,13 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.grayvines.roche.core.isCanonicalFileWithinDirs
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.runCatchingIgnoring
+import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.remote.PublicUrlValidator
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.media.MediaStorageLayout
 import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.playback.cast.CastAudioSourceResolver
+import com.grayvines.roche.playback.cast.CastBridgeCommand
 import com.grayvines.roche.playback.cast.EXTRA_CAST_PUBLIC_ARTWORK_URL
 import com.grayvines.roche.playback.cast.EXTRA_CAST_REMOTE_AUDIO_URL
 import java.io.File
@@ -80,6 +82,8 @@ internal interface Media3SessionClient {
 
     fun sendHasNextQueued(hasNext: Boolean)
 
+    fun sendCastBridgeCommand(command: CastBridgeCommand): ListenableFuture<*>? = null
+
     fun sendStopAndRelease()
 
     fun disconnect()
@@ -112,6 +116,17 @@ private class RealMediaControllerClient(
         runCatchingIgnoring {
             controller.sendCustomCommand(PodcastPlaybackService.COMMAND_SET_HAS_NEXT, args)
         }
+    }
+
+    override fun sendCastBridgeCommand(command: CastBridgeCommand): ListenableFuture<*>? {
+        val args =
+            Bundle().apply {
+                putString(PodcastPlaybackService.EXTRA_CAST_BRIDGE_COMMAND, command.name)
+            }
+        return runCatching {
+            controller.sendCustomCommand(PodcastPlaybackService.COMMAND_CAST_BRIDGE_COMMAND, args)
+        }
+            .getOrNull()
     }
 
     override fun sendStopAndRelease() {
@@ -454,6 +469,25 @@ internal constructor(
             lastHasNextQueuedAudio = hasNext
             lastLoadRequest = lastLoadRequest?.copy(hasNextQueuedAudio = hasNext)
             connectedClient?.sendHasNextQueued(hasNext)
+        }
+    }
+
+    override suspend fun sendCastBridgeCommand(command: CastBridgeCommand) {
+        withContext(mainDispatcher) {
+            val client =
+                if (command == CastBridgeCommand.FORCE_CAST_HANDOFF) {
+                    runSuspendCatching { ensureConnectedClientOnMain() }.getOrNull()
+                } else {
+                    connectedClient
+                }
+            val future = client?.sendCastBridgeCommand(command)
+            if (future != null) {
+                runSuspendCatching {
+                        awaitListenableFuture(future, callbackExecutor ?: Executor(Runnable::run))
+                        Unit
+                    }
+                    .getOrDefault(Unit)
+            }
         }
     }
 
@@ -871,10 +905,18 @@ internal fun defaultPlaybackUri(source: String): Uri =
 
 internal fun isStaleMediaItemCallback(player: Player, expectedEntryId: String?): Boolean {
     if (expectedEntryId.isNullOrBlank()) return false
-    val currentMediaId =
-        runCatching { player.currentMediaItem?.mediaId }.getOrNull()?.takeIf { it.isNotBlank() }
-            ?: return false
-    return currentMediaId != expectedEntryId
+    val currentMediaId = runCatching {
+        player.currentMediaItem?.mediaId
+    }
+        .getOrNull()
+        ?.takeIf { it.isNotBlank() }
+    return if (currentMediaId == null) {
+        // RocheCastMediaItemConverter always sets mediaId in customData; a blank mediaId on a
+        // RemoteCastPlayer belongs to external/non-Roche media and must not corrupt local state.
+        isRemoteCastPlayer(player)
+    } else {
+        currentMediaId != expectedEntryId
+    }
 }
 
 internal fun isRemoteCastPlayer(player: Player): Boolean = runCatching {

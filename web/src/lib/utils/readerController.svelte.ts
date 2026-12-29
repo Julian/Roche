@@ -989,6 +989,7 @@ export class ReaderController {
         title: this.data.title_plain,
         channel: this.meta.videoChannelName,
         startSeconds,
+        explicitStart: true,
         duration:
           this.data.video_source?.duration ?? (this.meta.isVideo ? this.data.detail.duration : null),
       });

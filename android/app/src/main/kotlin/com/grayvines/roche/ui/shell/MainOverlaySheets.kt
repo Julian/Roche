@@ -26,7 +26,9 @@ import com.grayvines.roche.ui.inbox.AddUrlOrFeedBottomSheet
 import com.grayvines.roche.ui.inbox.EntryContextBottomSheet
 import com.grayvines.roche.ui.inbox.FeedContextBottomSheet
 import com.grayvines.roche.ui.inbox.computeAffinity
+import com.grayvines.roche.ui.player.CastAudioConflictBottomSheet
 import com.grayvines.roche.ui.player.CastPickerBottomSheet
+import com.grayvines.roche.ui.player.SmartTubeCastConflictBottomSheet
 import com.grayvines.roche.ui.player.SmartTubeRemoteBottomSheet
 import com.grayvines.roche.ui.reader.LinkEntryBottomSheet
 import com.grayvines.roche.ui.settings.AntennaPodImportSheet
@@ -287,6 +289,26 @@ private fun PlayerOverlaySheetSlots(
             smartTubeState = smartTubeState,
             onAction = onAction,
             onDismiss = { onAction(MainAction.CloseSmartTubeRemote) },
+        )
+    }
+    state.activeModal.smartTubeCastConflict?.let { conflict ->
+        SmartTubeCastConflictBottomSheet(
+            deviceName = conflict.deviceName,
+            currentPlayback = conflict.currentPlayback,
+            requested = conflict.requested,
+            onAction = onAction,
+            onDismiss = { onAction(MainAction.CloseSmartTubeCastConflict) },
+        )
+    }
+    state.activeModal.castAudioConflict?.let { conflict ->
+        CastAudioConflictBottomSheet(
+            deviceName = conflict.deviceName,
+            remoteMedia = conflict.remoteMedia,
+            requestedEntryId = conflict.requestedEntryId,
+            requestedTitle = conflict.requestedTitle,
+            openFullscreenOnConfirm = conflict.openFullscreenOnConfirm,
+            onAction = onAction,
+            onDismiss = { onAction(MainAction.CloseCastAudioConflict) },
         )
     }
 }

@@ -7,6 +7,8 @@ import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.playback.cast.CastAudioSourceResolver
+import com.grayvines.roche.playback.cast.CastBridgeCommand
+import com.grayvines.roche.playback.cast.CastRemoteMediaState
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.math.abs
 import kotlin.math.roundToLong
@@ -155,6 +157,8 @@ interface AudioPlayerBackend {
 
     suspend fun syncPositionFromPlayer(): Long = currentPositionMs()
 
+    suspend fun sendCastBridgeCommand(command: CastBridgeCommand) = Unit
+
     fun currentPositionMs(): Long
 
     fun release()
@@ -195,8 +199,13 @@ class PodcastPlayerController(
     @Volatile internal var hasBackgroundObserver: Boolean = false
     internal val settingsSyncLock: Any = Any()
     private val uiErrorListeners = CopyOnWriteArraySet<(String) -> Unit>()
+    private val castConnectConflictListeners =
+        CopyOnWriteArraySet<(deviceName: String, remoteMedia: CastRemoteMediaState) -> Unit>()
 
     private val backendListener: AudioBackendListener = ControllerBackendListener(this)
+
+    val activeRemoteAudioUrl: String?
+        get() = runtime.activeRemoteAudioUrl
 
     init {
         backend.bindListener(backendListener)
@@ -210,6 +219,26 @@ class PodcastPlayerController(
 
     internal fun clearUiErrorListener(listener: (String) -> Unit) {
         uiErrorListeners.remove(listener)
+    }
+
+    internal fun setCastConnectConflictListener(
+        listener: (deviceName: String, remoteMedia: CastRemoteMediaState) -> Unit
+    ) {
+        castConnectConflictListeners.add(listener)
+    }
+
+    internal fun clearCastConnectConflictListener(
+        listener: (deviceName: String, remoteMedia: CastRemoteMediaState) -> Unit
+    ) {
+        castConnectConflictListeners.remove(listener)
+    }
+
+    internal fun emitCastConnectConflict(deviceName: String, remoteMedia: CastRemoteMediaState) {
+        castConnectConflictListeners.forEach { it.invoke(deviceName, remoteMedia) }
+    }
+
+    internal suspend fun sendCastBridgeCommand(command: CastBridgeCommand) {
+        backend.sendCastBridgeCommand(command)
     }
 
     internal fun emitUiMessage(message: String) {

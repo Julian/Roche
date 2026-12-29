@@ -1,6 +1,7 @@
 package com.grayvines.roche.playback.cast
 
 import androidx.media3.common.C
+import androidx.media3.common.DeviceInfo
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import com.grayvines.roche.model.ContentType
@@ -9,8 +10,10 @@ import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.playback.AudioBackendListener
 import com.grayvines.roche.playback.AudioLoadRequest
 import com.grayvines.roche.playback.AudioPlayerBackend
+import com.grayvines.roche.playback.PodcastPlaybackService
 import com.grayvines.roche.playback.PodcastPlayerController
 import com.grayvines.roche.playback.isStaleMediaItemCallback
+import com.grayvines.roche.playback.resolveTrustedCustomSessionActions
 import java.lang.reflect.Proxy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -169,25 +172,43 @@ class CastHandoffAndConverterTest {
     }
 
     @Test
-    fun `isStaleMediaItemCallback ignores callbacks whose currentMediaItem mediaId differs`() {
+    fun `isStaleMediaItemCallback ignores callbacks whose currentMediaItem mediaId differs or is blank on remote Cast`() {
         val playerWithEpA = fakePlayerWithMediaId("ep-a")
-        val playerWithBlank = fakePlayerWithMediaId("")
+        val localPlayerWithBlank = fakePlayerWithMediaId("", remote = false)
+        val remotePlayerWithBlank = fakePlayerWithMediaId("", remote = true)
 
         assertTrue(isStaleMediaItemCallback(playerWithEpA, expectedEntryId = "ep-b"))
         assertFalse(isStaleMediaItemCallback(playerWithEpA, expectedEntryId = "ep-a"))
-        assertFalse(isStaleMediaItemCallback(playerWithBlank, expectedEntryId = "ep-b"))
+        assertFalse(isStaleMediaItemCallback(localPlayerWithBlank, expectedEntryId = "ep-b"))
+        assertTrue(isStaleMediaItemCallback(remotePlayerWithBlank, expectedEntryId = "ep-b"))
         assertFalse(isStaleMediaItemCallback(playerWithEpA, expectedEntryId = null))
     }
 
-    internal fun fakePlayerWithMediaId(mediaId: String): Player {
+    @Test
+    fun `resolveTrustedCustomSessionActions grants cast bridge command only to trusted callers`() {
+        val trusted = resolveTrustedCustomSessionActions(isTrustedCaller = true)
+        val untrusted = resolveTrustedCustomSessionActions(isTrustedCaller = false)
+
+        assertTrue(trusted.contains(PodcastPlaybackService.ACTION_CAST_BRIDGE_COMMAND))
+        assertTrue(trusted.contains(PodcastPlaybackService.ACTION_SET_SKIP_SILENCE))
+        assertTrue(untrusted.isEmpty())
+    }
+
+    internal fun fakePlayerWithMediaId(mediaId: String, remote: Boolean = false): Player {
         val item = MediaItem.Builder().setMediaId(mediaId).build()
+        val deviceInfo =
+            DeviceInfo.Builder(
+                    if (remote) DeviceInfo.PLAYBACK_TYPE_REMOTE else DeviceInfo.PLAYBACK_TYPE_LOCAL
+                )
+                .build()
         return Proxy.newProxyInstance(
             Player::class.java.classLoader,
             arrayOf(Player::class.java),
         ) { _, method, _ ->
             when (method.name) {
                 "getCurrentMediaItem" -> item
-                "toString" -> "FakePlayer($mediaId)"
+                "getDeviceInfo" -> deviceInfo
+                "toString" -> "FakePlayer($mediaId, remote=$remote)"
                 else -> null
             }
         } as Player

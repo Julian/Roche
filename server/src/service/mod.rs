@@ -258,6 +258,7 @@ pub struct RocheService {
     artist_enricher: Arc<ArtistEnricher>,
     lounge_transport: DynLoungeTransport,
     lounge_sessions: smarttube::LoungeSessionStore,
+    youtube_oembed_cache: smarttube::YouTubeOembedCache,
     node_identity: Option<crate::tailscale::NodeIdentity>,
 }
 
@@ -297,6 +298,7 @@ impl RocheService {
             artist_enricher: Arc::new(parts.artist_enricher),
             lounge_transport: parts.lounge_transport,
             lounge_sessions: smarttube::LoungeSessionStore::new(),
+            youtube_oembed_cache: smarttube::YouTubeOembedCache::new(),
             node_identity: None,
         }
     }

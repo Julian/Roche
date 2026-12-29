@@ -193,6 +193,8 @@ internal class ShellModalController(
             null,
             is ActiveModalSheet.CastPicker,
             is ActiveModalSheet.SmartTubeRemote,
+            is ActiveModalSheet.SmartTubeCastConflict,
+            is ActiveModalSheet.CastAudioConflict,
             is ActiveModalSheet.AntennaPodImport,
             is ActiveModalSheet.CreateCustomList,
             is ActiveModalSheet.QuickLog,

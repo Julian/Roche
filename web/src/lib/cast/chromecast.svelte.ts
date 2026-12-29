@@ -1,8 +1,10 @@
 import { READER_AUTO_READ_THRESHOLD } from '../api/types';
 import { toast } from '../stores/toast.svelte';
+import { safeHttpHref } from '../utils/urlSecurity';
 import {
   inferAudioMimeType,
   type CastContext,
+  type CastMediaCustomData,
   type CastRemotePlayer,
   type CastRemotePlayerController,
   type CastSession,
@@ -15,12 +17,27 @@ const DEFAULT_MEDIA_RECEIVER_ID = 'CC1AD845';
 const CAST_MEDIA_NAMESPACE = 'urn:x-cast:com.google.cast.media';
 const SDK_LOAD_TIMEOUT_MS = 10_000;
 
+export interface CastRemoteMedia {
+  contentId: string | null;
+  mediaId: string | null;
+  title: string;
+  subtitle: string | null;
+  artworkUrl: string | null;
+  currentTime: number;
+  duration: number;
+  playerState: string;
+  isPaused: boolean;
+  /** True when the active Cast media was not loaded by this browser tab (external app or another device). */
+  isExternal: boolean;
+}
+
 export interface ChromecastHooks {
-  onConnected?: (deviceName: string) => void;
-  onDisconnected?: (lastTime: number) => void;
+  onConnected?: (deviceName: string, existingMedia: CastRemoteMedia | null) => void;
+  onDisconnected?: (lastTime: number, wasExternal?: boolean) => void;
   onTimeUpdate?: (currentTime: number, duration: number) => void;
   onPlayStateChange?: (isPlaying: boolean) => void;
   onMediaEnded?: () => void;
+  onRemoteMediaChanged?: (media: CastRemoteMedia | null) => void;
 }
 
 class ChromecastStore {
@@ -31,6 +48,11 @@ class ChromecastStore {
   currentTime = $state(0);
   duration = $state(0);
   playerState = $state<string>('IDLE');
+  remoteMedia = $state<CastRemoteMedia | null>(null);
+
+  hasActiveRemoteMedia = $derived(
+    this.isConnected && this.remoteMedia !== null && this.remoteMedia.playerState !== 'IDLE',
+  );
 
   #sdkLoaded = false;
   #loadPromise: Promise<boolean> | null = null;
@@ -44,6 +66,8 @@ class ChromecastStore {
   #isLoadingMedia = false;
   #lastNotifiedPlaying: boolean | null = null;
   #requestSeq = 1;
+  #loadedByThisClientMediaId: string | null = null;
+  #loadedByThisClientContentId: string | null = null;
 
   get isSupportedEnvironment(): boolean {
     if (typeof window === 'undefined') return false;
@@ -94,12 +118,14 @@ class ChromecastStore {
   }
 
   async loadMedia(opts: {
+    itemId?: string | null;
     audioUrl: string;
     title: string;
     subtitle?: string;
     artworkUrl?: string | null;
     currentTime?: number;
     playbackRate?: number;
+    autoplay?: boolean;
   }): Promise<boolean> {
     const win = typeof window !== 'undefined' ? (window as CastWindow) : null;
     const chromeCast = win?.chrome?.cast;
@@ -119,6 +145,16 @@ class ChromecastStore {
       metadata.images = [new chromeCast.Image(opts.artworkUrl)];
     }
     mediaInfo.metadata = metadata;
+    const customData: CastMediaCustomData = {
+      remoteAudioUrl: opts.audioUrl,
+    };
+    if (opts.itemId) {
+      customData.mediaId = opts.itemId;
+    }
+    if (opts.artworkUrl) {
+      customData.publicArtworkUrl = opts.artworkUrl;
+    }
+    mediaInfo.customData = customData;
 
     const startSec =
       typeof opts.currentTime === 'number' && Number.isFinite(opts.currentTime) && opts.currentTime > 0
@@ -128,15 +164,20 @@ class ChromecastStore {
       typeof opts.playbackRate === 'number' && Number.isFinite(opts.playbackRate)
         ? Math.max(0.5, Math.min(2, opts.playbackRate))
         : 1;
+    const autoplay = opts.autoplay ?? true;
 
     const request = new chromeCast.media.LoadRequest(mediaInfo);
-    request.autoplay = true;
+    request.autoplay = autoplay;
     request.currentTime = startSec;
     request.playbackRate = rate;
 
+    const prevLoadedMediaId = this.#loadedByThisClientMediaId;
+    const prevLoadedContentId = this.#loadedByThisClientContentId;
     const loadId = ++this.#currentLoadId;
     this.#endedSentForLoadId = 0;
     this.#isLoadingMedia = true;
+    this.#loadedByThisClientMediaId = opts.itemId ?? null;
+    this.#loadedByThisClientContentId = opts.audioUrl;
     this.duration = 0;
     this.currentTime = startSec;
     this.#lastKnownTime = startSec;
@@ -149,23 +190,42 @@ class ChromecastStore {
         return false;
       }
       if (errCode) {
+        this.#loadedByThisClientMediaId = prevLoadedMediaId;
+        this.#loadedByThisClientContentId = prevLoadedContentId;
         this.isPaused = true;
         this.playerState = 'IDLE';
         this.#lastNotifiedPlaying = false;
+        this.#syncRemoteMediaFromSession(session);
         toast.show(`Chromecast failed to load audio (${errCode}).`, { isError: true });
         return false;
       }
       this.currentTime = startSec;
       this.#lastKnownTime = startSec;
-      this.isPaused = false;
-      this.playerState = 'PLAYING';
-      this.#lastNotifiedPlaying = true;
+      this.isPaused = !autoplay;
+      this.playerState = autoplay ? 'PLAYING' : 'PAUSED';
+      this.#lastNotifiedPlaying = autoplay;
+      this.remoteMedia = {
+        contentId: opts.audioUrl,
+        mediaId: opts.itemId ?? null,
+        title: opts.title,
+        subtitle: opts.subtitle ?? null,
+        artworkUrl: safeHttpHref(opts.artworkUrl),
+        currentTime: startSec,
+        duration: this.duration,
+        playerState: this.playerState,
+        isPaused: !autoplay,
+        isExternal: false,
+      };
+      this.#hooks.onRemoteMediaChanged?.(this.remoteMedia);
       return true;
     } catch (err) {
       if (this.#currentLoadId === loadId) {
+        this.#loadedByThisClientMediaId = prevLoadedMediaId;
+        this.#loadedByThisClientContentId = prevLoadedContentId;
         this.isPaused = true;
         this.playerState = 'IDLE';
         this.#lastNotifiedPlaying = false;
+        this.#syncRemoteMediaFromSession(session);
       }
       const msg =
         err instanceof Error && err.message
@@ -177,6 +237,23 @@ class ChromecastStore {
       if (this.#currentLoadId === loadId) {
         this.#isLoadingMedia = false;
       }
+    }
+  }
+
+  /**
+   * Claims ownership of the currently active Cast remote media when this tab matches and joins
+   * an episode already playing on Chromecast (e.g. after a tab reload or started from Android).
+   */
+  claimRemoteMedia(mediaId: string | null, contentId: string | null): void {
+    this.#loadedByThisClientMediaId = mediaId ?? null;
+    this.#loadedByThisClientContentId = contentId ?? null;
+    if (this.#currentLoadId === 0) {
+      this.#currentLoadId = 1;
+      this.#endedSentForLoadId = 0;
+    }
+    if (this.remoteMedia) {
+      this.remoteMedia = { ...this.remoteMedia, isExternal: false };
+      this.#hooks.onRemoteMediaChanged?.(this.remoteMedia);
     }
   }
 
@@ -221,6 +298,12 @@ class ChromecastStore {
       });
   }
 
+  seekBy(deltaSeconds: number): void {
+    const maxDur = this.duration > 0 ? this.duration : Infinity;
+    const next = Math.max(0, Math.min(maxDur, this.currentTime + deltaSeconds));
+    this.seekTo(next);
+  }
+
   stopMedia(): void {
     if (!this.isConnected || !this.#remoteController) return;
     try {
@@ -230,23 +313,30 @@ class ChromecastStore {
     }
   }
 
+  stopAndDisconnect(): void {
+    this.stopMedia();
+    this.disconnect(true);
+  }
+
   disconnect(stopCasting = true): void {
     const wasConnected = this.isConnected;
     const lastTime = this.#lastKnownTime;
-    if (!this.#context) {
-      this.#clearSessionState();
-      if (wasConnected) {
-        this.#hooks.onDisconnected?.(lastTime);
+    const wasExternal = Boolean(this.remoteMedia?.isExternal);
+    const context = this.#context;
+    // Clear local session state BEFORE invoking `endCurrentSession` so both synchronous and
+    // asynchronous `SESSION_ENDED` callbacks observe `this.isConnected === false` (never
+    // double-firing `onDisconnected`), while callers like "Play in browser" immediately see
+    // `isConnected === false` and preserve user-gesture autoplay.
+    this.#clearSessionState();
+    if (context) {
+      try {
+        context.endCurrentSession(stopCasting);
+      } catch {
+        // Already cleaned up local state above.
       }
-      return;
     }
-    try {
-      this.#context.endCurrentSession(stopCasting);
-    } catch {
-      this.#clearSessionState();
-      if (wasConnected) {
-        this.#hooks.onDisconnected?.(lastTime);
-      }
+    if (wasConnected) {
+      this.#hooks.onDisconnected?.(lastTime, wasExternal);
     }
   }
 
@@ -263,6 +353,8 @@ class ChromecastStore {
     this.#currentLoadId = 0;
     this.#isLoadingMedia = false;
     this.#lastNotifiedPlaying = null;
+    this.#loadedByThisClientMediaId = null;
+    this.#loadedByThisClientContentId = null;
   }
 
   #clearSessionState(): void {
@@ -271,8 +363,107 @@ class ChromecastStore {
     this.deviceName = null;
     this.isPaused = true;
     this.playerState = 'IDLE';
+    this.remoteMedia = null;
     this.#isLoadingMedia = false;
     this.#lastNotifiedPlaying = null;
+    this.#currentLoadId = 0;
+    this.#endedSentForLoadId = 0;
+    this.#loadedByThisClientMediaId = null;
+    this.#loadedByThisClientContentId = null;
+    this.#hooks.onRemoteMediaChanged?.(null);
+  }
+
+  #readRemoteMedia(session: CastSession | null): CastRemoteMedia | null {
+    const mediaSession = session?.getMediaSession() ?? null;
+    const sessionMedia = mediaSession?.media ?? null;
+    const playerMedia = this.#remotePlayer?.mediaInfo ?? null;
+    const playerState =
+      mediaSession?.playerState ??
+      (this.#remotePlayer?.isMediaLoaded ? (this.#remotePlayer.playerState ?? 'IDLE') : 'IDLE');
+
+    const hasMediaDescriptor = Boolean(
+      sessionMedia?.contentId ||
+        sessionMedia?.metadata?.title ||
+        playerMedia?.contentId ||
+        playerMedia?.metadata?.title ||
+        this.#remotePlayer?.title,
+    );
+    if (!hasMediaDescriptor || playerState === 'IDLE') {
+      return null;
+    }
+
+    const contentId = sessionMedia?.contentId ?? playerMedia?.contentId ?? null;
+    const customData =
+      sessionMedia?.customData ?? mediaSession?.customData ?? playerMedia?.customData ?? null;
+    const mediaId =
+      typeof customData?.mediaId === 'string' && customData.mediaId.trim().length > 0
+        ? customData.mediaId.trim()
+        : null;
+    const meta = sessionMedia?.metadata ?? playerMedia?.metadata ?? null;
+    const rawTitle = meta?.title ?? this.#remotePlayer?.title ?? '';
+    const title = rawTitle.trim() || 'Playing on Chromecast';
+    const rawSubtitle = meta?.subtitle ?? meta?.artist ?? meta?.albumName ?? '';
+    const subtitle = rawSubtitle.trim() || null;
+    const rawArtwork =
+      meta?.images?.[0]?.url ??
+      (typeof customData?.publicArtworkUrl === 'string' ? customData.publicArtworkUrl : null);
+    const artworkUrl = safeHttpHref(rawArtwork);
+    const estTime =
+      typeof mediaSession?.getEstimatedTime === 'function'
+        ? Number(mediaSession.getEstimatedTime())
+        : Number(mediaSession?.currentTime ?? this.#remotePlayer?.currentTime ?? this.currentTime);
+    const currentTime = Number.isFinite(estTime) && estTime >= 0 ? estTime : 0;
+    const rawDur = Number(
+      sessionMedia?.duration ?? playerMedia?.duration ?? this.#remotePlayer?.duration ?? this.duration,
+    );
+    const duration = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 0;
+    const hasExplicitPlayerState =
+      playerState === 'PLAYING' || playerState === 'BUFFERING' || playerState === 'PAUSED';
+    const isPaused = hasExplicitPlayerState
+      ? playerState === 'PAUSED'
+      : (this.#remotePlayer?.isPaused ?? false);
+    const matchesThisClient =
+      (mediaId !== null && mediaId === this.#loadedByThisClientMediaId) ||
+      (contentId !== null && contentId === this.#loadedByThisClientContentId);
+
+    return {
+      contentId,
+      mediaId,
+      title,
+      subtitle,
+      artworkUrl,
+      currentTime,
+      duration,
+      playerState,
+      isPaused,
+      isExternal: !matchesThisClient,
+    };
+  }
+
+  #syncRemoteMediaFromSession(session: CastSession | null = this.#getSession()): CastRemoteMedia | null {
+    const next = this.#readRemoteMedia(session);
+    if (next?.isExternal) {
+      // External media took over this Cast session — clear prior client load ownership so its
+      // finish cannot trigger auto-finish on an unrelated local episode.
+      this.#currentLoadId = 0;
+      this.#endedSentForLoadId = 0;
+      this.#loadedByThisClientMediaId = null;
+      this.#loadedByThisClientContentId = null;
+    }
+    this.remoteMedia = next;
+    if (next) {
+      this.playerState = next.playerState;
+      this.isPaused = next.isPaused;
+      if (next.currentTime > 0) {
+        this.currentTime = next.currentTime;
+        this.#lastKnownTime = next.currentTime;
+      }
+      if (next.duration > 0) {
+        this.duration = next.duration;
+      }
+    }
+    this.#hooks.onRemoteMediaChanged?.(next);
+    return next;
   }
 
   #notifyPlayState(isPlaying: boolean): void {
@@ -390,13 +581,15 @@ class ChromecastStore {
           this.isConnecting = false;
           this.deviceName = friendlyName;
           this.#lastNotifiedPlaying = null;
-          this.#hooks.onConnected?.(friendlyName);
+          const existingMedia = this.#syncRemoteMediaFromSession(session);
+          this.#hooks.onConnected?.(friendlyName, existingMedia);
         } else if (state === fw.SessionState.SESSION_ENDED) {
           const wasConnected = this.isConnected;
           const lastTime = this.#lastKnownTime;
+          const wasExternal = Boolean(this.remoteMedia?.isExternal);
           this.#clearSessionState();
           if (wasConnected) {
-            this.#hooks.onDisconnected?.(lastTime);
+            this.#hooks.onDisconnected?.(lastTime, wasExternal);
           }
         } else if (state === fw.SessionState.SESSION_START_FAILED) {
           this.isConnecting = false;
@@ -404,6 +597,15 @@ class ChromecastStore {
       });
 
       const evt = fw.RemotePlayerEventType;
+      const syncMediaDescriptor = () => {
+        if (!this.isConnected || this.#isLoadingMedia) return;
+        this.#syncRemoteMediaFromSession();
+      };
+      remoteController.addEventListener(evt.IS_MEDIA_LOADED_CHANGED, syncMediaDescriptor);
+      if (evt.MEDIA_INFO_CHANGED) {
+        remoteController.addEventListener(evt.MEDIA_INFO_CHANGED, syncMediaDescriptor);
+      }
+
       remoteController.addEventListener(evt.CURRENT_TIME_CHANGED, () => {
         if (!this.isConnected || !this.#remotePlayer || this.#isLoadingMedia) return;
         const ct = Number(this.#remotePlayer.currentTime) || 0;
@@ -414,6 +616,13 @@ class ChromecastStore {
         this.currentTime = ct;
         if (ct > 0) this.#lastKnownTime = ct;
         if (dur > 0) this.duration = dur;
+        if (this.remoteMedia) {
+          this.remoteMedia = {
+            ...this.remoteMedia,
+            currentTime: ct,
+            duration: dur > 0 ? dur : this.remoteMedia.duration,
+          };
+        }
         this.#hooks.onTimeUpdate?.(ct, dur);
       });
 
@@ -422,6 +631,9 @@ class ChromecastStore {
         const dur = Number(this.#remotePlayer.duration) || 0;
         if (dur > 0) {
           this.duration = dur;
+          if (this.remoteMedia) {
+            this.remoteMedia = { ...this.remoteMedia, duration: dur };
+          }
           this.#hooks.onTimeUpdate?.(this.currentTime, dur);
         }
       });
@@ -430,6 +642,9 @@ class ChromecastStore {
         if (!this.isConnected || !this.#remotePlayer || this.#isLoadingMedia) return;
         if (this.playerState === 'IDLE') return;
         const isPlaying = !this.#remotePlayer.isPaused;
+        if (this.remoteMedia) {
+          this.remoteMedia = { ...this.remoteMedia, isPaused: !isPlaying };
+        }
         this.#notifyPlayState(isPlaying);
       });
 
@@ -442,10 +657,18 @@ class ChromecastStore {
         if (state === 'IDLE' && prevState !== 'IDLE') {
           const media = this.#getSession()?.getMediaSession();
           const idleReason = media?.idleReason;
+          const wasExternal = Boolean(this.remoteMedia?.isExternal);
           const reachedEnd =
             idleReason === 'FINISHED' ||
             (this.duration > 0 &&
               this.#lastKnownTime / this.duration >= READER_AUTO_READ_THRESHOLD);
+          this.remoteMedia = null;
+          this.#hooks.onRemoteMediaChanged?.(null);
+          if (wasExternal) {
+            this.isPaused = true;
+            this.#lastNotifiedPlaying = false;
+            return;
+          }
           if (
             reachedEnd &&
             this.#currentLoadId > 0 &&
@@ -461,6 +684,7 @@ class ChromecastStore {
           return;
         }
 
+        this.#syncRemoteMediaFromSession();
         const isPlaying = state === 'PLAYING' || state === 'BUFFERING';
         this.#notifyPlayState(isPlaying);
       });

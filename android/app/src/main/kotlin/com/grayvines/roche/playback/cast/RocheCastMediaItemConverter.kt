@@ -109,12 +109,6 @@ internal class RocheCastMediaItemConverter(
                 putString(CastMediaMetadata.KEY_ALBUM_TITLE, podcastTitle)
                 publicArtworkUrl?.let { addImage(WebImage(it.toUri())) }
             }
-        val mediaInfo =
-            MediaInfo.Builder(publicUrl)
-                .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
-                .setContentType(CastAudioSourceResolver.inferAudioMimeType(publicUrl))
-                .setMetadata(castMetadata)
-                .build()
         val customData =
             buildCastCustomData(
                 RocheCastCustomPayload(
@@ -123,6 +117,13 @@ internal class RocheCastMediaItemConverter(
                     publicArtworkUrl = publicArtworkUrl,
                 )
             )
+        val mediaInfo =
+            MediaInfo.Builder(publicUrl)
+                .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+                .setContentType(CastAudioSourceResolver.inferAudioMimeType(publicUrl))
+                .setMetadata(castMetadata)
+                .setCustomData(customData)
+                .build()
         return MediaQueueItem.Builder(mediaInfo).setCustomData(customData).build()
     }
 

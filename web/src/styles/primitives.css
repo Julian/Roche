@@ -211,6 +211,18 @@
   background: var(--paper-deep);
 }
 
+.btn-danger-outline {
+  color: var(--status-danger);
+  border-color: color-mix(in srgb, var(--status-danger) 55%, transparent);
+  background: transparent;
+}
+
+.btn-danger-outline:hover:not(:disabled):not([aria-disabled="true"]) {
+  color: var(--paper);
+  border-color: var(--status-danger);
+  background: var(--status-danger);
+}
+
 .btn.is-done {
   color: var(--status-success);
   border-color: var(--status-success);

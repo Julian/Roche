@@ -19,13 +19,19 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.grayvines.roche.playback.cast.CastDiscoveryStatus
+import com.grayvines.roche.playback.cast.CastRemoteMediaState
 import com.grayvines.roche.playback.cast.CastRouteInfo
 import com.grayvines.roche.playback.cast.ChromecastUiState
 import com.grayvines.roche.playback.smarttube.PairedSmartTubeDevice
+import com.grayvines.roche.playback.smarttube.SmartTubePlaybackOrigin
+import com.grayvines.roche.playback.smarttube.SmartTubePlaybackState
+import com.grayvines.roche.playback.smarttube.SmartTubePlayerStatus
 import com.grayvines.roche.playback.smarttube.SmartTubeUiState
 import com.grayvines.roche.ui.player.CastDevicesPanel
+import com.grayvines.roche.ui.player.DockedChromecastMiniBar
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.RocheTheme
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -173,5 +179,141 @@ class CastPickerSheetTest {
         composeRule.onNodeWithTag("smarttube_pair_submit_btn").assertIsEnabled().performClick()
         composeRule.waitForIdle()
         assertTrue(MainAction.PairSmartTube(code = "123456789012", name = null) in actions)
+    }
+
+    @Test
+    fun busyChromecastRequiresConfirmationAndActiveMediaShowsOnConnectedDevices() {
+        val actions = mutableListOf<MainAction>()
+        val tv =
+            PairedSmartTubeDevice(
+                id = "st-1",
+                name = "Living Room TV",
+                screenId = "scr-1",
+                loungeToken = "tok",
+                tokenExpiresAtMs = 9_000_000_000_000L,
+            )
+        var castState by
+            mutableStateOf(
+                ChromecastUiState(
+                    isAvailable = true,
+                    discoveryStatus = CastDiscoveryStatus.IDLE,
+                    availableRoutes =
+                        listOf(
+                            CastRouteInfo(
+                                id = "route-busy",
+                                name = "Kitchen TV",
+                                description = "Casting YouTube",
+                                activeAppStatus = "YouTube",
+                            )
+                        ),
+                )
+            )
+        val smartTubeState =
+            SmartTubeUiState(
+                devices = listOf(tv),
+                connectedDeviceId = "st-1",
+                availabilityByDeviceId = mapOf("st-1" to true),
+                playback =
+                    SmartTubePlaybackState(
+                        status = SmartTubePlayerStatus.PLAYING,
+                        videoId = "extVid12345",
+                        title = "External Documentary",
+                        currentTimeSec = 65.0,
+                        durationSec = 600.0,
+                        origin = SmartTubePlaybackOrigin.EXTERNAL,
+                    ),
+            )
+
+        composeRule.setContent {
+            RocheTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    CastDevicesPanel(
+                        castState = castState,
+                        smartTubeState = smartTubeState,
+                        onAction = { actions.add(it) },
+                    )
+                }
+            }
+        }
+
+        // Connected TV shows externally playing media right in the picker
+        composeRule.onNodeWithTag("smarttube_now_playing_label").assertIsDisplayed()
+
+        // Busy Chromecast shows "In use · YouTube" and requires confirmation before selecting
+        composeRule.onNodeWithText("In use · YouTube").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("cast_route_route-busy").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertFalse(MainAction.SelectCastRoute("route-busy") in actions)
+
+        composeRule
+            .onNodeWithTag("cast_busy_confirm_replace_btn")
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+        assertTrue(MainAction.SelectCastRoute("route-busy") in actions)
+
+        // Connected Chromecast with active media exposes Stop vs non-destructive Disconnect
+        composeRule.runOnIdle {
+            castState =
+                castState.copy(
+                    isConnected = true,
+                    connectedDeviceName = "Kitchen TV",
+                    remoteMedia =
+                        CastRemoteMediaState(
+                            contentId = "https://cdn.example/pod.mp3",
+                            title = "Already Playing Podcast",
+                            subtitle = "Podcast Feed",
+                            isPlaying = true,
+                            positionMs = 30_000L,
+                            durationMs = 180_000L,
+                        ),
+                )
+        }
+        composeRule.onNodeWithTag("cast_connected_media_row").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("cast_connected_seek_back_btn").performScrollTo().performClick()
+        composeRule.onNodeWithTag("cast_connected_seek_fwd_btn").performScrollTo().performClick()
+        composeRule.onNodeWithTag("cast_disconnect_btn").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertTrue(MainAction.CastRemoteSeekBy(-15_000L) in actions)
+        assertTrue(MainAction.CastRemoteSeekBy(30_000L) in actions)
+        assertTrue(MainAction.DetachCastKeepPlaying in actions)
+    }
+
+    @Test
+    fun dockedChromecastMiniBarReflectsPausedStateAndDetachesNonDestructively() {
+        val actions = mutableListOf<MainAction>()
+        val castState =
+            ChromecastUiState(
+                isConnected = true,
+                connectedDeviceName = "Office Speaker",
+                remoteMedia =
+                    CastRemoteMediaState(
+                        contentId = "https://other.example/stream.mp3",
+                        title = "External News",
+                        subtitle = "Morning Show",
+                        isPlaying = false,
+                        positionMs = 60_000L,
+                        durationMs = 300_000L,
+                    ),
+            )
+
+        composeRule.setContent {
+            RocheTheme {
+                DockedChromecastMiniBar(
+                    castState = castState,
+                    onAction = { actions.add(it) },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("External News").assertIsDisplayed()
+        composeRule
+            .onNodeWithText("Office Speaker · Paused · Morning Show · 1:00 / 5:00")
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("chromecast_mini_play_pause_btn").performClick()
+        composeRule.onNodeWithTag("chromecast_mini_detach_btn").performClick()
+        composeRule.waitForIdle()
+        assertTrue(MainAction.CastRemoteTogglePlayPause in actions)
+        assertTrue(MainAction.DetachCastKeepPlaying in actions)
     }
 }

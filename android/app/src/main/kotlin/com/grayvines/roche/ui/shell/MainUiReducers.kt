@@ -164,6 +164,10 @@ private fun reduceCoreOverlayModalAction(
         MainAction.OpenSmartTubeRemote -> state.copy(activeModal = ActiveModalSheet.SmartTubeRemote)
         MainAction.CloseSmartTubeRemote ->
             state.copy(activeModal = state.activeModal.clearSmartTubeRemote())
+        MainAction.CloseSmartTubeCastConflict ->
+            state.copy(activeModal = state.activeModal.clearSmartTubeCastConflict())
+        MainAction.CloseCastAudioConflict ->
+            state.copy(activeModal = state.activeModal.clearCastAudioConflict())
         else -> state
     }
 

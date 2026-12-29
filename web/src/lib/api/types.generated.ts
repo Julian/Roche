@@ -403,7 +403,7 @@ export type RankSessionApiQuery = { want?: boolean, focus?: string | null, round
 
 export type TvDevice = { id: string, name: string, created_at: string, updated_at: string, };
 
-export type TvPlaybackState = { state: TvPlaybackStatus, video_id: string | null, current_time: number, duration: number, };
+export type TvPlaybackState = { state: TvPlaybackStatus, video_id: string | null, current_time: number, duration: number, item_id: string | null, title: string | null, channel: string | null, };
 
 export type TvDevicesResponse = { devices: Array<TvDevice>, };
 
@@ -411,7 +411,7 @@ export type PairTvDeviceRequest = { pairing_code: string, name?: string | null, 
 
 export type TvPairResponse = { device: TvDevice, };
 
-export type TvStatusResponse = { online: boolean, playback: TvPlaybackState | null, };
+export type TvStatusResponse = { online: boolean, playback: TvPlaybackState | null, volume: number | null, };
 
 export type PlayTvRequest = { video_id?: string | null, item_id?: string | null, start_seconds?: number | null, };
 

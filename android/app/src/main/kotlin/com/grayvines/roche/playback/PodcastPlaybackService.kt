@@ -23,6 +23,7 @@ import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionCommands
 import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
@@ -30,6 +31,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.playback.cast.CastAudioSourceResolver
+import com.grayvines.roche.playback.cast.CastBridgeCommand
 import com.grayvines.roche.playback.cast.CastPlaybackBridge
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -273,6 +275,27 @@ internal class RocheSessionForwardingPlayer(
 internal val EXTERNAL_BLOCKED_PLAYER_CMDS: Set<Int> =
     setOf(Player.COMMAND_SET_MEDIA_ITEM, Player.COMMAND_CHANGE_MEDIA_ITEMS)
 
+internal val TRUSTED_CUSTOM_SESSION_ACTIONS: Set<String> =
+    setOf(
+        PodcastPlaybackService.ACTION_SET_SKIP_SILENCE,
+        PodcastPlaybackService.ACTION_SET_VOLUME_BOOST,
+        PodcastPlaybackService.ACTION_SET_HAS_NEXT,
+        PodcastPlaybackService.ACTION_STOP_AND_RELEASE,
+        PodcastPlaybackService.ACTION_CAST_BRIDGE_COMMAND,
+    )
+
+internal fun resolveTrustedCustomSessionActions(isTrustedCaller: Boolean): Set<String> =
+    if (isTrustedCaller) TRUSTED_CUSTOM_SESSION_ACTIONS else emptySet()
+
+@OptIn(UnstableApi::class)
+internal fun resolveTrustedSessionCommands(isTrustedCaller: Boolean): SessionCommands {
+    val commandsBuilder = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+    for (action in resolveTrustedCustomSessionActions(isTrustedCaller)) {
+        commandsBuilder.add(SessionCommand(action, Bundle.EMPTY))
+    }
+    return commandsBuilder.build()
+}
+
 @OptIn(UnstableApi::class)
 internal fun resolveControllerPlayerCmds(isTrustedCaller: Boolean): Player.Commands =
     if (isTrustedCaller) {
@@ -326,29 +349,12 @@ class PodcastPlaybackService : MediaSessionService() {
                 onRequestedSpeedChanged = onSpeedChanged,
             )
         val bridge =
-            CastPlaybackBridge(
-                context = this,
-                exoPlayer = player,
-                exoForwardingPlayer = exoForwarding,
-                createCastForwardingPlayer = { castPlayer ->
-                    createForwardingPlayer(
-                        player = castPlayer,
-                        host = host,
-                        hasNextProvider = { hasNextQueuedAudio },
-                        onStopRequested = onStop,
-                        clampCastSpeed = true,
-                        onRequestedSpeedChanged = onSpeedChanged,
-                    )
-                },
-                onActiveForwardingPlayerChanged = { activeForwarding ->
-                    forwardingPlayer = activeForwarding
-                    activeForwarding.notifyAvailableCommandsChanged()
-                },
-                controllerPositionProvider = { host.playbackController.state.value.positionMs },
-                onFlushProgressBeforeHandoff = {
-                    host.playbackController.flushCurrentProgressIfNeeded()
-                },
-                onCastError = { message -> host.playbackController.emitUiMessage(message) },
+            buildCastPlaybackBridge(
+                host = host,
+                player = player,
+                exoForwarding = exoForwarding,
+                onStop = onStop,
+                onSpeedChanged = onSpeedChanged,
             )
         castBridge = bridge
         val initialForwarding = bridge.initialForwardingPlayer()
@@ -364,6 +370,42 @@ class PodcastPlaybackService : MediaSessionService() {
                 bridge.attachMediaSession(session)
             }
     }
+
+    @OptIn(UnstableApi::class)
+    private fun buildCastPlaybackBridge(
+        host: PodcastPlaybackHost,
+        player: ExoPlayer,
+        exoForwarding: RocheSessionForwardingPlayer,
+        onStop: () -> Unit,
+        onSpeedChanged: (Float) -> Unit,
+    ): CastPlaybackBridge =
+        CastPlaybackBridge(
+            context = this,
+            exoPlayer = player,
+            exoForwardingPlayer = exoForwarding,
+            createCastForwardingPlayer = { castPlayer ->
+                createForwardingPlayer(
+                    player = castPlayer,
+                    host = host,
+                    hasNextProvider = { hasNextQueuedAudio },
+                    onStopRequested = onStop,
+                    clampCastSpeed = true,
+                    onRequestedSpeedChanged = onSpeedChanged,
+                )
+            },
+            onActiveForwardingPlayerChanged = { activeForwarding ->
+                forwardingPlayer = activeForwarding
+                activeForwarding.notifyAvailableCommandsChanged()
+            },
+            controllerPositionProvider = { host.playbackController.state.value.positionMs },
+            onFlushProgressBeforeHandoff = {
+                host.playbackController.flushCurrentProgressIfNeeded()
+            },
+            onCastError = { message -> host.playbackController.emitUiMessage(message) },
+            onCastConnectConflict = { deviceName, remoteMedia ->
+                host.playbackController.emitCastConnectConflict(deviceName, remoteMedia)
+            },
+        )
 
     @OptIn(UnstableApi::class)
     private fun attachVolumeBoostEngine(player: ExoPlayer, initialBoost: VolumeBoost) {
@@ -410,17 +452,8 @@ class PodcastPlaybackService : MediaSessionService() {
                 controller: MediaSession.ControllerInfo,
             ): MediaSession.ConnectionResult {
                 val isTrusted = controller.packageName == packageName
-                val commandsBuilder =
-                    MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
-                if (isTrusted) {
-                    commandsBuilder
-                        .add(COMMAND_SET_SKIP_SILENCE)
-                        .add(COMMAND_SET_VOLUME_BOOST)
-                        .add(COMMAND_SET_HAS_NEXT)
-                        .add(COMMAND_STOP_AND_RELEASE)
-                }
                 return MediaSession.ConnectionResult.accept(
-                    commandsBuilder.build(),
+                    resolveTrustedSessionCommands(isTrusted),
                     resolveControllerPlayerCmds(isTrusted),
                 )
             }
@@ -492,6 +525,15 @@ class PodcastPlaybackService : MediaSessionService() {
             }
             ACTION_STOP_AND_RELEASE -> {
                 scheduleStopAndRelease()
+            }
+            ACTION_CAST_BRIDGE_COMMAND -> {
+                val cmdName = args.getString(EXTRA_CAST_BRIDGE_COMMAND)
+                val cmd = cmdName?.let { name ->
+                    CastBridgeCommand.entries.firstOrNull { it.name == name }
+                }
+                if (cmd != null) {
+                    castBridge?.handleBridgeCommand(cmd)
+                }
             }
         }
     }
@@ -566,9 +608,12 @@ class PodcastPlaybackService : MediaSessionService() {
         internal const val ACTION_SET_VOLUME_BOOST = "com.grayvines.roche.session.SET_VOLUME_BOOST"
         internal const val ACTION_SET_HAS_NEXT = "com.grayvines.roche.session.SET_HAS_NEXT"
         internal const val ACTION_STOP_AND_RELEASE = "com.grayvines.roche.session.STOP_AND_RELEASE"
+        internal const val ACTION_CAST_BRIDGE_COMMAND =
+            "com.grayvines.roche.session.CAST_BRIDGE_COMMAND"
         internal const val EXTRA_SKIP_SILENCE = "extra_skip_silence"
         internal const val EXTRA_VOLUME_BOOST = "extra_volume_boost"
         internal const val EXTRA_HAS_NEXT = "extra_has_next"
+        internal const val EXTRA_CAST_BRIDGE_COMMAND = "extra_cast_bridge_command"
 
         internal val COMMAND_SET_SKIP_SILENCE =
             SessionCommand(ACTION_SET_SKIP_SILENCE, Bundle.EMPTY)
@@ -577,6 +622,8 @@ class PodcastPlaybackService : MediaSessionService() {
         internal val COMMAND_SET_HAS_NEXT = SessionCommand(ACTION_SET_HAS_NEXT, Bundle.EMPTY)
         internal val COMMAND_STOP_AND_RELEASE =
             SessionCommand(ACTION_STOP_AND_RELEASE, Bundle.EMPTY)
+        internal val COMMAND_CAST_BRIDGE_COMMAND =
+            SessionCommand(ACTION_CAST_BRIDGE_COMMAND, Bundle.EMPTY)
     }
 }
 

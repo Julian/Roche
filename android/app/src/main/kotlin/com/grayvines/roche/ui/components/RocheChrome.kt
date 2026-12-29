@@ -693,6 +693,7 @@ fun FilterChipPill(
 enum class RocheButtonStyle {
     PRIMARY,
     SECONDARY,
+    DANGER,
 }
 
 private const val DISABLED_SECONDARY_BG_ALPHA = 0.5f
@@ -734,6 +735,20 @@ private fun resolveHeaderActionColors(
                 border = colors.controlOutline,
                 text = if (enabled) colors.textPrimary else colors.textMuted,
             )
+        RocheButtonStyle.DANGER ->
+            if (enabled) {
+                HeaderActionColors(
+                    background = colors.accentIndianRed,
+                    border = colors.accentIndianRed,
+                    text = Color.White,
+                )
+            } else {
+                HeaderActionColors(
+                    background = colors.surfaceElevated,
+                    border = colors.border,
+                    text = colors.textMuted,
+                )
+            }
     }
 
 @Composable

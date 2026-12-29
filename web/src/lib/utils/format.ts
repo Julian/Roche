@@ -5,10 +5,21 @@ import type {
   EntryKind,
   FeedType,
 } from '../api/types';
+import { formatClockDuration } from './dates';
 import { isIconAssetUrl, safeHttpHref } from './urlSecurity';
 
 export * from './dates';
 export * from './urlSecurity';
+
+/** Formats elapsed / duration playback clocks (e.g. `1:23 / 10:00`, or `1:23` when duration is unknown). */
+export function formatPlaybackClock(currentTime: number, duration: number): string | null {
+  const safeTime = Number.isFinite(currentTime) && currentTime > 0 ? currentTime : 0;
+  const elapsed = formatClockDuration(safeTime) ?? '0:00';
+  const dur =
+    Number.isFinite(duration) && duration > 0 ? formatClockDuration(duration) : null;
+  if (dur) return `${elapsed} / ${dur}`;
+  return safeTime > 0 ? elapsed : null;
+}
 
 /** Returns the display label for a feed (preferring server-normalized plain title, falling back to raw title or URL). */
 export function feedLabel(

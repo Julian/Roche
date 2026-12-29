@@ -144,12 +144,13 @@ class PodcastPlaybackOrchestrator(
         entryId: String,
         toggleIfCurrent: Boolean = false,
         announceIntroSkip: Boolean = true,
+        forceReload: Boolean = false,
         onPlaybackStarted: (() -> Unit)? = null,
     ): Boolean {
         val latestSettings =
             settingsRepository.latestSettings ?: settingsRepository.settings.first()
         val entry = repository.inbox.loadInboxEntry(entryId) ?: return false
-        if (playerController.state.value.currentEntryId == entryId) {
+        if (!forceReload && playerController.state.value.currentEntryId == entryId) {
             if (toggleIfCurrent || !playerController.state.value.isPlaying) {
                 playerController.togglePlayPause(latestSettings.smartRewindEnabled)
             }
@@ -398,6 +399,9 @@ class PodcastPlaybackOrchestrator(
         }
         return started
     }
+
+    internal suspend fun peekNextQueuedAudioEntry(excludeEntryId: String?): InboxEntry? =
+        resolveNextQueuedAudioEntry(excludeEntryId)
 
     private suspend fun resolveNextQueuedAudioEntry(excludeEntryId: String?): InboxEntry? {
         val rawQueueIds = repository.audioQueue.getQueueEntryIds()

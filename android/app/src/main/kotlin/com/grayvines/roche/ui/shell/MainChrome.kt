@@ -50,6 +50,7 @@ import com.grayvines.roche.data.sync.SyncProgressState
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.playback.PodcastPlayerState
+import com.grayvines.roche.playback.cast.CastHandoffLogic
 import com.grayvines.roche.playback.cast.ChromecastUiState
 import com.grayvines.roche.playback.smarttube.SmartTubeUiState
 import com.grayvines.roche.ui.boards.BoardsUiState
@@ -64,6 +65,7 @@ import com.grayvines.roche.ui.components.SyncProgressBanner
 import com.grayvines.roche.ui.components.UndoOrStatusSnackbar
 import com.grayvines.roche.ui.components.rememberLastNonNull
 import com.grayvines.roche.ui.components.syncProgressAccentColor
+import com.grayvines.roche.ui.player.DockedChromecastMiniBar
 import com.grayvines.roche.ui.player.DockedMiniPlayerSlot
 import com.grayvines.roche.ui.player.DockedSmartTubeMiniBar
 import com.grayvines.roche.ui.queue.resolveActiveWantQueue
@@ -189,7 +191,7 @@ internal fun MainDestinationScaffold(
                     activeAudioEntryId = activeAudioEntryIdProvider(),
                     readerStateFlow = slices.readerState,
                     playerStateFlow = playerStateFlowProvider(),
-                    castDeviceName = castState.connectedDeviceName.takeIf { castState.isConnected },
+                    castState = castState,
                     smartTubeState = smartTubeStateProvider(),
                     onSelectTab = onSelectTab,
                     onAction = onAction,
@@ -358,6 +360,23 @@ private fun GlobalSyncActivityBanner(
     }
 }
 
+internal fun shouldShowExternalCastBar(
+    castState: ChromecastUiState,
+    activeAudioEntryId: String?,
+    activeAudioRemoteUrl: String? = null,
+): Boolean {
+    if (!castState.hasActiveRemoteMedia) return false
+    if (activeAudioEntryId == null) return true
+    val remote = castState.remoteMedia ?: return false
+    return CastHandoffLogic.hasConflictingRemoteMedia(
+        localMediaId = activeAudioEntryId,
+        localRemoteAudioUrl = activeAudioRemoteUrl,
+        remoteMediaId = remote.mediaId,
+        remoteContentId = remote.contentId,
+        remoteHasActiveMedia = remote.isActive,
+    )
+}
+
 @Composable
 internal fun MainBottomBarChrome(
     shellState: ShellUiState,
@@ -368,11 +387,14 @@ internal fun MainBottomBarChrome(
     onSelectTab: (AppTab) -> Unit,
     onAction: (MainAction) -> Unit,
     modifier: Modifier = Modifier,
-    castDeviceName: String? = null,
+    castState: ChromecastUiState = ChromecastUiState(),
     smartTubeState: SmartTubeUiState = SmartTubeUiState(),
 ) {
+    val castDeviceName = castState.connectedDeviceName.takeIf { castState.isConnected }
+    val showExternalCastBar = shouldShowExternalCastBar(castState, activeAudioEntryId)
     val displayedAudioId = rememberLastNonNull(activeAudioEntryId)
     val displayedSmartTube = rememberLastNonNull(smartTubeState.takeIf { it.isCastingVideo })
+    val displayedCastRemote = rememberLastNonNull(castState.takeIf { showExternalCastBar })
     Column(modifier = modifier) {
         RocheVerticalRevealVisibility(
             visible = smartTubeState.isCastingVideo,
@@ -387,6 +409,18 @@ internal fun MainBottomBarChrome(
             }
         }
         RocheVerticalRevealVisibility(
+            visible = showExternalCastBar,
+            edge = Alignment.Bottom,
+        ) {
+            if (displayedCastRemote != null) {
+                DockedChromecastMiniBar(
+                    castState = displayedCastRemote,
+                    onAction = onAction,
+                    isInteractive = showExternalCastBar,
+                )
+            }
+        }
+        RocheVerticalRevealVisibility(
             visible = activeAudioEntryId != null,
             edge = Alignment.Bottom,
         ) {
@@ -395,7 +429,7 @@ internal fun MainBottomBarChrome(
                     activeAudioEntryId = displayedAudioId,
                     readerStateFlow = readerStateFlow,
                     playerStateFlow = playerStateFlow,
-                    castDeviceName = castDeviceName,
+                    castDeviceName = if (showExternalCastBar) null else castDeviceName,
                     isInteractive = activeAudioEntryId != null,
                     onAction = onAction,
                 )

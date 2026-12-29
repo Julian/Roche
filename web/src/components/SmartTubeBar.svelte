@@ -16,6 +16,7 @@
   );
   let playbackTitle = $derived(dearrowPlayback?.title ?? playback?.title ?? '');
   let playbackChannel = $derived(playback?.channel ?? '');
+  let isExternal = $derived(playback?.origin === 'external');
   let isPlaying = $derived(playback?.state === 'playing' || playback?.state === 'buffering');
   let duration = $derived(playback && playback.duration > 0 ? playback.duration : 0);
   let resetKey = $derived(`${playback?.videoId ?? ''}:${playback?.deviceId ?? ''}`);
@@ -58,6 +59,11 @@
               <Icons name="tv" />
               <span class="tv-device-name">{playback.deviceName}</span>
             </span>
+            {#if isExternal}
+              <span class="badge tv-external-badge" title="Video was started outside Roche">
+                Started on TV
+              </span>
+            {/if}
             {#if playbackChannel}
               <span aria-hidden="true">·</span>
               <span class="tv-channel">{playbackChannel}</span>
@@ -70,7 +76,7 @@
         <button
           type="button"
           class="btn btn-small btn-ghost"
-          title={isPlaying ? 'Pause' : 'Play'}
+          title={isPlaying ? 'Pause TV' : 'Play TV'}
           onclick={() => void smartTube.control(isPlaying ? 'pause' : 'play')}
         >
           <span aria-hidden="true">{isPlaying ? '❚❚' : '▶'}</span>
@@ -79,11 +85,11 @@
 
         <button
           type="button"
-          class="btn btn-small btn-ghost"
+          class="btn btn-small btn-ghost tv-seek-step"
           title="Back 15 seconds"
           onclick={() => smartTube.seekBy(-15)}
         >
-          -15s
+          -15s<span class="sr-only"> TV</span>
         </button>
 
         <div class="tv-scrub-group">
@@ -100,19 +106,31 @@
 
         <button
           type="button"
-          class="btn btn-small btn-ghost"
+          class="btn btn-small btn-ghost tv-seek-step"
           title="Forward 30 seconds"
           onclick={() => smartTube.seekBy(30)}
         >
-          +30s
+          +30s<span class="sr-only"> TV</span>
         </button>
 
         <button
           type="button"
-          class="btn btn-small btn-ghost player-icon-btn"
-          aria-label="Stop and close TV bar"
-          title="Stop TV playback"
+          class="btn btn-small btn-danger-outline tv-stop-btn"
+          aria-label="Stop TV playback"
+          title="Stop playback on TV"
           onclick={() => void smartTube.control('stop')}
+        >
+          Stop TV
+        </button>
+
+        <span class="tv-controls-divider" aria-hidden="true"></span>
+
+        <button
+          type="button"
+          class="btn btn-small btn-ghost player-icon-btn"
+          aria-label="Disconnect from TV without stopping playback"
+          title="Disconnect from TV (keeps playing on TV)"
+          onclick={() => smartTube.disconnectDevice()}
         >
           ×
         </button>
@@ -183,6 +201,12 @@
     min-width: 0;
   }
 
+  .tv-external-badge {
+    font-size: 0.66rem;
+    padding: 0.04rem 0.32rem;
+    flex-shrink: 0;
+  }
+
   .tv-scrub-group {
     display: inline-flex;
     align-items: center;
@@ -191,7 +215,27 @@
     max-width: 100%;
   }
 
+  .tv-controls-divider {
+    width: 1px;
+    height: 1.15rem;
+    background: var(--rule);
+    margin: 0 0.1rem;
+    flex-shrink: 0;
+  }
+
+  @media (pointer: coarse) {
+    .player-controls .btn {
+      min-height: 44px;
+      min-width: 44px;
+    }
+  }
+
   @media (max-width: 600px) {
+    .tv-seek-step,
+    .tv-controls-divider {
+      display: none;
+    }
+
     .tv-scrub-group {
       order: 10;
       flex: 1 1 100%;

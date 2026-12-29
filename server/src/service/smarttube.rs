@@ -5,25 +5,80 @@ use std::{future::Future, pin::Pin, sync::Arc};
 use roche_core::{
     lounge::{
         LOUNGE_BASE_URL, LOUNGE_ORIGIN, LoungeParseError, LoungePlayerStatus, MAX_PLAYBACK_SECONDS,
-        ParsedLoungeBindState, ParsedLoungeScreen, ParsedLoungeTokenRefresh,
+        ParsedLoungeBindState, ParsedLoungeScreen, ParsedLoungeTokenRefresh, ParsedYouTubeOembed,
         compute_resume_start_seconds, format_lounge_seconds, is_valid_playback_seconds,
         parse_availability_response_result, parse_get_screen_response_result,
         parse_lounge_bind_chunks, parse_lounge_token_batch_list, parse_pairing_code,
-        sanitize_tv_name,
+        parse_youtube_oembed_response, sanitize_tv_name, youtube_oembed_url,
     },
     media_urls::{extract_youtube_video_id, is_valid_youtube_video_id},
 };
 use serde::{Deserialize, Serialize};
+use url::Url;
 use uuid::Uuid;
 
 use super::{AppError, RocheService};
 use crate::{
-    content::{HttpFetchError, SafeHttpClient},
+    content::HttpFetchError,
     db::{TvDeviceRow, TvDeviceSummary},
-    util::{clock::now_utc, keyed_locks::KeyedAsyncLocks},
+    ingest::{FeedFetcher as _, is_offline_blocked},
+    util::{
+        MonotonicTestClock, StaleCacheOutcome, StaleLookup, StaleTtlPolicy, StaleWhileErrorCache,
+        clock::now_utc, keyed_locks::KeyedAsyncLocks,
+    },
 };
 
 const PROACTIVE_TOKEN_REFRESH_MARGIN_MS: i64 = 60_000;
+const MAX_OEMBED_CACHE_WEIGHT_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_OEMBED_RESPONSE_BYTES: usize = 32 * 1024;
+const OEMBED_FETCH_TIMEOUT: Duration = Duration::from_secs(3);
+
+const OEMBED_TTL_POLICY: StaleTtlPolicy = StaleTtlPolicy {
+    positive_fresh: Duration::from_hours(1),
+    positive_stale: Duration::from_hours(24),
+    authoritative_empty: Duration::from_mins(15),
+    transient_error: Duration::from_mins(2),
+};
+
+/// Bounded in-memory cache of `YouTube` oEmbed lookups (`video_id` -> title & channel) with
+/// single-flight dedup and negative caching for unavailable/private videos.
+#[derive(Debug, Clone)]
+pub struct YouTubeOembedCache {
+    entries: StaleWhileErrorCache<String, ParsedYouTubeOembed>,
+    locks: KeyedAsyncLocks<String, ()>,
+    clock: MonotonicTestClock,
+}
+
+impl Default for YouTubeOembedCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl YouTubeOembedCache {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            entries: StaleWhileErrorCache::with_weigher(
+                MAX_OEMBED_CACHE_WEIGHT_BYTES,
+                OEMBED_TTL_POLICY,
+                |key: &String, val: Option<&ParsedYouTubeOembed>| {
+                    let payload = val.map_or(32usize, |v| {
+                        64usize
+                            .saturating_add(v.title.len())
+                            .saturating_add(v.author_name.as_ref().map_or(0, String::len))
+                    });
+                    u32::try_from(payload.saturating_add(key.len()).saturating_add(64))
+                        .unwrap_or(u32::MAX)
+                },
+            ),
+            locks: KeyedAsyncLocks::new(),
+            clock: MonotonicTestClock::new(),
+        }
+    }
+}
+
+use crate::content::SafeHttpClient;
 
 #[cfg(test)]
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -151,6 +206,12 @@ pub struct TvPlaybackState {
     pub current_time: f64,
     #[serde(default)]
     pub duration: f64,
+    #[serde(default)]
+    pub item_id: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub channel: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -158,6 +219,8 @@ pub struct TvPlaybackState {
 pub struct TvDeviceStatus {
     pub online: bool,
     pub playback: Option<TvPlaybackState>,
+    #[serde(default)]
+    pub volume: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -202,7 +265,7 @@ enum AvailabilityProbe {
 }
 
 enum BindAttempt {
-    Connected(LoungeSession, Option<TvPlaybackState>),
+    Connected(Box<(LoungeSession, Option<TvPlaybackState>, Option<u8>)>),
     ScreenDisconnected,
     RetryableStatus(u16),
 }
@@ -213,13 +276,20 @@ enum CommandAttempt {
     RetryableStatus(u16),
 }
 
+struct BindAndSendConnected {
+    device: TvDeviceRow,
+    playback: Option<TvPlaybackState>,
+    volume: Option<u8>,
+    performed_fresh_bind: bool,
+}
+
 enum BindAndSendOutcome {
-    Connected(TvDeviceRow, Option<TvPlaybackState>),
+    Connected(Box<BindAndSendConnected>),
     ScreenDisconnected,
 }
 
 enum RebindOutcome {
-    Connected(Option<TvPlaybackState>),
+    Connected(Box<(Option<TvPlaybackState>, Option<u8>)>),
     ScreenDisconnected,
 }
 
@@ -301,43 +371,44 @@ impl SmartTubeService<'_> {
         let (mut device, mut session_guard) = self.lock_device(id).await?;
         device = self.refresh_token_if_expiring_locked(device, &mut session_guard).await?;
 
-        let is_online = match self.probe_availability(&device.lounge_token).await? {
+        let is_online = match self.probe_availability(&device).await? {
             AvailabilityProbe::Online => true,
             AvailabilityProbe::Offline => false,
             AvailabilityProbe::TokenExpired => {
                 device = self.refresh_token_locked(&device, &mut session_guard).await?;
-                matches!(
-                    self.probe_availability(&device.lounge_token).await?,
-                    AvailabilityProbe::Online
-                )
+                matches!(self.probe_availability(&device).await?, AvailabilityProbe::Online)
             }
         };
 
         if !is_online {
             *session_guard = None;
-            return Ok(TvDeviceStatus { online: false, playback: None });
+            return Ok(TvDeviceStatus { online: false, playback: None, volume: None });
         }
 
-        let had_cached_session = session_guard.is_some();
-        let (device, mut playback) = match self
-            .bind_and_send_locked(device, &mut session_guard, "getNowPlaying", &[])
-            .await?
-        {
-            BindAndSendOutcome::Connected(dev, pb) => (dev, pb),
-            BindAndSendOutcome::ScreenDisconnected => {
-                return Ok(TvDeviceStatus { online: false, playback: None });
-            }
-        };
-        if playback.is_none() && had_cached_session {
-            playback = match self.rebind_for_playback_locked(device, &mut session_guard).await? {
-                RebindOutcome::Connected(pb) => pb,
-                RebindOutcome::ScreenDisconnected => {
-                    return Ok(TvDeviceStatus { online: false, playback: None });
+        let BindAndSendConnected { device, mut playback, mut volume, performed_fresh_bind } =
+            match self
+                .bind_and_send_locked(device, &mut session_guard, "getNowPlaying", &[])
+                .await?
+            {
+                BindAndSendOutcome::Connected(boxed) => *boxed,
+                BindAndSendOutcome::ScreenDisconnected => {
+                    return Ok(TvDeviceStatus { online: false, playback: None, volume: None });
                 }
             };
+        if playback.is_none() && !performed_fresh_bind {
+            let (rebound_pb, rebound_vol) =
+                match self.rebind_for_playback_locked(device, &mut session_guard).await? {
+                    RebindOutcome::Connected(boxed) => *boxed,
+                    RebindOutcome::ScreenDisconnected => {
+                        return Ok(TvDeviceStatus { online: false, playback: None, volume: None });
+                    }
+                };
+            playback = rebound_pb;
+            volume = rebound_vol.or(volume);
         }
         drop(session_guard);
-        Ok(TvDeviceStatus { online: true, playback })
+        self.enrich_playback_metadata(&mut playback).await;
+        Ok(TvDeviceStatus { online: true, playback, volume })
     }
 
     pub async fn play(
@@ -360,16 +431,17 @@ impl SmartTubeService<'_> {
         ];
 
         let (device, mut session_guard) = self.lock_device(id).await?;
-        let playback = match self
+        let mut playback = match self
             .bind_and_send_locked(device, &mut session_guard, "setPlaylist", &params)
             .await?
         {
-            BindAndSendOutcome::Connected(_, pb) => pb,
+            BindAndSendOutcome::Connected(boxed) => boxed.playback,
             BindAndSendOutcome::ScreenDisconnected => {
                 return Err(AppError::bad_gateway("TV is offline or disconnected"));
             }
         };
         drop(session_guard);
+        self.enrich_playback_metadata(&mut playback).await;
         Ok(TvPlayResult { ok: true, video_id: resolved_video_id, playback })
     }
 
@@ -403,15 +475,119 @@ impl SmartTubeService<'_> {
     ) -> Result<TvControlResult, AppError> {
         let (device, mut session_guard) = self.lock_device(id).await?;
         let (sc, params) = build_control_command(action, position_seconds, volume)?;
-        let playback =
+        let mut playback =
             match self.bind_and_send_locked(device, &mut session_guard, sc, &params).await? {
-                BindAndSendOutcome::Connected(_, pb) => pb,
+                BindAndSendOutcome::Connected(boxed) => boxed.playback,
                 BindAndSendOutcome::ScreenDisconnected => {
                     return Err(AppError::bad_gateway("TV is offline or disconnected"));
                 }
             };
         drop(session_guard);
+        self.enrich_playback_metadata(&mut playback).await;
         Ok(TvControlResult { ok: true, playback })
+    }
+
+    async fn enrich_playback_metadata(&self, playback: &mut Option<TvPlaybackState>) {
+        let Some(pb) = playback.as_mut() else {
+            return;
+        };
+        if pb.state == TvPlaybackStatus::Idle {
+            return;
+        }
+        let Some(video_id) = pb.video_id.as_deref() else {
+            return;
+        };
+
+        let watch_url = format!("https://www.youtube.com/watch?v={video_id}");
+        if let Ok(lookup) = self.service.items().lookup_by_url(&watch_url).await
+            && let Some(matched) = lookup.matched
+        {
+            pb.item_id = Some(matched.entry_id);
+            let clean_title = matched.title.trim();
+            if !clean_title.is_empty() {
+                pb.title = Some(clean_title.to_owned());
+            }
+            if let Some(feed_title) = matched.feed_title.as_deref().map(str::trim)
+                && !feed_title.is_empty()
+            {
+                pb.channel = Some(feed_title.to_owned());
+            }
+        }
+
+        if (pb.title.is_none() || pb.channel.is_none())
+            && let Some(oembed) = self.lookup_youtube_oembed(video_id).await
+        {
+            if pb.title.is_none() {
+                pb.title = Some(oembed.title);
+            }
+            if pb.channel.is_none() {
+                pb.channel = oembed.author_name;
+            }
+        }
+    }
+
+    async fn lookup_youtube_oembed(&self, video_id: &str) -> Option<ParsedYouTubeOembed> {
+        let cache = &self.service.youtube_oembed_cache;
+        let now = cache.clock.now();
+        let initial_existing = match cache.entries.lookup(video_id, now) {
+            StaleLookup::Hit(StaleCacheOutcome::Found(val)) => return Some(val),
+            StaleLookup::Hit(StaleCacheOutcome::Empty | StaleCacheOutcome::Failed) => return None,
+            StaleLookup::Miss(existing) => existing,
+        };
+
+        if self.service.fetcher.is_offline() {
+            return match cache.entries.serve_stale_read_only(initial_existing, now) {
+                StaleCacheOutcome::Found(val) => Some(val),
+                StaleCacheOutcome::Empty | StaleCacheOutcome::Failed => None,
+            };
+        }
+        drop(initial_existing);
+
+        let _lock = cache.locks.acquire(video_id).await;
+        let now = cache.clock.now();
+        let existing = match cache.entries.lookup(video_id, now) {
+            StaleLookup::Hit(StaleCacheOutcome::Found(val)) => return Some(val),
+            StaleLookup::Hit(StaleCacheOutcome::Empty | StaleCacheOutcome::Failed) => return None,
+            StaleLookup::Miss(existing) => existing,
+        };
+
+        let oembed_url_str = youtube_oembed_url(video_id)?;
+        let parsed_url = Url::parse(&oembed_url_str).ok()?;
+        let fetch_res = tokio::time::timeout(
+            OEMBED_FETCH_TIMEOUT,
+            self.service.fetcher.fetch_json_no_retry(&parsed_url, MAX_OEMBED_RESPONSE_BYTES),
+        )
+        .await;
+        let finished_at = cache.clock.now();
+        let outcome = match fetch_res {
+            Ok(Ok(body)) => parse_youtube_oembed_response(&body).map_or_else(
+                || {
+                    cache.entries.fallback_or_record_failure(
+                        video_id.to_owned(),
+                        existing,
+                        finished_at,
+                    )
+                },
+                |parsed| {
+                    cache.entries.insert_positive(video_id.to_owned(), parsed.clone(), finished_at);
+                    StaleCacheOutcome::Found(parsed)
+                },
+            ),
+            Ok(Err(err)) if is_authoritative_oembed_miss(&err) => {
+                cache.entries.insert_empty(video_id.to_owned(), finished_at);
+                StaleCacheOutcome::Empty
+            }
+            Ok(Err(err)) if is_offline_blocked(&err) => {
+                cache.entries.serve_stale_read_only(existing, finished_at)
+            }
+            Ok(Err(_)) | Err(_) => {
+                cache.entries.fallback_or_record_failure(video_id.to_owned(), existing, finished_at)
+            }
+        };
+        match outcome {
+            StaleCacheOutcome::Found(val) => Some(val),
+            StaleCacheOutcome::Empty | StaleCacheOutcome::Failed => None,
+        }
     }
 
     async fn refresh_token_locked(
@@ -459,12 +635,19 @@ impl SmartTubeService<'_> {
         })
     }
 
-    async fn probe_availability(&self, lounge_token: &str) -> Result<AvailabilityProbe, AppError> {
+    async fn probe_availability(
+        &self,
+        device: &TvDeviceRow,
+    ) -> Result<AvailabilityProbe, AppError> {
         let url = format!("{LOUNGE_BASE_URL}/pairing/get_screen_availability");
         let (status, body) = self
             .service
             .lounge_transport
-            .post_form(&url, &[("lounge_token", lounge_token)], &[("Origin", LOUNGE_ORIGIN)])
+            .post_form(
+                &url,
+                &[("lounge_token", device.lounge_token.as_str())],
+                &[("Origin", LOUNGE_ORIGIN)],
+            )
             .await?;
         if matches!(status, 400 | 401 | 410) {
             return Ok(AvailabilityProbe::TokenExpired);
@@ -474,11 +657,8 @@ impl SmartTubeService<'_> {
                 "TV availability check failed with HTTP {status}"
             )));
         }
-        if parse_availability_response(&body)? {
-            Ok(AvailabilityProbe::Online)
-        } else {
-            Ok(AvailabilityProbe::Offline)
-        }
+        let online = parse_availability_response(&body, Some(&device.screen_id))?;
+        if online { Ok(AvailabilityProbe::Online) } else { Ok(AvailabilityProbe::Offline) }
     }
 
     async fn lock_device(
@@ -544,13 +724,14 @@ impl SmartTubeService<'_> {
             return Ok(BindAttempt::ScreenDisconnected);
         }
         let playback = bind_state_to_tv_playback(&parsed);
+        let volume = parsed.volume;
         let (Some(sid), Some(gsessionid)) = (parsed.sid, parsed.gsessionid) else {
             return Err(AppError::bad_gateway(
                 "TV session bind response did not contain session IDs",
             ));
         };
         let session = LoungeSession { sid, gsessionid, rid: 2, ofs: 0, client_id };
-        Ok(BindAttempt::Connected(session, playback))
+        Ok(BindAttempt::Connected(Box::new((session, playback, volume))))
     }
 
     async fn rebind_for_playback_locked(
@@ -560,9 +741,10 @@ impl SmartTubeService<'_> {
     ) -> Result<RebindOutcome, AppError> {
         for attempt in 0..2 {
             match self.bind_session(&device).await? {
-                BindAttempt::Connected(session, playback) => {
+                BindAttempt::Connected(boxed) => {
+                    let (session, playback, volume) = *boxed;
                     *session_guard = Some(session);
-                    return Ok(RebindOutcome::Connected(playback));
+                    return Ok(RebindOutcome::Connected(Box::new((playback, volume))));
                 }
                 BindAttempt::ScreenDisconnected => {
                     *session_guard = None;
@@ -579,7 +761,7 @@ impl SmartTubeService<'_> {
                 }
             }
         }
-        Ok(RebindOutcome::Connected(None))
+        Ok(RebindOutcome::Connected(Box::new((None, None))))
     }
 
     async fn send_command_on_session(
@@ -631,31 +813,36 @@ impl SmartTubeService<'_> {
         device = self.refresh_token_if_expiring_locked(device, session_guard).await?;
 
         for attempt in 0..2 {
-            let (mut session, bind_playback) = if let Some(cached) = session_guard.clone() {
-                (cached, None)
-            } else {
-                match self.bind_session(&device).await? {
-                    BindAttempt::Connected(session, playback) => (session, playback),
-                    BindAttempt::ScreenDisconnected => {
-                        *session_guard = None;
-                        return Ok(BindAndSendOutcome::ScreenDisconnected);
+            let (mut session, bind_playback, bind_volume, performed_fresh_bind) =
+                if let Some(cached) = session_guard.clone() {
+                    (cached, None, None, false)
+                } else {
+                    match self.bind_session(&device).await? {
+                        BindAttempt::Connected(boxed) => {
+                            let (session, pb, vol) = *boxed;
+                            (session, pb, vol, true)
+                        }
+                        BindAttempt::ScreenDisconnected => {
+                            *session_guard = None;
+                            return Ok(BindAndSendOutcome::ScreenDisconnected);
+                        }
+                        BindAttempt::RetryableStatus(_) if attempt == 0 => {
+                            device = self.refresh_token_locked(&device, session_guard).await?;
+                            continue;
+                        }
+                        BindAttempt::RetryableStatus(status) => {
+                            *session_guard = None;
+                            return Err(AppError::bad_gateway(format!(
+                                "TV session bind failed with HTTP {status}"
+                            )));
+                        }
                     }
-                    BindAttempt::RetryableStatus(_) if attempt == 0 => {
-                        device = self.refresh_token_locked(&device, session_guard).await?;
-                        continue;
-                    }
-                    BindAttempt::RetryableStatus(status) => {
-                        *session_guard = None;
-                        return Err(AppError::bad_gateway(format!(
-                            "TV session bind failed with HTTP {status}"
-                        )));
-                    }
-                }
-            };
+                };
 
             match self.send_command_on_session(&device, &session, sc, params).await? {
                 CommandAttempt::Succeeded(parsed) => {
                     let cmd_playback = bind_state_to_tv_playback(&parsed);
+                    let volume = parsed.volume.or(bind_volume);
                     session.rid = session.rid.saturating_add(1);
                     session.ofs = session.ofs.saturating_add(1);
                     if let Some(new_sid) = parsed.sid {
@@ -672,7 +859,12 @@ impl SmartTubeService<'_> {
                     } else {
                         cmd_playback
                     };
-                    return Ok(BindAndSendOutcome::Connected(device, playback));
+                    return Ok(BindAndSendOutcome::Connected(Box::new(BindAndSendConnected {
+                        device,
+                        playback,
+                        volume,
+                        performed_fresh_bind,
+                    })));
                 }
                 CommandAttempt::ScreenDisconnected => {
                     *session_guard = None;
@@ -919,8 +1111,11 @@ pub fn parse_token_batch_response(body: &str) -> Result<Vec<ParsedLoungeTokenRef
 }
 
 /// Parses `POST /api/lounge/pairing/get_screen_availability` JSON response.
-pub fn parse_availability_response(body: &str) -> Result<bool, AppError> {
-    parse_availability_response_result(body, None)
+pub fn parse_availability_response(
+    body: &str,
+    expected_screen_id: Option<&str>,
+) -> Result<bool, AppError> {
+    parse_availability_response_result(body, expected_screen_id)
         .map_err(|_| AppError::bad_gateway("Invalid JSON in TV availability response"))
 }
 
@@ -933,12 +1128,36 @@ const fn map_player_status(status: LoungePlayerStatus) -> TvPlaybackStatus {
     }
 }
 
+fn is_authoritative_oembed_miss(err: &anyhow::Error) -> bool {
+    err.chain().find_map(|cause| cause.downcast_ref::<HttpFetchError>()).is_some_and(|http_err| {
+        matches!(
+            http_err,
+            HttpFetchError::HttpStatus { status }
+                if matches!(status.as_u16(), 400 | 401 | 403 | 404)
+        )
+    })
+}
+
 fn bind_state_to_tv_playback(parsed: &ParsedLoungeBindState) -> Option<TvPlaybackState> {
-    parsed.has_playback_update().then(|| TvPlaybackState {
-        state: parsed.player_status.map_or(TvPlaybackStatus::Idle, map_player_status),
+    if !parsed.has_playback_update() {
+        return None;
+    }
+    let state = match parsed.player_status {
+        Some(status) => map_player_status(status),
+        None if parsed.playback_cleared => TvPlaybackStatus::Idle,
+        // Lounge initial `nowPlaying` frames frequently omit `"state"` when a video is active.
+        None if parsed.video_id.is_some() => TvPlaybackStatus::Playing,
+        // Time-only frames without `videoId` or `state` should not fabricate `Idle`.
+        None => return None,
+    };
+    Some(TvPlaybackState {
+        state,
         video_id: parsed.video_id.clone(),
         current_time: parsed.current_time_sec.unwrap_or(0.0),
         duration: parsed.duration_sec.unwrap_or(0.0),
+        item_id: None,
+        title: None,
+        channel: None,
     })
 }
 
@@ -1081,9 +1300,11 @@ mod tests {
         assert_eq!(tokens[0].lounge_token, "tok-new");
         assert!(!format!("{:?}", tokens[0]).contains("tok-new"));
 
-        assert!(parse_availability_response(r#"{"screens":[{"status":"online"}]}"#).unwrap());
-        assert!(!parse_availability_response(r#"{"screens":[{"status":"offline"}]}"#).unwrap());
-        assert!(!parse_availability_response(r#"{"screens":[]}"#).unwrap());
+        assert!(parse_availability_response(r#"{"screens":[{"status":"online"}]}"#, None).unwrap());
+        assert!(
+            !parse_availability_response(r#"{"screens":[{"status":"offline"}]}"#, None).unwrap()
+        );
+        assert!(!parse_availability_response(r#"{"screens":[]}"#, None).unwrap());
 
         // Stream with nowPlaying + onStateChange omitting videoId, duration, AND currentTime
         let stream = format!(
@@ -1707,5 +1928,272 @@ mod tests {
         assert!(calls[1].form.contains(&("req0_currentTime".to_owned(), "500".to_owned())));
         assert!(calls[2].form.contains(&("req0_currentTime".to_owned(), "1000".to_owned())));
         assert!(calls[3].form.contains(&("req0_currentTime".to_owned(), "1000".to_owned())));
+    }
+
+    #[tokio::test]
+    async fn test_status_enriches_playback_from_db_and_cached_oembed_with_volume() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingOembedFetcher {
+            calls: Arc<AtomicUsize>,
+            body: String,
+        }
+
+        impl crate::ingest::FeedFetcher for CountingOembedFetcher {
+            fn fetch_feed(&self, _url: &Url) -> impl Future<Output = anyhow::Result<String>> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                let body = self.body.clone();
+                async move { Ok(body) }
+            }
+        }
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let future_expiry_ms = now_utc().timestamp_millis() + 3_600_000;
+        db.tv_devices()
+            .upsert_paired(
+                "tv-meta",
+                Some("Living Room TV"),
+                "SmartTube",
+                "scr-meta",
+                "tok-meta",
+                future_expiry_ms,
+                "2026-12-06T00:00:00Z",
+            )
+            .await
+            .unwrap();
+
+        let yt_feed = db
+            .feeds()
+            .create(
+                crate::db::FeedType::Youtube,
+                &Url::parse(
+                    "https://www.youtube.com/feeds/videos.xml?channel_id=UC1234567890123456789012",
+                )
+                .unwrap(),
+                Some("Subscribed Channel"),
+                None,
+            )
+            .await
+            .unwrap();
+        let db_item = db
+            .items()
+            .create(&NewItem {
+                feed_id: Some(&yt_feed.id),
+                title: "In Library Video",
+                url: &Url::parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ").unwrap(),
+                author: None,
+                published_at: None,
+                summary: None,
+                content_type: ContentType::Video,
+            })
+            .await
+            .unwrap();
+
+        let bind_db_vid = frame_chunk(
+            r#"[[0,["c","SID-1","",8]],[1,["S","GSID-1"]],[2,["nowPlaying",{"videoId":"dQw4w9WgXcQ","currentTime":"30","duration":"210","state":"1"}]],[3,["onVolumeChanged",{"volume":"72"}]]]"#,
+        );
+        let cmd_ext_vid = frame_chunk(
+            r#"[[4,["nowPlaying",{"videoId":"9bZkp7q19f0","currentTime":"15","duration":"180","state":"2"}]]]"#,
+        );
+        let transport = ScriptedLoungeTransport::new(vec![
+            // Poll 1: DB video -> availability + bind + empty getNowPlaying
+            Ok((200, r#"{"screens":[{"status":"online"}]}"#.to_owned())),
+            Ok((200, bind_db_vid)),
+            Ok((200, String::new())),
+            // Poll 2: External video (not in DB) -> availability + getNowPlaying
+            Ok((200, r#"{"screens":[{"status":"online"}]}"#.to_owned())),
+            Ok((200, cmd_ext_vid.clone())),
+            // Poll 3: Same external video -> oEmbed served from cache!
+            Ok((200, r#"{"screens":[{"status":"online"}]}"#.to_owned())),
+            Ok((200, cmd_ext_vid)),
+        ]);
+
+        let oembed_calls = Arc::new(AtomicUsize::new(0));
+        let fetcher = CountingOembedFetcher {
+            calls: Arc::clone(&oembed_calls),
+            body: r#"{"title":"External TV Talk","author_name":"External Creator"}"#.to_owned(),
+        };
+        let service =
+            RocheService::new(db, fetcher, Config::default()).with_lounge_transport(transport);
+
+        // 1. Video present in Roche DB -> resolved locally with zero oEmbed calls
+        let s1 = service.smarttube().status("tv-meta").await.unwrap();
+        assert!(s1.online);
+        assert_eq!(s1.volume, Some(72));
+        let pb1 = s1.playback.unwrap();
+        assert_eq!(pb1.item_id.as_deref(), Some(db_item.id.as_str()));
+        assert_eq!(pb1.title.as_deref(), Some("In Library Video"));
+        assert_eq!(pb1.channel.as_deref(), Some("Subscribed Channel"));
+        assert_eq!(oembed_calls.load(Ordering::SeqCst), 0);
+
+        // 2. External video not in DB -> resolved via oEmbed once
+        let s2 = service.smarttube().status("tv-meta").await.unwrap();
+        let pb2 = s2.playback.unwrap();
+        assert_eq!(pb2.state, TvPlaybackStatus::Paused);
+        assert_eq!(pb2.item_id, None);
+        assert_eq!(pb2.title.as_deref(), Some("External TV Talk"));
+        assert_eq!(pb2.channel.as_deref(), Some("External Creator"));
+        assert_eq!(oembed_calls.load(Ordering::SeqCst), 1);
+
+        // 3. Repeated poll hits oEmbed cache (still 1 HTTP call total)
+        let s3 = service.smarttube().status("tv-meta").await.unwrap();
+        let pb3 = s3.playback.unwrap();
+        assert_eq!(pb3.title.as_deref(), Some("External TV Talk"));
+        assert_eq!(pb3.channel.as_deref(), Some("External Creator"));
+        assert_eq!(oembed_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn test_status_handles_statusless_now_playing_partial_db_404_cache_and_offline() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct ScriptedOembedFetcher {
+            calls: Arc<AtomicUsize>,
+            mode: Arc<Mutex<VecDeque<anyhow::Result<String>>>>,
+        }
+
+        impl crate::ingest::FeedFetcher for ScriptedOembedFetcher {
+            fn fetch_feed(&self, _url: &Url) -> impl Future<Output = anyhow::Result<String>> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                let mode = Arc::clone(&self.mode);
+                async move {
+                    mode.lock()
+                        .await
+                        .pop_front()
+                        .unwrap_or_else(|| Err(anyhow::anyhow!("unexpected oEmbed fetch")))
+                }
+            }
+        }
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let future_expiry_ms = now_utc().timestamp_millis() + 3_600_000;
+        db.tv_devices()
+            .upsert_paired(
+                "tv-edge",
+                Some("Bedroom TV"),
+                "SmartTube",
+                "scr-edge",
+                "tok-edge",
+                future_expiry_ms,
+                "2026-12-06T00:00:00Z",
+            )
+            .await
+            .unwrap();
+
+        // Saved YouTube item without a feed (feed_title == None) -> partial DB match
+        let saved_item = db
+            .items()
+            .create(&NewItem {
+                feed_id: None,
+                title: "Saved Without Feed",
+                url: &Url::parse("https://www.youtube.com/watch?v=abcdefghijk").unwrap(),
+                author: None,
+                published_at: None,
+                summary: None,
+                content_type: ContentType::Video,
+            })
+            .await
+            .unwrap();
+
+        // Status-less nowPlaying (no `"state"` field) for saved item
+        let bind_statusless = frame_chunk(
+            r#"[[0,["c","SID-E1","",8]],[1,["S","GSID-E1"]],[2,["nowPlaying",{"videoId":"abcdefghijk","currentTime":"42","duration":"120"}]]]"#,
+        );
+        // External video whose oEmbed returns 404 (authoritative miss -> negative cached)
+        let cmd_404 = frame_chunk(
+            r#"[[3,["nowPlaying",{"videoId":"404VideoId1","currentTime":"5","duration":"60","state":"1"}]]]"#,
+        );
+        // Time-only frame with no videoId/state -> must NOT fabricate Idle
+        let time_only = parse_lounge_bind_chunks(&frame_chunk(
+            r#"[[5,["onStateChange",{"currentTime":"99"}]]]"#,
+        ));
+        assert!(bind_state_to_tv_playback(&time_only).is_none());
+
+        let transport = ScriptedLoungeTransport::new(vec![
+            // Poll 1: statusless saved item
+            Ok((200, r#"{"screens":[{"status":"online"}]}"#.to_owned())),
+            Ok((200, bind_statusless)),
+            Ok((200, String::new())),
+            // Poll 2: 404 video (fetches oEmbed once -> 404)
+            Ok((200, r#"{"screens":[{"status":"online"}]}"#.to_owned())),
+            Ok((200, cmd_404.clone())),
+            // Poll 3: same 404 video (negative-cached -> 0 fetches)
+            Ok((200, r#"{"screens":[{"status":"online"}]}"#.to_owned())),
+            Ok((200, cmd_404)),
+        ]);
+
+        let oembed_calls = Arc::new(AtomicUsize::new(0));
+        let fetcher = ScriptedOembedFetcher {
+            calls: Arc::clone(&oembed_calls),
+            mode: Arc::new(Mutex::new(VecDeque::from([
+                Ok(r#"{"title":"Oembed Title Ignored","author_name":"Backfilled Channel"}"#
+                    .to_owned()),
+                Err(anyhow::Error::new(HttpFetchError::HttpStatus {
+                    status: reqwest::StatusCode::NOT_FOUND,
+                })),
+            ]))),
+        };
+        let service =
+            RocheService::new(db, fetcher, Config::default()).with_lounge_transport(transport);
+
+        // 1. Status-less nowPlaying defaults to Playing; keeps DB item_id/title & backfills channel
+        let s1 = service.smarttube().status("tv-edge").await.unwrap();
+        let pb1 = s1.playback.unwrap();
+        assert_eq!(pb1.state, TvPlaybackStatus::Playing);
+        assert_eq!(pb1.item_id.as_deref(), Some(saved_item.id.as_str()));
+        assert_eq!(pb1.title.as_deref(), Some("Saved Without Feed"));
+        assert_eq!(pb1.channel.as_deref(), Some("Backfilled Channel"));
+        assert_eq!(oembed_calls.load(Ordering::SeqCst), 1);
+
+        // 2 & 3. Authoritative 404 negative-cached across repeated polls
+        let s2 = service.smarttube().status("tv-edge").await.unwrap();
+        assert!(s2.playback.unwrap().title.is_none());
+        assert_eq!(oembed_calls.load(Ordering::SeqCst), 2);
+        let s3 = service.smarttube().status("tv-edge").await.unwrap();
+        assert!(s3.playback.unwrap().title.is_none());
+        assert_eq!(oembed_calls.load(Ordering::SeqCst), 2);
+
+        // 4. Offline service skips oEmbed fetch completely and still returns raw playback
+        let offline_db = Db::connect("sqlite::memory:").await.unwrap();
+        offline_db
+            .tv_devices()
+            .upsert_paired(
+                "tv-off",
+                Some("Offline TV"),
+                "SmartTube",
+                "scr-off",
+                "tok-off",
+                future_expiry_ms,
+                "2026-12-06T00:00:00Z",
+            )
+            .await
+            .unwrap();
+        let offline_cfg = Config::default();
+        let offline_media = crate::media::MediaStore::new(&offline_cfg.storage.media_dir);
+        let offline_transport = ScriptedLoungeTransport::new(vec![
+            Ok((200, r#"{"screens":[{"status":"online"}]}"#.to_owned())),
+            Ok((
+                200,
+                frame_chunk(
+                    r#"[[0,["c","SID-O1","",8]],[1,["S","GSID-O1"]],[2,["nowPlaying",{"videoId":"offVideoId1","currentTime":"10","duration":"90","state":"1"}]]]"#,
+                ),
+            )),
+            Ok((200, String::new())),
+        ]);
+        let offline_parts = crate::service::ServiceRuntimeParts {
+            video_downloader: crate::service::DynVideoDownloader::online(
+                offline_cfg.media.clone(),
+                offline_media.clone(),
+            ),
+            media_store: offline_media,
+            fetcher: crate::ingest::DynFeedFetcher::offline(),
+            artist_enricher: crate::service::ArtistEnricher::disabled(),
+            lounge_transport: DynLoungeTransport::new(offline_transport),
+        };
+        let offline_service = RocheService::with_parts(offline_db, offline_cfg, offline_parts);
+        let s_off = offline_service.smarttube().status("tv-off").await.unwrap();
+        let pb_off = s_off.playback.unwrap();
+        assert_eq!(pb_off.video_id.as_deref(), Some("offVideoId1"));
+        assert!(pb_off.title.is_none());
     }
 }

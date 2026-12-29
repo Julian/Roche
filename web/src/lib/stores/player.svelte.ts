@@ -15,7 +15,7 @@ import {
 import { safeHttpHref, safeImageSrc } from '../utils/urlSecurity';
 import { audioQueue } from './audioQueue.svelte';
 import { feedPrefs } from './feedPrefs.svelte';
-import { PlayerCastHandoff } from './player/castHandoff';
+import { PlayerCastHandoff, type PendingCastAudioConflict } from './player/castHandoff';
 import { PlayerMediaSession, type MediaSessionPlayerActions } from './player/mediaSession';
 import {
   normalizeExplicitStartSeconds,
@@ -41,14 +41,39 @@ import { toast } from './toast.svelte';
 
 type FinishListener = (itemId: string) => void;
 
+type PlayOrToggleOpts = {
+  itemId: string;
+  feedId?: string | null;
+  title: string;
+  titleHtml?: string | null;
+  feed?: string | null;
+  audioUrl?: string | null;
+  artworkUrl?: string | null;
+  artworkFallbackUrl?: string | null;
+  progress?: number;
+  durationSeconds?: number | null;
+  isFinished?: boolean;
+  isArchived?: boolean;
+  skipAutoEnqueue?: boolean;
+  startTimeSeconds?: number | null;
+  triggerEl?: HTMLElement | null;
+  forceReplaceCast?: boolean;
+};
+
 class AudioPlayerStore {
   track = $state<AudioTrack | null>(null);
   isPlaying = $state(false);
   errorMessage = $state<string | null>(null);
   globalRate = $state<number>(loadSavedGlobalRate());
   rate = $state<number>(loadSavedGlobalRate());
+  castConflict = $state<PendingCastAudioConflict | null>(null);
+  #castingCurrentTrack = $state(false);
 
   hasActiveTrack = $derived(this.track !== null);
+  hasPendingCastConflict = $derived(this.castConflict !== null);
+  isCastingCurrentTrack = $derived(
+    chromecast.isConnected && this.track !== null && this.#castingCurrentTrack,
+  );
   hasNextQueued = $derived.by(() => {
     const currentId = this.track?.itemId ?? null;
     const next = audioQueue.nextAfter(currentId);
@@ -83,6 +108,7 @@ class AudioPlayerStore {
   #finishListeners = new Set<FinishListener>();
   #closing = false;
   #suppressLocalPause = false;
+  #pendingPlayAfterCastConflict: PlayOrToggleOpts | null = null;
 
   readonly #mediaSessionActions: MediaSessionPlayerActions = {
     onPlay: () => this.resume(),
@@ -99,9 +125,13 @@ class AudioPlayerStore {
       getTrack: () => this.track,
       getAudioEl: () => this.#audioEl,
       getRate: () => this.rate,
+      getIsPlaying: () => this.isPlaying,
       isAutoFinishSentFor: (itemId) => this.#autoFinishSentFor === itemId,
       setPlaying: (playing) => {
         this.isPlaying = playing;
+      },
+      setCastingCurrentTrack: (casting) => {
+        this.#castingCurrentTrack = casting;
       },
       clearError: () => {
         this.errorMessage = null;
@@ -117,9 +147,48 @@ class AudioPlayerStore {
       },
       syncMediaSessionPlaybackState: () => this.syncMediaSessionPlaybackState(),
       syncMediaSessionPositionState: () => this.syncMediaSessionPositionState(),
+      onCastConflict: (conflict) => {
+        this.castConflict = conflict;
+        if (conflict === null) {
+          this.#pendingPlayAfterCastConflict = null;
+        }
+      },
       seek: this.#seek,
     });
     this.#castHandoff.bindHooks();
+  }
+
+  dismissCastConflict(): void {
+    this.castConflict = null;
+    this.#pendingPlayAfterCastConflict = null;
+  }
+
+  async confirmCastConflictReplace(): Promise<void> {
+    const conflict = this.castConflict;
+    const pendingPlay = this.#pendingPlayAfterCastConflict;
+    this.castConflict = null;
+    this.#pendingPlayAfterCastConflict = null;
+    if (!conflict) return;
+    if (conflict.reason === 'play' && pendingPlay) {
+      this.playOrToggle({ ...pendingPlay, forceReplaceCast: true });
+      return;
+    }
+    await this.#castHandoff.loadCurrentTrack(true);
+  }
+
+  confirmCastConflictPlayLocally(): void {
+    const conflict = this.castConflict;
+    const pendingPlay = this.#pendingPlayAfterCastConflict;
+    this.castConflict = null;
+    this.#pendingPlayAfterCastConflict = null;
+    if (!conflict) return;
+    const deviceName = conflict.deviceName;
+    // Disconnect from Chromecast without stopping what is playing there.
+    chromecast.disconnect(false);
+    toast.show(`Disconnected from ${deviceName} — playback continues on device`);
+    if (conflict.reason === 'play' && pendingPlay) {
+      this.playOrToggle({ ...pendingPlay, forceReplaceCast: true });
+    }
   }
 
   isItemPlaying(itemId: string): boolean {
@@ -201,23 +270,7 @@ class AudioPlayerStore {
     });
   }
 
-  playOrToggle(opts: {
-    itemId: string;
-    feedId?: string | null;
-    title: string;
-    titleHtml?: string | null;
-    feed?: string | null;
-    audioUrl?: string | null;
-    artworkUrl?: string | null;
-    artworkFallbackUrl?: string | null;
-    progress?: number;
-    durationSeconds?: number | null;
-    isFinished?: boolean;
-    isArchived?: boolean;
-    skipAutoEnqueue?: boolean;
-    startTimeSeconds?: number | null;
-    triggerEl?: HTMLElement | null;
-  }): void {
+  playOrToggle(opts: PlayOrToggleOpts): void {
     const src = endpoints.items.audioUrl(opts.itemId);
     const validAudioUrl = safeHttpHref(opts.audioUrl);
     const validArtworkUrl = safeImageSrc(opts.artworkUrl);
@@ -228,8 +281,82 @@ class AudioPlayerStore {
     const resolvedTitleHtml = opts.titleHtml ?? audioQueue.titleHtml[opts.itemId] ?? null;
     const explicitStartSec = normalizeExplicitStartSeconds(opts.startTimeSeconds);
 
+    // If the user explicitly clicked the already-loaded local track (not casting) without asking
+    // to replace Cast, toggle local playback cleanly instead of popping a Cast conflict modal.
+    if (
+      this.track?.itemId === opts.itemId &&
+      !this.isCastingCurrentTrack &&
+      !opts.forceReplaceCast &&
+      this.handleSameTrackAction({
+        feedId,
+        titleHtml: resolvedTitleHtml,
+        validAudioUrl,
+        validArtworkUrl,
+        validArtworkFallbackUrl,
+        explicitStartSec,
+      })
+    ) {
+      return;
+    }
+
+    // If Chromecast is connected and playing an external/different audio session, either adopt
+    // the live remote stream (when it's the exact same episode) or prompt before replacing it.
+    if (
+      !opts.forceReplaceCast &&
+      chromecast.isConnected &&
+      chromecast.hasActiveRemoteMedia &&
+      chromecast.remoteMedia?.isExternal &&
+      validAudioUrl
+    ) {
+      const remote = chromecast.remoteMedia;
+      const sameAsRemote =
+        (remote.mediaId !== null && remote.mediaId === opts.itemId) ||
+        (remote.contentId !== null && remote.contentId === validAudioUrl);
+      if (sameAsRemote) {
+        this.adoptRemoteCastEpisode({
+          opts,
+          src,
+          feedId,
+          resolvedTitleHtml,
+          validAudioUrl,
+          validArtworkUrl,
+          validArtworkFallbackUrl,
+          explicitStartSec,
+          remoteCurrentTime: remote.currentTime,
+          remoteDuration: remote.duration,
+          remoteIsPaused: remote.isPaused,
+        });
+        return;
+      }
+      this.#pendingPlayAfterCastConflict = opts;
+      this.castConflict = {
+        deviceName: chromecast.deviceName ?? 'Chromecast',
+        remoteMedia: { ...remote },
+        requestedTitle: opts.title,
+        requestedSubtitle: opts.feed ?? null,
+        reason: 'play',
+      };
+      return;
+    }
+
     if (!audioQueue.loaded && typeof fetch === 'function') {
       void audioQueue.load();
+    }
+
+    // When confirming "Replace & cast now" for a track already loaded locally, hand it off to
+    // Chromecast instead of toggling local <audio>.
+    if (
+      this.track?.itemId === opts.itemId &&
+      opts.forceReplaceCast &&
+      chromecast.isConnected &&
+      !this.isCastingCurrentTrack &&
+      validAudioUrl
+    ) {
+      if (explicitStartSec !== null) {
+        this.track.currentTime = explicitStartSec;
+      }
+      void this.#castHandoff.loadCurrentTrack(explicitStartSec === null);
+      return;
     }
 
     if (
@@ -253,7 +380,15 @@ class AudioPlayerStore {
 
     // If Chromecast is connected and the new track has no public stream URL, disconnect Cast
     // cleanly before mutating `this.track` so Episode A stops casting and Episode B plays locally.
-    this.#castHandoff.disconnectIfNoPublicStream(validAudioUrl);
+    // When Chromecast is playing unrelated external media, detach without stopping it.
+    if (chromecast.isConnected && !validAudioUrl) {
+      if (chromecast.hasActiveRemoteMedia && chromecast.remoteMedia?.isExternal) {
+        toast.show('This audio has no public stream URL — switched to local playback.');
+        chromecast.disconnect(false);
+      } else {
+        this.#castHandoff.disconnectIfNoPublicStream(validAudioUrl);
+      }
+    }
 
     this.#returnFocusEl = opts.triggerEl ?? null;
     this.errorMessage = null;
@@ -352,7 +487,7 @@ class AudioPlayerStore {
 
   pause(): void {
     if (!this.track) return;
-    if (chromecast.isConnected) {
+    if (this.isCastingCurrentTrack) {
       if (!chromecast.isPaused && this.isPlaying) {
         chromecast.togglePlayPause();
       }
@@ -365,7 +500,7 @@ class AudioPlayerStore {
 
   togglePlayPause(): void {
     if (!this.track) return;
-    if (chromecast.isConnected) {
+    if (this.isCastingCurrentTrack) {
       chromecast.togglePlayPause();
       return;
     }
@@ -384,10 +519,10 @@ class AudioPlayerStore {
     opts?: { bypassCurrent?: boolean },
   ): void {
     if (!this.track || this.track.feedId !== feedId) return;
-    const ct = chromecast.isConnected
+    const ct = this.isCastingCurrentTrack
       ? this.track.currentTime
       : (this.#audioEl?.currentTime ?? this.track.currentTime);
-    const dur = chromecast.isConnected
+    const dur = this.isCastingCurrentTrack
       ? this.track.duration > 0
         ? this.track.duration
         : chromecast.duration
@@ -466,7 +601,7 @@ class AudioPlayerStore {
   }
 
   handleSeeked(): void {
-    if (!this.#audioEl || !this.track || chromecast.isConnected) {
+    if (!this.#audioEl || !this.track || this.isCastingCurrentTrack) {
       return;
     }
     const ct = this.#audioEl.currentTime;
@@ -485,9 +620,12 @@ class AudioPlayerStore {
     if (this.track) {
       this.flushProgress(true);
     }
-    if (chromecast.isConnected) {
+    if (this.isCastingCurrentTrack) {
       chromecast.stopMedia();
     }
+    this.#castHandoff.markOwnsActiveCastSession(false);
+    this.castConflict = null;
+    this.#pendingPlayAfterCastConflict = null;
     this.#closing = true;
     this.track = null;
     this.isPlaying = false;
@@ -514,7 +652,7 @@ class AudioPlayerStore {
     if (!this.#audioEl || !this.track) return;
     this.#audioEl.playbackRate = this.rate;
     // Do not let hidden local <audio> mutate track duration or clear pending seek while casting.
-    if (chromecast.isConnected) return;
+    if (this.isCastingCurrentTrack) return;
     if (!Number.isFinite(this.#audioEl.duration) || this.#audioEl.duration <= 0) return;
 
     this.track.duration = this.#audioEl.duration;
@@ -538,7 +676,7 @@ class AudioPlayerStore {
     if (!this.track) return;
     // If OS media keys start the hidden local <audio> while Cast is connected, keep local paused
     // and route playback to Chromecast instead.
-    if (chromecast.isConnected) {
+    if (this.isCastingCurrentTrack) {
       this.pauseLocalAudioSilently();
       if (chromecast.isPaused) {
         chromecast.togglePlayPause();
@@ -553,7 +691,7 @@ class AudioPlayerStore {
 
   handlePause(): void {
     if (this.#closing || this.#suppressLocalPause || !this.track) return;
-    if (chromecast.isConnected) return;
+    if (this.isCastingCurrentTrack) return;
     this.isPlaying = false;
     this.syncMediaSessionPlaybackState();
     this.syncMediaSessionPositionState();
@@ -562,7 +700,7 @@ class AudioPlayerStore {
   }
 
   handleTimeUpdate(): void {
-    if (!this.#audioEl || !this.track || chromecast.isConnected) return;
+    if (!this.#audioEl || !this.track || this.isCastingCurrentTrack) return;
     this.recordPlaybackProgress(this.#audioEl.currentTime, this.#audioEl.duration);
   }
 
@@ -571,7 +709,7 @@ class AudioPlayerStore {
   }
 
   handleEnded(): void {
-    if (chromecast.isConnected) return;
+    if (this.isCastingCurrentTrack) return;
     this.isPlaying = false;
     this.syncMediaSessionPlaybackState();
     if (this.track) {
@@ -583,7 +721,7 @@ class AudioPlayerStore {
   }
 
   handleError(): void {
-    if (this.#closing || !this.track || chromecast.isConnected) return;
+    if (this.#closing || !this.track || this.isCastingCurrentTrack) return;
     this.isPlaying = false;
     this.errorMessage = 'Audio stream failed to load. Open the episode to listen directly.';
     this.syncMediaSessionPlaybackState();
@@ -596,7 +734,7 @@ class AudioPlayerStore {
     const { currentTime, duration } = resolveEffectiveDurationAndTime({
       overrideTime,
       overrideDuration,
-      isCasting: chromecast.isConnected,
+      isCasting: this.isCastingCurrentTrack,
       trackCurrentTime: this.track.currentTime,
       trackDuration: this.track.duration,
       castDuration: chromecast.duration,
@@ -647,7 +785,7 @@ class AudioPlayerStore {
   private applyUserSeek(computeTarget: (currentTime: number, duration: number) => number): void {
     if (!this.track) return;
     this.#seek.clearPendingIntroAndRestored();
-    if (chromecast.isConnected) {
+    if (this.isCastingCurrentTrack) {
       const dur =
         this.track.duration > 0
           ? this.track.duration
@@ -677,6 +815,64 @@ class AudioPlayerStore {
     this.track.currentTime = targetSec;
     this.#seek.deferExplicitSeek(targetSec, this.track.duration, this.activeSkipEndingSecs);
     persistTrack(this.track);
+  }
+
+  private adoptRemoteCastEpisode(params: {
+    opts: PlayOrToggleOpts;
+    src: string;
+    feedId: string | null;
+    resolvedTitleHtml: string | null;
+    validAudioUrl: string;
+    validArtworkUrl: string | null;
+    validArtworkFallbackUrl: string | null;
+    explicitStartSec: number | null;
+    remoteCurrentTime: number;
+    remoteDuration: number;
+    remoteIsPaused: boolean;
+  }): void {
+    const { opts } = params;
+    if (this.track && this.track.itemId !== opts.itemId) {
+      this.flushProgress(true);
+    }
+    const pref = feedPrefs.get(params.feedId);
+    const effectiveRate = clampPlaybackSpeed(pref?.custom_playback_speed ?? this.globalRate);
+    this.rate = effectiveRate;
+    this.#returnFocusEl = opts.triggerEl ?? null;
+    this.errorMessage = null;
+    this.#autoFinishSentFor = null;
+    this.#userAdjustedRateForTrack = false;
+    const estDuration =
+      params.remoteDuration > 0 ? params.remoteDuration : (opts.durationSeconds ?? 0);
+    const livePos =
+      params.explicitStartSec !== null
+        ? params.explicitStartSec
+        : Math.max(0, params.remoteCurrentTime);
+    this.#progress.reset(estDuration > 0 && livePos > 0 ? Math.min(1, livePos / estDuration) : 0);
+    this.pauseLocalAudioSilently();
+    this.track = {
+      itemId: opts.itemId,
+      feedId: params.feedId,
+      title: opts.title,
+      titleHtml: params.resolvedTitleHtml,
+      feed: opts.feed ?? '',
+      src: params.src,
+      audioUrl: params.validAudioUrl,
+      artworkUrl: params.validArtworkUrl,
+      artworkFallbackUrl: params.validArtworkFallbackUrl,
+      currentTime: livePos,
+      duration: estDuration,
+      rate: effectiveRate,
+    };
+    persistTrack(this.track);
+    chromecast.claimRemoteMedia(opts.itemId, params.validAudioUrl);
+    this.#castHandoff.markOwnsActiveCastSession(true);
+    if (params.explicitStartSec !== null) {
+      chromecast.seekTo(params.explicitStartSec);
+    }
+    this.isPlaying = !params.remoteIsPaused;
+    this.syncMediaSessionMetadata();
+    this.syncMediaSessionPlaybackState();
+    this.syncMediaSessionPositionState();
   }
 
   private handleSameTrackAction(opts: {
@@ -715,7 +911,7 @@ class AudioPlayerStore {
     }
     if (opts.explicitStartSec !== null) {
       this.#seek.clearPendingIntro();
-      if (chromecast.isConnected) {
+      if (this.isCastingCurrentTrack) {
         this.seekTo(opts.explicitStartSec);
         if (chromecast.isPaused || !this.isPlaying) {
           chromecast.togglePlayPause();
@@ -736,7 +932,7 @@ class AudioPlayerStore {
       this.deferExplicitSeek(opts.explicitStartSec);
       return true;
     }
-    if (chromecast.isConnected) {
+    if (this.isCastingCurrentTrack) {
       chromecast.togglePlayPause();
       return true;
     }
@@ -762,10 +958,10 @@ class AudioPlayerStore {
     }
     this.#volumeBoost.apply(this.#audioEl, pref.volume_boost);
 
-    const currentPos = chromecast.isConnected
+    const currentPos = this.isCastingCurrentTrack
       ? this.track.currentTime
       : (this.#audioEl?.currentTime ?? this.track.currentTime);
-    const knownDur = chromecast.isConnected
+    const knownDur = this.isCastingCurrentTrack
       ? this.track.duration || chromecast.duration
       : this.#audioEl && Number.isFinite(this.#audioEl.duration) && this.#audioEl.duration > 0
         ? this.#audioEl.duration
@@ -816,7 +1012,7 @@ class AudioPlayerStore {
   private applyInternalIntroSeek(targetSec: number): void {
     if (!this.track) return;
     const itemId = this.track.itemId;
-    if (chromecast.isConnected) {
+    if (this.isCastingCurrentTrack) {
       this.track.currentTime = targetSec;
       chromecast.seekTo(targetSec);
       persistTrack(this.track);
@@ -898,7 +1094,7 @@ class AudioPlayerStore {
 
     // No next episode queued: stop playback cleanly so audio doesn't keep playing into the outro
     this.isPlaying = false;
-    if (chromecast.isConnected) {
+    if (this.isCastingCurrentTrack) {
       chromecast.stopMedia();
     } else {
       this.pauseLocalAudioSilently();
@@ -941,7 +1137,7 @@ class AudioPlayerStore {
 
   private resume(): void {
     if (!this.track) return;
-    if (chromecast.isConnected) {
+    if (this.isCastingCurrentTrack) {
       if (chromecast.isPaused || !this.isPlaying) {
         chromecast.togglePlayPause();
       }
@@ -955,7 +1151,7 @@ class AudioPlayerStore {
   private currentMediaPositionInput() {
     return {
       track: this.track,
-      isCasting: chromecast.isConnected,
+      isCasting: this.isCastingCurrentTrack,
       castDuration: chromecast.duration,
       audioEl: this.#audioEl,
       rate: this.rate,

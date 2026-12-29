@@ -31,6 +31,7 @@ import com.grayvines.roche.model.ViewModeChange
 import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.playback.PlayerDrawerTab
 import com.grayvines.roche.playback.SleepTimerMode
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.ui.boards.BoardStreamFilter
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 import com.grayvines.roche.ui.settings.ConfigSaveFeedback
@@ -269,6 +270,10 @@ sealed interface MainAction {
 
     data object CloseSmartTubeRemote : OverlayUi
 
+    data object CloseSmartTubeCastConflict : OverlayUi
+
+    data object CloseCastAudioConflict : OverlayUi
+
     data object DismissMessages : OverlayUi
 
     data class ShowStatusMessage(val message: String) : OverlayUi
@@ -282,6 +287,16 @@ sealed interface MainAction {
     data class SelectPlayerDrawerTab(val tab: PlayerDrawerTab?) : PlayerChromeUi
 
     data class PlayAudioEntry(
+        val entryId: String,
+        val openFullscreen: Boolean = true,
+    ) : PlaybackMutation
+
+    data class ConfirmReplaceCastAudio(
+        val entryId: String,
+        val openFullscreen: Boolean = true,
+    ) : PlaybackMutation
+
+    data class ConfirmPlayAudioLocally(
         val entryId: String,
         val openFullscreen: Boolean = true,
     ) : PlaybackMutation
@@ -862,6 +877,16 @@ sealed interface MainAction {
 
     data object DisconnectCast : CastMutation
 
+    data object DetachCastKeepPlaying : CastMutation
+
+    data object CastRemoteTogglePlayPause : CastMutation
+
+    data class CastRemoteSeekBy(val deltaMs: Long) : CastMutation
+
+    data class CastRemoteSeekTo(val positionMs: Long) : CastMutation
+
+    data object CastRemoteStop : CastMutation
+
     data class SetCastVolume(val volume: Float) : CastMutation
 
     data class PairSmartTube(val code: String, val name: String? = null) : CastMutation
@@ -882,6 +907,10 @@ sealed interface MainAction {
         val readProgress: Double = 0.0,
         val durationSeconds: Long? = null,
     ) : CastMutation
+
+    data class ConfirmReplaceSmartTubeVideo(val request: SmartTubeVideoRequest) : CastMutation
+
+    data class OpenVideoLocally(val url: String) : CastMutation
 
     data class QueueVideoOnSmartTube(
         val url: String,

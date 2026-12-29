@@ -340,6 +340,7 @@
         title: data.title_plain,
         channel: meta.videoChannelName,
         startSeconds: startSec,
+        explicitStart: true,
         duration: data.video_source?.duration ?? (meta.isVideo ? data.detail.duration : null),
       });
       return;

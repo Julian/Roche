@@ -34,6 +34,8 @@ import com.grayvines.roche.playback.PodcastPlayerController
 import com.grayvines.roche.playback.cast.CastSessionManager
 import com.grayvines.roche.playback.createAudioDataSourceFactory
 import com.grayvines.roche.playback.createManagedPlayerController
+import com.grayvines.roche.playback.smarttube.DefaultSmartTubeVideoMetadataResolver
+import com.grayvines.roche.playback.smarttube.ResolvedSmartTubeVideoMeta
 import com.grayvines.roche.playback.smarttube.SmartTubeController
 import com.grayvines.roche.playback.smarttube.SmartTubeDevicesStore
 import com.grayvines.roche.playback.smarttube.SmartTubeLoungeClient
@@ -187,17 +189,11 @@ class AppGraph(context: Context) : AutoCloseable {
     }
 
     val smartTubeController: SmartTubeController by lazy {
+        val loungeTransport = PinnedPublicHttpTransport(client = publicHttpClient, maxRedirects = 0)
         SmartTubeController(
             scope = appScope,
             store = smartTubeDevicesStore,
-            client =
-                SmartTubeLoungeClient(
-                    transport =
-                        PinnedPublicHttpTransport(
-                            client = publicHttpClient,
-                            maxRedirects = 0,
-                        )
-                ),
+            client = SmartTubeLoungeClient(transport = loungeTransport),
             onSaveVideoProgress = { entryId, progress ->
                 repository.inbox.updateReadProgress(
                     itemId = entryId,
@@ -205,6 +201,21 @@ class AppGraph(context: Context) : AutoCloseable {
                     fromAudioPlayback = false,
                 )
             },
+            metadataResolver =
+                DefaultSmartTubeVideoMetadataResolver(
+                    transport = loungeTransport,
+                    localLookup = { videoId ->
+                        val watchUrl = "https://www.youtube.com/watch?v=$videoId"
+                        repository.feeds.lookupUrlInLibrary(watchUrl)?.let { matched ->
+                            ResolvedSmartTubeVideoMeta(
+                                entryId = matched.entryId,
+                                title = matched.title,
+                                channel = matched.feedTitle.orEmpty(),
+                            )
+                        }
+                    },
+                    isOffline = { networkTierProvider.currentNetworkTier() == NetworkTier.OFFLINE },
+                ),
         )
     }
 

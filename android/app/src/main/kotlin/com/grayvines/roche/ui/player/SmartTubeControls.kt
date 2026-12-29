@@ -187,12 +187,8 @@ private fun SmartTubeMiniBarMetaColumn(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
-    val timePart =
-        if (playback.durationSec > 0.0) {
-            " · ${playback.formattedElapsed} / ${playback.formattedDuration}"
-        } else {
-            ""
-        }
+    val timePart = playback.formattedClockSummary?.let { " · $it" }.orEmpty()
+    val originPart = if (playback.isExternal) " · Started outside Roche" else ""
     Column(modifier = modifier) {
         Text(
             text = remember(displayTitle) { formatInlineMathAnnotated(displayTitle) },
@@ -203,7 +199,7 @@ private fun SmartTubeMiniBarMetaColumn(
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = "$tvName$timePart",
+            text = "$tvName$originPart$timePart",
             color = colors.accentVerdigris,
             fontSize = 11.sp,
             maxLines = 1,
@@ -231,8 +227,8 @@ private fun SmartTubeMiniBarActions(
             modifier = Modifier.testTag("smarttube_mini_play_pause_btn"),
         )
         RocheIconActionButton(
-            contentDescription = "Stop TV video",
-            onClick = { onAction(MainAction.SmartTubeStop) },
+            contentDescription = "Disconnect from TV without stopping playback",
+            onClick = { onAction(MainAction.DisconnectSmartTube) },
             outlined = false,
             enabled = enabled,
             modifier = Modifier.testTag("smarttube_mini_stop_btn"),
@@ -286,15 +282,15 @@ fun SmartTubeRemoteBottomSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 HeaderActionButton(
-                    label = "Stop Video",
-                    style = RocheButtonStyle.SECONDARY,
+                    label = "Stop TV",
+                    style = RocheButtonStyle.DANGER,
                     onClick = {
                         onAction(MainAction.SmartTubeStop)
                         onDismiss()
                     },
                 )
                 HeaderActionButton(
-                    label = "Disconnect TV",
+                    label = "Disconnect (keep playing)",
                     style = RocheButtonStyle.SECONDARY,
                     onClick = {
                         onAction(MainAction.DisconnectSmartTube)
@@ -319,7 +315,11 @@ private fun SmartTubeRemoteHeader(
     val ytThumb = remember(playback.videoId) { youtubeThumbnailUrlForVideoId(playback.videoId) }
     val deArrow = rememberDeArrowUiByVideoId(playback.videoId, rawTitle, ytThumb)
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        SmartTubeRemoteCastPill(tvName = tvName, onOpenCastPicker = onOpenCastPicker)
+        SmartTubeRemoteCastPill(
+            tvName = tvName,
+            isExternal = playback.isExternal,
+            onOpenCastPicker = onOpenCastPicker,
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -368,9 +368,16 @@ private fun SmartTubeRemoteHeader(
 @Composable
 private fun SmartTubeRemoteCastPill(
     tvName: String,
+    isExternal: Boolean,
     onOpenCastPicker: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val pillText =
+        if (isExternal) {
+            "On $tvName · Started outside Roche"
+        } else {
+            "Casting to $tvName"
+        }
     Box(
         contentAlignment = Alignment.CenterStart,
         modifier =
@@ -398,7 +405,7 @@ private fun SmartTubeRemoteCastPill(
         ) {
             CastConnectedIcon(tint = colors.accentVerdigris, size = 14.dp)
             Text(
-                text = "Casting to $tvName",
+                text = pillText,
                 color = colors.accentVerdigris,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,

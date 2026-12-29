@@ -4,6 +4,7 @@
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { player } from '../lib/stores/player.svelte';
+  import { toast } from '../lib/stores/toast.svelte';
   import { formatRemainingListeningTime } from '../lib/utils/format';
   import { formatSpeedDisplay, formatTrimClock } from '../lib/utils/playbackTrim';
   import { createPopoverHandlers } from '../lib/utils/popover';
@@ -42,7 +43,7 @@
     player.track ? (audioQueue.titlePlain[player.track.itemId] ?? player.track.title) : '',
   );
   let plainTrackFeed = $derived(player.track?.feed?.trim() ?? '');
-  let isCastingAudio = $derived(chromecast.isConnected && player.track !== null);
+  let isCastingAudio = $derived(player.isCastingCurrentTrack);
   let castDuration = $derived(
     player.track && player.track.duration > 0
       ? player.track.duration
@@ -51,7 +52,7 @@
         : 0,
   );
   let castCurrentTime = $derived(player.track?.currentTime ?? chromecast.currentTime ?? 0);
-  let castResetKey = $derived(`${player.track?.itemId ?? ''}:${chromecast.isConnected ? '1' : '0'}`);
+  let castResetKey = $derived(`${player.track?.itemId ?? ''}:${isCastingAudio ? '1' : '0'}`);
   let speedAdjustedRemaining = $derived.by(() => {
     if (!player.track || Math.abs(player.rate - 1) < 0.005) return null;
     if (!Number.isFinite(castDuration) || castDuration <= 0) return null;
@@ -216,8 +217,24 @@
 
           <button
             type="button"
+            class="btn btn-small btn-danger-outline"
+            aria-label="Stop casting on Chromecast"
+            title="Stop playback on Chromecast"
+            onclick={() => chromecast.stopAndDisconnect()}
+          >
+            Stop
+          </button>
+
+          <button
+            type="button"
             class="btn btn-small btn-ghost"
-            onclick={() => chromecast.disconnect(true)}
+            aria-label="Disconnect from Chromecast without stopping playback"
+            title="Disconnect (keeps playing on Chromecast)"
+            onclick={() => {
+              const name = chromecast.deviceName ?? 'Chromecast';
+              chromecast.disconnect(false);
+              toast.show(`Disconnected from ${name} — playback continues on device`);
+            }}
           >
             Disconnect
           </button>
@@ -281,14 +298,18 @@
         <button
           type="button"
           class="btn btn-small btn-ghost player-icon-btn cast-trigger-btn"
-          class:is-casting={chromecast.isConnected}
-          aria-pressed={chromecast.isConnected}
-          aria-label={chromecast.isConnected
+          class:is-casting={isCastingAudio}
+          aria-pressed={isCastingAudio}
+          aria-label={isCastingAudio
             ? `Casting to ${chromecast.deviceName ?? 'Chromecast'} — manage Cast device`
-            : 'Cast audio to Chromecast'}
-          title={chromecast.isConnected
+            : chromecast.isConnected
+              ? `Cast audio to ${chromecast.deviceName ?? 'Chromecast'} (currently busy)`
+              : 'Cast audio to Chromecast'}
+          title={isCastingAudio
             ? `Casting to ${chromecast.deviceName ?? 'Chromecast'}`
-            : 'Cast audio to Chromecast'}
+            : chromecast.isConnected
+              ? `Cast to ${chromecast.deviceName ?? 'Chromecast'}`
+              : 'Cast audio to Chromecast'}
           disabled={chromecast.isConnecting}
           onclick={() => void player.castCurrentTrack()}
         >

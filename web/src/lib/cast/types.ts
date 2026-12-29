@@ -7,13 +7,24 @@ export interface CastImage {
 export interface CastGenericMediaMetadata {
   title?: string;
   subtitle?: string;
+  artist?: string;
+  albumName?: string;
   images?: CastImage[];
+}
+
+export interface CastMediaCustomData {
+  mediaId?: string;
+  remoteAudioUrl?: string;
+  publicArtworkUrl?: string;
+  [key: string]: unknown;
 }
 
 export interface CastMediaInfo {
   contentId: string;
   contentType: string;
+  duration?: number | null;
   metadata?: CastGenericMediaMetadata;
+  customData?: CastMediaCustomData | null;
 }
 
 export interface CastLoadRequest {
@@ -27,9 +38,16 @@ export interface CastMediaSession {
   mediaSessionId: number;
   playerState?: string;
   idleReason?: string | null;
+  currentTime?: number | null;
   media?: {
+    contentId?: string;
+    contentType?: string;
     duration?: number | null;
+    metadata?: CastGenericMediaMetadata | null;
+    customData?: CastMediaCustomData | null;
   } | null;
+  customData?: CastMediaCustomData | null;
+  getEstimatedTime?: () => number;
   setPlaybackRate?: (
     rate: number,
     successCallback?: () => void,
@@ -75,6 +93,7 @@ export interface CastRemotePlayer {
   duration: number;
   playerState: string | null;
   title?: string | null;
+  mediaInfo?: CastMediaInfo | null;
 }
 
 export interface CastRemotePlayerChangedEvent {
@@ -114,6 +133,7 @@ export interface CastFrameworkGlobal {
     CURRENT_TIME_CHANGED: string;
     DURATION_CHANGED: string;
     PLAYER_STATE_CHANGED: string;
+    MEDIA_INFO_CHANGED?: string;
   };
 }
 

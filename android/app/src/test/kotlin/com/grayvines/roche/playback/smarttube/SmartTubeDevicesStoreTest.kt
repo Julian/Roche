@@ -139,6 +139,50 @@ class SmartTubeDevicesStoreTest {
             }
         }
 
+    @Test
+    fun `updateDeviceIfPresent updates existing device and never resurrects removed device`() =
+        runTest {
+            val dataStoreScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val dataStore =
+                    PreferenceDataStoreFactory.create(
+                        scope = dataStoreScope,
+                        produceFile = {
+                            File(tempDir, "smarttube_update_if_present.preferences_pb")
+                        },
+                    )
+                val store =
+                    SmartTubeDevicesStore(
+                        dataStore = dataStore,
+                        tokenCipher = createTestAesCipher(),
+                    )
+                val original =
+                    PairedSmartTubeDevice(
+                        id = "st-scr-4",
+                        name = "Kitchen TV",
+                        screenId = "scr-4",
+                        loungeToken = "tok-old",
+                        tokenExpiresAtMs = 1_000L,
+                    )
+
+                store.upsertDevice(original)
+                store.updateDeviceIfPresent(
+                    original.copy(loungeToken = "tok-refreshed", tokenExpiresAtMs = 9_000L)
+                )
+                val updated = store.state.first()
+                assertEquals(1, updated.devices.size)
+                assertEquals("tok-refreshed", updated.devices.single().loungeToken)
+
+                store.removeDevice(original.id)
+                store.updateDeviceIfPresent(
+                    original.copy(loungeToken = "tok-stale", tokenExpiresAtMs = 12_000L)
+                )
+                assertTrue(store.state.first().devices.isEmpty())
+            } finally {
+                dataStoreScope.coroutineContext[Job]?.cancelAndJoin()
+            }
+        }
+
     internal fun createTestAesCipher(): TokenCipher {
         val generator = KeyGenerator.getInstance("AES").apply { init(256) }
         return AesGcmSecretKeyTokenCipher(generator.generateKey())

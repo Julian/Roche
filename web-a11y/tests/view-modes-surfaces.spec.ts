@@ -232,11 +232,13 @@ describeRocheA11y('Roche Web Accessibility — Visual Surfaces, Shortcuts & Link
       await expect(ytFrame).toHaveAttribute('src', /start=423/);
       await expect.poll(() => castControlActions.includes('pause')).toBe(true);
 
-      // Clicking "Cast to Living Room TV" while embed is mounted unmounts local iframe and casts
+      // Clicking "Cast to Living Room TV" while embed is mounted unmounts local iframe and
+      // seeks + resumes the already-paused same video on TV without creating a duplicate session.
       await page
         .locator('.video-embed-bar button', { hasText: 'Cast to Living Room TV' })
         .click();
-      await expect.poll(() => castPlayPayloads.length).toBe(2);
+      await expect.poll(() => castControlActions.includes('seek')).toBe(true);
+      await expect.poll(() => castControlActions.includes('play')).toBe(true);
       await expect(page.locator('iframe.yt-embed-frame')).toHaveCount(0);
 
       // Search YouTube results intercept clicks to cast when TV is connected and keep Details reachable
@@ -254,16 +256,17 @@ describeRocheA11y('Roche Web Accessibility — Visual Surfaces, Shortcuts & Link
       const searchDetailsLink = page.locator('#search-inbox a.result-details-link').first();
       await expect(searchDetailsLink).toBeVisible();
       await searchYtLink.click();
-      await expect.poll(() => castPlayPayloads.length).toBe(3);
-      expect(castPlayPayloads[2]?.video_id).toBe('dQw4w9WgXcQ');
-      expect(castPlayPayloads[2]?.item_id).toBe(ytEntryId);
+      // Same video is already active on TV: pre-flight guard keeps it playing without restarting
+      // and stays on /search.
+      await expect(page.locator('#roche-tv-bar')).toBeVisible();
+      expect(castPlayPayloads.length).toBe(1);
       expect(new URL(page.url()).pathname).toBe('/search');
 
       // Clicking Details navigates into the Reader page instead of casting
       await searchDetailsLink.click();
       await page.waitForURL((u) => u.pathname === `/reader/${ytEntryId}`);
 
-      await page.locator('#roche-tv-bar button[aria-label="Stop and close TV bar"]').click();
+      await page.locator('#roche-tv-bar button[aria-label="Stop TV playback"]').click();
       await expect(page.locator('#roche-tv-bar')).toHaveCount(0);
       await page.locator('#roche-cast-btn').click();
       await expect(castDialog).toBeVisible();

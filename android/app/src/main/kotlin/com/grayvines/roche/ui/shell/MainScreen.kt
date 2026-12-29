@@ -501,13 +501,14 @@ private fun PlayerEntry(
             modal.isPlayerSpeedOpen to modal.playerDrawerTab
         }
     val cast = stateEnv.castStateProvider()
+    val isCastingThisEpisode = cast.isConnected && !shouldShowExternalCastBar(cast, key.entryId)
     PlayerDestination(
         entryId = key.entryId,
         readerStateFlow = slices.readerState,
         playerModalFlow = playerModalFlow,
         initialPlayerModal = initialPlayerModal,
         playerStateFlow = stateEnv.playerStateFlowProvider(),
-        castDeviceName = cast.connectedDeviceName.takeIf { cast.isConnected },
+        castDeviceName = cast.connectedDeviceName.takeIf { isCastingThisEpisode },
         onAction = callbacks.onAction,
         onShareEntry = callbacks.onShareEntry,
         onOpenExternalUrl = callbacks.onOpenExternalUrl,
@@ -541,6 +542,7 @@ private fun rememberCastHeaderController(
 ): CastHeaderController =
     remember(
         castState.isConnected,
+        castState.hasActiveRemoteMedia,
         castState.connectedDeviceName,
         smartTubeState.isConnected,
         smartTubeState.isCastingVideo,
@@ -556,7 +558,7 @@ private fun rememberCastHeaderController(
             isConnected = connectedNames.isNotEmpty(),
             connectedSummary = connectedNames.joinToString(" & ").ifBlank { null },
             onOpenCastPicker = { onAction(MainAction.OpenCastPicker) },
-            isActivelyCasting = castState.isConnected || smartTubeState.isCastingVideo,
+            isActivelyCasting = castState.hasActiveRemoteMedia || smartTubeState.isCastingVideo,
         )
     }
 

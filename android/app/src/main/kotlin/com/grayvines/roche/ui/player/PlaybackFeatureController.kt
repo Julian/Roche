@@ -6,9 +6,18 @@ import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.playback.PodcastPlaybackOrchestrator
 import com.grayvines.roche.playback.PodcastPlayerController
 import com.grayvines.roche.playback.SleepTimerMode
+import com.grayvines.roche.playback.cast.CastAudioSourceResolver
+import com.grayvines.roche.playback.cast.CastBridgeCommand
+import com.grayvines.roche.playback.cast.CastHandoffLogic
+import com.grayvines.roche.playback.cast.CastRemoteMediaState
+import com.grayvines.roche.playback.cast.CastSessionManager
+import com.grayvines.roche.playback.cast.ChromecastUiState
 import com.grayvines.roche.playback.formatSleepTimerToast
 import com.grayvines.roche.ui.shell.MainAction
 import kotlinx.coroutines.flow.first
+
+private const val DEFAULT_CHROMECAST_LABEL = "Chromecast"
+private const val DEFAULT_EPISODE_LABEL = "Podcast Episode"
 
 internal data class PlaybackHostCallbacks(
     val onOpenFullscreenPlayer: (entryId: String, closeReader: Boolean) -> Unit,
@@ -17,6 +26,17 @@ internal data class PlaybackHostCallbacks(
     val onClearPlayerModals: () -> Unit,
     val onCloseReaderForPlayback: (entryId: String) -> Unit,
     val onShowStatusMessage: (String) -> Unit,
+    val onOpenCastAudioConflict:
+        (
+            deviceName: String,
+            remoteMedia: CastRemoteMediaState,
+            requestedEntryId: String,
+            requestedTitle: String,
+            openFullscreen: Boolean,
+        ) -> Unit =
+        { _, _, _, _, _ ->
+        },
+    val onCloseCastAudioConflict: () -> Unit = {},
 )
 
 internal class PlaybackFeatureController(
@@ -25,16 +45,33 @@ internal class PlaybackFeatureController(
     private val settingsRepository: SettingsRepository,
     private val feedsRepository: FeedRepository,
     private val callbacks: PlaybackHostCallbacks,
+    private val castSessionManager: CastSessionManager? = null,
+    private val resolveEntryTitle: suspend (entryId: String) -> String? = { null },
+    private val resolveEntryRemoteAudioUrl: suspend (entryId: String) -> String? = { null },
+    private val castStateProvider: () -> ChromecastUiState? = { castSessionManager?.state?.value },
+    private val disconnectCastAndAwait: suspend (stopCasting: Boolean) -> Unit = { stopCasting ->
+        castSessionManager?.disconnectAndAwait(stopCasting = stopCasting)
+    },
 ) {
     suspend fun execute(action: MainAction.PlaybackMutation) {
         when (action) {
             is MainAction.PlayAudioEntry -> playAudioEntry(action.entryId, action.openFullscreen)
+            is MainAction.ConfirmReplaceCastAudio ->
+                performConfirmReplaceCastAudio(action.entryId, action.openFullscreen)
+            is MainAction.ConfirmPlayAudioLocally ->
+                performConfirmPlayAudioLocally(action.entryId, action.openFullscreen)
             MainAction.TogglePlayPause -> performTogglePlayPause()
             is MainAction.SeekPlayerToFraction -> playerController.seekToFraction(action.fraction)
             is MainAction.SeekPlayerToMs -> playerController.seekToMs(action.positionMs)
             is MainAction.SkipPlayerBySeconds -> playerController.skipBySeconds(action.deltaSeconds)
             MainAction.SkipToNextQueuedAudio -> performSkipToNextQueuedAudio()
             MainAction.DismissMiniPlayer -> performDismissMiniPlayer()
+            else -> executeSettingsMutation(action)
+        }
+    }
+
+    private suspend fun executeSettingsMutation(action: MainAction.PlaybackMutation) {
+        when (action) {
             is MainAction.SetPlaybackSpeed ->
                 playbackOrchestrator.performSetPlaybackSpeed(
                     playerController = playerController,
@@ -47,14 +84,131 @@ internal class PlaybackFeatureController(
             is MainAction.SetDefaultVolumeBoost -> performSetDefaultVolumeBoost(action.volumeBoost)
             is MainAction.SetSmartRewind -> performSetSmartRewind(action.enabled)
             is MainAction.SetSleepTimerMode -> performSetSleepTimerMode(action.mode)
+            else -> Unit
         }
     }
 
+    private suspend fun performConfirmReplaceCastAudio(entryId: String, openFullscreen: Boolean) {
+        callbacks.onCloseCastAudioConflict()
+        if (playerController.state.value.currentEntryId == entryId) {
+            playerController.flushCurrentProgressIfNeeded()
+        }
+        val canCast =
+            CastAudioSourceResolver.isValidPublicCastUrl(resolveEntryRemoteAudioUrl(entryId))
+        if (canCast) {
+            playerController.sendCastBridgeCommand(CastBridgeCommand.FORCE_CAST_HANDOFF)
+        } else {
+            callbacks.onShowStatusMessage("This episode is stored locally and can't be cast")
+        }
+        playAudioEntryInternal(
+            entryId = entryId,
+            openFullscreen = openFullscreen,
+            toggleIfCurrent = false,
+            forceReload = canCast,
+        )
+    }
+
+    private suspend fun performConfirmPlayAudioLocally(entryId: String, openFullscreen: Boolean) {
+        callbacks.onCloseCastAudioConflict()
+        val deviceName = castStateProvider()?.connectedDeviceName ?: DEFAULT_CHROMECAST_LABEL
+        // Synchronously detach MediaSession back to ExoPlayer and await Cast session teardown
+        // before starting local playback so the new episode can NEVER race onto Chromecast.
+        playerController.sendCastBridgeCommand(CastBridgeCommand.DETACH_TO_LOCAL)
+        disconnectCastAndAwait(false)
+        callbacks.onShowStatusMessage(
+            "Disconnected from $deviceName — playback continues on device"
+        )
+        playAudioEntryInternal(
+            entryId = entryId,
+            openFullscreen = openFullscreen,
+            toggleIfCurrent = false,
+        )
+    }
+
     suspend fun playAudioEntry(entryId: String, openFullscreen: Boolean = true) {
+        val currentLocalId = playerController.state.value.currentEntryId
+        val remoteMedia = activeCastRemoteMediaOrNull()
+        val localMatchesRemote =
+            currentLocalId != null &&
+                CastHandoffLogic.matchesLocalAudio(
+                    localMediaId = currentLocalId,
+                    localRemoteAudioUrl = playerController.activeRemoteAudioUrl,
+                    remoteMediaId = remoteMedia?.mediaId,
+                    remoteContentId = remoteMedia?.contentId,
+                    remoteHasActiveMedia = remoteMedia != null,
+                )
+        // Clicking the already-loaded local episode (while Chromecast plays external audio)
+        // toggles local playback instead of prompting a bogus Cast conflict.
+        if (currentLocalId == entryId && !localMatchesRemote) {
+            playAudioEntryInternal(entryId = entryId, openFullscreen = openFullscreen)
+            return
+        }
+        if (
+            remoteMedia != null &&
+                !localMatchesRemote &&
+                handleRemoteCastBeforePlay(
+                    entryId = entryId,
+                    openFullscreen = openFullscreen,
+                    remoteMedia = remoteMedia,
+                )
+        ) {
+            return
+        }
+        playAudioEntryInternal(entryId = entryId, openFullscreen = openFullscreen)
+    }
+
+    private fun activeCastRemoteMediaOrNull(): CastRemoteMediaState? {
+        val castState = castStateProvider() ?: return null
+        return castState.remoteMedia?.takeIf { castState.isConnected && it.isActive }
+    }
+
+    private suspend fun handleRemoteCastBeforePlay(
+        entryId: String,
+        openFullscreen: Boolean,
+        remoteMedia: CastRemoteMediaState,
+    ): Boolean {
+        val requestedRemoteUrl = resolveEntryRemoteAudioUrl(entryId)
+        val sameAsRemote =
+            CastHandoffLogic.matchesLocalAudio(
+                localMediaId = entryId,
+                localRemoteAudioUrl = requestedRemoteUrl,
+                remoteMediaId = remoteMedia.mediaId,
+                remoteContentId = remoteMedia.contentId,
+                remoteHasActiveMedia = true,
+            )
+        val deviceName = castStateProvider()?.connectedDeviceName ?: DEFAULT_CHROMECAST_LABEL
+        return if (sameAsRemote) {
+            if (playerController.state.value.currentEntryId != entryId) {
+                callbacks.onShowStatusMessage("Already playing on $deviceName")
+                true
+            } else {
+                false
+            }
+        } else {
+            val requestedTitle =
+                resolveEntryTitle(entryId)?.takeIf { it.isNotBlank() } ?: DEFAULT_EPISODE_LABEL
+            callbacks.onOpenCastAudioConflict(
+                deviceName,
+                remoteMedia,
+                entryId,
+                requestedTitle,
+                openFullscreen,
+            )
+            true
+        }
+    }
+
+    private suspend fun playAudioEntryInternal(
+        entryId: String,
+        openFullscreen: Boolean,
+        toggleIfCurrent: Boolean = !openFullscreen,
+        forceReload: Boolean = false,
+    ) {
         playbackOrchestrator.playAudioEntry(
             playerController = playerController,
             entryId = entryId,
-            toggleIfCurrent = !openFullscreen,
+            toggleIfCurrent = toggleIfCurrent,
+            forceReload = forceReload,
             onPlaybackStarted = {
                 if (openFullscreen) {
                     callbacks.onCloseReaderForPlayback(entryId)
@@ -79,6 +233,20 @@ internal class PlaybackFeatureController(
 
     private suspend fun performSkipToNextQueuedAudio() {
         val wasIdle = !playerController.state.value.hasActiveEpisode
+        val remoteMedia = if (wasIdle) activeCastRemoteMediaOrNull() else null
+        if (remoteMedia != null) {
+            val nextEntry = playbackOrchestrator.peekNextQueuedAudioEntry(excludeEntryId = null)
+            if (
+                nextEntry != null &&
+                    handleRemoteCastBeforePlay(
+                        entryId = nextEntry.id,
+                        openFullscreen = true,
+                        remoteMedia = remoteMedia,
+                    )
+            ) {
+                return
+            }
+        }
         playbackOrchestrator.performSkipToNextQueuedAudio(
             playerController = playerController,
             onPlaybackStarted = {

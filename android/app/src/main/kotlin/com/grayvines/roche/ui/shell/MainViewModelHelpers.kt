@@ -15,6 +15,9 @@ import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.InboxFormatFilter
+import com.grayvines.roche.playback.cast.CastBridgeCommand
+import com.grayvines.roche.playback.cast.CastHandoffLogic
+import com.grayvines.roche.playback.cast.CastRemoteMediaState
 import com.grayvines.roche.playback.cast.CastSessionManager
 import com.grayvines.roche.playback.smarttube.SmartTubeController
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
@@ -361,12 +364,44 @@ internal fun createAntennaPodCoordinatorForHost(host: MainViewModel): AntennaPod
         onShowStatusMessage = host::showStatusMessage,
     )
 
-internal fun createPlaybackControllerForHost(host: MainViewModel): PlaybackFeatureController =
+internal fun createCastConnectConflictListener(
+    host: MainViewModel
+): (String, CastRemoteMediaState) -> Unit = { deviceName, remoteMedia ->
+    val currentState = host.playerController.state.value
+    val activeId = currentState.currentEntryId
+    if (!activeId.isNullOrBlank()) {
+        val title = currentState.currentEpisodeTitle.ifBlank { "Podcast Episode" }
+        host.updateActiveModal {
+            ActiveModalSheet.CastAudioConflict(
+                deviceName = deviceName,
+                remoteMedia = remoteMedia,
+                requestedEntryId = activeId,
+                requestedTitle = title,
+                openFullscreenOnConfirm = false,
+            )
+        }
+    }
+}
+
+internal fun createPlaybackControllerForHost(
+    host: MainViewModel,
+    castSessionManager: CastSessionManager? = null,
+): PlaybackFeatureController =
     PlaybackFeatureController(
         playerController = host.playerController,
         playbackOrchestrator = host.playbackOrchestrator,
         settingsRepository = host.settingsRepository,
         feedsRepository = host.repository.feeds,
+        castSessionManager = castSessionManager,
+        resolveEntryTitle = { entryId ->
+            host.peekCachedEntry(entryId)?.title
+                ?: host.repository.inbox.loadInboxEntry(entryId)?.title
+        },
+        resolveEntryRemoteAudioUrl = { entryId ->
+            val entry =
+                host.peekCachedEntry(entryId) ?: host.repository.inbox.loadInboxEntry(entryId)
+            entry?.let { host.repository.inbox.resolveRemoteAudioUrl(it) }
+        },
         callbacks =
             PlaybackHostCallbacks(
                 onOpenFullscreenPlayer = host.navController::openFullscreenPlayer,
@@ -379,6 +414,20 @@ internal fun createPlaybackControllerForHost(host: MainViewModel): PlaybackFeatu
                     host.boardsFeature.clearBoardReaderState()
                 },
                 onShowStatusMessage = host::showStatusMessage,
+                onOpenCastAudioConflict = { deviceName, remoteMedia, reqId, reqTitle, fullscreen ->
+                    host.updateActiveModal {
+                        ActiveModalSheet.CastAudioConflict(
+                            deviceName = deviceName,
+                            remoteMedia = remoteMedia,
+                            requestedEntryId = reqId,
+                            requestedTitle = reqTitle,
+                            openFullscreenOnConfirm = fullscreen,
+                        )
+                    }
+                },
+                onCloseCastAudioConflict = {
+                    host.updateActiveModal { it.clearCastAudioConflict() }
+                },
             ),
     )
 
@@ -407,7 +456,44 @@ internal fun createCastControllerForHost(
                 host.playerController.togglePlayPause(smartRewindEnabled = false)
             }
         },
+        onPrepareDetachCastKeepPlaying = {
+            host.playerController.sendCastBridgeCommand(
+                CastBridgeCommand.PREPARE_DETACH_KEEP_PLAYING
+            )
+        },
+        onPrepareStopCastRemote = {
+            val playerState = host.playerController.state.value
+            val remoteMedia = castSessionManager?.state?.value?.remoteMedia
+            val localMatchesCast =
+                playerState.currentEntryId != null &&
+                    CastHandoffLogic.matchesLocalAudio(
+                        localMediaId = playerState.currentEntryId,
+                        localRemoteAudioUrl = host.playerController.activeRemoteAudioUrl,
+                        remoteMediaId = remoteMedia?.mediaId,
+                        remoteContentId = remoteMedia?.contentId,
+                        remoteHasActiveMedia = remoteMedia?.isActive == true,
+                    )
+            host.playerController.sendCastBridgeCommand(CastBridgeCommand.PREPARE_CAST_STOP)
+            if (localMatchesCast) {
+                host.playerController.flushCurrentProgressIfNeeded()
+                host.playerController.stopAndClear()
+                host.navController.closeFullscreenPlayer()
+            }
+        },
         hydrateVideoRequest = { request -> hydrateSmartTubeVideoRequest(host, request) },
+        onOpenSmartTubeConflict = { deviceName, currentPlayback, requested ->
+            host.updateActiveModal {
+                ActiveModalSheet.SmartTubeCastConflict(
+                    deviceName = deviceName,
+                    currentPlayback = currentPlayback,
+                    requested = requested,
+                )
+            }
+        },
+        onCloseSmartTubeConflict = {
+            host.updateActiveModal { it.clearSmartTubeCastConflict() }
+        },
+        onOpenSmartTubeRemote = { host.updateActiveModal { ActiveModalSheet.SmartTubeRemote } },
     )
 
 private suspend fun hydrateSmartTubeVideoRequest(

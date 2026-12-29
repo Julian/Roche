@@ -130,10 +130,9 @@ describe('SmartTubeStore', () => {
       video_id: 'videoAAAAAA',
       playback: { state: 'playing', video_id: 'videoAAAAAA', current_time: 15, duration: 100 },
     });
-    vi.spyOn(api, 'get').mockResolvedValueOnce({
-      online: false,
-      playback: null,
-    });
+    vi.spyOn(api, 'get')
+      .mockResolvedValueOnce({ online: true, playback: null, volume: null })
+      .mockResolvedValueOnce({ online: false, playback: null, volume: null });
 
     await smartTube.playVideo({
       videoId: 'videoAAAAAA',
@@ -183,6 +182,7 @@ describe('SmartTubeStore', () => {
       itemId: 'item-A',
       title: 'Video A',
       duration: 100,
+      forceReplace: true,
     });
 
     // User switches TVs before the play request resolves
@@ -274,12 +274,14 @@ describe('SmartTubeStore', () => {
       itemId: 'item-B',
       title: 'Video B',
       duration: 150,
+      forceReplace: true,
     });
     const fastC = smartTube.playVideo({
       videoId: 'videoCCCCCC',
       itemId: 'item-C',
       title: 'Video C',
       duration: 200,
+      forceReplace: true,
     });
     await expect(fastC).resolves.toBe(true);
     // Switching from Video A to Video C flushes Video A's progress before overwriting activePlayback
@@ -331,7 +333,8 @@ describe('SmartTubeStore', () => {
     );
   });
 
-  it('resolveLink & handleYouTubeLinkClick intercept unmodified left-clicks, skip channels & modified clicks, and respect preferServerResume', () => {
+  it('resolveLink & handleYouTubeLinkClick intercept unmodified left-clicks, skip channels & modified clicks, and respect preferServerResume', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({ online: true, playback: null, volume: null });
     const postSpy = vi.spyOn(api, 'post').mockResolvedValue({
       ok: true,
       video_id: 'dQw4w9WgXcQ',
@@ -382,6 +385,9 @@ describe('SmartTubeStore', () => {
     // Unmodified primary click casts and omits start_seconds so server resolves group_progress
     const leftEvent = makeClickEvent();
     videoLink.onclick?.(leftEvent);
+    await vi.waitFor(() => {
+      expect(postSpy).toHaveBeenCalledTimes(1);
+    });
     expect(leftEvent.defaultPrevented).toBe(true);
     expect(postSpy).toHaveBeenCalledWith(
       '/api/v1/tv/devices/tv-1/play',
@@ -450,12 +456,14 @@ describe('SmartTubeStore', () => {
       itemId: 'item-B',
       title: 'Video B',
       duration: 150,
+      forceReplace: true,
     });
     const castC = smartTube.playVideo({
       videoId: 'videoCCCCCC',
       itemId: 'item-C',
       title: 'Video C',
       duration: 300,
+      forceReplace: true,
     });
     await expect(castC).resolves.toBe(true);
     toastSpy.mockClear();
@@ -475,5 +483,195 @@ describe('SmartTubeStore', () => {
     expect(smartTube.activePlayback?.videoId).toBe('videoCCCCCC');
     expect(smartTube.activePlayback?.state).toBe('playing');
     expect(toastSpy).not.toHaveBeenCalledWith(expect.any(String), { isError: true });
+  });
+
+  it('discovers external TV playback on status check, guards against accidental hijack, and resolves conflict via queue/replace/local', async () => {
+    const getSpy = vi.spyOn(api, 'get');
+    const postSpy = vi.spyOn(api, 'post');
+
+    // TV is already playing an external video not cast from Roche
+    getSpy.mockResolvedValueOnce({
+      online: true,
+      volume: 60,
+      playback: {
+        state: 'playing',
+        video_id: 'extVideo123',
+        current_time: 120,
+        duration: 600,
+        item_id: null,
+        title: 'Cooking Show',
+        channel: 'Chef Channel',
+      },
+    });
+
+    // Attempting to play a different video runs pre-flight status check and opens conflict instead of hijacking!
+    const started = await smartTube.playVideo({
+      videoId: 'newVideo456',
+      itemId: 'item-new',
+      title: 'Tech Talk',
+      channel: 'Tech Channel',
+      fallbackUrl: 'https://www.youtube.com/watch?v=newVideo456',
+    });
+
+    expect(started).toBe(false);
+    expect(postSpy).not.toHaveBeenCalled();
+    expect(smartTube.activePlayback?.videoId).toBe('extVideo123');
+    expect(smartTube.activePlayback?.origin).toBe('external');
+    expect(smartTube.activePlayback?.title).toBe('Cooking Show');
+    expect(smartTube.activePlayback?.channel).toBe('Chef Channel');
+    expect(smartTube.pendingConflict?.requested.videoId).toBe('newVideo456');
+    expect(smartTube.pendingConflict?.currentPlayback.title).toBe('Cooking Show');
+
+    // User chooses "Add to TV queue" -> queues without replacing!
+    postSpy.mockResolvedValueOnce({ ok: true, video_id: 'newVideo456' });
+    await expect(smartTube.confirmConflictQueue()).resolves.toBe(true);
+    expect(smartTube.pendingConflict).toBeNull();
+    expect(postSpy).toHaveBeenCalledWith(
+      '/api/v1/tv/devices/tv-1/queue',
+      expect.objectContaining({ video_id: 'newVideo456', item_id: 'item-new' }),
+    );
+    expect(smartTube.activePlayback?.videoId).toBe('extVideo123');
+
+    // Trying to play the same already-playing video does not restart or prompt conflict
+    const sameRes = await smartTube.playVideo({
+      videoId: 'extVideo123',
+      title: 'Cooking Show',
+    });
+    expect(sameRes).toBe(true);
+    expect(smartTube.pendingConflict).toBeNull();
+
+    // Tapping a different video again prompts conflict; choosing "Replace & play now" casts it
+    await expect(
+      smartTube.playVideo({
+        videoId: 'thirdVid789',
+        itemId: 'item-3',
+        title: 'Third Talk',
+      }),
+    ).resolves.toBe(false);
+    expect(smartTube.pendingConflict?.requested.videoId).toBe('thirdVid789');
+
+    postSpy.mockResolvedValueOnce({
+      ok: true,
+      video_id: 'thirdVid789',
+      playback: {
+        state: 'playing',
+        video_id: 'thirdVid789',
+        current_time: 0,
+        duration: 300,
+        item_id: 'item-3',
+        title: 'Third Talk',
+        channel: null,
+      },
+    });
+    await expect(smartTube.confirmConflictReplace()).resolves.toBe(true);
+    expect(smartTube.activePlayback?.videoId).toBe('thirdVid789');
+    expect(smartTube.activePlayback?.origin).toBe('roche');
+
+    // Disconnecting leaves playback running on TV (does NOT call /control stop)
+    postSpy.mockClear();
+    smartTube.disconnectDevice();
+    expect(smartTube.activeDeviceId).toBeNull();
+    expect(smartTube.activePlayback).toBeNull();
+    expect(postSpy).not.toHaveBeenCalled();
+  });
+
+  it('auto-clears bar when external TV playback goes idle', async () => {
+    const getSpy = vi.spyOn(api, 'get');
+    getSpy.mockResolvedValueOnce({
+      online: true,
+      volume: 50,
+      playback: {
+        state: 'playing',
+        video_id: 'extVideo123',
+        current_time: 10,
+        duration: 100,
+        item_id: null,
+        title: 'External Clip',
+        channel: null,
+      },
+    });
+    await smartTube.refreshStatus(TV_A.id);
+    expect(smartTube.activePlayback?.origin).toBe('external');
+
+    getSpy.mockResolvedValueOnce({
+      online: true,
+      volume: 50,
+      playback: {
+        state: 'idle',
+        video_id: null,
+        current_time: 0,
+        duration: 0,
+        item_id: null,
+        title: null,
+        channel: null,
+      },
+    });
+    await smartTube.refreshStatus(TV_A.id);
+    expect(smartTube.activePlayback).toBeNull();
+  });
+
+  it('does not rewind an already-playing TV video on stale readProgress, seeks+resumes on explicitStart, rolls back failed stop, and never regresses progress for external videos', async () => {
+    const getSpy = vi.spyOn(api, 'get');
+    const postSpy = vi.spyOn(api, 'post');
+    const patchSpy = vi.spyOn(api, 'patch').mockResolvedValue(undefined);
+
+    // External library video already playing at 600s / 1000s (paused)
+    getSpy.mockResolvedValueOnce({
+      online: true,
+      volume: 45,
+      playback: {
+        state: 'paused',
+        video_id: 'libVid12345',
+        current_time: 600,
+        duration: 1000,
+        item_id: 'item-lib-1',
+        title: 'Library Video',
+        channel: 'Creator',
+      },
+    });
+    await smartTube.refreshStatus(TV_A.id);
+    expect(smartTube.activePlayback?.origin).toBe('external');
+    expect(smartTube.activeVolume).toBe(45);
+
+    // 1. Clicking video link with stale 20% readProgress must NOT seek backward!
+    const handled = smartTube.tryPlayUrl({
+      url: 'https://www.youtube.com/watch?v=libVid12345',
+      itemId: 'item-lib-1',
+      title: 'Library Video',
+      readProgress: 0.2,
+      duration: 1000,
+    });
+    expect(handled).toBe(true);
+    await Promise.resolve();
+    expect(postSpy).not.toHaveBeenCalled();
+
+    // 2. Explicit chapter/handoff seek on same paused video seeks AND resumes playback
+    postSpy.mockResolvedValue({ ok: true, playback: null });
+    await expect(
+      smartTube.playVideo({
+        videoId: 'libVid12345',
+        itemId: 'item-lib-1',
+        title: 'Library Video',
+        startSeconds: 300,
+        explicitStart: true,
+      }),
+    ).resolves.toBe(true);
+    expect(postSpy).toHaveBeenCalledWith(
+      '/api/v1/tv/devices/tv-1/control',
+      expect.objectContaining({ action: 'seek', position_seconds: 300 }),
+    );
+    expect(postSpy).toHaveBeenCalledWith(
+      '/api/v1/tv/devices/tv-1/control',
+      expect.objectContaining({ action: 'play' }),
+    );
+
+    // 3. External playback never writes back watch progress on flush/disconnect
+    smartTube.flushProgress(true);
+    expect(patchSpy).not.toHaveBeenCalled();
+
+    // 4. Failed Stop TV restores bar so user can retry
+    postSpy.mockRejectedValueOnce(new Error('network blip'));
+    await smartTube.control('stop');
+    expect(smartTube.activePlayback?.videoId).toBe('libVid12345');
   });
 });

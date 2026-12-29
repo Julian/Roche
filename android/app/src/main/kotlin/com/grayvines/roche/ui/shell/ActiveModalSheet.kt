@@ -3,6 +3,9 @@ package com.grayvines.roche.ui.shell
 import com.grayvines.roche.data.feeds.AntennaPodImportReport
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.playback.PlayerDrawerTab
+import com.grayvines.roche.playback.cast.CastRemoteMediaState
+import com.grayvines.roche.playback.smarttube.SmartTubePlaybackState
+import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.ui.boards.BoardStoryContextTarget
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
 
@@ -75,6 +78,20 @@ sealed interface ActiveModalSheet {
 
     data object SmartTubeRemote : ActiveModalSheet
 
+    data class SmartTubeCastConflict(
+        val deviceName: String,
+        val currentPlayback: SmartTubePlaybackState,
+        val requested: SmartTubeVideoRequest,
+    ) : ActiveModalSheet
+
+    data class CastAudioConflict(
+        val deviceName: String,
+        val remoteMedia: CastRemoteMediaState,
+        val requestedEntryId: String,
+        val requestedTitle: String,
+        val openFullscreenOnConfirm: Boolean = true,
+    ) : ActiveModalSheet
+
     data class AntennaPodImport(
         val stagedFilePath: String,
         val displayName: String,
@@ -138,6 +155,12 @@ internal val ActiveModalSheet?.isCastPickerOpen: Boolean
 
 internal val ActiveModalSheet?.isSmartTubeRemoteOpen: Boolean
     get() = this is ActiveModalSheet.SmartTubeRemote
+
+internal val ActiveModalSheet?.smartTubeCastConflict: ActiveModalSheet.SmartTubeCastConflict?
+    get() = this as? ActiveModalSheet.SmartTubeCastConflict
+
+internal val ActiveModalSheet?.castAudioConflict: ActiveModalSheet.CastAudioConflict?
+    get() = this as? ActiveModalSheet.CastAudioConflict
 
 internal val ActiveModalSheet?.antennaPodImport: ActiveModalSheet.AntennaPodImport?
     get() = this as? ActiveModalSheet.AntennaPodImport
@@ -254,6 +277,12 @@ internal fun ActiveModalSheet?.clearCastPicker(): ActiveModalSheet? =
 
 internal fun ActiveModalSheet?.clearSmartTubeRemote(): ActiveModalSheet? =
     if (this is ActiveModalSheet.SmartTubeRemote) null else this
+
+internal fun ActiveModalSheet?.clearSmartTubeCastConflict(): ActiveModalSheet? =
+    if (this is ActiveModalSheet.SmartTubeCastConflict) null else this
+
+internal fun ActiveModalSheet?.clearCastAudioConflict(): ActiveModalSheet? =
+    if (this is ActiveModalSheet.CastAudioConflict) null else this
 
 internal fun ActiveModalSheet?.clearIfPlayerSheet(): ActiveModalSheet? =
     if (this is ActiveModalSheet.PlayerSpeed || this is ActiveModalSheet.PlayerDrawer) {

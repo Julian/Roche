@@ -113,6 +113,7 @@ internal constructor(
         )
 
     private val uiErrorListener: (String) -> Unit = { message -> showStatusMessage(message) }
+    private val castConnectConflictListener = createCastConnectConflictListener(this)
 
     internal val playerController: PodcastPlayerController =
         sharedPlayerController
@@ -214,7 +215,8 @@ internal constructor(
     private val queueFeature = createQueueFeatureForHost(this)
     private val settingsFeature = createSettingsFeatureForHost(this)
     private val antennaPodImport = createAntennaPodCoordinatorForHost(this)
-    internal val playbackController = createPlaybackControllerForHost(this)
+    internal val playbackController =
+        createPlaybackControllerForHost(this, sharedCastSessionManager)
     private val castController =
         createCastControllerForHost(this, sharedCastSessionManager, sharedSmartTubeController)
 
@@ -317,6 +319,7 @@ internal constructor(
             )
         }
         playerController.setUiErrorListener(uiErrorListener)
+        playerController.setCastConnectConflictListener(castConnectConflictListener)
         if (settingsRepository.latestSettings != null) {
             playbackOrchestrator.syncPlayerFromLatestSettings(playerController)
         }
@@ -427,6 +430,7 @@ internal constructor(
         feedScopeFilterJob?.cancel()
         boardsFeature.cancelBoardReaderLoad()
         playerController.clearUiErrorListener(uiErrorListener)
+        playerController.clearCastConnectConflictListener(castConnectConflictListener)
         if (ownsPlayerController) {
             playerController.releaseController()
         }

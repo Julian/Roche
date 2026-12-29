@@ -181,6 +181,7 @@ describe('createVideoHeroController', () => {
       title: 'Orig Title',
       channel: 'Cast Chan',
       startSeconds: 95,
+      explicitStart: true,
       duration: 400,
     });
 
@@ -195,6 +196,7 @@ describe('createVideoHeroController', () => {
       title: 'Orig Title',
       channel: 'Cast Chan',
       startSeconds: 200,
+      explicitStart: false,
       duration: 400,
     });
 
@@ -206,6 +208,7 @@ describe('createVideoHeroController', () => {
       title: 'Orig Title',
       channel: 'Cast Chan',
       startSeconds: undefined,
+      explicitStart: false,
       duration: 400,
     });
 

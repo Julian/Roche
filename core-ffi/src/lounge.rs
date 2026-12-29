@@ -2,9 +2,10 @@
 #![allow(clippy::needless_pass_by_value)]
 
 use roche_core::lounge::{
-    ParsedLoungeBindState, ParsedLoungeScreen, ParsedLoungeTokenRefresh,
+    ParsedLoungeBindState, ParsedLoungeScreen, ParsedLoungeTokenRefresh, ParsedYouTubeOembed,
     compute_resume_start_seconds, parse_availability_response, parse_get_screen_response,
     parse_lounge_bind_chunks, parse_lounge_token_batch_response, parse_pairing_code,
+    parse_youtube_oembed_response, youtube_oembed_url,
 };
 
 #[uniffi::export]
@@ -51,6 +52,18 @@ pub fn lounge_parse_availability_response(
 #[must_use]
 pub fn lounge_parse_bind_chunks(body: String) -> ParsedLoungeBindState {
     parse_lounge_bind_chunks(&body)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn lounge_youtube_oembed_url(video_id: String) -> Option<String> {
+    youtube_oembed_url(&video_id)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn lounge_parse_youtube_oembed_response(body: String) -> Option<ParsedYouTubeOembed> {
+    parse_youtube_oembed_response(&body)
 }
 
 #[cfg(test)]
@@ -101,5 +114,18 @@ mod tests {
         assert_eq!(state.video_id.as_deref(), Some("dQw4w9WgXcQ"));
         assert_eq!(state.player_status, Some(LoungePlayerStatus::Playing));
         assert_eq!(state.volume, Some(65));
+
+        assert_eq!(
+            lounge_youtube_oembed_url("dQw4w9WgXcQ".to_owned()).as_deref(),
+            Some(
+                "https://www.youtube.com/oembed?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3DdQw4w9WgXcQ&format=json"
+            )
+        );
+        let oembed = lounge_parse_youtube_oembed_response(
+            r#"{"title":"Test Talk","author_name":"Channel Name"}"#.to_owned(),
+        )
+        .unwrap();
+        assert_eq!(oembed.title, "Test Talk");
+        assert_eq!(oembed.author_name.as_deref(), Some("Channel Name"));
     }
 }

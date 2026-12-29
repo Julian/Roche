@@ -8,7 +8,6 @@ import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.roundToLong
@@ -88,10 +87,13 @@ internal data class LoungeCommandResult(
 internal class SmartTubeLoungeClient(
     private val transport: HttpTransport = PinnedPublicHttpTransport(maxRedirects = 0),
     private val clockMs: () -> Long = System::currentTimeMillis,
-    private val clientId: String = "roche-${UUID.randomUUID()}",
+    private val clientIdOverride: String? = null,
 ) {
     private val sessionsByScreenId = ConcurrentHashMap<String, LoungeBindSession>()
     private val mutexesByScreenId = ConcurrentHashMap<String, Mutex>()
+
+    private fun stableClientId(device: PairedSmartTubeDevice): String =
+        clientIdOverride ?: "roche-${device.id}"
 
     private fun screenMutex(screenId: String): Mutex =
         mutexesByScreenId.computeIfAbsent(screenId) { Mutex() }
@@ -295,7 +297,7 @@ internal class SmartTubeLoungeClient(
         command: String,
         params: Map<String, String>,
     ): CommandSessionOutcome {
-        val query = buildBoundQueryParams(clientId, session, session.peekRid())
+        val query = buildBoundQueryParams(stableClientId(device), session, session.peekRid())
         val form = buildCommandForm(session.peekOfs(), command, params)
         val response =
             postForm(
@@ -319,7 +321,7 @@ internal class SmartTubeLoungeClient(
     }
 
     private suspend fun bindFreshSessionLocked(device: PairedSmartTubeDevice): BindSessionOutcome {
-        val query = buildInitialBindQueryParams(clientId, INITIAL_RID)
+        val query = buildInitialBindQueryParams(stableClientId(device), INITIAL_RID)
         val response =
             postForm(
                 url = "$BIND_URL?$query",

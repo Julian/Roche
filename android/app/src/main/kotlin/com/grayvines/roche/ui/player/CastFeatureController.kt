@@ -1,7 +1,9 @@
 package com.grayvines.roche.ui.player
 
+import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.playback.cast.CastSessionManager
 import com.grayvines.roche.playback.smarttube.SmartTubeController
+import com.grayvines.roche.playback.smarttube.SmartTubePlaybackState
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.playback.smarttube.sanitizeSmartTubeError
 import com.grayvines.roche.playback.smarttube.shouldCastVideoToSmartTube
@@ -19,12 +21,26 @@ internal class CastFeatureController(
     private val smartTubeController: SmartTubeController?,
     private val showStatusMessage: (String) -> Unit,
     private val onPauseLocalAudio: () -> Unit = {},
+    private val onPrepareDetachCastKeepPlaying: suspend () -> Unit = {},
+    private val onPrepareStopCastRemote: suspend () -> Unit = {},
     private val hydrateVideoRequest: suspend (SmartTubeVideoRequest) -> SmartTubeVideoRequest = {
         it
     },
+    private val onOpenSmartTubeConflict:
+        (
+            deviceName: String,
+            currentPlayback: SmartTubePlaybackState,
+            requested: SmartTubeVideoRequest,
+        ) -> Unit =
+        { _, _, _ ->
+        },
+    private val onCloseSmartTubeConflict: () -> Unit = {},
+    private val onOpenSmartTubeRemote: () -> Unit = {},
 ) {
     private val externalEffects = Channel<VideoLaunchEffect>(Channel.BUFFERED)
     val videoLaunchEffects: Flow<VideoLaunchEffect> = externalEffects.receiveAsFlow()
+
+    @Volatile private var inFlightPreflightUrl: String? = null
 
     suspend fun execute(action: MainAction.CastMutation) {
         if (executeChromecastAction(action)) return
@@ -35,29 +51,68 @@ internal class CastFeatureController(
             is MainAction.RemoveSmartTubeDevice -> performRemoveSmartTube(action.deviceId)
             is MainAction.RefreshSmartTubeAvailability -> smartTubeController?.refreshAvailability()
             is MainAction.OpenVideo -> performOpenVideo(action)
+            is MainAction.ConfirmReplaceSmartTubeVideo -> performConfirmReplaceVideo(action.request)
+            is MainAction.OpenVideoLocally -> performOpenVideoLocally(action.url)
             is MainAction.QueueVideoOnSmartTube -> performQueueVideo(action)
             else -> executeSmartTubeControl(action)
         }
     }
 
-    private fun executeChromecastAction(action: MainAction.CastMutation): Boolean {
-        val handled: Unit? =
+    private suspend fun executeChromecastAction(action: MainAction.CastMutation): Boolean =
+        executeChromecastDiscoveryAction(action) || executeChromecastRemoteAction(action)
+
+    private suspend fun executeChromecastDiscoveryAction(action: MainAction.CastMutation): Boolean {
+        val handled =
             when (action) {
                 is MainAction.StartCastDiscovery -> castSessionManager?.startDiscovery() ?: Unit
                 is MainAction.StopCastDiscovery -> castSessionManager?.stopDiscovery() ?: Unit
                 is MainAction.RestartCastDiscovery -> castSessionManager?.restartDiscovery() ?: Unit
                 is MainAction.SelectCastRoute ->
                     castSessionManager?.selectRoute(action.routeId) ?: Unit
-                is MainAction.DisconnectCast -> performDisconnectCast()
+                is MainAction.DisconnectCast -> performDisconnectCast(stopCasting = true)
+                is MainAction.DetachCastKeepPlaying -> performDisconnectCast(stopCasting = false)
+                else -> null
+            }
+        return handled != null
+    }
+
+    private suspend fun executeChromecastRemoteAction(action: MainAction.CastMutation): Boolean {
+        val handled =
+            when (action) {
+                is MainAction.CastRemoteTogglePlayPause ->
+                    castSessionManager?.toggleRemotePlayPause() ?: Unit
+                is MainAction.CastRemoteSeekBy ->
+                    castSessionManager?.seekRemoteBy(action.deltaMs) ?: Unit
+                is MainAction.CastRemoteSeekTo ->
+                    castSessionManager?.seekRemoteTo(action.positionMs) ?: Unit
+                is MainAction.CastRemoteStop -> performStopCastRemote()
                 is MainAction.SetCastVolume -> castSessionManager?.setVolume(action.volume) ?: Unit
                 else -> null
             }
         return handled != null
     }
 
-    private fun performDisconnectCast() {
-        castSessionManager?.disconnect()
-        showStatusMessage("Disconnected from Chromecast")
+    private suspend fun performDisconnectCast(stopCasting: Boolean) {
+        val prevName = castSessionManager?.state?.value?.connectedDeviceName ?: "Chromecast"
+        val hadActiveMedia = castSessionManager?.state?.value?.hasActiveRemoteMedia == true
+        if (!stopCasting) {
+            onPrepareDetachCastKeepPlaying()
+        }
+        castSessionManager?.disconnect(stopCasting = stopCasting)
+        val msg =
+            if (!stopCasting && hadActiveMedia) {
+                "Disconnected from $prevName — playback continues on device"
+            } else {
+                "Disconnected from $prevName"
+            }
+        showStatusMessage(msg)
+    }
+
+    private suspend fun performStopCastRemote() {
+        onPrepareStopCastRemote()
+        castSessionManager?.stopRemoteMedia()
+        castSessionManager?.disconnect(stopCasting = true)
+        showStatusMessage("Stopped Chromecast playback")
     }
 
     private suspend fun executeSmartTubeControl(action: MainAction.CastMutation) {
@@ -99,8 +154,16 @@ internal class CastFeatureController(
     private suspend fun performDisconnectSmartTube() {
         val controller = smartTubeController ?: return
         val prevName = controller.state.value.connectedDevice?.name
+        val wasPlaying = controller.state.value.playback.isActive
         controller.disconnect()
-        showStatusMessage(prevName?.let { "Disconnected from $it" } ?: "Disconnected from TV")
+        val label = prevName ?: "TV"
+        showStatusMessage(
+            if (wasPlaying) {
+                "Disconnected from $label — playback continues on TV"
+            } else {
+                "Disconnected from $label"
+            }
+        )
     }
 
     private suspend fun performRemoveSmartTube(deviceId: String) {
@@ -113,6 +176,7 @@ internal class CastFeatureController(
     }
 
     private suspend fun performOpenVideo(action: MainAction.OpenVideo) {
+        if (inFlightPreflightUrl == action.url) return
         val rawRequest =
             SmartTubeVideoRequest(
                 entryId = action.entryId,
@@ -125,22 +189,79 @@ internal class CastFeatureController(
         val controller = smartTubeController
         val isConnected = controller?.isConnected == true
         val request = if (isConnected) hydrateVideoRequest(rawRequest) else rawRequest
-        if (shouldCastVideoToSmartTube(isConnected, request.url)) {
-            val tvName = controller?.state?.value?.connectedDevice?.name ?: DEFAULT_TV_LABEL
-            controller
-                ?.castVideo(request)
-                ?.onSuccess { applied ->
-                    if (applied) {
-                        onPauseLocalAudio()
-                        showStatusMessage("Casting to $tvName")
-                    }
-                }
-                ?.onFailure { err ->
-                    showStatusMessage(sanitizeSmartTubeError(err, "Could not cast video to TV"))
-                }
-        } else {
+        if (!shouldCastVideoToSmartTube(isConnected, request.url) || controller == null) {
             externalEffects.trySend(VideoLaunchEffect.OpenExternalUrl(action.url))
+            return
         }
+        inFlightPreflightUrl = action.url
+        try {
+            val tvName = controller.state.value.connectedDevice?.name ?: DEFAULT_TV_LABEL
+            if (checkAndHandleSmartTubePreflight(controller, tvName, request)) {
+                return
+            }
+            castVideoNow(controller, tvName, request)
+        } finally {
+            if (inFlightPreflightUrl == action.url) {
+                inFlightPreflightUrl = null
+            }
+        }
+    }
+
+    private suspend fun checkAndHandleSmartTubePreflight(
+        controller: SmartTubeController,
+        tvName: String,
+        request: SmartTubeVideoRequest,
+    ): Boolean {
+        val requestedVideoId = extractYoutubeVideoId(request.url) ?: return false
+        if (!controller.state.value.playback.isActive) {
+            showStatusMessage("Checking $tvName…")
+        }
+        val conflict = controller.preflightPlaybackConflictCheck(requestedVideoId)
+        val live = controller.state.value.playback
+        return when {
+            conflict != null -> {
+                onOpenSmartTubeConflict(tvName, conflict, request)
+                true
+            }
+            live.isActive && live.videoId == requestedVideoId -> {
+                onOpenSmartTubeRemote()
+                showStatusMessage("Already playing on $tvName")
+                true
+            }
+            else -> {
+                false
+            }
+        }
+    }
+
+    private suspend fun performConfirmReplaceVideo(request: SmartTubeVideoRequest) {
+        onCloseSmartTubeConflict()
+        val controller = smartTubeController ?: return
+        val tvName = controller.state.value.connectedDevice?.name ?: DEFAULT_TV_LABEL
+        castVideoNow(controller, tvName, request)
+    }
+
+    private fun performOpenVideoLocally(url: String) {
+        onCloseSmartTubeConflict()
+        externalEffects.trySend(VideoLaunchEffect.OpenExternalUrl(url))
+    }
+
+    private suspend fun castVideoNow(
+        controller: SmartTubeController,
+        tvName: String,
+        request: SmartTubeVideoRequest,
+    ) {
+        controller
+            .castVideo(request)
+            .onSuccess { applied ->
+                if (applied) {
+                    onPauseLocalAudio()
+                    showStatusMessage("Casting to $tvName")
+                }
+            }
+            .onFailure { err ->
+                showStatusMessage(sanitizeSmartTubeError(err, "Could not cast video to TV"))
+            }
     }
 
     private suspend fun performQueueVideo(action: MainAction.QueueVideoOnSmartTube) {

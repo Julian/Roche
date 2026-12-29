@@ -1,4 +1,6 @@
+import { smartTube } from '../cast/smarttube.svelte';
 import { confirmDialog } from './confirm.svelte';
+import { player } from './player.svelte';
 
 export type QuickLogTab = 'media' | 'url';
 
@@ -13,7 +15,9 @@ class ModalsStore {
       this.shortcutsOpen ||
       this.castModalOpen ||
       this.readerLinkSheetOpen ||
-      confirmDialog.open,
+      confirmDialog.open ||
+      smartTube.hasPendingConflict ||
+      player.hasPendingCastConflict,
   );
 
   setReaderLinkSheetOpen(open: boolean): void {

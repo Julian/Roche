@@ -46,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -59,14 +60,19 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.grayvines.roche.core.runCatchingIgnoring
+import com.grayvines.roche.core.youtubeThumbnailUrlForVideoId
 import com.grayvines.roche.playback.cast.CastDiscoveryStatus
+import com.grayvines.roche.playback.cast.CastRemoteMediaState
 import com.grayvines.roche.playback.cast.CastRouteInfo
 import com.grayvines.roche.playback.cast.ChromecastUiState
 import com.grayvines.roche.playback.smarttube.PairedSmartTubeDevice
 import com.grayvines.roche.playback.smarttube.SmartTubeLoungeParser
+import com.grayvines.roche.playback.smarttube.SmartTubePlaybackState
+import com.grayvines.roche.playback.smarttube.SmartTubePlayerStatus
 import com.grayvines.roche.playback.smarttube.SmartTubeUiState
 import com.grayvines.roche.ui.components.CastIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.PlayPauseIcon
 import com.grayvines.roche.ui.components.RocheActionPillVisual
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheButtonStyle
@@ -76,10 +82,16 @@ import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSectionHeader
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.TrackUnsavedChanges
+import com.grayvines.roche.ui.components.rememberDeArrowUiByVideoId
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+
+private const val LABEL_DISCONNECT = "Disconnect"
+private const val CAST_SEEK_BACK_MS = -15_000L
+private const val CAST_SEEK_FORWARD_MS = 30_000L
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -268,38 +280,73 @@ private fun ChromecastRoutesBody(
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    var pendingBusyRoute by remember { mutableStateOf<CastRouteInfo?>(null) }
+    val isActiveSession = castState.isConnected || castState.isConnecting
     val unselectedRoutes = castState.availableRoutes.filterNot { it.isSelected }
-    if (castState.isConnected || castState.isConnecting) {
+    if (isActiveSession) {
         ConnectedChromecastBlock(castState = castState, onAction = onAction)
         if (unselectedRoutes.isNotEmpty()) {
             HorizontalDivider(color = colors.border, thickness = 1.dp)
         }
     }
-    if (
-        castState.discoveryStatus == CastDiscoveryStatus.NEEDS_LOCAL_NETWORK_PERMISSION &&
-            !castState.isConnected &&
-            !castState.isConnecting
-    ) {
-        ChromecastPermissionBlock(
-            shouldOpenSettings = shouldOpenPermissionSettings,
-            onRequestPermission = onRequestLocalNetworkPermission,
-        )
-    } else if (unselectedRoutes.isEmpty() && !castState.isConnected && !castState.isConnecting) {
-        if (castState.discoveryStatus == CastDiscoveryStatus.NO_DEVICES_FOUND) {
-            ChromecastNoDevicesBlock()
-        } else {
-            ChromecastSearchingRow()
-        }
-    } else {
-        unselectedRoutes.forEachIndexed { idx, route ->
-            if (idx > 0) {
-                HorizontalDivider(color = colors.border, thickness = 1.dp)
+    ChromecastUnselectedRoutesContent(
+        castState = castState,
+        isActiveSession = isActiveSession,
+        unselectedRoutes = unselectedRoutes,
+        shouldOpenPermissionSettings = shouldOpenPermissionSettings,
+        onRequestLocalNetworkPermission = onRequestLocalNetworkPermission,
+        onSelectRoute = { route ->
+            if (route.isBusy && !route.isDefaultMediaReceiver) {
+                pendingBusyRoute = route
+            } else {
+                onAction(MainAction.SelectCastRoute(route.id))
             }
-            ChromecastRouteRow(
-                route = route,
-                onSelect = { onAction(MainAction.SelectCastRoute(route.id)) },
+        },
+    )
+    pendingBusyRoute?.let { busyRoute ->
+        ChromecastBusyRouteConfirmDialog(
+            deviceName = busyRoute.name,
+            activeAppStatus = busyRoute.activeAppStatus.orEmpty(),
+            onDismiss = { pendingBusyRoute = null },
+            onConfirm = {
+                pendingBusyRoute = null
+                onAction(MainAction.SelectCastRoute(busyRoute.id))
+            },
+        )
+    }
+}
+
+@Composable
+private fun ChromecastUnselectedRoutesContent(
+    castState: ChromecastUiState,
+    isActiveSession: Boolean,
+    unselectedRoutes: List<CastRouteInfo>,
+    shouldOpenPermissionSettings: Boolean,
+    onRequestLocalNetworkPermission: () -> Unit,
+    onSelectRoute: (CastRouteInfo) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val needsPermission =
+        castState.discoveryStatus == CastDiscoveryStatus.NEEDS_LOCAL_NETWORK_PERMISSION
+    when {
+        needsPermission && !isActiveSession ->
+            ChromecastPermissionBlock(
+                shouldOpenSettings = shouldOpenPermissionSettings,
+                onRequestPermission = onRequestLocalNetworkPermission,
             )
-        }
+        unselectedRoutes.isEmpty() && !isActiveSession ->
+            if (castState.discoveryStatus == CastDiscoveryStatus.NO_DEVICES_FOUND) {
+                ChromecastNoDevicesBlock()
+            } else {
+                ChromecastSearchingRow()
+            }
+        else ->
+            unselectedRoutes.forEachIndexed { idx, route ->
+                if (idx > 0) {
+                    HorizontalDivider(color = colors.border, thickness = 1.dp)
+                }
+                ChromecastRouteRow(route = route, onSelect = { onSelectRoute(route) })
+            }
     }
 }
 
@@ -391,53 +438,230 @@ private fun ConnectedChromecastBlock(
     castState: ChromecastUiState,
     onAction: (MainAction) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
+    val remoteMedia = castState.remoteMedia?.takeIf { it.isActive }
     Column(
         modifier = Modifier.fillMaxWidth().padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        ConnectedChromecastHeaderRow(
+            castState = castState,
+            remoteMedia = remoteMedia,
+            onAction = onAction,
+        )
+        if (remoteMedia != null && castState.isConnected) {
+            ConnectedChromecastMediaRow(remoteMedia = remoteMedia, onAction = onAction)
+            ConnectedChromecastScrubberRow(remoteMedia = remoteMedia, onAction = onAction)
+        }
+        if (castState.isConnected) {
+            ChromecastVolumeRow(volume = castState.volume, onAction = onAction)
+        }
+        if (remoteMedia != null) {
+            ConnectedChromecastActionRow(onAction = onAction)
+        }
+    }
+}
+
+@Composable
+private fun ConnectedChromecastHeaderRow(
+    castState: ChromecastUiState,
+    remoteMedia: CastRemoteMediaState?,
+    onAction: (MainAction) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val statusLine =
+        when {
+            castState.isConnecting -> "Connecting…"
+            remoteMedia != null && remoteMedia.isPlaying -> "Connected · Playing audio"
+            remoteMedia != null -> "Connected · Paused"
+            else -> "Connected · Idle · Podcast audio only"
+        }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.weight(1f),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                CastIcon(tint = colors.accentBlue, isConnected = true, size = 18.dp)
-                Column {
-                    Text(
-                        text = castState.connectedDeviceName ?: "Chromecast",
-                        color = colors.textPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text =
-                            if (castState.isConnecting) {
-                                "Connecting…"
-                            } else {
-                                "Connected · Podcast audio only"
-                            },
-                        color = colors.accentBlue,
-                        fontSize = 12.sp,
-                    )
-                }
+            CastIcon(tint = colors.accentBlue, isConnected = true, size = 18.dp)
+            Column {
+                Text(
+                    text = castState.connectedDeviceName ?: "Chromecast",
+                    color = colors.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(text = statusLine, color = colors.accentBlue, fontSize = 12.sp)
             }
+        }
+        if (remoteMedia == null) {
             HeaderActionButton(
-                label = "Disconnect",
+                label = LABEL_DISCONNECT,
                 style = RocheButtonStyle.SECONDARY,
                 onClick = { onAction(MainAction.DisconnectCast) },
                 modifier = Modifier.testTag("cast_disconnect_btn"),
             )
         }
-        if (castState.isConnected) {
-            ChromecastVolumeRow(volume = castState.volume, onAction = onAction)
+    }
+}
+
+@Composable
+private fun ConnectedChromecastActionRow(onAction: (MainAction) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        HeaderActionButton(
+            label = "Stop",
+            style = RocheButtonStyle.DANGER,
+            onClick = { onAction(MainAction.CastRemoteStop) },
+            modifier = Modifier.testTag("cast_stop_btn"),
+        )
+        HeaderActionButton(
+            label = "Disconnect (keep playing)",
+            style = RocheButtonStyle.SECONDARY,
+            onClick = { onAction(MainAction.DetachCastKeepPlaying) },
+            modifier = Modifier.weight(1f).testTag("cast_disconnect_btn"),
+        )
+    }
+}
+
+@Composable
+private fun ConnectedChromecastMediaRow(
+    remoteMedia: CastRemoteMediaState,
+    onAction: (MainAction) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val stateWord = if (remoteMedia.isPlaying) "Playing" else "Paused"
+    val subLine =
+        listOfNotNull(
+                stateWord,
+                remoteMedia.subtitle.takeIf { it.isNotBlank() },
+                remoteMedia.formattedClockSummary,
+            )
+            .joinToString(" · ")
+    Row(
+        modifier = Modifier.fillMaxWidth().testTag("cast_connected_media_row"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = remoteMedia.title,
+                color = colors.textPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subLine,
+                color = colors.textMuted,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
+        ConnectedChromecastTransportButtons(remoteMedia = remoteMedia, onAction = onAction)
+    }
+}
+
+@Composable
+private fun ConnectedChromecastTransportButtons(
+    remoteMedia: CastRemoteMediaState,
+    onAction: (MainAction) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        RocheIconActionButton(
+            contentDescription = "Rewind Chromecast 15 seconds",
+            onClick = { onAction(MainAction.CastRemoteSeekBy(CAST_SEEK_BACK_MS)) },
+            outlined = true,
+            modifier = Modifier.testTag("cast_connected_seek_back_btn"),
+        ) {
+            Text(
+                text = "-15",
+                color = colors.textPrimary,
+                fontSize = 11.sp,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+        }
+        RocheIconActionButton(
+            contentDescription =
+                if (remoteMedia.isPlaying) "Pause Chromecast" else "Play Chromecast",
+            onClick = { onAction(MainAction.CastRemoteTogglePlayPause) },
+            outlined = true,
+            modifier = Modifier.testTag("cast_connected_play_pause_btn"),
+        ) {
+            PlayPauseIcon(
+                isPlaying = remoteMedia.isPlaying,
+                tint = colors.textPrimary,
+                size = 14.dp,
+            )
+        }
+        RocheIconActionButton(
+            contentDescription = "Forward Chromecast 30 seconds",
+            onClick = { onAction(MainAction.CastRemoteSeekBy(CAST_SEEK_FORWARD_MS)) },
+            outlined = true,
+            modifier = Modifier.testTag("cast_connected_seek_fwd_btn"),
+        ) {
+            Text(
+                text = "+30",
+                color = colors.textPrimary,
+                fontSize = 11.sp,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+        }
+    }
+}
+
+@Composable
+private fun ConnectedChromecastScrubberRow(
+    remoteMedia: CastRemoteMediaState,
+    onAction: (MainAction) -> Unit,
+) {
+    if (remoteMedia.durationMs <= 0L) return
+    val colors = LocalRocheColors.current
+    var previewFraction by remember(remoteMedia.contentId) { mutableStateOf<Float?>(null) }
+    val activeFraction = (previewFraction ?: remoteMedia.progressFraction).coerceIn(0f, 1f)
+    val pct = (activeFraction * 100f).roundToInt()
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = remoteMedia.formattedElapsed,
+            color = colors.textMuted,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.sp,
+        )
+        RocheInteractiveSlider(
+            fraction = remoteMedia.progressFraction,
+            onDragPreviewChange = { previewFraction = it },
+            onFractionChangeFinished = { nextFrac ->
+                previewFraction = null
+                val targetMs = (nextFrac.coerceIn(0f, 1f) * remoteMedia.durationMs).roundToLong()
+                onAction(MainAction.CastRemoteSeekTo(targetMs))
+            },
+            contentDescription = "Seek Chromecast playback",
+            stateDescription = "$pct percent",
+            modifier = Modifier.weight(1f).testTag("cast_connected_scrubber"),
+        )
+        Text(
+            text = remoteMedia.formattedDuration,
+            color = colors.textMuted,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.sp,
+        )
     }
 }
 
@@ -477,17 +701,29 @@ private fun ChromecastRouteRow(
     onSelect: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val isForeignBusy = route.isBusy && !route.isDefaultMediaReceiver
+    val actionLabel =
+        when {
+            route.isDefaultMediaReceiver -> "Join"
+            route.isBusy -> "Switch"
+            else -> "Connect"
+        }
     Row(
         modifier =
             Modifier.fillMaxWidth()
                 .heightIn(min = 48.dp)
                 .clickable(onClick = onSelect)
                 .semantics { role = Role.Button }
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .testTag("cast_route_${route.id}"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        CastIcon(tint = colors.textSecondary, isConnected = false, size = 18.dp)
+        CastIcon(
+            tint = if (route.isBusy) colors.accentIndianRed else colors.textSecondary,
+            isConnected = false,
+            size = 18.dp,
+        )
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = route.name,
@@ -496,17 +732,41 @@ private fun ChromecastRouteRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (!route.description.isNullOrBlank()) {
-                Text(
-                    text = route.description,
-                    color = colors.textMuted,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            ChromecastRouteSubtitle(route = route)
         }
-        Text(text = "Connect", color = colors.accentBlue, fontSize = 12.5.sp)
+        Text(
+            text = actionLabel,
+            color = if (isForeignBusy) colors.accentIndianRed else colors.accentBlue,
+            fontSize = 12.5.sp,
+            fontWeight = if (route.isBusy) FontWeight.Medium else FontWeight.Normal,
+        )
+    }
+}
+
+@Composable
+private fun ChromecastRouteSubtitle(route: CastRouteInfo) {
+    val colors = LocalRocheColors.current
+    val subtitleText =
+        when {
+            route.isDefaultMediaReceiver -> "Media active · Tap to join"
+            route.isBusy -> "In use · ${route.activeAppStatus}"
+            else -> route.description?.takeIf { it.isNotBlank() }
+        }
+    if (subtitleText != null) {
+        val color =
+            when {
+                route.isDefaultMediaReceiver -> colors.accentBlue
+                route.isBusy -> colors.accentIndianRed
+                else -> colors.textMuted
+            }
+        Text(
+            text = subtitleText,
+            color = color,
+            fontSize = 12.sp,
+            fontWeight = if (route.isBusy) FontWeight.Medium else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -515,44 +775,28 @@ private fun SmartTubeSection(
     smartTubeState: SmartTubeUiState,
     onAction: (MainAction) -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     var pendingRemoveDevice by remember { mutableStateOf<PairedSmartTubeDevice?>(null) }
+    val canRefresh = smartTubeState.devices.isNotEmpty() && !smartTubeState.isRefreshingAvailability
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         RocheSectionHeader(
             label = "Linked TVs (YouTube Videos)",
             badgeText = if (smartTubeState.isRefreshingAvailability) "Checking…" else null,
             actionLabel = "Refresh",
             onActionClick =
-                if (
-                    smartTubeState.devices.isNotEmpty() && !smartTubeState.isRefreshingAvailability
-                ) {
+                if (canRefresh) {
                     { onAction(MainAction.RefreshSmartTubeAvailability) }
                 } else {
                     null
                 },
         )
         if (smartTubeState.devices.isNotEmpty()) {
-            RocheSurfaceCard {
-                smartTubeState.devices.forEachIndexed { idx, device ->
-                    if (idx > 0) {
-                        HorizontalDivider(color = colors.border, thickness = 1.dp)
-                    }
-                    SmartTubeDeviceRow(
-                        device = device,
-                        isConnected = device.id == smartTubeState.connectedDeviceId,
-                        isOnline = smartTubeState.availabilityByDeviceId[device.id],
-                        isBusy = smartTubeState.isConnecting,
-                        onConnect = { onAction(MainAction.ConnectSmartTube(device.id)) },
-                        onDisconnect = { onAction(MainAction.DisconnectSmartTube) },
-                        onRemove = { pendingRemoveDevice = device },
-                    )
-                }
-            }
+            SmartTubeDevicesListCard(
+                smartTubeState = smartTubeState,
+                onRemoveDevice = { pendingRemoveDevice = it },
+                onAction = onAction,
+            )
         }
-        SmartTubePairFormCard(
-            smartTubeState = smartTubeState,
-            onAction = onAction,
-        )
+        SmartTubePairFormCard(smartTubeState = smartTubeState, onAction = onAction)
     }
     pendingRemoveDevice?.let { target ->
         RemoveSmartTubeConfirmDialog(
@@ -564,6 +808,49 @@ private fun SmartTubeSection(
             },
         )
     }
+}
+
+@Composable
+private fun SmartTubeDevicesListCard(
+    smartTubeState: SmartTubeUiState,
+    onRemoveDevice: (PairedSmartTubeDevice) -> Unit,
+    onAction: (MainAction) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    RocheSurfaceCard {
+        smartTubeState.devices.forEachIndexed { idx, device ->
+            if (idx > 0) {
+                HorizontalDivider(color = colors.border, thickness = 1.dp)
+            }
+            val isConnected = device.id == smartTubeState.connectedDeviceId
+            val rowPlayback = resolveSmartTubeRowPlayback(smartTubeState, device.id, isConnected)
+            SmartTubeDeviceRow(
+                device = device,
+                isConnected = isConnected,
+                isOnline = smartTubeState.availabilityByDeviceId[device.id],
+                playback = rowPlayback,
+                isBusy = smartTubeState.isConnecting,
+                onConnect = { onAction(MainAction.ConnectSmartTube(device.id)) },
+                onDisconnect = { onAction(MainAction.DisconnectSmartTube) },
+                onRemove = { onRemoveDevice(device) },
+                onAction = onAction,
+            )
+        }
+    }
+}
+
+private fun resolveSmartTubeRowPlayback(
+    smartTubeState: SmartTubeUiState,
+    deviceId: String,
+    isConnected: Boolean,
+): SmartTubePlaybackState? {
+    val candidate =
+        if (isConnected) {
+            smartTubeState.playback
+        } else {
+            smartTubeState.playbackByDeviceId[deviceId]
+        }
+    return candidate?.takeIf { it.isActive }
 }
 
 @Composable
@@ -600,13 +887,48 @@ private fun SmartTubeDeviceRow(
     device: PairedSmartTubeDevice,
     isConnected: Boolean,
     isOnline: Boolean?,
+    playback: SmartTubePlaybackState?,
     isBusy: Boolean,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
     onRemove: () -> Unit,
+    onAction: (MainAction) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SmartTubeDeviceHeaderLine(
+            device = device,
+            isConnected = isConnected,
+            isOnline = isOnline,
+            playback = playback,
+            isBusy = isBusy,
+            onToggleConnect = if (isConnected) onDisconnect else onConnect,
+            onRemove = onRemove,
+        )
+        if (isConnected && playback != null && playback.isActive) {
+            SmartTubeInlineControlsRow(playback = playback, onAction = onAction)
+        }
+    }
+}
+
+@Composable
+private fun SmartTubeDeviceHeaderLine(
+    device: PairedSmartTubeDevice,
+    isConnected: Boolean,
+    isOnline: Boolean?,
+    playback: SmartTubePlaybackState?,
+    isBusy: Boolean,
+    onToggleConnect: () -> Unit,
+    onRemove: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val toggleLabel = if (isConnected) "Disconnect" else "Connect"
+    val toggleLabel = if (isConnected) LABEL_DISCONNECT else "Connect"
+    val pillStyle = if (isConnected) RocheButtonStyle.SECONDARY else RocheButtonStyle.PRIMARY
+    val removeColor =
+        if (isBusy) {
+            colors.textMuted
+        } else {
+            colors.accentIndianRed.copy(alpha = 0.85f)
+        }
     Row(
         modifier = Modifier.fillMaxWidth().padding(end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -619,7 +941,7 @@ private fun SmartTubeDeviceRow(
                         enabled = !isBusy,
                         role = Role.Button,
                         onClickLabel = "$toggleLabel ${device.name}",
-                        onClick = if (isConnected) onDisconnect else onConnect,
+                        onClick = onToggleConnect,
                     )
                     .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 8.dp)
                     .testTag("smarttube_toggle_${device.id}"),
@@ -630,11 +952,12 @@ private fun SmartTubeDeviceRow(
                 deviceName = device.name,
                 isConnected = isConnected,
                 isOnline = isOnline,
+                playback = playback,
                 modifier = Modifier.weight(1f),
             )
             RocheActionPillVisual(
                 label = toggleLabel,
-                style = if (isConnected) RocheButtonStyle.SECONDARY else RocheButtonStyle.PRIMARY,
+                style = pillStyle,
                 horizontalPadding = 10.dp,
                 enabled = !isBusy,
                 clearSemantics = true,
@@ -649,11 +972,42 @@ private fun SmartTubeDeviceRow(
         ) {
             Text(
                 text = "✕",
-                color =
-                    if (isBusy) colors.textMuted else colors.accentIndianRed.copy(alpha = 0.85f),
+                color = removeColor,
                 fontSize = 13.sp,
+                modifier = Modifier.clearAndSetSemantics {},
             )
         }
+    }
+}
+
+@Composable
+private fun SmartTubeInlineControlsRow(
+    playback: SmartTubePlaybackState,
+    onAction: (MainAction) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        HeaderActionButton(
+            label = if (playback.isPlaying) "Pause" else "Play",
+            style = RocheButtonStyle.SECONDARY,
+            onClick = { onAction(MainAction.SmartTubeTogglePlayPause) },
+            modifier = Modifier.testTag("smarttube_picker_play_pause_btn"),
+        )
+        HeaderActionButton(
+            label = "Remote",
+            style = RocheButtonStyle.SECONDARY,
+            onClick = { onAction(MainAction.OpenSmartTubeRemote) },
+            modifier = Modifier.testTag("smarttube_picker_remote_btn"),
+        )
+        HeaderActionButton(
+            label = "Stop TV",
+            style = RocheButtonStyle.DANGER,
+            onClick = { onAction(MainAction.SmartTubeStop) },
+            modifier = Modifier.testTag("smarttube_picker_stop_btn"),
+        )
     }
 }
 
@@ -662,6 +1016,7 @@ private fun SmartTubeDeviceStatusHeader(
     deviceName: String,
     isConnected: Boolean,
     isOnline: Boolean?,
+    playback: SmartTubePlaybackState?,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRocheColors.current
@@ -691,8 +1046,31 @@ private fun SmartTubeDeviceStatusHeader(
                 color = if (isConnected) colors.accentBlue else colors.textMuted,
                 fontSize = 12.sp,
             )
+            playback?.let { activePlayback ->
+                SmartTubeNowPlayingSubtitle(playback = activePlayback)
+            }
         }
     }
+}
+
+@Composable
+private fun SmartTubeNowPlayingSubtitle(playback: SmartTubePlaybackState) {
+    val colors = LocalRocheColors.current
+    val rawTitle = playback.title.ifBlank { "YouTube Video" }
+    val ytThumb = remember(playback.videoId) { youtubeThumbnailUrlForVideoId(playback.videoId) }
+    val deArrow = rememberDeArrowUiByVideoId(playback.videoId, rawTitle, ytThumb)
+    val verb = if (playback.status == SmartTubePlayerStatus.PAUSED) "Paused" else "Playing"
+    val originTag = if (playback.isExternal) " · Started outside Roche" else ""
+    val clock = playback.formattedClockSummary?.let { " · $it" }.orEmpty()
+    Text(
+        text = "$verb: ${deArrow.displayTitle}$originTag$clock",
+        color = colors.accentVerdigris,
+        fontSize = 11.5.sp,
+        fontWeight = FontWeight.Medium,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.testTag("smarttube_now_playing_label"),
+    )
 }
 
 internal fun resolveSmartTubeStatusText(isConnected: Boolean, isOnline: Boolean?): String =

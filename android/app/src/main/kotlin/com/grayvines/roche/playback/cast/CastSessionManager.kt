@@ -8,20 +8,33 @@ import android.os.Looper
 import androidx.mediarouter.media.MediaRouteSelector
 import androidx.mediarouter.media.MediaRouter
 import com.google.android.gms.cast.Cast
+import com.google.android.gms.cast.CastDevice
 import com.google.android.gms.cast.CastMediaControlIntent
+import com.google.android.gms.cast.MediaInfo
+import com.google.android.gms.cast.MediaMetadata as CastMediaMetadata
+import com.google.android.gms.cast.MediaSeekOptions
+import com.google.android.gms.cast.MediaStatus
 import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastSession
 import com.google.android.gms.cast.framework.SessionManagerListener
+import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import com.grayvines.roche.core.runCatchingIgnoring
+import com.grayvines.roche.core.sanitizePublicHttpUrl
+import com.grayvines.roche.playback.formatPlaybackClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val DEFAULT_CAST_VOLUME = 0.5f
 private const val DEFAULT_CAST_DEVICE_NAME = "Chromecast"
+private const val DEFAULT_REMOTE_MEDIA_TITLE = "Playing on Chromecast"
 private const val CONNECT_TIMEOUT_MS = 15_000L
 private const val DISCOVERY_TIMEOUT_MS = 10_000L
+private const val DISCONNECT_AWAIT_TIMEOUT_MS = 1_500L
+private const val REMOTE_MEDIA_PROGRESS_INTERVAL_MS = 1_000L
 
 enum class CastDiscoveryStatus {
     IDLE,
@@ -35,7 +48,51 @@ data class CastRouteInfo(
     val name: String,
     val description: String? = null,
     val isSelected: Boolean = false,
-)
+    val activeAppStatus: String? = null,
+) {
+    val isBusy: Boolean
+        get() = !activeAppStatus.isNullOrBlank()
+
+    val isDefaultMediaReceiver: Boolean
+        get() = isDefaultMediaReceiverStatus(activeAppStatus)
+}
+
+data class CastRemoteMediaState(
+    val contentId: String? = null,
+    val mediaId: String? = null,
+    val title: String = "",
+    val subtitle: String = "",
+    val artworkUrl: String? = null,
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+) {
+    val isActive: Boolean
+        get() = !contentId.isNullOrBlank() || title.isNotBlank()
+
+    val progressFraction: Float
+        get() =
+            if (durationMs <= 0L) {
+                0f
+            } else {
+                (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+            }
+
+    val formattedElapsed: String
+        get() = formatPlaybackClock(positionMs.coerceAtLeast(0L))
+
+    val formattedDuration: String
+        get() = formatPlaybackClock(durationMs.coerceAtLeast(0L))
+
+    val formattedClockSummary: String?
+        get() =
+            when {
+                durationMs > 0L -> "$formattedElapsed / $formattedDuration"
+                positionMs > 0L -> formattedElapsed
+                else -> null
+            }
+}
 
 data class ChromecastUiState(
     val availableRoutes: List<CastRouteInfo> = emptyList(),
@@ -45,7 +102,11 @@ data class ChromecastUiState(
     val volume: Float = DEFAULT_CAST_VOLUME,
     val isAvailable: Boolean = false,
     val discoveryStatus: CastDiscoveryStatus = CastDiscoveryStatus.IDLE,
-)
+    val remoteMedia: CastRemoteMediaState? = null,
+) {
+    val hasActiveRemoteMedia: Boolean
+        get() = isConnected && remoteMedia?.isActive == true
+}
 
 /**
  * Manages Google Cast session lifecycle, reference-counted MediaRouter discovery for the Default
@@ -59,15 +120,62 @@ class CastSessionManager(context: Context) : AutoCloseable {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val _state = MutableStateFlow(ChromecastUiState())
     val state: StateFlow<ChromecastUiState> = _state.asStateFlow()
+    private val gmsSessionActive = MutableStateFlow(false)
 
     private var castContext: CastContext? = null
     private var mediaRouter: MediaRouter? = null
     private var activeSession: CastSession? = null
+    private var observedRemoteClient: RemoteMediaClient? = null
     private var discoveryRefCount: Int = 0
     private var isRouterCallbackRegistered: Boolean = false
     private var isDiscoveryTimeoutScheduled: Boolean = false
     private var hasDiscoveryTimedOut: Boolean = false
     private var isClosed: Boolean = false
+
+    private val mdnsStatusMonitor =
+        CastMdnsStatusMonitor(
+            context = appContext,
+            callbackExecutor = { runnable -> postOnMain(mainHandler, runnable::run) },
+            onStatusesChanged = {
+                postOnMain(mainHandler) { mediaRouter?.let(::refreshRoutesOnMain) }
+            },
+        )
+
+    private val remoteMediaCallback =
+        object : RemoteMediaClient.Callback() {
+            override fun onStatusUpdated() {
+                refreshRemoteMediaOnMain(observedRemoteClient)
+            }
+
+            override fun onMetadataUpdated() {
+                refreshRemoteMediaOnMain(observedRemoteClient)
+            }
+
+            override fun onQueueStatusUpdated() {
+                refreshRemoteMediaOnMain(observedRemoteClient)
+            }
+        }
+
+    private val remoteMediaProgressListener =
+        RemoteMediaClient.ProgressListener { progressMs, durationMs ->
+            val current = _state.value.remoteMedia
+            if (current != null) {
+                val safePos = progressMs.coerceAtLeast(0L)
+                val safeDur = if (durationMs > 0L) durationMs else current.durationMs
+                if (safePos != current.positionMs || safeDur != current.durationMs) {
+                    _state.update { state ->
+                        val live = state.remoteMedia
+                        if (live == null) {
+                            state
+                        } else {
+                            state.copy(
+                                remoteMedia = live.copy(positionMs = safePos, durationMs = safeDur)
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
     private val connectTimeoutRunnable = Runnable {
         if (_state.value.isConnecting && !_state.value.isConnected) {
@@ -159,16 +267,19 @@ class CastSessionManager(context: Context) : AutoCloseable {
             }
 
             override fun onSessionStarted(session: CastSession, sessionId: String) {
+                gmsSessionActive.value = true
                 attachSessionOnMain(session)
             }
 
             override fun onSessionStartFailed(session: CastSession, error: Int) {
+                gmsSessionActive.value = false
                 detachSessionOnMain(session)
             }
 
             override fun onSessionEnding(session: CastSession) = Unit
 
             override fun onSessionEnded(session: CastSession, error: Int) {
+                gmsSessionActive.value = false
                 detachSessionOnMain(session)
             }
 
@@ -183,10 +294,12 @@ class CastSessionManager(context: Context) : AutoCloseable {
             }
 
             override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
+                gmsSessionActive.value = true
                 attachSessionOnMain(session)
             }
 
             override fun onSessionResumeFailed(session: CastSession, error: Int) {
+                gmsSessionActive.value = false
                 detachSessionOnMain(session)
             }
 
@@ -255,15 +368,71 @@ class CastSessionManager(context: Context) : AutoCloseable {
         }
     }
 
-    fun disconnect() {
+    fun disconnect(stopCasting: Boolean = true) {
         postOnMain(mainHandler) {
             cancelConnectTimeoutOnMain()
-            runCatchingIgnoring { castContext?.sessionManager?.endCurrentSession(true) }
-            val router = mediaRouter
-            if (router != null && !router.selectedRoute.isDefault) {
-                runCatchingIgnoring { router.unselect(MediaRouter.UNSELECT_REASON_DISCONNECTED) }
+            val mgr = castContext?.sessionManager
+            val hasLiveSession = runCatching { mgr?.currentCastSession != null }.getOrDefault(false)
+            if (!hasLiveSession) {
+                gmsSessionActive.value = false
+            }
+            runCatchingIgnoring { mgr?.endCurrentSession(stopCasting) }
+            if (stopCasting) {
+                val router = mediaRouter
+                if (router != null && !router.selectedRoute.isDefault) {
+                    runCatchingIgnoring {
+                        router.unselect(MediaRouter.UNSELECT_REASON_DISCONNECTED)
+                    }
+                }
             }
             detachSessionOnMain(activeSession)
+        }
+    }
+
+    suspend fun disconnectAndAwait(stopCasting: Boolean = true) {
+        disconnect(stopCasting = stopCasting)
+        withTimeoutOrNull(DISCONNECT_AWAIT_TIMEOUT_MS) {
+            gmsSessionActive.first { !it }
+        }
+    }
+
+    fun toggleRemotePlayPause() {
+        withRemoteMediaClient { client -> runCatchingIgnoring { client.togglePlayback() } }
+    }
+
+    fun seekRemoteBy(deltaMs: Long) {
+        withRemoteMediaClient { client ->
+            val currentPos = client.approximateStreamPosition.coerceAtLeast(0L)
+            val duration = client.streamDuration.takeIf { it > 0L } ?: Long.MAX_VALUE
+            val target = (currentPos + deltaMs).coerceIn(0L, duration)
+            seekRemoteClientOnMain(client, target)
+        }
+    }
+
+    fun seekRemoteTo(positionMs: Long) {
+        withRemoteMediaClient { client ->
+            val duration = client.streamDuration.takeIf { it > 0L } ?: Long.MAX_VALUE
+            seekRemoteClientOnMain(client, positionMs.coerceIn(0L, duration))
+        }
+    }
+
+    fun stopRemoteMedia() {
+        withRemoteMediaClient { client -> runCatchingIgnoring { client.stop() } }
+    }
+
+    private fun withRemoteMediaClient(block: (RemoteMediaClient) -> Unit) {
+        postOnMain(mainHandler) {
+            val client = observedRemoteClient ?: activeSession?.remoteMediaClient
+            if (client != null) {
+                block(client)
+            }
+        }
+    }
+
+    private fun seekRemoteClientOnMain(client: RemoteMediaClient, targetMs: Long) {
+        runCatchingIgnoring {
+            val options = MediaSeekOptions.Builder().setPosition(targetMs).build()
+            client.seek(options)
         }
     }
 
@@ -288,7 +457,9 @@ class CastSessionManager(context: Context) : AutoCloseable {
                 cancelDiscoveryTimeoutOnMain()
                 hasDiscoveryTimedOut = false
                 discoveryRefCount = 0
+                mdnsStatusMonitor.stop()
                 unregisterRouterCallbackOnMain()
+                detachRemoteMediaObserverOnMain()
                 activeSession?.let {
                     runCatchingIgnoring { it.removeCastListener(castVolumeListener) }
                 }
@@ -343,6 +514,7 @@ class CastSessionManager(context: Context) : AutoCloseable {
         if (!shouldScan) {
             cancelDiscoveryTimeoutOnMain()
             hasDiscoveryTimedOut = false
+            mdnsStatusMonitor.stop()
             unregisterRouterCallbackOnMain()
             _state.update { it.copy(discoveryStatus = CastDiscoveryStatus.IDLE) }
             return
@@ -350,6 +522,7 @@ class CastSessionManager(context: Context) : AutoCloseable {
         if (!hasLocalNetworkPermission(appContext)) {
             cancelDiscoveryTimeoutOnMain()
             hasDiscoveryTimedOut = false
+            mdnsStatusMonitor.stop()
             unregisterRouterCallbackOnMain()
             _state.update {
                 it.copy(
@@ -362,14 +535,17 @@ class CastSessionManager(context: Context) : AutoCloseable {
         val router = ensureMediaRouterOnMain()
         if (router == null) {
             cancelDiscoveryTimeoutOnMain()
+            mdnsStatusMonitor.stop()
             _state.update { it.copy(discoveryStatus = CastDiscoveryStatus.NO_DEVICES_FOUND) }
             return
         }
         if (forceRescan) {
             hasDiscoveryTimedOut = false
             cancelDiscoveryTimeoutOnMain()
+            mdnsStatusMonitor.stop()
             unregisterRouterCallbackOnMain()
         }
+        mdnsStatusMonitor.start()
         if (!isRouterCallbackRegistered) {
             isRouterCallbackRegistered = true
             hasDiscoveryTimedOut = false
@@ -400,6 +576,7 @@ class CastSessionManager(context: Context) : AutoCloseable {
                 _state.update { it.copy(isAvailable = true) }
                 val existing = context.sessionManager.currentCastSession
                 if (existing != null && existing.isConnected) {
+                    gmsSessionActive.value = true
                     attachSessionOnMain(existing)
                 }
                 syncRouterDiscoveryOnMain()
@@ -434,6 +611,8 @@ class CastSessionManager(context: Context) : AutoCloseable {
             runCatchingIgnoring { session.addCastListener(castVolumeListener) }
         }
         val vol = runCatching { session.volume.toFloat().coerceIn(0f, 1f) }.getOrNull()
+        attachRemoteMediaObserverOnMain(session.remoteMediaClient)
+        val initialMedia = readRemoteMediaState(session.remoteMediaClient)
         _state.update { current ->
             current.copy(
                 isAvailable = true,
@@ -442,6 +621,7 @@ class CastSessionManager(context: Context) : AutoCloseable {
                 connectedDeviceName = session.castDevice?.friendlyName ?: DEFAULT_CAST_DEVICE_NAME,
                 volume = vol ?: current.volume,
                 discoveryStatus = CastDiscoveryStatus.IDLE,
+                remoteMedia = initialMedia,
             )
         }
         mediaRouter?.let(::refreshRoutesOnMain)
@@ -450,6 +630,7 @@ class CastSessionManager(context: Context) : AutoCloseable {
     internal fun detachSessionOnMain(session: CastSession?) {
         cancelConnectTimeoutOnMain()
         if (session == null || activeSession === session) {
+            detachRemoteMediaObserverOnMain()
             activeSession?.let {
                 runCatchingIgnoring { it.removeCastListener(castVolumeListener) }
             }
@@ -461,13 +642,49 @@ class CastSessionManager(context: Context) : AutoCloseable {
                 isConnecting = false,
                 isConnected = false,
                 connectedDeviceName = null,
+                remoteMedia = null,
             )
         }
         mediaRouter?.let(::refreshRoutesOnMain)
     }
 
+    private fun attachRemoteMediaObserverOnMain(client: RemoteMediaClient?) {
+        if (observedRemoteClient === client) return
+        detachRemoteMediaObserverOnMain()
+        if (client == null) return
+        observedRemoteClient = client
+        runCatchingIgnoring {
+            client.registerCallback(remoteMediaCallback)
+            client.addProgressListener(
+                remoteMediaProgressListener,
+                REMOTE_MEDIA_PROGRESS_INTERVAL_MS,
+            )
+            client.requestStatus()
+        }
+    }
+
+    private fun detachRemoteMediaObserverOnMain() {
+        val prev = observedRemoteClient ?: return
+        observedRemoteClient = null
+        runCatchingIgnoring {
+            prev.unregisterCallback(remoteMediaCallback)
+            prev.removeProgressListener(remoteMediaProgressListener)
+        }
+    }
+
+    internal fun refreshRemoteMediaOnMain(client: RemoteMediaClient?) {
+        if (client == null || activeSession == null) return
+        val next = readRemoteMediaState(client)
+        _state.update { it.copy(remoteMedia = next) }
+    }
+
     internal fun refreshRoutesOnMain(router: MediaRouter) {
-        val routes = buildCastRouteInfoList(router, activeRouteSelector())
+        val routes =
+            buildCastRouteInfoList(
+                router = router,
+                selector = activeRouteSelector(),
+                mdnsStatusForDeviceId = mdnsStatusMonitor::statusForDeviceId,
+            )
         if (routes.isNotEmpty()) {
             hasDiscoveryTimedOut = false
             cancelDiscoveryTimeoutOnMain()
@@ -521,18 +738,85 @@ internal fun postOnMain(handler: Handler, block: () -> Unit) {
     }
 }
 
+internal fun readRemoteMediaState(client: RemoteMediaClient?): CastRemoteMediaState? {
+    if (client == null) return null
+    val status = runCatching { client.mediaStatus }.getOrNull() ?: return null
+    val playerState = status.playerState
+    val isIdle =
+        playerState == MediaStatus.PLAYER_STATE_IDLE ||
+            playerState == MediaStatus.PLAYER_STATE_UNKNOWN
+    if (isIdle) return null
+    val mediaInfo = status.mediaInfo ?: runCatching { client.mediaInfo }.getOrNull() ?: return null
+    val metadata = mediaInfo.metadata
+    val customPayload = resolveCastCustomPayload(status, mediaInfo)
+    val title = metadata.nonBlankString(CastMediaMetadata.KEY_TITLE) ?: DEFAULT_REMOTE_MEDIA_TITLE
+    val rawArtwork =
+        metadata?.images?.firstOrNull()?.url?.toString() ?: customPayload.publicArtworkUrl
+    val contentId = mediaInfo.contentId.takeIf { it.isNotBlank() } ?: customPayload.remoteAudioUrl
+    val durationMs = mediaInfo.streamDuration.takeIf { it > 0L } ?: 0L
+    val positionMs = runCatching {
+        client.approximateStreamPosition
+    }
+        .getOrDefault(0L)
+        .coerceAtLeast(0L)
+    return CastRemoteMediaState(
+        contentId = contentId,
+        mediaId = customPayload.mediaId,
+        title = title,
+        subtitle = resolveRemoteMediaSubtitle(metadata),
+        artworkUrl = sanitizePublicHttpUrl(rawArtwork),
+        isPlaying =
+            playerState == MediaStatus.PLAYER_STATE_PLAYING ||
+                playerState == MediaStatus.PLAYER_STATE_BUFFERING,
+        isBuffering = playerState == MediaStatus.PLAYER_STATE_BUFFERING,
+        positionMs = positionMs,
+        durationMs = durationMs,
+    )
+}
+
+private fun resolveCastCustomPayload(
+    status: MediaStatus,
+    mediaInfo: MediaInfo,
+): RocheCastCustomPayload {
+    val queueItem = runCatching { status.getQueueItemById(status.currentItemId) }.getOrNull()
+    val queuePayload = parseCastCustomData(queueItem?.customData)
+    val hasQueuePayload = queuePayload.mediaId != null || queuePayload.publicArtworkUrl != null
+    return if (hasQueuePayload) queuePayload else parseCastCustomData(mediaInfo.customData)
+}
+
+private fun resolveRemoteMediaSubtitle(metadata: CastMediaMetadata?): String =
+    metadata.nonBlankString(CastMediaMetadata.KEY_ARTIST)
+        ?: metadata.nonBlankString(CastMediaMetadata.KEY_SUBTITLE)
+        ?: metadata.nonBlankString(CastMediaMetadata.KEY_ALBUM_TITLE)
+        ?: ""
+
+private fun CastMediaMetadata?.nonBlankString(key: String): String? =
+    this?.getString(key)?.trim()?.takeIf { it.isNotEmpty() }
+
 internal fun buildCastRouteInfoList(
     router: MediaRouter,
     selector: MediaRouteSelector,
+    mdnsStatusForDeviceId: (String?) -> String? = { null },
 ): List<CastRouteInfo> =
     router.routes
         .filter { route -> !route.isDefault && route.isEnabled && route.matchesSelector(selector) }
         .map { route ->
+            val deviceId = runCatching {
+                CastDevice.getFromBundle(route.extras)?.deviceId
+            }
+                .getOrNull()
+            val description = route.description?.takeIf { it.isNotBlank() }
+            val activeAppStatus =
+                resolveBusyAppStatus(
+                    mdnsReceiverStatus = mdnsStatusForDeviceId(deviceId),
+                    routeDescription = description,
+                )
             CastRouteInfo(
                 id = route.id,
                 name = route.name.ifBlank { DEFAULT_CAST_DEVICE_NAME },
-                description = route.description?.takeIf { it.isNotBlank() },
+                description = description,
                 isSelected = route.isSelected,
+                activeAppStatus = activeAppStatus,
             )
         }
         .sortedBy { it.name.lowercase() }

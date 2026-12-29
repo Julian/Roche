@@ -1,6 +1,8 @@
 package com.grayvines.roche.playback.cast
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.cast.RemoteCastPlayer
 import androidx.media3.cast.SessionAvailabilityListener
@@ -14,9 +16,19 @@ import androidx.media3.session.MediaSession
 import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastSession
 import com.google.android.gms.cast.framework.SessionManagerListener
+import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.playback.PodcastPlaybackService
 import com.grayvines.roche.playback.RocheSessionForwardingPlayer
+
+private const val CAST_STATUS_SETTLE_TIMEOUT_MS = 600L
+
+enum class CastBridgeCommand {
+    FORCE_CAST_HANDOFF,
+    DETACH_TO_LOCAL,
+    PREPARE_DETACH_KEEP_PLAYING,
+    PREPARE_CAST_STOP,
+}
 
 internal object CastHandoffLogic {
     fun shouldAcceptCastPositionTick(
@@ -46,14 +58,60 @@ internal object CastHandoffLogic {
 
     fun shouldHandoffToCast(activeItem: MediaItem?): Boolean =
         activeItem == null || CastAudioSourceResolver.resolveMediaItemCastUrl(activeItem) != null
+
+    /**
+     * Returns `true` ONLY when active remote Chromecast media matches the given local episode by
+     * `mediaId` or public audio stream URL (`contentId`). External non-Roche media (`mediaId ==
+     * null` and non-matching URL) always returns `false`.
+     */
+    fun matchesLocalAudio(
+        localMediaId: String?,
+        localRemoteAudioUrl: String?,
+        remoteMediaId: String?,
+        remoteContentId: String?,
+        remoteHasActiveMedia: Boolean,
+    ): Boolean {
+        if (!remoteHasActiveMedia) return false
+        val cleanLocalId = localMediaId?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanRemoteId = remoteMediaId?.trim()?.takeIf { it.isNotEmpty() }
+        val idMatched =
+            cleanLocalId != null && cleanRemoteId != null && cleanLocalId == cleanRemoteId
+        val cleanLocalUrl = localRemoteAudioUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanRemoteUrl = remoteContentId?.trim()?.takeIf { it.isNotEmpty() }
+        val urlMatched =
+            cleanLocalUrl != null && cleanRemoteUrl != null && cleanLocalUrl == cleanRemoteUrl
+        return idMatched || urlMatched
+    }
+
+    /**
+     * Returns `true` when the Chromecast already has active media playing/paused that is NOT the
+     * same episode as the local [MediaItem], so callers avoid silently overwriting playback started
+     * by another device or app.
+     */
+    fun hasConflictingRemoteMedia(
+        localMediaId: String?,
+        localRemoteAudioUrl: String?,
+        remoteMediaId: String?,
+        remoteContentId: String?,
+        remoteHasActiveMedia: Boolean,
+    ): Boolean =
+        remoteHasActiveMedia &&
+            !matchesLocalAudio(
+                localMediaId = localMediaId,
+                localRemoteAudioUrl = localRemoteAudioUrl,
+                remoteMediaId = remoteMediaId,
+                remoteContentId = remoteContentId,
+                remoteHasActiveMedia = true,
+            )
 }
 
 /**
  * Coordinates seamless `ExoPlayer` ↔ `RemoteCastPlayer` handoff inside [PodcastPlaybackService].
  *
- * Captures live Cast position before teardown (`onSessionEnding`), preserves local playback if an
- * episode has no public URL for Cast, and tracks requested playback speed across handoffs without
- * overwriting the user's saved speed when Cast clamps speeds above `2.0x`.
+ * Never hijacks active external Chromecast playback, never falls back to untrusted remote
+ * `MediaItem` URIs on local speaker restore, and supports explicit synchronous bridge commands for
+ * "Replace & cast now", "Play on phone (keep device playing)", "Disconnect (keep playing)", and
+ * "Stop".
  */
 @OptIn(UnstableApi::class)
 internal class CastPlaybackBridge(
@@ -65,8 +123,13 @@ internal class CastPlaybackBridge(
     private val controllerPositionProvider: () -> Long,
     private val onFlushProgressBeforeHandoff: () -> Unit,
     private val onCastError: (String) -> Unit,
+    private val onCastConnectConflict:
+        (deviceName: String, remoteMedia: CastRemoteMediaState) -> Unit =
+        { _, _ ->
+        },
 ) {
     private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val remoteCastPlayer: RemoteCastPlayer? = buildRemoteCastPlayerOrNull(appContext)
     private val castForwardingPlayer: RocheSessionForwardingPlayer? =
         remoteCastPlayer?.let(createCastForwardingPlayer)
@@ -79,6 +142,12 @@ internal class CastPlaybackBridge(
     private var lastKnownCastPositionMs: Long = 0L
     private var preTeardownCastPositionMs: Long = 0L
     private var lastKnownCastPlayWhenReady: Boolean = false
+    private var nextTeardownRestorePaused: Boolean = false
+    private var suppressTeardownRestore: Boolean = false
+    private var pendingHandoffAfterCastContextInit: Boolean = false
+    private var pendingStatusSettleCallback: RemoteMediaClient.Callback? = null
+    private var pendingStatusSettleClient: RemoteMediaClient? = null
+    private var pendingStatusSettleRunnable: Runnable? = null
 
     var isCastingActive: Boolean = false
         private set
@@ -86,6 +155,7 @@ internal class CastPlaybackBridge(
     private val castPositionTracker =
         object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
+                if (!isCastingActive) return
                 val pos = player.currentPosition
                 if (
                     CastHandoffLogic.shouldAcceptCastPositionTick(
@@ -143,14 +213,11 @@ internal class CastPlaybackBridge(
     }
 
     fun initialForwardingPlayer(): RocheSessionForwardingPlayer {
-        val castAvailable = remoteCastPlayer?.isCastSessionAvailable == true
-        return if (castAvailable && castForwardingPlayer != null) {
-            isCastingActive = true
-            castForwardingPlayer
-        } else {
-            isCastingActive = false
-            exoForwardingPlayer
-        }
+        // Always start safely on ExoPlayer; CastContext initializes asynchronously, so any
+        // active Cast session is inspected and handed off via `handoffExoToCast()` once
+        // `castContext` is available (preventing cold-start hijack of active external media).
+        isCastingActive = false
+        return exoForwardingPlayer
     }
 
     fun attachMediaSession(session: MediaSession) {
@@ -160,10 +227,49 @@ internal class CastPlaybackBridge(
         }
     }
 
+    fun handleBridgeCommand(command: CastBridgeCommand) {
+        when (command) {
+            CastBridgeCommand.FORCE_CAST_HANDOFF -> forceSwitchToCast()
+            CastBridgeCommand.DETACH_TO_LOCAL -> detachToLocal()
+            CastBridgeCommand.PREPARE_DETACH_KEEP_PLAYING -> nextTeardownRestorePaused = true
+            CastBridgeCommand.PREPARE_CAST_STOP -> prepareForCastStop()
+        }
+    }
+
+    private fun prepareForCastStop() {
+        suppressTeardownRestore = true
+        lastRequestedMediaItem = null
+    }
+
+    internal fun forceSwitchToCast() {
+        pendingHandoffAfterCastContextInit = false
+        cancelPendingStatusSettle()
+        val castForwarding = castForwardingPlayer ?: return
+        if (remoteCastPlayer?.isCastSessionAvailable != true) return
+        if (!isCastingActive) {
+            switchSessionToCast(castForwarding)
+        }
+    }
+
+    internal fun detachToLocal() {
+        pendingHandoffAfterCastContextInit = false
+        cancelPendingStatusSettle()
+        if (isCastingActive) {
+            isCastingActive = false
+            preTeardownCastPositionMs = 0L
+            mediaSession?.setPlayer(exoForwardingPlayer)
+            onActiveForwardingPlayerChanged(exoForwardingPlayer)
+        }
+        nextTeardownRestorePaused = false
+        suppressTeardownRestore = false
+    }
+
     fun recordRequestedMediaItem(item: MediaItem) {
         lastRequestedMediaItem = item
         preTeardownCastPositionMs = 0L
         lastKnownCastPositionMs = 0L
+        suppressTeardownRestore = false
+        nextTeardownRestorePaused = false
     }
 
     fun recordRequestedSpeed(speed: Float) {
@@ -180,12 +286,17 @@ internal class CastPlaybackBridge(
         }
 
     fun stopAllPlayers() {
+        cancelPendingStatusSettle()
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
-        remoteCastPlayer?.let { cast ->
-            runCatchingIgnoring {
-                cast.stop()
-                cast.clearMediaItems()
+        // Only stop RemoteCastPlayer when Roche actually owns active Cast playback; dismissing
+        // local audio must NEVER kill unrelated external Chromecast media.
+        if (isCastingActive && lastRequestedMediaItem != null) {
+            remoteCastPlayer?.let { cast ->
+                runCatchingIgnoring {
+                    cast.stop()
+                    cast.clearMediaItems()
+                }
             }
         }
         lastRequestedMediaItem = null
@@ -196,6 +307,8 @@ internal class CastPlaybackBridge(
 
     fun release() {
         isReleased = true
+        pendingHandoffAfterCastContextInit = false
+        cancelPendingStatusSettle()
         mediaSession = null
         lastRequestedMediaItem = null
         runCatchingIgnoring {
@@ -214,7 +327,7 @@ internal class CastPlaybackBridge(
     }
 
     internal fun capturePreTeardownState() {
-        if (!isCastingActive) return
+        if (!isCastingActive || lastRequestedMediaItem == null) return
         val cast = remoteCastPlayer
         val castMediaCount = cast?.mediaItemCount ?: 0
         val captured =
@@ -238,9 +351,108 @@ internal class CastPlaybackBridge(
         val cast = remoteCastPlayer ?: return
         val castForwarding = castForwardingPlayer ?: return
         if (isCastingActive) return
+        val ctx = castContext
+        if (ctx == null) {
+            // Defer handoff until async CastContext init finishes so we can inspect
+            // RemoteMediaClient.
+            pendingHandoffAfterCastContextInit = true
+            return
+        }
+        pendingHandoffAfterCastContextInit = false
         val activeItem = exoPlayer.currentMediaItem ?: lastRequestedMediaItem
+        val remoteClient = ctx.sessionManager.currentCastSession?.remoteMediaClient
+        val remoteMedia = readRemoteMediaState(remoteClient)
+        val castHasMedia = cast.mediaItemCount > 0 && cast.playbackState != Player.STATE_IDLE
+
+        // Wait briefly for initial MEDIA_STATUS from a newly joined Cast session (both when idle
+        // and when local audio is loaded) so we never race ahead and hijack active remote audio.
+        val statusPending =
+            remoteClient != null &&
+                runCatching { remoteClient.mediaStatus }.getOrNull() == null &&
+                !castHasMedia
+        if (statusPending) {
+            scheduleStatusSettleThenHandoff(remoteClient)
+            return
+        }
+        completeHandoffWithKnownRemoteState(
+            cast = cast,
+            castForwarding = castForwarding,
+            activeItem = activeItem,
+            remoteMedia = remoteMedia,
+            castHasMedia = castHasMedia,
+        )
+    }
+
+    private fun scheduleStatusSettleThenHandoff(remoteClient: RemoteMediaClient) {
+        cancelPendingStatusSettle()
+        val finishSettle = Runnable {
+            cancelPendingStatusSettle()
+            completeSettledHandoffIfReady(remoteClient)
+        }
+        val callback =
+            object : RemoteMediaClient.Callback() {
+                override fun onStatusUpdated() {
+                    mainHandler.post(finishSettle)
+                }
+            }
+        pendingStatusSettleClient = remoteClient
+        pendingStatusSettleCallback = callback
+        pendingStatusSettleRunnable = finishSettle
+        runCatchingIgnoring {
+            remoteClient.registerCallback(callback)
+            remoteClient.requestStatus()
+        }
+        mainHandler.postDelayed(finishSettle, CAST_STATUS_SETTLE_TIMEOUT_MS)
+    }
+
+    private fun completeSettledHandoffIfReady(remoteClient: RemoteMediaClient) {
+        if (isReleased || isCastingActive) return
+        val cast = remoteCastPlayer?.takeIf { it.isCastSessionAvailable } ?: return
+        val castForwarding = castForwardingPlayer ?: return
+        val activeItem = exoPlayer.currentMediaItem ?: lastRequestedMediaItem
+        val settledMedia = readRemoteMediaState(remoteClient)
+        val castHasMedia = cast.mediaItemCount > 0 && cast.playbackState != Player.STATE_IDLE
+        completeHandoffWithKnownRemoteState(
+            cast = cast,
+            castForwarding = castForwarding,
+            activeItem = activeItem,
+            remoteMedia = settledMedia,
+            castHasMedia = castHasMedia,
+        )
+    }
+
+    internal fun cancelPendingStatusSettle() {
+        pendingStatusSettleRunnable?.let(mainHandler::removeCallbacks)
+        pendingStatusSettleRunnable = null
+        val client = pendingStatusSettleClient
+        val cb = pendingStatusSettleCallback
+        pendingStatusSettleClient = null
+        pendingStatusSettleCallback = null
+        if (client != null && cb != null) {
+            runCatchingIgnoring { client.unregisterCallback(cb) }
+        }
+    }
+
+    private fun completeHandoffWithKnownRemoteState(
+        cast: RemoteCastPlayer,
+        castForwarding: RocheSessionForwardingPlayer,
+        activeItem: MediaItem?,
+        remoteMedia: CastRemoteMediaState?,
+        castHasMedia: Boolean,
+    ) {
+        if (activeItem == null) {
+            // If local player is idle and Chromecast already has external media, stay on ExoPlayer
+            // so DockedChromecastMiniBar owns remote controls without polluting local player state.
+            if (remoteMedia?.isActive != true && !castHasMedia) {
+                switchSessionToCast(castForwarding)
+            }
+            return
+        }
+        if (remoteMedia?.isActive == true || castHasMedia) {
+            handleActiveRemoteMediaOnHandoff(cast, castForwarding, activeItem, remoteMedia)
+            return
+        }
         if (!CastHandoffLogic.shouldHandoffToCast(activeItem)) {
-            // Keep ExoPlayer playing locally instead of pausing/clearing or swapping sessions.
             onCastError(NO_PUBLIC_CAST_URL_MESSAGE)
             return
         }
@@ -248,21 +460,56 @@ internal class CastPlaybackBridge(
         val playWhenReady = exoPlayer.playWhenReady
         val speed = exoPlayer.playbackParameters.speed
         lastRequestedSpeed = speed
+        switchSessionToCast(castForwarding)
+        loadItemOntoCast(
+            cast = cast,
+            item = activeItem,
+            positionMs = positionMs,
+            speed = speed,
+            playWhenReady = playWhenReady,
+        )
+    }
+
+    private fun handleActiveRemoteMediaOnHandoff(
+        cast: RemoteCastPlayer,
+        castForwarding: RocheSessionForwardingPlayer,
+        activeItem: MediaItem,
+        remoteMedia: CastRemoteMediaState?,
+    ) {
+        val isConflicting =
+            CastHandoffLogic.hasConflictingRemoteMedia(
+                localMediaId = activeItem.mediaId,
+                localRemoteAudioUrl = CastAudioSourceResolver.resolveMediaItemCastUrl(activeItem),
+                remoteMediaId =
+                    remoteMedia?.mediaId
+                        ?: cast.currentMediaItem?.mediaId?.takeIf { it.isNotBlank() },
+                remoteContentId =
+                    remoteMedia?.contentId
+                        ?: cast.currentMediaItem?.localConfiguration?.uri?.toString(),
+                remoteHasActiveMedia = true,
+            )
+        if (isConflicting) {
+            val deviceName =
+                castContext?.sessionManager?.currentCastSession?.castDevice?.friendlyName
+                    ?: "Chromecast"
+            if (remoteMedia != null) {
+                onCastConnectConflict(deviceName, remoteMedia)
+            } else {
+                onCastError("$deviceName is already playing other audio")
+            }
+        } else {
+            // Same episode is already playing on Chromecast: join without restarting from scratch.
+            switchSessionToCast(castForwarding)
+        }
+    }
+
+    private fun switchSessionToCast(castForwarding: RocheSessionForwardingPlayer) {
         onFlushProgressBeforeHandoff()
         exoPlayer.pause()
         exoPlayer.clearMediaItems()
         isCastingActive = true
         mediaSession?.setPlayer(castForwarding)
         onActiveForwardingPlayerChanged(castForwarding)
-        if (activeItem != null) {
-            loadItemOntoCast(
-                cast = cast,
-                item = activeItem,
-                positionMs = positionMs,
-                speed = speed,
-                playWhenReady = playWhenReady,
-            )
-        }
     }
 
     private fun loadItemOntoCast(
@@ -283,7 +530,13 @@ internal class CastPlaybackBridge(
     }
 
     internal fun handoffCastToExo() {
+        pendingHandoffAfterCastContextInit = false
+        cancelPendingStatusSettle()
         val cast = remoteCastPlayer ?: return
+        val restorePaused = nextTeardownRestorePaused
+        val skipRestore = suppressTeardownRestore
+        nextTeardownRestorePaused = false
+        suppressTeardownRestore = false
         if (!isCastingActive) return
         onFlushProgressBeforeHandoff()
         val restorePosMs =
@@ -295,14 +548,17 @@ internal class CastPlaybackBridge(
                     preTeardownCastPositionMs.takeIf { it > 0L } ?: lastKnownCastPositionMs,
                 controllerFallbackPositionMs = controllerPositionProvider(),
             )
-        val playWhenReady =
+        val castWasPlaying =
             if (cast.mediaItemCount > 0 && cast.playbackState != Player.STATE_IDLE) {
                 cast.playWhenReady
             } else {
                 lastKnownCastPlayWhenReady
             }
+        val playWhenReady = if (restorePaused) false else castWasPlaying
         val restoreSpeed = lastRequestedSpeed.takeIf { it > 0f } ?: cast.playbackParameters.speed
-        val itemToRestore = lastRequestedMediaItem ?: cast.currentMediaItem
+        // Security & UX invariant: NEVER fall back to untrusted `cast.currentMediaItem` when
+        // `lastRequestedMediaItem` is null — only restore Roche-validated local items.
+        val itemToRestore = if (skipRestore) null else lastRequestedMediaItem
         isCastingActive = false
         preTeardownCastPositionMs = 0L
         mediaSession?.setPlayer(exoForwardingPlayer)
@@ -328,6 +584,13 @@ internal class CastPlaybackBridge(
                     sessionTeardownListener,
                     CastSession::class.java,
                 )
+                if (
+                    pendingHandoffAfterCastContextInit &&
+                        remoteCastPlayer?.isCastSessionAvailable == true &&
+                        !isCastingActive
+                ) {
+                    handoffExoToCast()
+                }
             }
         }
     }

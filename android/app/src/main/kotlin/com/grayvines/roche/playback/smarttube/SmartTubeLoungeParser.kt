@@ -7,6 +7,13 @@ import uniffi.roche_core_ffi.loungeParseBindChunks
 import uniffi.roche_core_ffi.loungeParseGetScreenResponse
 import uniffi.roche_core_ffi.loungeParsePairingCode
 import uniffi.roche_core_ffi.loungeParseTokenBatchResponse
+import uniffi.roche_core_ffi.loungeParseYoutubeOembedResponse
+import uniffi.roche_core_ffi.loungeYoutubeOembedUrl
+
+internal data class ParsedYouTubeOembedMeta(
+    val title: String,
+    val authorName: String? = null,
+)
 
 internal data class ParsedLoungeScreen(
     val screenId: String,
@@ -81,6 +88,13 @@ internal object SmartTubeLoungeParser {
 
     fun parseAvailabilityResponse(body: String, expectedScreenId: String? = null): Boolean =
         loungeParseAvailabilityResponse(body, expectedScreenId)
+
+    fun youtubeOembedUrl(videoId: String): String? = loungeYoutubeOembedUrl(videoId)
+
+    fun parseYouTubeOembedResponse(body: String): ParsedYouTubeOembedMeta? =
+        loungeParseYoutubeOembedResponse(body)?.let { parsed ->
+            ParsedYouTubeOembedMeta(title = parsed.title, authorName = parsed.authorName)
+        }
 
     fun parseLoungeBindChunks(body: String): ParsedLoungeBindState {
         val parsed = loungeParseBindChunks(body)

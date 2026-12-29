@@ -237,18 +237,20 @@ export function createVideoHeroController(opts: VideoHeroControllerOptions) {
       }
       const videoId = this.youtubeVideoId;
       if (!videoId) return;
-      const resolvedStart =
-        typeof handoffSec === 'number' && Number.isFinite(handoffSec) && handoffSec >= 0
-          ? handoffSec
-          : src.itemId
-            ? undefined
-            : computeVideoResumeSeconds(src.readProgress ?? 0, src.durationSeconds ?? null);
+      const hasExplicitHandoff =
+        typeof handoffSec === 'number' && Number.isFinite(handoffSec) && handoffSec >= 0;
+      const resolvedStart = hasExplicitHandoff
+        ? handoffSec
+        : src.itemId
+          ? undefined
+          : computeVideoResumeSeconds(src.readProgress ?? 0, src.durationSeconds ?? null);
       void smartTube.playVideo({
         videoId,
         itemId: src.itemId ?? null,
         title: src.originalTitle,
         channel: this.castChannelName,
         startSeconds: resolvedStart,
+        explicitStart: hasExplicitHandoff,
         duration: src.durationSeconds ?? null,
       });
     };

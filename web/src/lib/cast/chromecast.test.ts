@@ -16,8 +16,8 @@ interface FakeCastHarness {
   emitSessionState: (state: string, session?: CastSession | null) => void;
   emitRemoteEvent: (type: string) => void;
   remotePlayer: CastRemotePlayer;
-  loadMediaMock: ReturnType<typeof vi.fn>;
-  endCurrentSessionMock: ReturnType<typeof vi.fn>;
+  loadMediaMock: ReturnType<typeof vi.fn<CastSession['loadMedia']>>;
+  endCurrentSessionMock: ReturnType<typeof vi.fn<CastContext['endCurrentSession']>>;
   setIdleReason: (reason: string | null) => void;
 }
 
@@ -26,8 +26,8 @@ function installFakeCastEnvironment(): FakeCastHarness {
   const remoteListeners = new Map<string, Array<(event: CastRemotePlayerChangedEvent) => void>>();
 
   let idleReason: string | null = null;
-  const loadMediaMock = vi.fn().mockResolvedValue(null);
-  const sendMessageMock = vi.fn().mockResolvedValue(undefined);
+  const loadMediaMock = vi.fn<CastSession['loadMedia']>().mockResolvedValue(null);
+  const sendMessageMock = vi.fn<CastSession['sendMessage']>().mockResolvedValue(undefined);
 
   const session: CastSession = {
     getCastDevice: () => ({ friendlyName: 'Living Room Speaker' }),
@@ -420,5 +420,197 @@ describe('ChromecastStore & AudioPlayerStore integration', () => {
     for (const [, body] of patchSpy.mock.calls) {
       expect((body as { read_progress: number }).read_progress).toBeGreaterThan(0);
     }
+  });
+
+  it('surfaces active external Chromecast media on connect without overwriting it and supports non-destructive local fallback', async () => {
+    const harness = installFakeCastEnvironment();
+    const patchSpy = vi.spyOn(api, 'patch').mockResolvedValue(undefined);
+
+    const externalSession: CastSession = {
+      getCastDevice: () => ({ friendlyName: 'Kitchen Speaker' }),
+      getMediaSession: () => ({
+        mediaSessionId: 9,
+        playerState: 'PLAYING',
+        currentTime: 300,
+        media: {
+          contentId: 'https://other.example/external.mp3',
+          contentType: 'audio/mpeg',
+          duration: 1800,
+          metadata: {
+            title: 'External Episode',
+            subtitle: 'External Show',
+          },
+          customData: {
+            mediaId: 'ext-item-1',
+          },
+        },
+      }),
+      loadMedia: (req) => harness.loadMediaMock(req),
+      sendMessage: () => Promise.resolve(undefined),
+    };
+
+    // Connect passively (e.g. from Cast modal) while Kitchen Speaker is already playing
+    await chromecast.requestCast();
+    harness.emitSessionState('SESSION_RESUMED', externalSession);
+
+    expect(chromecast.isConnected).toBe(true);
+    expect(chromecast.remoteMedia?.title).toBe('External Episode');
+    expect(chromecast.remoteMedia?.subtitle).toBe('External Show');
+    expect(chromecast.remoteMedia?.isExternal).toBe(true);
+    expect(harness.loadMediaMock).not.toHaveBeenCalled();
+
+    // Clicking Play on a Roche podcast triggers castConflict instead of clobbering Kitchen Speaker
+    player.playOrToggle({
+      itemId: 'ep-local-1',
+      title: 'My Episode',
+      feed: 'My Podcast',
+      audioUrl: 'https://cdn.example/mine.mp3',
+      durationSeconds: 600,
+    });
+    expect(player.castConflict).not.toBeNull();
+    expect(player.castConflict?.remoteMedia.title).toBe('External Episode');
+    expect(harness.loadMediaMock).not.toHaveBeenCalled();
+
+    // Choosing "Play in browser" disconnects via endCurrentSession(false) synchronously so speaker keeps playing!
+    player.confirmCastConflictPlayLocally();
+    expect(harness.endCurrentSessionMock).toHaveBeenCalledWith(false);
+    expect(chromecast.isConnected).toBe(false);
+    expect(player.castConflict).toBeNull();
+    expect(player.track?.itemId).toBe('ep-local-1');
+    expect(harness.loadMediaMock).not.toHaveBeenCalled();
+    expect(patchSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps local track isolated when external Chromecast media finishes and adopts same-episode remote media without restarting', async () => {
+    const harness = installFakeCastEnvironment();
+    const patchSpy = vi.spyOn(api, 'patch').mockResolvedValue(undefined);
+
+    // Simulate an earlier cast in this tab, then disconnect
+    player.playOrToggle({
+      itemId: 'ep-earlier',
+      title: 'Earlier Episode',
+      feed: 'Show',
+      audioUrl: 'https://cdn.example/earlier.mp3',
+      durationSeconds: 300,
+    });
+    await player.castCurrentTrack();
+    chromecast.disconnect(true);
+    expect(chromecast.isConnected).toBe(false);
+
+    // Load a local episode, then passively connect to external Chromecast media
+    player.playOrToggle({
+      itemId: 'ep-local-2',
+      title: 'Local Episode',
+      feed: 'Show',
+      audioUrl: 'https://cdn.example/local2.mp3',
+      durationSeconds: 600,
+    });
+    const externalSession: CastSession = {
+      getCastDevice: () => ({ friendlyName: 'Office Speaker' }),
+      getMediaSession: () => ({
+        mediaSessionId: 42,
+        playerState: 'PLAYING',
+        idleReason: 'FINISHED',
+        currentTime: 180,
+        media: {
+          contentId: 'https://other.example/ext2.mp3',
+          contentType: 'audio/mpeg',
+          duration: 300,
+          metadata: { title: 'External Show' },
+        },
+      }),
+      loadMedia: (req) => harness.loadMediaMock(req),
+      sendMessage: () => Promise.resolve(undefined),
+    };
+    await chromecast.requestCast();
+    harness.emitSessionState('SESSION_RESUMED', externalSession);
+    expect(player.isCastingCurrentTrack).toBe(false);
+    patchSpy.mockClear();
+
+    // External media finishes -> must NOT flip isCastingCurrentTrack to true or auto-finish local track!
+    harness.remotePlayer.playerState = 'IDLE';
+    harness.emitRemoteEvent('playerStateChanged');
+    expect(player.isCastingCurrentTrack).toBe(false);
+    expect(player.track?.itemId).toBe('ep-local-2');
+    expect(patchSpy).not.toHaveBeenCalled();
+
+    // Now test adopting the exact same episode when user clicks Play while passively connected
+    player.close();
+    harness.loadMediaMock.mockClear();
+    const matchingSession: CastSession = {
+      getCastDevice: () => ({ friendlyName: 'Office Speaker' }),
+      getMediaSession: () => ({
+        mediaSessionId: 43,
+        playerState: 'PLAYING',
+        currentTime: 250,
+        media: {
+          contentId: 'https://cdn.example/shared.mp3',
+          contentType: 'audio/mpeg',
+          duration: 1000,
+          metadata: { title: 'Shared Episode' },
+          customData: { mediaId: 'ep-shared' },
+        },
+      }),
+      loadMedia: (req) => harness.loadMediaMock(req),
+      sendMessage: () => Promise.resolve(undefined),
+    };
+    harness.emitSessionState('SESSION_RESUMED', matchingSession);
+    expect(chromecast.remoteMedia?.isExternal).toBe(true);
+
+    player.playOrToggle({
+      itemId: 'ep-shared',
+      title: 'Shared Episode',
+      feed: 'Show',
+      audioUrl: 'https://cdn.example/shared.mp3',
+      progress: 0.05,
+      durationSeconds: 1000,
+    });
+    // Must adopt live 250s position without issuing a Cast loadMedia reload!
+    expect(harness.loadMediaMock).not.toHaveBeenCalled();
+    expect(player.castConflict).toBeNull();
+    expect(player.isCastingCurrentTrack).toBe(true);
+    expect(chromecast.remoteMedia?.isExternal).toBe(false);
+    expect(player.track?.currentTime).toBe(250);
+  });
+
+  it('replaces Chromecast when confirming conflict for an already-loaded local track', async () => {
+    const harness = installFakeCastEnvironment();
+
+    player.playOrToggle({
+      itemId: 'ep-loaded',
+      title: 'Already Loaded',
+      feed: 'Show',
+      audioUrl: 'https://cdn.example/loaded.mp3',
+      durationSeconds: 600,
+    });
+
+    const externalSession: CastSession = {
+      getCastDevice: () => ({ friendlyName: 'Den Speaker' }),
+      getMediaSession: () => ({
+        mediaSessionId: 50,
+        playerState: 'PLAYING',
+        currentTime: 90,
+        media: {
+          contentId: 'https://other.example/other.mp3',
+          contentType: 'audio/mpeg',
+          duration: 600,
+          metadata: { title: 'Other Audio' },
+        },
+      }),
+      loadMedia: (req) => harness.loadMediaMock(req),
+      sendMessage: () => Promise.resolve(undefined),
+    };
+    await chromecast.requestCast();
+    harness.emitSessionState('SESSION_RESUMED', externalSession);
+    harness.loadMediaMock.mockClear();
+
+    // User clicks Cast button on player bar -> conflict modal opens for 'connect'
+    await player.castCurrentTrack();
+    expect(player.castConflict?.reason).toBe('connect');
+
+    // Confirming "Replace & cast now" loads the already-loaded local track onto Chromecast!
+    await player.confirmCastConflictReplace();
+    expect(harness.loadMediaMock).toHaveBeenCalledTimes(1);
+    expect(player.isCastingCurrentTrack).toBe(true);
   });
 });

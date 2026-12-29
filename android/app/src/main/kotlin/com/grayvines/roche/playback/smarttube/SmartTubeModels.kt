@@ -26,6 +26,11 @@ enum class SmartTubePlayerStatus {
     BUFFERING,
 }
 
+enum class SmartTubePlaybackOrigin {
+    ROCHE,
+    EXTERNAL,
+}
+
 data class SmartTubePlaybackState(
     val status: SmartTubePlayerStatus = SmartTubePlayerStatus.IDLE,
     val videoId: String? = null,
@@ -34,9 +39,13 @@ data class SmartTubePlaybackState(
     val channel: String = "",
     val currentTimeSec: Double = 0.0,
     val durationSec: Double = 0.0,
+    val origin: SmartTubePlaybackOrigin = SmartTubePlaybackOrigin.ROCHE,
 ) {
     val isActive: Boolean
         get() = !videoId.isNullOrBlank() && status != SmartTubePlayerStatus.IDLE
+
+    val isExternal: Boolean
+        get() = isActive && origin == SmartTubePlaybackOrigin.EXTERNAL
 
     val isPlaying: Boolean
         get() = status == SmartTubePlayerStatus.PLAYING
@@ -57,12 +66,21 @@ data class SmartTubePlaybackState(
 
     val formattedDuration: String
         get() = formatPlaybackClock((durationSec.coerceAtLeast(0.0) * MS_PER_SECOND).toLong())
+
+    val formattedClockSummary: String?
+        get() =
+            when {
+                durationSec > 0.0 -> "$formattedElapsed / $formattedDuration"
+                currentTimeSec > 0.0 -> formattedElapsed
+                else -> null
+            }
 }
 
 data class SmartTubeUiState(
     val devices: List<PairedSmartTubeDevice> = emptyList(),
     val connectedDeviceId: String? = null,
     val availabilityByDeviceId: Map<String, Boolean> = emptyMap(),
+    val playbackByDeviceId: Map<String, SmartTubePlaybackState> = emptyMap(),
     val playback: SmartTubePlaybackState = SmartTubePlaybackState(),
     val volume: Int = DEFAULT_SMARTTUBE_VOLUME,
     val isPairing: Boolean = false,

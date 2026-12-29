@@ -11,6 +11,7 @@
   import { modals } from './lib/stores/modals.svelte';
   import { confirmDialog } from './lib/stores/confirm.svelte';
   import { pageSearch } from './lib/stores/pageSearch.svelte';
+  import { chromecast } from './lib/cast/chromecast.svelte';
   import { smartTube } from './lib/cast/smarttube.svelte';
   import { safeLocalReturnTo } from './lib/returnTo';
   import { shouldIgnoreGlobalShortcut } from './lib/utils/keyboard';
@@ -19,11 +20,14 @@
   import RefreshBanner from './components/RefreshBanner.svelte';
   import Colophon from './components/Colophon.svelte';
   import AudioPlayerBar from './components/AudioPlayerBar.svelte';
+  import ChromecastRemoteBar from './components/ChromecastRemoteBar.svelte';
   import SmartTubeBar from './components/SmartTubeBar.svelte';
   import ToastRegion from './components/ToastRegion.svelte';
   import QuickLogModal from './components/QuickLogModal.svelte';
   import ShortcutsModal from './components/ShortcutsModal.svelte';
   import CastModal from './components/CastModal.svelte';
+  import TvCastConflictModal from './components/TvCastConflictModal.svelte';
+  import CastAudioConflictModal from './components/CastAudioConflictModal.svelte';
   import ConfirmModal from './components/ConfirmModal.svelte';
 
   import AsyncRoute from './components/AsyncRoute.svelte';
@@ -46,7 +50,9 @@
     if (typeof document === 'undefined') return;
     const hasAudioBar = player.hasActiveTrack;
     const hasTvBar = auth.authenticated && smartTube.hasActivePlayback;
-    const active = hasAudioBar || hasTvBar;
+    const hasCastRemoteBar =
+      chromecast.hasActiveRemoteMedia && !player.isCastingCurrentTrack;
+    const active = hasAudioBar || hasTvBar || hasCastRemoteBar;
     document.body.classList.toggle('has-player-bar', active);
     document.documentElement.classList.toggle('has-player-bar', active);
 
@@ -112,11 +118,7 @@
       if (!auth.authenticated) return;
 
       if (e.key === '?') {
-        const otherModalOpen =
-          modals.quickLogOpen ||
-          modals.castModalOpen ||
-          modals.readerLinkSheetOpen ||
-          confirmDialog.open;
+        const otherModalOpen = modals.anyOpen && !modals.shortcutsOpen;
         if (
           shouldIgnoreGlobalShortcut(e, otherModalOpen, {
             allowInsideDialog: modals.shortcutsOpen,
@@ -218,14 +220,24 @@
   <QuickLogModal onSaved={triggerInPlaceReload} />
   <ShortcutsModal />
   <CastModal />
+  <TvCastConflictModal />
+  <CastAudioConflictModal />
   <ConfirmModal />
 {/if}
 
 <ToastRegion />
 
 <div class="roche-bottom-dock" bind:this={bottomDockEl}>
+  {#if auth.authenticated && smartTube.isCheckingBeforeCast && !smartTube.hasActivePlayback}
+    <div class="tv-checking-pill" role="status" aria-live="polite">
+      Checking {smartTube.activeDeviceLabel}…
+    </div>
+  {/if}
   {#if auth.authenticated && smartTube.hasActivePlayback}
     <SmartTubeBar />
+  {/if}
+  {#if chromecast.hasActiveRemoteMedia && !player.isCastingCurrentTrack}
+    <ChromecastRemoteBar />
   {/if}
   {#if auth.authenticated || player.hasActiveTrack}
     <AudioPlayerBar />
@@ -242,5 +254,18 @@
     display: flex;
     flex-direction: column;
     pointer-events: none;
+  }
+
+  .tv-checking-pill {
+    align-self: center;
+    margin-bottom: 0.4rem;
+    padding: 0.3rem 0.75rem;
+    background: var(--paper-deep);
+    color: var(--ink-soft);
+    border: 1px solid var(--rule);
+    border-radius: 999px;
+    font-size: 0.78rem;
+    box-shadow: 0 2px 8px color-mix(in srgb, var(--ink) 12%, transparent);
+    pointer-events: auto;
   }
 </style>

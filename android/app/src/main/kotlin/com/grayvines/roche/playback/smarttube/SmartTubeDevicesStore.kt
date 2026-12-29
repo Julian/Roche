@@ -62,6 +62,18 @@ internal class SmartTubeDevicesStore(
         }
     }
 
+    suspend fun updateDeviceIfPresent(device: PairedSmartTubeDevice) {
+        dataStore.edit { prefs ->
+            val current = decodeDevices(prefs[KEY_DEVICES_JSON])
+            if (current.any { it.id == device.id }) {
+                val updated = current.map { existing ->
+                    if (existing.id == device.id) device else existing
+                }
+                prefs[KEY_DEVICES_JSON] = encodeDevices(updated)
+            }
+        }
+    }
+
     suspend fun removeDevice(deviceId: String) {
         dataStore.edit { prefs ->
             val current = decodeDevices(prefs[KEY_DEVICES_JSON])
