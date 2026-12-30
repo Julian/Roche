@@ -8,17 +8,20 @@ use crate::{
         dom::{DomNode, parse_html_fragment},
         policy::{PROSE_CLEAN_CONTENT_TAGS, is_block_tag},
     },
-    url_guard::parse_public_url,
+    url_guard::{MAX_SYNC_URL_LEN, parse_public_url},
 };
 
 /// Maximum number of structured chapters retained per episode.
 pub(super) const MAX_PODCAST_CHAPTERS: usize = 500;
+/// Maximum raw JSON chapter elements inspected before sorting and truncating.
+const MAX_RAW_JSON_CHAPTERS: usize = 4_096;
+/// Maximum byte length accepted for a Podcasting 2.0 JSON chapters document (2 MiB).
+const MAX_CHAPTERS_JSON_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum allowed length for MIME type strings stored in podcast episode metadata.
 const MAX_MIME_TYPE_LEN: usize = 128;
 /// Maximum allowed chapter title length in characters.
 const MAX_CHAPTER_TITLE_CHARS: usize = 512;
 /// Upper bound on JSON chapter `startTime` seconds (~1 year) to prevent `f64 -> i64` overflow.
-#[cfg(test)]
 const MAX_CHAPTER_START_SECS: f64 = 31_536_000.0;
 /// Upper bound on chapter `start_ms` (~1 year).
 const MAX_CHAPTER_START_MS: i64 = 31_536_000_000;
@@ -88,8 +91,11 @@ pub(super) fn parse_podlove_timestamp_ms(raw: &str) -> Option<i64> {
 }
 
 fn sanitize_public_url_opt(raw: Option<&str>) -> Option<String> {
-    let trimmed = raw.map(str::trim).filter(|s| !s.is_empty())?;
-    parse_public_url(trimmed).ok().map(String::from)
+    let trimmed = raw.map(str::trim).filter(|s| !s.is_empty() && s.len() <= MAX_SYNC_URL_LEN)?;
+    parse_public_url(trimmed)
+        .ok()
+        .filter(|u| u.as_str().len() <= MAX_SYNC_URL_LEN)
+        .map(String::from)
 }
 
 /// Validates and trims a podcast MIME type string, rejecting empty values, control characters,
@@ -142,12 +148,16 @@ pub(super) fn normalize_podcast_chapters(chapters: Vec<PodcastChapter>) -> Vec<P
 
 /// Parses a Podcasting 2.0 JSON chapters document (`{"chapters": [...]}`).
 ///
-/// Tolerates individual malformed elements, validates URLs via [`parse_public_url`], sorts by
-/// `start_ms`, deduplicates, and caps at [`MAX_PODCAST_CHAPTERS`].
-#[cfg(test)]
+/// Strips an optional leading UTF-8 BOM, enforces a 2 MiB size cap, skips hidden (`toc: false`)
+/// and malformed elements, validates `url`/`img` via [`parse_public_url`], sorts ascending by
+/// `start_ms`, deduplicates by `start_ms`, and caps at [`MAX_PODCAST_CHAPTERS`].
 #[must_use]
-fn parse_podcast_json_chapters(raw_json: &str) -> Vec<PodcastChapter> {
-    let Ok(Value::Object(root)) = serde_json::from_str::<Value>(raw_json) else {
+pub fn parse_podcast_json_chapters(raw_json: &str) -> Vec<PodcastChapter> {
+    let clean = raw_json.strip_prefix('\u{FEFF}').unwrap_or(raw_json).trim();
+    if clean.is_empty() || clean.len() > MAX_CHAPTERS_JSON_BYTES {
+        return Vec::new();
+    }
+    let Ok(Value::Object(root)) = serde_json::from_str::<Value>(clean) else {
         return Vec::new();
     };
     let Some(arr) = root.get("chapters").and_then(Value::as_array) else {
@@ -155,6 +165,7 @@ fn parse_podcast_json_chapters(raw_json: &str) -> Vec<PodcastChapter> {
     };
     let parsed: Vec<PodcastChapter> = arr
         .iter()
+        .take(MAX_RAW_JSON_CHAPTERS)
         .filter_map(|el| {
             let obj = el.as_object()?;
             if obj.get("toc").and_then(Value::as_bool) == Some(false) {
@@ -165,13 +176,13 @@ fn parse_podcast_json_chapters(raw_json: &str) -> Vec<PodcastChapter> {
                 return None;
             }
             #[allow(clippy::cast_possible_truncation)]
-            let start_ms = (secs * 1_000.0).round() as i64;
-            let title = sanitize_chapter_title(obj.get("title").and_then(Value::as_str)?)?;
+            let start_ms = ((secs * 1_000.0).round() as i64).max(0);
+            let title = obj.get("title").and_then(Value::as_str)?.to_owned();
             Some(PodcastChapter {
                 title,
                 start_ms,
-                link: sanitize_public_url_opt(obj.get("url").and_then(Value::as_str)),
-                image_url: sanitize_public_url_opt(obj.get("img").and_then(Value::as_str)),
+                link: obj.get("url").and_then(Value::as_str).map(str::to_owned),
+                image_url: obj.get("img").and_then(Value::as_str).map(str::to_owned),
             })
         })
         .collect();
@@ -1044,5 +1055,91 @@ mod tests {
                 "expected None for {invalid:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_parse_podcast_json_chapters_hardening_edge_cases() {
+        use std::fmt::Write as _;
+
+        // BOM prefix, unsorted, -0.0, fractional rounding, toc: true/false/omitted, SSRF urls, non-object elements
+        let bom_doc = "\u{FEFF}{
+            \"version\": \"1.2.0\",
+            \"chapters\": [
+                null,
+                42,
+                \"bad\",
+                {\"startTime\": 90.125, \"title\": \"Third\", \"toc\": true, \"url\": \"https://example.com/3\", \"img\": \"https://cdn.example.com/3.webp\"},
+                {\"startTime\": -0.0, \"title\": \"Zero\", \"url\": \"http://100.64.0.1/tailnet\", \"img\": \"https://user:pass@cdn.example.com/x.jpg\"},
+                {\"startTime\": 45.0, \"title\": \"Hidden Sponsor\", \"toc\": false},
+                {\"startTime\": 31536001, \"title\": \"Over One Year\"},
+                {\"startTime\": 1e200, \"title\": \"Huge Float\"},
+                {\"startTime\": -0.001, \"title\": \"Slightly Negative\"},
+                {\"startTime\": 10, \"title\": \"\"},
+                {\"startTime\": 10},
+                {\"startTime\": 12.3456, \"title\": \"Second\"}
+            ]
+        }";
+        let parsed = parse_podcast_json_chapters(bom_doc);
+        assert_eq!(
+            parsed,
+            vec![
+                PodcastChapter {
+                    title: "Zero".to_owned(),
+                    start_ms: 0,
+                    link: None,
+                    image_url: None,
+                },
+                PodcastChapter {
+                    title: "Second".to_owned(),
+                    start_ms: 12_346,
+                    link: None,
+                    image_url: None,
+                },
+                PodcastChapter {
+                    title: "Third".to_owned(),
+                    start_ms: 90_125,
+                    link: Some("https://example.com/3".to_owned()),
+                    image_url: Some("https://cdn.example.com/3.webp".to_owned()),
+                },
+            ]
+        );
+
+        // Overlong URLs (> MAX_SYNC_URL_LEN) are stripped while preserving the chapter itself
+        let overlong_url = format!("https://example.com/{}", "a".repeat(MAX_SYNC_URL_LEN));
+        let overlong_doc = format!(
+            r#"{{"version":"1.2.0","chapters":[{{"startTime":5,"title":"Keep Me","url":"{overlong_url}","img":"{overlong_url}"}}]}}"#
+        );
+        let overlong_parsed = parse_podcast_json_chapters(&overlong_doc);
+        assert_eq!(overlong_parsed.len(), 1);
+        assert_eq!(overlong_parsed[0].title, "Keep Me");
+        assert_eq!(overlong_parsed[0].link, None);
+        assert_eq!(overlong_parsed[0].image_url, None);
+
+        // Invalid / non-object / missing chapters / malformed JSON returns empty Vec
+        for bad in [
+            "",
+            "   ",
+            "[]",
+            "null",
+            "{\"version\":\"1.2.0\"}",
+            "{\"chapters\":\"not-array\"}",
+            "{invalid",
+        ] {
+            assert_eq!(parse_podcast_json_chapters(bad), Vec::new(), "bad={bad:?}");
+        }
+
+        // Caps chapters at MAX_PODCAST_CHAPTERS (500) even when >500 unsorted chapters are supplied
+        let mut big = String::from(r#"{"version":"1.2.0","chapters":["#);
+        for i in (0..650).rev() {
+            if i != 649 {
+                big.push(',');
+            }
+            let _ = write!(big, r#"{{"startTime":{i},"title":"Ch {i}"}}"#);
+        }
+        big.push_str("]}");
+        let capped = parse_podcast_json_chapters(&big);
+        assert_eq!(capped.len(), MAX_PODCAST_CHAPTERS);
+        assert_eq!(capped[0].start_ms, 0);
+        assert_eq!(capped[499].start_ms, 499_000);
     }
 }

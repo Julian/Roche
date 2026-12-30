@@ -3,6 +3,7 @@ mod arxiv;
 pub(crate) mod date;
 mod favicon;
 mod html_discovery;
+mod json_feed;
 mod opml;
 mod podcast;
 mod podcast_filter;
@@ -40,8 +41,8 @@ pub use podcast::{
     PodcastChapter, PodcastEpisodeMeta, backfill_podcast_metadata_json,
     backfill_podcast_metadata_json_with_progress, extract_podcast_metadata_from_json_str,
     extract_podcast_metadata_from_value, merge_podcast_metadata_json,
-    parse_chapters_from_episode_notes, sanitize_entry_metadata_podcast_fields,
-    sanitize_entry_metadata_podcast_json_str,
+    parse_chapters_from_episode_notes, parse_podcast_json_chapters,
+    sanitize_entry_metadata_podcast_fields, sanitize_entry_metadata_podcast_json_str,
 };
 pub use podcast_filter::matches_podcast_episode_filter;
 pub use subscription_url::{is_subscribe_on_android_host, unwrap_feed_subscription_url};
@@ -479,8 +480,8 @@ pub fn resolve_subscribed_feed_title(
     if should_upgrade { clean_fallback.to_owned() } else { existing_title.to_owned() }
 }
 
-/// Normalized item returned by [`parse_feed_xml`] across RSS, Atom, RDF, Podcast, arXiv, and
-/// `YouTube` Atom feeds.
+/// Normalized item returned by [`parse_feed_document`] / [`parse_feed_xml`] across RSS, Atom,
+/// RDF, Podcast, JSON Feed, arXiv, and `YouTube` Atom feeds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ParsedFeedItem {
@@ -540,7 +541,7 @@ impl ParsedFeedItem {
     }
 }
 
-/// Normalized feed batch returned by [`parse_feed_xml`].
+/// Normalized feed batch returned by [`parse_feed_document`] / [`parse_feed_xml`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ParsedFeedBatch {
@@ -551,6 +552,8 @@ pub struct ParsedFeedBatch {
     pub site_url: Option<Url>,
     pub feed_thumbnail_url: Option<String>,
     pub episode_fallback_thumbnail_url: Option<String>,
+    /// Validated public URL advertised by a channel-level `<itunes:new-feed-url>` redirect tag.
+    pub new_feed_url: Option<String>,
     pub items: Vec<ParsedFeedItem>,
 }
 
@@ -558,10 +561,10 @@ pub(super) fn non_empty_opt(s: String) -> Option<String> {
     (!s.trim().is_empty()).then_some(s)
 }
 
-/// Dispatches XML feed parsing across `YouTube` Atom, arXiv, and RSS/Atom/RDF/Podcast feeds based
-/// on the requested [`FeedType`] and optional HTTP(S) `feed_url`.
-pub fn parse_feed_xml(
-    xml: &str,
+/// Dispatches feed parsing across `YouTube` Atom, arXiv, JSON Feed 1.0/1.1, and
+/// RSS/Atom/RDF/Podcast feeds based on the requested [`FeedType`] and optional HTTP(S) `feed_url`.
+pub fn parse_feed_document(
+    content: &str,
     feed_url: Option<&Url>,
     feed_type: FeedType,
 ) -> Result<ParsedFeedBatch> {
@@ -569,12 +572,28 @@ pub fn parse_feed_xml(
         matches!(u.scheme(), "http" | "https") && u.host_str().is_some_and(|h| !h.is_empty())
     });
     if feed_type == FeedType::Youtube || http_feed_url.is_some_and(is_youtube_feed_url) {
-        return youtube::parse_youtube_feed_batch(xml);
+        return youtube::parse_youtube_feed_batch(content);
     }
     if feed_type == FeedType::Arxiv || http_feed_url.is_some_and(|u| is_arxiv_host(u.host_str())) {
-        return arxiv::parse_arxiv_feed_batch(xml, feed_url);
+        return arxiv::parse_arxiv_feed_batch(content, feed_url);
     }
-    rss::parse_rss_feed_batch(xml, feed_url, feed_type == FeedType::Podcast)
+    let trimmed = content.strip_prefix('\u{FEFF}').unwrap_or(content).trim_start();
+    if trimmed.starts_with('{') {
+        return json_feed::parse_json_feed_batch(trimmed, feed_url, feed_type == FeedType::Podcast);
+    }
+    rss::parse_rss_feed_batch(content, feed_url, feed_type == FeedType::Podcast)
+}
+
+/// Dispatches feed parsing across `YouTube` Atom, arXiv, JSON Feed 1.0/1.1, and
+/// RSS/Atom/RDF/Podcast feeds based on the requested [`FeedType`] and optional HTTP(S) `feed_url`.
+///
+/// Delegates to [`parse_feed_document`].
+pub fn parse_feed_xml(
+    xml: &str,
+    feed_url: Option<&Url>,
+    feed_type: FeedType,
+) -> Result<ParsedFeedBatch> {
+    parse_feed_document(xml, feed_url, feed_type)
 }
 
 #[cfg(test)]
@@ -929,5 +948,29 @@ Abstract: We study attention.</description>
             ),
             "Oxford VSI"
         );
+    }
+
+    #[test]
+    fn test_parse_feed_xml_dispatches_json_feed_and_rejects_generic_json() {
+        let json_feed = "\u{FEFF}{\"version\":\"https://jsonfeed.org/version/1.1\",\"title\":\"JSON Blog\",\"home_page_url\":\"https://jsonblog.example.org/\",\"items\":[{\"id\":\"1\",\"url\":\"https://jsonblog.example.org/p1\",\"title\":\"Hello JSON\",\"content_text\":\"Body text\"}]}";
+        let feed_url = Url::parse("https://jsonblog.example.org/feed.json").unwrap();
+        let batch = parse_feed_xml(json_feed, Some(&feed_url), FeedType::Rss).unwrap();
+        assert_eq!(batch.resolved_feed_type, FeedType::Rss);
+        assert_eq!(batch.title.as_deref(), Some("JSON Blog"));
+        assert_eq!(batch.items.len(), 1);
+        assert_eq!(batch.items[0].title, "Hello JSON");
+
+        // Non-feed payloads (arbitrary JSON, JSON array, missing version, HTML 404) fail cleanly
+        for bad in [
+            r#"{"title": "Not a feed"}"#,
+            r#"{"items": []}"#,
+            r#"[{"id": 1}]"#,
+            "<!DOCTYPE html><html><head><title>404 Not Found</title></head><body>Missing</body></html>",
+        ] {
+            assert!(
+                parse_feed_document(bad, None, FeedType::Rss).is_err(),
+                "expected Err for non-feed document: {bad}"
+            );
+        }
     }
 }

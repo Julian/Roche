@@ -149,6 +149,7 @@ pub(super) struct RawXmlFeed {
     pub(super) channel_image: Option<RawXmlUrl>,
     pub(super) itunes_image: Option<RawXmlUrl>,
     pub(super) itunes_author: Option<String>,
+    pub(super) itunes_new_feed_url: Option<String>,
     pub(super) podcast_signals: RawXmlPodcastSignals,
     pub(super) entries: Vec<RawXmlEntry>,
 }
@@ -175,6 +176,7 @@ enum CaptureTarget {
     FeedIcon,
     FeedChannelImageUrl,
     FeedItunesAuthor,
+    FeedItunesNewFeedUrl,
     EntryGuid { is_permalink: bool },
     EntryTitle,
     EntryMediaTitle,
@@ -213,6 +215,7 @@ impl CaptureTarget {
             | Self::FeedIcon
             | Self::FeedChannelImageUrl
             | Self::FeedItunesAuthor
+            | Self::FeedItunesNewFeedUrl
             | Self::EntryGuid { .. }
             | Self::EntryTitle
             | Self::EntryMediaTitle
@@ -802,6 +805,15 @@ impl XmlFeedParserState {
         }
         if local.eq_ignore_ascii_case("new-feed-url") {
             self.feed.podcast_signals.has_other_podcast_channel_tag = true;
+            if !is_empty && self.feed.itunes_new_feed_url.is_none() {
+                self.begin_capture(
+                    CaptureTarget::FeedItunesNewFeedUrl,
+                    CaptureMode::PlainText,
+                    raw_name,
+                    None,
+                );
+                return true;
+            }
             return is_empty;
         }
         if is_empty {
@@ -1605,6 +1617,11 @@ impl XmlFeedParserState {
             CaptureTarget::FeedItunesAuthor => {
                 if self.feed.itunes_author.is_none() {
                     self.feed.itunes_author = Some(finalized);
+                }
+            }
+            CaptureTarget::FeedItunesNewFeedUrl => {
+                if self.feed.itunes_new_feed_url.is_none() {
+                    self.feed.itunes_new_feed_url = Some(finalized);
                 }
             }
             CaptureTarget::AuthorName => {

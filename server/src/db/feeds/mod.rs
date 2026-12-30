@@ -1053,8 +1053,11 @@ impl<'a> FeedRepo<'a> {
             tx,
             &ReactivateFeedParams {
                 url: xml_url_str,
-                requested_feed_type: (outline.feed_type == FeedType::Podcast)
-                    .then_some(FeedType::Podcast),
+                requested_feed_type: if outline.explicit_feed_type {
+                    Some(outline.feed_type)
+                } else {
+                    (outline.feed_type == FeedType::Podcast).then_some(FeedType::Podcast)
+                },
                 title: clean_title,
                 site_url: clean_site_url.as_deref(),
                 show_in_inbox: (!outline.show_in_inbox).then_some(false),

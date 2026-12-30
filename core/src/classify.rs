@@ -73,6 +73,23 @@ const KNOWN_PODCAST_FEED_HOSTS: [&str; 27] = [
 ];
 const KNOWN_GENERIC_FEED_HOSTS: [&str; 4] =
     ["feeds.feedburner.com", "feeds2.feedburner.com", "feedproxy.google.com", "feeds.npr.org"];
+const JSON_FEED_FILENAMES: [&str; 5] =
+    ["feed.json", "rss.json", "atom.json", "podcast.json", "jsonfeed.json"];
+const NON_FEED_JSON_FILENAMES: [&str; 13] = [
+    "api.json",
+    "package.json",
+    "manifest.json",
+    "asset-manifest.json",
+    "data.json",
+    "config.json",
+    "settings.json",
+    "swagger.json",
+    "openapi.json",
+    "search.json",
+    "search-index.json",
+    "oembed.json",
+    "schema.json",
+];
 pub(crate) const NON_FEED_WEB_EXTENSIONS: [&str; 21] = [
     "html", "htm", "xhtml", "php", "asp", "aspx", "jsp", "css", "js", "json", "png", "jpg", "jpeg",
     "gif", "webp", "avif", "svg", "ico", "pdf", "txt", "zip",
@@ -170,7 +187,57 @@ fn has_non_feed_web_extension(clean_path: &str) -> bool {
     NON_FEED_WEB_EXTENSIONS.contains(&ext)
 }
 
+fn has_path_segment(clean_path: &str, expected: &str) -> bool {
+    clean_path.split('/').any(|seg| seg == expected)
+}
+
+pub(crate) fn is_disallowed_json_api_path(clean_path: &str) -> bool {
+    has_path_segment(clean_path, "wp-json") || has_path_segment(clean_path, "api")
+}
+
+pub(crate) fn is_non_feed_json_filename(clean_path: &str) -> bool {
+    let last_segment = clean_path.rsplit('/').next().unwrap_or("");
+    NON_FEED_JSON_FILENAMES.contains(&last_segment)
+}
+
+fn is_json_feed_path(clean_path: &str) -> bool {
+    if clean_path.is_empty() || is_disallowed_json_api_path(clean_path) {
+        return false;
+    }
+    if clean_path.ends_with("/feed/json")
+        || clean_path.ends_with("/feeds/json")
+        || clean_path.ends_with("/podcast/json")
+        || clean_path.ends_with("/podcasts/json")
+    {
+        return true;
+    }
+    let last_segment = clean_path.rsplit('/').next().unwrap_or("");
+    if JSON_FEED_FILENAMES.contains(&last_segment) {
+        return true;
+    }
+    (clean_path.starts_with("/feeds/") || clean_path.contains("/feed/podcast/"))
+        && std::path::Path::new(last_segment)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        && !NON_FEED_JSON_FILENAMES.contains(&last_segment)
+}
+
+fn is_podcast_json_feed_path(clean_path: &str) -> bool {
+    if clean_path.is_empty() || is_disallowed_json_api_path(clean_path) {
+        return false;
+    }
+    let last_segment = clean_path.rsplit('/').next().unwrap_or("");
+    last_segment == "podcast.json"
+        || clean_path.ends_with("/podcast/json")
+        || clean_path.ends_with("/podcasts/json")
+        || clean_path.ends_with("/podcast/feed.json")
+        || clean_path.ends_with("/podcasts/feed.json")
+        || (clean_path.contains("/feed/podcast/") && is_json_feed_path(clean_path))
+}
+
 fn has_feed_query_param(url: &Url, podcast_only: bool) -> bool {
+    let clean_path = url.path().trim_end_matches('/').to_ascii_lowercase();
+    let disallow_json = is_disallowed_json_api_path(&clean_path);
     url.query_pairs().any(|(k, v)| {
         if !k.eq_ignore_ascii_case("feed") {
             return false;
@@ -180,12 +247,14 @@ fn has_feed_query_param(url: &Url, podcast_only: bool) -> bool {
             val == "podcast"
         } else {
             matches!(val.as_str(), "rss" | "rss2" | "atom" | "rdf" | "podcast")
+                || (!disallow_json && matches!(val.as_str(), "json" | "jsonfeed"))
         }
     })
 }
 
 fn is_direct_feed_path(clean_path: &str) -> bool {
-    FEED_PATH_SUFFIXES.iter().any(|suffix| clean_path.ends_with(suffix))
+    is_json_feed_path(clean_path)
+        || FEED_PATH_SUFFIXES.iter().any(|suffix| clean_path.ends_with(suffix))
         || (clean_path.contains("/feed/podcast/") && !has_non_feed_web_extension(clean_path))
         || (clean_path.starts_with("/feeds/") && !has_non_feed_web_extension(clean_path))
 }
@@ -202,7 +271,7 @@ pub(crate) fn is_podcast_feed_url(url: &Url) -> bool {
     let clean_path = url.path().trim_end_matches('/').to_ascii_lowercase();
     let has_clean_feed_path = !clean_path.is_empty()
         && !clean_path.starts_with("/~")
-        && !has_non_feed_web_extension(&clean_path);
+        && (!has_non_feed_web_extension(&clean_path) || is_json_feed_path(&clean_path));
     if KNOWN_PODCAST_FEED_HOSTS.contains(&host.as_str()) && has_clean_feed_path {
         return true;
     }
@@ -215,6 +284,9 @@ pub(crate) fn is_podcast_feed_url(url: &Url) -> bool {
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("rss"))
     {
+        return true;
+    }
+    if is_podcast_json_feed_path(&clean_path) {
         return true;
     }
     if !has_non_feed_web_extension(&clean_path)
@@ -244,7 +316,7 @@ fn is_direct_http_feed_url(url: &Url) -> bool {
     if KNOWN_GENERIC_FEED_HOSTS.contains(&host.as_str())
         && !clean_path.is_empty()
         && !clean_path.starts_with("/~")
-        && !has_non_feed_web_extension(&clean_path)
+        && (!has_non_feed_web_extension(&clean_path) || is_json_feed_path(&clean_path))
     {
         return true;
     }
@@ -574,5 +646,70 @@ mod tests {
             extract_host_title("pcast://oxfordacademic.blubrry.net/feed/podcast/"),
             "oxfordacademic.blubrry.net"
         );
+    }
+
+    #[test]
+    fn test_json_feed_url_classification_positive_and_negative_guards() {
+        for (url, expected_type) in [
+            ("https://example.com/feed.json", FeedType::Rss),
+            ("https://example.com/blog/feed.json", FeedType::Rss),
+            ("https://example.com/rss.json", FeedType::Rss),
+            ("https://example.com/atom.json", FeedType::Rss),
+            ("https://example.com/jsonfeed.json", FeedType::Rss),
+            ("https://example.com/podcast.json", FeedType::Podcast),
+            ("https://example.com/show/podcast.json", FeedType::Podcast),
+            ("https://example.com/podcast/feed.json", FeedType::Podcast),
+            ("https://example.com/podcasts/feed.json", FeedType::Podcast),
+            ("https://example.com/feed/json", FeedType::Rss),
+            ("https://example.com/feed/json/", FeedType::Rss),
+            ("https://daringfireball.net/feeds/json", FeedType::Rss),
+            ("https://example.com/feeds/index.json", FeedType::Rss),
+            ("https://example.com/feeds/main.json", FeedType::Rss),
+            ("https://example.com/feeds/blog/posts.json", FeedType::Rss),
+            ("https://example.com/podcast/json", FeedType::Podcast),
+            ("https://example.com/feed/podcast/show.json", FeedType::Podcast),
+            ("https://feeds.megaphone.fm/feed.json", FeedType::Podcast),
+            ("https://example.com/?feed=json", FeedType::Rss),
+            ("feed://example.com/podcast.json", FeedType::Podcast),
+        ] {
+            assert!(is_direct_feed_url(url), "expected direct JSON feed for {url}");
+            assert!(is_likely_feed_url(url), "expected likely JSON feed for {url}");
+            assert_eq!(infer_feed_type_str(url), expected_type, "feed type mismatch for {url}");
+        }
+
+        for non_feed in [
+            "https://docs.example.com/index.json",
+            "https://site.example.com/search/index.json",
+            "https://example.com/api.json",
+            "https://example.com/package.json",
+            "https://example.com/manifest.json",
+            "https://example.com/asset-manifest.json",
+            "https://example.com/data.json",
+            "https://example.com/config.json",
+            "https://example.com/search.json",
+            "https://example.com/search-index.json",
+            "https://example.com/oembed.json",
+            "https://example.com/schema.json",
+            "https://example.com/swagger.json",
+            "https://example.com/openapi.json",
+            "https://example.com/wp-json/wp/v2/posts",
+            "https://example.com/wp-json/wp/v2/posts.json",
+            "https://example.com/wp-json/feed.json",
+            "https://example.com/wp-json/wp/v2/posts?feed=json",
+            "https://example.com/api/v1/users.json",
+            "https://example.com/api/v1/index.json",
+            "https://example.com/api/feed.json",
+            "https://example.com/api/posts?feed=jsonfeed",
+            "https://example.com/feeds/config.json",
+            "https://example.com/feeds/search.json",
+            "https://example.com/feeds/api.json",
+            "https://example.com/feeds/.json",
+            "https://feeds.megaphone.fm/manifest.json",
+            "https://feeds.megaphone.fm/api.json",
+        ] {
+            assert!(!is_direct_feed_url(non_feed), "unexpected JSON feed for {non_feed}");
+            assert!(!is_likely_feed_url(non_feed), "unexpected likely JSON feed for {non_feed}");
+            assert_eq!(infer_feed_type_str(non_feed), FeedType::Rss, "type for {non_feed}");
+        }
     }
 }

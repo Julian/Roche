@@ -43,6 +43,7 @@ impl FeedService<'_> {
                 html_url: f.site_url,
                 title: f.title,
                 show_in_inbox: f.show_in_inbox,
+                explicit_feed_type: true,
             })
             .collect();
         Ok(OpmlDocument::to_xml(&outlines))

@@ -17,9 +17,10 @@ use roche_core::{
         is_valid_youtube_continuation_token, map_antennapod_episode, map_antennapod_feed,
         matches_podcast_episode_filter, merge_antennapod_feed_settings,
         merge_antennapod_queue_order, parse_chapters_from_episode_notes, parse_duration_secs,
-        parse_feed_xml, parse_youtube_browse_continuation_with_options,
-        parse_youtube_browse_html_with_options, resolve_subscribed_feed_title,
-        sanitize_entry_metadata_podcast_json_str, validate_antennapod_db_header,
+        parse_feed_xml, parse_podcast_json_chapters,
+        parse_youtube_browse_continuation_with_options, parse_youtube_browse_html_with_options,
+        resolve_subscribed_feed_title, sanitize_entry_metadata_podcast_json_str,
+        validate_antennapod_db_header,
     },
 };
 use url::Url;
@@ -68,6 +69,12 @@ pub fn feed_parse_xml(
 #[must_use]
 pub fn podcast_parse_show_notes_chapters(raw_html_or_text: String) -> Vec<PodcastChapter> {
     parse_chapters_from_episode_notes(&raw_html_or_text)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn podcast_parse_json_chapters(raw_json: String) -> Vec<PodcastChapter> {
+    parse_podcast_json_chapters(&raw_json)
 }
 
 #[uniffi::export]
@@ -805,5 +812,82 @@ mod tests {
             ),
             "VSI Podcast"
         );
+    }
+
+    #[test]
+    fn ffi_json_feed_new_feed_url_json_chapters_and_opml_podcast_inference() {
+        // 1. JSON Feed 1.1 parsed seamlessly through feed_parse_xml
+        let json_feed = r#"{
+            "version": "https://jsonfeed.org/version/1.1",
+            "title": "JSON Podcast",
+            "home_page_url": "https://jpod.example.org/",
+            "items": [
+                {
+                    "id": "ep-1",
+                    "url": "https://jpod.example.org/ep1",
+                    "title": "Ep 1",
+                    "content_html": "<p>Notes</p><script>bad()</script>",
+                    "attachments": [
+                        {"url": "https://cdn.jpod.example.org/ep1.mp3", "mime_type": "audio/mpeg", "size_in_bytes": 12000000, "duration_in_seconds": 600}
+                    ]
+                }
+            ]
+        }"#;
+        let json_batch = feed_parse_xml(
+            json_feed.to_owned(),
+            "https://jpod.example.org/feed.json".to_owned(),
+            FeedType::Rss,
+        )
+        .unwrap();
+        assert_eq!(json_batch.resolved_feed_type, FeedType::Podcast);
+        assert_eq!(json_batch.title.as_deref(), Some("JSON Podcast"));
+        assert_eq!(json_batch.items.len(), 1);
+        assert_eq!(json_batch.items[0].content_html.as_deref(), Some("<p>Notes</p>"));
+        assert_eq!(json_batch.items[0].duration_secs, Some(600));
+
+        // 2. <itunes:new-feed-url> surfaced on ParsedFeedBatch
+        let moved_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <channel>
+            <title>Moved Pod</title>
+            <itunes:new-feed-url>https://new.example.org/feed.xml</itunes:new-feed-url>
+          </channel>
+        </rss>"#;
+        let moved_batch = feed_parse_xml(
+            moved_xml.to_owned(),
+            "https://old.example.org/feed.xml".to_owned(),
+            FeedType::Podcast,
+        )
+        .unwrap();
+        assert_eq!(moved_batch.new_feed_url.as_deref(), Some("https://new.example.org/feed.xml"));
+
+        // 3. Podcasting 2.0 JSON chapters via FFI
+        let chapters = podcast_parse_json_chapters(
+            r#"{"version":"1.2.0","chapters":[
+                {"startTime": 30, "title": "Topic", "url": "https://example.org/t"},
+                {"startTime": 0, "title": "Intro", "img": "http://127.0.0.1/ssrf.jpg"},
+                {"startTime": 15, "title": "Ad", "toc": false}
+            ]}"#
+            .to_owned(),
+        );
+        assert_eq!(chapters.len(), 2);
+        assert_eq!(chapters[0].title, "Intro");
+        assert_eq!(chapters[0].start_ms, 0);
+        assert_eq!(chapters[0].image_url, None);
+        assert_eq!(chapters[1].title, "Topic");
+        assert_eq!(chapters[1].start_ms, 30_000);
+        assert_eq!(chapters[1].link.as_deref(), Some("https://example.org/t"));
+
+        // 4. OPML podcast host inference & explicit_feed_type across FFI
+        let opml = r#"<opml version="2.0"><body>
+            <outline type="rss" text="Megaphone" xmlUrl="https://feeds.megaphone.fm/demo" />
+            <outline type="rss" rocheFeedType="rss" text="Explicit RSS" xmlUrl="https://feeds.megaphone.fm/rss-only" />
+        </body></opml>"#;
+        let outlines = opml_parse_document(opml.to_owned()).unwrap();
+        assert_eq!(outlines.len(), 2);
+        assert_eq!(outlines[0].feed_type, FeedType::Podcast);
+        assert!(!outlines[0].explicit_feed_type);
+        assert_eq!(outlines[1].feed_type, FeedType::Rss);
+        assert!(outlines[1].explicit_feed_type);
     }
 }

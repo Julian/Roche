@@ -92,6 +92,7 @@ pub(super) fn parse_arxiv_feed_batch(
         site_url,
         feed_thumbnail_url: None,
         episode_fallback_thumbnail_url: None,
+        new_feed_url: None,
         items,
     })
 }

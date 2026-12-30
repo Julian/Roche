@@ -34,6 +34,7 @@ internal data class ParsedOpmlOutline(
     val title: String?,
     val htmlUrl: String? = null,
     val showInInbox: Boolean = true,
+    val explicitFeedType: Boolean = false,
 )
 
 internal fun parseOpmlDocument(opmlXml: String): List<ParsedOpmlOutline> {
@@ -52,6 +53,7 @@ internal fun parseOpmlDocument(opmlXml: String): List<ParsedOpmlOutline> {
             title = outline.title,
             htmlUrl = outline.htmlUrl?.trim()?.takeIf(::isSyncablePublicUrl),
             showInInbox = outline.showInInbox,
+            explicitFeedType = outline.explicitFeedType,
         )
     }
 }
@@ -147,13 +149,19 @@ private suspend fun reactivateArchivedOpmlFeed(
             nodeId = nodeId,
         )
     }
-    val promoteToPodcast =
-        outline.feedType == FeedType.PODCAST &&
-            FeedType.fromWireValue(existing.feedType) == FeedType.RSS
-    if (promoteToPodcast) {
+    val existingType = FeedType.fromWireValue(existing.feedType)
+    val targetFeedType =
+        when {
+            outline.feedType == FeedType.PODCAST && existingType == FeedType.RSS -> FeedType.PODCAST
+            outline.explicitFeedType &&
+                outline.feedType == FeedType.RSS &&
+                existingType == FeedType.PODCAST -> FeedType.RSS
+            else -> null
+        }
+    if (targetFeedType != null) {
         dao.updateFeedTypeGraph(
             feedId = existing.id,
-            targetFeedType = FeedType.PODCAST.wireValue,
+            targetFeedType = targetFeedType.wireValue,
             markDirty = true,
             nodeId = nodeId,
         )
@@ -164,7 +172,7 @@ private suspend fun reactivateArchivedOpmlFeed(
         isActive = true,
         title = titleToFill ?: existing.title,
         siteUrl = existing.siteUrl ?: siteUrlToFill,
-        feedType = if (promoteToPodcast) FeedType.PODCAST.wireValue else existing.feedType,
+        feedType = targetFeedType?.wireValue ?: existing.feedType,
         showInInbox = nextShowInInbox,
     )
 }

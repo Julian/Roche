@@ -36,8 +36,8 @@ fn strip_illegal_xml_control_chars(raw: &str) -> String {
 /// Generates an OPML 2.0 XML document from feed entries.
 ///
 /// Strips XML 1.0 illegal control characters (`< 0x20` except `\t`, `\n`, `\r`) and preserves
-/// `rocheFeedType="podcast"`, `rocheShowInInbox="false"` (omitted when `true`), and optional
-/// `htmlUrl`.
+/// `rocheFeedType="podcast"` / `rocheFeedType="rss"` for lossless Roche round-trips,
+/// `rocheShowInInbox="false"` (omitted when `true`), and optional `htmlUrl`.
 #[must_use]
 pub fn export_opml_xml(entries: &[OpmlExportEntry], head_title: &str) -> String {
     let mut writer = Writer::new_with_indent(Cursor::new(Vec::new()), b' ', 2);
@@ -60,8 +60,10 @@ pub fn export_opml_xml(entries: &[OpmlExportEntry], head_title: &str) -> String 
         let clean_xml_url = strip_illegal_xml_control_chars(&item.xml_url);
         let mut outline = BytesStart::new("outline");
         outline.push_attribute(("type", "rss"));
-        if item.feed_type == FeedType::Podcast {
-            outline.push_attribute(("rocheFeedType", "podcast"));
+        match item.feed_type {
+            FeedType::Podcast => outline.push_attribute(("rocheFeedType", "podcast")),
+            FeedType::Rss => outline.push_attribute(("rocheFeedType", "rss")),
+            FeedType::Youtube | FeedType::Arxiv => {}
         }
         if !item.show_in_inbox {
             outline.push_attribute(("rocheShowInInbox", "false"));
@@ -81,6 +83,16 @@ pub fn export_opml_xml(entries: &[OpmlExportEntry], head_title: &str) -> String 
     let mut out = String::from_utf8(writer.into_inner().into_inner()).unwrap_or_default();
     out.push('\n');
     out
+}
+
+fn parse_explicit_roche_feed_type(raw: &str) -> Option<FeedType> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "rss" => Some(FeedType::Rss),
+        "podcast" => Some(FeedType::Podcast),
+        "youtube" => Some(FeedType::Youtube),
+        "arxiv" => Some(FeedType::Arxiv),
+        _ => None,
+    }
 }
 
 pub struct OpmlDocument;
@@ -109,7 +121,9 @@ impl OpmlDocument {
                     let mut html_url = None;
                     let mut title = None;
                     let mut text = None;
-                    let mut explicit_podcast = false;
+                    let mut roche_feed_type = None;
+                    let mut fallback_feed_type = None;
+                    let mut type_is_podcast = false;
                     let mut show_in_inbox = true;
 
                     for (key, val) in xml_util::iter_attrs(&tag) {
@@ -130,12 +144,18 @@ impl OpmlDocument {
                             if !clean.is_empty() {
                                 text = Some(clean);
                             }
-                        } else if (key.eq_ignore_ascii_case("type")
-                            || key.eq_ignore_ascii_case("rochefeedtype")
-                            || key.eq_ignore_ascii_case("feedtype"))
+                        } else if key.eq_ignore_ascii_case("rochefeedtype") {
+                            if let Some(parsed_type) = parse_explicit_roche_feed_type(&val) {
+                                roche_feed_type = Some(parsed_type);
+                            }
+                        } else if key.eq_ignore_ascii_case("feedtype") {
+                            if let Some(parsed_type) = parse_explicit_roche_feed_type(&val) {
+                                fallback_feed_type = Some(parsed_type);
+                            }
+                        } else if key.eq_ignore_ascii_case("type")
                             && val.trim().eq_ignore_ascii_case("podcast")
                         {
-                            explicit_podcast = true;
+                            type_is_podcast = true;
                         } else if key.eq_ignore_ascii_case("rocheshowininbox") {
                             let normalized = val.trim();
                             if normalized.eq_ignore_ascii_case("false") || normalized == "0" {
@@ -146,9 +166,12 @@ impl OpmlDocument {
                         }
                     }
 
-                    if let Some((feed_type, normalized_url)) = xml_url
+                    let explicit_attr_type = roche_feed_type
+                        .or(fallback_feed_type)
+                        .or_else(|| type_is_podcast.then_some(FeedType::Podcast));
+                    if let Some((feed_type, normalized_url, explicit_feed_type)) = xml_url
                         .as_deref()
-                        .and_then(|u| Self::normalize_outline_url(u, explicit_podcast))
+                        .and_then(|u| Self::normalize_outline_url(u, explicit_attr_type))
                     {
                         results.push(OpmlOutline {
                             feed_type,
@@ -156,6 +179,7 @@ impl OpmlDocument {
                             title: title.or(text),
                             html_url,
                             show_in_inbox,
+                            explicit_feed_type,
                         });
                     }
                 }
@@ -182,7 +206,10 @@ impl OpmlDocument {
         export_opml_xml(&entries, "Roche Feeds")
     }
 
-    fn normalize_outline_url(raw_url: &str, explicit_podcast: bool) -> Option<(FeedType, Url)> {
+    fn normalize_outline_url(
+        raw_url: &str,
+        explicit_attr_type: Option<FeedType>,
+    ) -> Option<(FeedType, Url, bool)> {
         let (candidate, wrapper_kind) = match unwrap_feed_subscription_url_with_kind(raw_url) {
             Some((unwrapped, kind)) => (Cow::Owned(unwrapped), Some(kind)),
             None => (Cow::Borrowed(raw_url), None),
@@ -191,13 +218,16 @@ impl OpmlDocument {
         if is_subscribe_on_android_host(url.host_str()) {
             return None;
         }
-        let requested_type =
-            if explicit_podcast || wrapper_kind == Some(FeedSubscriptionSchemeKind::Podcast) {
-                FeedType::Podcast
-            } else {
-                FeedType::Rss
-            };
-        super::FeedSource::Url(url).into_feed_url(requested_type).ok()
+        let source = if wrapper_kind == Some(FeedSubscriptionSchemeKind::Podcast) {
+            super::FeedSource::PodcastUrl(url)
+        } else {
+            super::FeedSource::Url(url)
+        };
+        let (feed_type, normalized_url) = source.resolve_feed_url(explicit_attr_type).ok()?;
+        let explicit_feed_type = explicit_attr_type.is_some()
+            || wrapper_kind == Some(FeedSubscriptionSchemeKind::Podcast)
+            || matches!(feed_type, FeedType::Youtube | FeedType::Arxiv);
+        Some((feed_type, normalized_url, explicit_feed_type))
     }
 }
 
@@ -260,6 +290,7 @@ mod tests {
                 title: Some("Essay Blog".to_owned()),
                 html_url: Some("https://blog.example.com/".to_owned()),
                 show_in_inbox: true,
+                explicit_feed_type: false,
             },
             OpmlOutline {
                 feed_type: FeedType::Podcast,
@@ -267,6 +298,7 @@ mod tests {
                 title: Some("Deep Dive Pod".to_owned()),
                 html_url: None,
                 show_in_inbox: false,
+                explicit_feed_type: true,
             },
         ]);
         assert!(exported.contains(r#"rocheFeedType="podcast""#));
@@ -406,5 +438,112 @@ mod tests {
         assert_eq!(outlines[3].xml_url.as_str(), "https://audio.example.com/rss.xml");
         assert_eq!(outlines[4].feed_type, FeedType::Youtube);
         assert_eq!(outlines[4].xml_url.as_str(), "https://www.youtube.com/@3Blue1Brown");
+        assert!(outlines[0].explicit_feed_type);
+        assert!(outlines[1].explicit_feed_type);
+        assert!(!outlines[2].explicit_feed_type);
+        assert!(outlines[3].explicit_feed_type);
+        assert!(outlines[4].explicit_feed_type);
+    }
+
+    #[test]
+    fn test_opml_podcast_app_exports_infer_podcast_and_honor_explicit_roche_rss_override() {
+        // Real-world Apple Podcasts / Overcast / Pocket Casts / AntennaPod / Castro OPML exports
+        // emit generic `type="rss"` on every podcast subscription.
+        let opml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <opml version="2.0">
+          <head><title>Podcast Subscriptions</title></head>
+          <body>
+            <outline text="feeds">
+              <outline type="rss" text="The Vergecast" xmlUrl="https://feeds.megaphone.fm/vergecast" />
+              <outline type="rss" text="99% Invisible" xmlUrl="https://feeds.simplecast.com/BqbsxVfO" />
+              <outline type="rss" text="Transistor Show" xmlUrl="https://feeds.transistor.fm/my-show" />
+              <outline type="rss" text="Buzzsprout Pod" xmlUrl="https://feeds.buzzsprout.com/123456.rss" />
+              <outline type="rss" text="Libsyn Pod" xmlUrl="https://feeds.libsyn.com/98765/rss" />
+              <outline type="rss" text="Acast Pod" xmlUrl="https://feeds.acast.com/public/shows/demo" />
+              <outline type="rss" text="Captivate Pod" xmlUrl="https://feeds.captivate.fm/demo-show/" />
+              <outline type="rss" text="ART19 Daily" xmlUrl="https://rss.art19.com/the-daily" />
+              <outline type="rss" text="Anchor Show" xmlUrl="https://anchor.fm/s/1234abcd/podcast/rss" />
+              <outline type="rss" text="Blubrry Show" xmlUrl="https://feeds.blubrry.com/feeds/example.xml" />
+              <outline type="rss" text="WP PowerPress" xmlUrl="https://example.org/feed/podcast/" />
+              <outline type="rss" text="Custom Path Pod" xmlUrl="https://example.org/podcast/rss" />
+              <outline type="rss" text="Custom Domain Pod" xmlUrl="https://custompod.example.org/feed.xml" />
+              <outline type="rss" rocheFeedType="rss" text="Explicit RSS On Megaphone" xmlUrl="https://feeds.megaphone.fm/kept-as-rss" />
+              <outline type="podcast" rocheFeedType="rss" text="Roche RSS Beats Type Podcast" xmlUrl="https://example.org/feed/podcast/override" />
+              <outline type="rss" rocheFeedType="podcast" text="Explicit Roche Pod" xmlUrl="https://custom.example.org/feed.xml" />
+            </outline>
+          </body>
+        </opml>"#;
+
+        let outlines = OpmlDocument::parse(opml);
+        assert_eq!(outlines.len(), 16);
+
+        // First 12 are inferred as Podcast from known hosts & podcast paths with explicit_feed_type = false
+        for (idx, outline) in outlines[..12].iter().enumerate() {
+            assert_eq!(
+                outline.feed_type,
+                FeedType::Podcast,
+                "expected Podcast for outline[{idx}] ({})",
+                outline.xml_url
+            );
+            assert!(
+                !outline.explicit_feed_type,
+                "generic type=rss should set explicit_feed_type=false for outline[{idx}]"
+            );
+        }
+
+        // Index 12: custom-domain feed with generic type="rss" -> FeedType::Rss, explicit_feed_type = false
+        assert_eq!(outlines[12].feed_type, FeedType::Rss);
+        assert!(!outlines[12].explicit_feed_type);
+
+        // Index 13 & 14: explicit rocheFeedType="rss" overrides podcast host/path inference and type="podcast"
+        assert_eq!(outlines[13].feed_type, FeedType::Rss);
+        assert!(outlines[13].explicit_feed_type);
+        assert_eq!(outlines[14].feed_type, FeedType::Rss);
+        assert!(outlines[14].explicit_feed_type);
+
+        // Index 15: explicit rocheFeedType="podcast"
+        assert_eq!(outlines[15].feed_type, FeedType::Podcast);
+        assert!(outlines[15].explicit_feed_type);
+
+        // Lossless Roche-to-Roche export round-trip: BOTH RSS and Podcast emit explicit
+        // `rocheFeedType`, so custom-domain manual RSS feeds and podcast-host RSS overrides both
+        // round-trip with `explicit_feed_type == true`.
+        let exported = OpmlDocument::to_xml(&[
+            OpmlOutline {
+                feed_type: FeedType::Rss,
+                xml_url: Url::parse("https://feeds.megaphone.fm/kept-as-rss").unwrap(),
+                title: Some("Kept RSS".to_owned()),
+                html_url: None,
+                show_in_inbox: true,
+                explicit_feed_type: true,
+            },
+            OpmlOutline {
+                feed_type: FeedType::Rss,
+                xml_url: Url::parse("https://blog.example.org/rss.xml").unwrap(),
+                title: Some("Normal Blog".to_owned()),
+                html_url: None,
+                show_in_inbox: true,
+                explicit_feed_type: false,
+            },
+        ]);
+        assert_eq!(exported.matches(r#"rocheFeedType="rss""#).count(), 2);
+        let reparsed = OpmlDocument::parse(&exported);
+        assert_eq!(reparsed.len(), 2);
+        assert_eq!(reparsed[0].feed_type, FeedType::Rss);
+        assert!(reparsed[0].explicit_feed_type);
+        assert_eq!(reparsed[1].feed_type, FeedType::Rss);
+        assert!(reparsed[1].explicit_feed_type);
+
+        // `rocheFeedType` always beats `feedType` regardless of XML attribute order
+        let attr_order_opml = r#"<opml version="2.0"><body>
+            <outline type="rss" rocheFeedType="rss" feedType="podcast" xmlUrl="https://a.example.org/feed.xml" />
+            <outline type="rss" feedType="podcast" rocheFeedType="rss" xmlUrl="https://b.example.org/feed.xml" />
+        </body></opml>"#;
+        let ordered = OpmlDocument::parse(attr_order_opml);
+        assert_eq!(ordered.len(), 2);
+        assert_eq!(ordered[0].feed_type, FeedType::Rss);
+        assert!(ordered[0].explicit_feed_type);
+        assert_eq!(ordered[1].feed_type, FeedType::Rss);
+        assert!(ordered[1].explicit_feed_type);
     }
 }

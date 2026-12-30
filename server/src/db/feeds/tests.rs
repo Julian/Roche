@@ -186,6 +186,7 @@ async fn test_import_outlines_unarchives_archived_feed_and_records_activity() {
                     html_url: None,
                     title: Some("OPML Title".to_string()),
                     show_in_inbox: true,
+                    explicit_feed_type: false,
                 },
                 OpmlOutline {
                     feed_type: FeedType::Rss,
@@ -193,6 +194,7 @@ async fn test_import_outlines_unarchives_archived_feed_and_records_activity() {
                     html_url: None,
                     title: Some("Backfilled Title".to_string()),
                     show_in_inbox: true,
+                    explicit_feed_type: false,
                 },
             ],
             30,
@@ -1161,6 +1163,7 @@ async fn test_set_title_if_placeholder_and_opml_url_title_stripping() {
                 html_url: None,
                 title: Some(opml_yt_url.to_string()),
                 show_in_inbox: true,
+                explicit_feed_type: true,
             }],
             30,
         )
@@ -1813,6 +1816,7 @@ async fn test_feed_site_url_migration_trigger_opml_and_poll_icon_persistence() {
                 html_url: Some("https://realblog.example.com/".to_owned()),
                 title: Some("Real Blog".to_owned()),
                 show_in_inbox: true,
+                explicit_feed_type: false,
             }],
             30,
         )
@@ -2041,6 +2045,7 @@ async fn test_feed_show_in_inbox_migration_trigger_opml_and_reactivation() {
                     html_url: None,
                     title: Some("Muted OPML".to_owned()),
                     show_in_inbox: false,
+                    explicit_feed_type: false,
                 },
                 OpmlOutline {
                     feed_type: FeedType::Rss,
@@ -2048,6 +2053,7 @@ async fn test_feed_show_in_inbox_migration_trigger_opml_and_reactivation() {
                     html_url: None,
                     title: Some("Visible OPML".to_owned()),
                     show_in_inbox: true,
+                    explicit_feed_type: false,
                 },
             ],
             30,
@@ -2074,6 +2080,7 @@ async fn test_feed_show_in_inbox_migration_trigger_opml_and_reactivation() {
                     html_url: None,
                     title: Some("Muted OPML".to_owned()),
                     show_in_inbox: true,
+                    explicit_feed_type: false,
                 },
                 OpmlOutline {
                     feed_type: FeedType::Rss,
@@ -2081,6 +2088,7 @@ async fn test_feed_show_in_inbox_migration_trigger_opml_and_reactivation() {
                     html_url: None,
                     title: Some("Visible OPML".to_owned()),
                     show_in_inbox: false,
+                    explicit_feed_type: false,
                 },
             ],
             30,
@@ -2669,4 +2677,45 @@ async fn test_podcast_volume_boost_crud_check_constraint_and_sync_seq_trigger() 
             .execute(db.pool())
             .await;
     assert!(invalid_res.is_err(), "CHECK constraint must reject unknown volume_boost");
+}
+
+#[tokio::test]
+async fn test_opml_reactivation_honors_explicit_roche_rss_while_preserving_generic_podcast() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let generic_url = Url::parse("https://custom-pod-1.example.com/feed.xml").unwrap();
+    let explicit_url = Url::parse("https://custom-pod-2.example.com/feed.xml").unwrap();
+
+    let pod_generic = db
+        .feeds()
+        .create(FeedType::Podcast, &generic_url, Some("Generic Pod"), None)
+        .await
+        .unwrap();
+    let pod_explicit = db
+        .feeds()
+        .create(FeedType::Podcast, &explicit_url, Some("Explicit Pod"), None)
+        .await
+        .unwrap();
+    assert!(db.feeds().archive(&pod_generic.id).await.unwrap());
+    assert!(db.feeds().archive(&pod_explicit.id).await.unwrap());
+
+    let opml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <opml version="2.0">
+      <body>
+        <outline type="rss" text="Generic Pod" xmlUrl="https://custom-pod-1.example.com/feed.xml" />
+        <outline type="rss" rocheFeedType="rss" text="Explicit Pod" xmlUrl="https://custom-pod-2.example.com/feed.xml" />
+      </body>
+    </opml>"#;
+    let outlines = roche_core::feeds::OpmlDocument::parse(opml);
+    assert_eq!(outlines.len(), 2);
+    assert!(!outlines[0].explicit_feed_type);
+    assert!(outlines[1].explicit_feed_type);
+
+    let reactivated = db.feeds().import_outlines(outlines, 30).await.unwrap();
+    assert_eq!(reactivated.len(), 2);
+    // Generic `type="rss"` preserves archived Podcast feed type
+    assert_eq!(reactivated[0].id, pod_generic.id);
+    assert_eq!(reactivated[0].feed_type, FeedType::Podcast);
+    // Explicit `rocheFeedType="rss"` converts archived Podcast back to RSS
+    assert_eq!(reactivated[1].id, pod_explicit.id);
+    assert_eq!(reactivated[1].feed_type, FeedType::Rss);
 }

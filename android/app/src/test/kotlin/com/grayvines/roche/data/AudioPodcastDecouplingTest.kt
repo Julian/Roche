@@ -639,7 +639,8 @@ class AudioPodcastDecouplingTest {
             findNextQueuedAudioEntry(all, queueIds, excludeEntryId = "e-pod")?.id,
         )
 
-        // OPML export tags only explicit podcast feeds with rocheFeedType="podcast"
+        // OPML export tags both podcast and rss feeds with explicit rocheFeedType for lossless
+        // round-trip
         val opml =
             buildLocalOpmlXml(
                 listOf(
@@ -658,7 +659,7 @@ class AudioPodcastDecouplingTest {
                 )
             )
         assertTrue(opml.contains("""<outline type="rss" rocheFeedType="podcast" text="Show""""))
-        assertTrue(opml.contains("""<outline type="rss" text="Blog""""))
+        assertTrue(opml.contains("""<outline type="rss" rocheFeedType="rss" text="Blog""""))
     }
 
     @Test

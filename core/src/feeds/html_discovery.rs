@@ -17,7 +17,10 @@ use super::{
     },
 };
 use crate::{
-    classify::{is_direct_feed_url, is_podcast_feed_url},
+    classify::{
+        is_direct_feed_url, is_disallowed_json_api_path, is_non_feed_json_filename,
+        is_podcast_feed_url,
+    },
     html::{
         HtmlSanitizer,
         dom::{DomElement, DomNode, parse_html_document},
@@ -250,20 +253,14 @@ fn collect_ranked_feed_candidates(
         for u in &tags.alt_links {
             push_valid(u.clone());
         }
+        push_json_feed_candidates(tags, &mut push_valid);
         for u in deferred_podcast_anchors {
             push_valid(u);
         }
         for u in &tags.anchor_links {
             push_valid(u.clone());
         }
-        for rel_path in FALLBACK_FEED_PATHS {
-            if let Ok(u) = base_url.join(rel_path) {
-                push_valid(u);
-            }
-        }
-        for u in &tags.comment_alt_links {
-            push_valid(u.clone());
-        }
+        push_fallback_and_comment_candidates(base_url, &tags.comment_alt_links, &mut push_valid);
     } else {
         for u in &tags.alt_links {
             push_valid(u.clone());
@@ -271,6 +268,7 @@ fn collect_ranked_feed_candidates(
         for u in &tags.podcast_alt_links {
             push_valid(u.clone());
         }
+        push_json_feed_candidates(tags, &mut push_valid);
         for same_site in [true, false] {
             for u in tags.anchor_links.iter().filter(|u| same_site_host(u, base_url) == same_site) {
                 push_valid(u.clone());
@@ -283,18 +281,35 @@ fn collect_ranked_feed_candidates(
                 push_valid(cand.url.clone());
             }
         }
-        for rel_path in FALLBACK_FEED_PATHS {
-            if let Ok(u) = base_url.join(rel_path) {
-                push_valid(u);
-            }
-        }
-        for u in &tags.comment_alt_links {
-            push_valid(u.clone());
-        }
+        push_fallback_and_comment_candidates(base_url, &tags.comment_alt_links, &mut push_valid);
     }
 
     out.truncate(8);
     out
+}
+
+fn push_json_feed_candidates(tags: &DiscoveryTags, push_valid: &mut impl FnMut(Url)) {
+    for u in &tags.json_feed_alt_links {
+        push_valid(u.clone());
+    }
+    for u in &tags.json_alt_links {
+        push_valid(u.clone());
+    }
+}
+
+fn push_fallback_and_comment_candidates(
+    base_url: &Url,
+    comment_alt_links: &[Url],
+    push_valid: &mut impl FnMut(Url),
+) {
+    for rel_path in FALLBACK_FEED_PATHS {
+        if let Ok(u) = base_url.join(rel_path) {
+            push_valid(u);
+        }
+    }
+    for u in comment_alt_links {
+        push_valid(u.clone());
+    }
 }
 
 /// Discovers candidate feed URLs, page title, and optional `YouTube` channel metadata.
@@ -353,6 +368,8 @@ pub(super) struct PodcastAnchorCandidate {
 pub(super) struct DiscoveryTags {
     pub(super) podcast_alt_links: Vec<Url>,
     pub(super) alt_links: Vec<Url>,
+    pub(super) json_feed_alt_links: Vec<Url>,
+    pub(super) json_alt_links: Vec<Url>,
     pub(super) comment_alt_links: Vec<Url>,
     pub(super) podcast_anchor_links: Vec<PodcastAnchorCandidate>,
     pub(super) anchor_links: Vec<Url>,
@@ -514,17 +531,21 @@ fn handle_link_element(
     let mime_lower = raw_type.to_ascii_lowercase();
     let mime_essence = mime_lower.split(';').next().unwrap_or("").trim();
 
-    let is_feed_mime = mime_lower.contains("rss")
+    let is_xml_feed_mime = mime_lower.contains("rss")
         || mime_lower.contains("atom")
         || mime_lower.contains("rdf")
         || mime_essence == "application/xml"
         || mime_essence == "text/xml";
+    let is_explicit_json_feed_mime = mime_essence == "application/feed+json";
+    let is_heuristic_json_mime = (has_alternate || has_feed) && mime_essence == "application/json";
+    let is_non_feed_discovery_mime =
+        mime_lower.contains("oembed") || mime_lower.contains("opensearch");
 
     if is_yt_base
         && let Some(cid) = extract_youtube_channel_id(resolved.as_str())
         && let Ok(yt_url) = youtube_feed_url_for_channel_id(&cid)
     {
-        if (has_alternate && (is_feed_mime || is_youtube_feed_url(&resolved)))
+        if (has_alternate && (is_xml_feed_mime || is_youtube_feed_url(&resolved)))
             || (!has_canonical && !is_itemprop_url && is_youtube_feed_url(&resolved))
         {
             out.yt_rss_links.push(yt_url);
@@ -535,10 +556,7 @@ fn handle_link_element(
         let title_lower = el.attr("title").unwrap_or("").to_ascii_lowercase();
         if is_youtube_feed_url(&resolved) {
             out.alt_links.push(resolved);
-        } else if (is_feed_mime || wrapper_kind.is_some())
-            && !mime_lower.contains("oembed")
-            && !mime_lower.contains("opensearch")
-        {
+        } else if (is_xml_feed_mime || wrapper_kind.is_some()) && !is_non_feed_discovery_mime {
             if is_comments_feed_url(&resolved, Some(&title_lower)) {
                 out.comment_alt_links.push(resolved);
             } else if wrapper_kind == Some(FeedSubscriptionSchemeKind::Podcast)
@@ -548,8 +566,46 @@ fn handle_link_element(
             } else {
                 out.alt_links.push(resolved);
             }
+        } else if is_explicit_json_feed_mime && !is_non_feed_discovery_mime {
+            if is_comments_feed_url(&resolved, Some(&title_lower)) {
+                out.comment_alt_links.push(resolved);
+            } else {
+                out.json_feed_alt_links.push(resolved);
+            }
+        } else if is_heuristic_json_mime
+            && !is_non_feed_discovery_mime
+            && is_heuristic_json_feed_alternate(&resolved, &title_lower)
+        {
+            if is_comments_feed_url(&resolved, Some(&title_lower)) {
+                out.comment_alt_links.push(resolved);
+            } else {
+                out.json_alt_links.push(resolved);
+            }
         }
     }
+}
+
+fn title_has_feed_word_token(title_lower: &str) -> bool {
+    title_lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|tok| {
+        matches!(
+            tok,
+            "feed" | "feeds" | "jsonfeed" | "rss" | "atom" | "podcast" | "podcasts" | "syndication"
+        )
+    })
+}
+
+fn is_heuristic_json_feed_alternate(url: &Url, title_lower: &str) -> bool {
+    let clean_path = url.path().trim_end_matches('/').to_ascii_lowercase();
+    if is_disallowed_json_api_path(&clean_path)
+        || clean_path.contains("/oembed")
+        || is_non_feed_json_filename(&clean_path)
+    {
+        return false;
+    }
+    if is_direct_feed_url(url.as_str()) {
+        return true;
+    }
+    title_has_feed_word_token(title_lower)
 }
 
 fn handle_meta_element(el: &DomElement, base: Option<&Url>, out: &mut DiscoveryTags) {
@@ -1411,5 +1467,88 @@ mod tests {
             no_alt_candidates.first().map(Url::as_str),
             Some("https://blog.example.com/feed.xml")
         );
+    }
+
+    #[test]
+    fn test_discover_json_feed_links_and_ignore_wp_json_and_api_endpoints() {
+        let base = Url::parse("https://blog.example.org/").unwrap();
+
+        // 1. Explicit `application/feed+json` is discovered as primary candidate
+        let json_only = r#"<!DOCTYPE html><html><head>
+            <title>JSON Blog</title>
+            <link rel="alternate" type="application/feed+json; charset=utf-8" title="JSON Blog" href="/feed.json">
+        </head><body></body></html>"#;
+        let meta1 = discover_feed_metadata(json_only, &base);
+        assert_eq!(
+            meta1.candidates.first().map(Url::as_str),
+            Some("https://blog.example.org/feed.json")
+        );
+
+        // 2. WordPress REST API `wp-json`, oEmbed JSON, and generic API/manifest JSON links are IGNORED
+        let wp_html = r#"<!DOCTYPE html><html><head>
+            <title>WP Site</title>
+            <link rel="alternate" title="JSON" type="application/json" href="https://blog.example.org/wp-json/wp/v2/posts/123">
+            <link rel="alternate" title="JSON Feed" type="application/json" href="https://blog.example.org/wp-json/wp/v2/posts">
+            <link rel="alternate" type="application/json+oembed" href="https://blog.example.org/wp-json/oembed/1.0/embed">
+            <link rel="alternate" type="application/json" href="https://blog.example.org/api/v1/posts.json">
+            <link rel="alternate" type="application/json" title="Manifest Feed" href="https://blog.example.org/manifest.json">
+            <link rel="alternate" type="application/rss+xml" title="Blog RSS" href="/feed/">
+        </head><body></body></html>"#;
+        let wp_meta = discover_feed_metadata(wp_html, &base);
+        let wp_urls: Vec<&str> = wp_meta.candidates.iter().map(Url::as_str).collect();
+        assert_eq!(wp_urls.first().copied(), Some("https://blog.example.org/feed/"));
+        assert!(!wp_urls.iter().any(|u| u.contains("wp-json")), "must ignore wp-json: {wp_urls:?}");
+        assert!(!wp_urls.iter().any(|u| u.contains("/api/")), "must ignore /api/: {wp_urls:?}");
+        assert!(
+            !wp_urls.iter().any(|u| u.contains("manifest.json")),
+            "must ignore manifest.json: {wp_urls:?}"
+        );
+
+        // 3. Explicit RSS/Atom XML ranks ahead of `application/feed+json` and heuristic
+        //    `application/json` (even when JSON links appear first or point to `/podcast.json`)
+        let mixed_html = r#"<!DOCTYPE html><html><head>
+            <link rel="alternate" type="application/json" title="Podcast JSON" href="/podcast.json">
+            <link rel="alternate" type="application/json" title="JSON Feed" href="/custom-json-endpoint">
+            <link rel="alternate" type="application/feed+json" title="Explicit JSON Feed" href="/feed.json">
+            <link rel="alternate" type="application/rss+xml" title="RSS Feed" href="/rss.xml">
+        </head><body></body></html>"#;
+        let mixed_meta = discover_feed_metadata(mixed_html, &base);
+        let mixed_urls: Vec<&str> = mixed_meta.candidates.iter().map(Url::as_str).collect();
+        assert_eq!(mixed_urls.first().copied(), Some("https://blog.example.org/rss.xml"));
+        assert_eq!(mixed_urls.get(1).copied(), Some("https://blog.example.org/feed.json"));
+        assert_eq!(mixed_urls.get(2).copied(), Some("https://blog.example.org/podcast.json"));
+        assert_eq!(
+            mixed_urls.get(3).copied(),
+            Some("https://blog.example.org/custom-json-endpoint")
+        );
+
+        // 4. JSON Feed 1.0 `type="application/json"` with rel="feed" or rel="alternate" as sole feed ranks #1
+        let v10_only = r#"<!DOCTYPE html><html><head>
+            <link rel="feed" type="application/json" href="/feeds/json">
+        </head><body></body></html>"#;
+        assert_eq!(
+            discover_feed_metadata(v10_only, &base).candidates.first().map(Url::as_str),
+            Some("https://blog.example.org/feeds/json")
+        );
+
+        // 5. Hugo `/index.json`, Shopify `.json`, and substring title traps ("User Feedback",
+        //    "Anatomy of a Compiler") MUST NOT be mistaken for JSON Feeds
+        let false_positive_html = r#"<!DOCTYPE html><html><head>
+            <link rel="alternate" type="application/json" href="/index.json">
+            <link rel="alternate" type="application/json" title="User Feedback" href="/feedback.json">
+            <link rel="alternate" type="application/json" title="Anatomy of a Compiler" href="/anatomy.json">
+            <link rel="alternate" type="application/json" href="/products/shirt.json">
+        </head><body></body></html>"#;
+        let fp_urls: Vec<String> = discover_feed_metadata(false_positive_html, &base)
+            .candidates
+            .into_iter()
+            .map(String::from)
+            .collect();
+        for excluded in ["/index.json", "/feedback.json", "/anatomy.json", "/products/shirt.json"] {
+            assert!(
+                !fp_urls.iter().any(|u| u.ends_with(excluded)),
+                "must not treat {excluded} as JSON feed: {fp_urls:?}"
+            );
+        }
     }
 }

@@ -468,6 +468,10 @@ pub struct OpmlOutline {
     pub title: Option<String>,
     pub html_url: Option<String>,
     pub show_in_inbox: bool,
+    /// `true` when the outline explicitly declared a feed type (`rocheFeedType`, `feedType`,
+    /// `type="podcast"`, a podcast subscription wrapper, or a `YouTube`/arXiv source), and
+    /// `false` for generic OPML `type="rss"` (or omitted `type`).
+    pub explicit_feed_type: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

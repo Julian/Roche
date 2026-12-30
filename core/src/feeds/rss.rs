@@ -8,6 +8,7 @@ use super::{
     favicon::{is_svg_favicon_url, resolve_and_validate_favicon_url},
     non_empty_opt,
     podcast::{PodcastChapter, normalize_podcast_chapters},
+    subscription_url::{is_subscribe_on_android_host, unwrap_feed_subscription_url},
     xml_feed::{
         RawXmlEntry, RawXmlFeed, RawXmlTranscript, RawXmlUrl, parse_xml_feed,
         select_feed_base_link, select_preferred_link,
@@ -21,20 +22,131 @@ use crate::{
         is_direct_audio_url, is_direct_video_url, is_youtube_host,
         resolve_and_validate_thumbnail_url,
     },
-    url_guard::{parse_public_url, resolve_public_url},
+    url_guard::{MAX_SYNC_URL_LEN, parse_public_url, resolve_public_url},
 };
 
 #[derive(Debug, Clone)]
-struct ExtractedEnclosure {
-    url: Url,
-    mime_type: Option<String>,
-    file_size: Option<i64>,
-    duration: Option<i64>,
+pub(super) struct ExtractedEnclosure {
+    pub(super) url: Url,
+    pub(super) mime_type: Option<String>,
+    pub(super) file_size: Option<i64>,
+    pub(super) duration: Option<i64>,
+    pub(super) is_primary_enclosure: bool,
 }
 
-fn record_enclosure_candidate(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EnclosureMediaKind {
+    Audio,
+    Video,
+}
+
+fn mime_essence_lower(mime: Option<&str>) -> Option<String> {
+    let raw = mime?;
+    let essence = raw.split(';').next().unwrap_or(raw).trim();
+    (!essence.is_empty()).then(|| essence.to_ascii_lowercase())
+}
+
+fn url_extension_lower(url: &Url) -> Option<String> {
+    std::path::Path::new(url.path())
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase)
+}
+
+fn audio_extension_priority(url: &Url) -> u8 {
+    match url_extension_lower(url).as_deref() {
+        Some("mp3" | "m4a" | "aac") => 4,
+        Some("ogg" | "oga" | "opus") => 3,
+        Some("flac" | "wav") => 2,
+        _ => 0,
+    }
+}
+
+fn video_extension_priority(url: &Url) -> u8 {
+    match url_extension_lower(url).as_deref() {
+        Some("mp4" | "m4v" | "webm") => 3,
+        Some("mov") => 2,
+        _ => 0,
+    }
+}
+
+pub(super) fn classify_enclosure_media(
+    mime_essence: &str,
+    medium: Option<&str>,
+    url: &Url,
+) -> Option<EnclosureMediaKind> {
+    if mime_essence.starts_with("audio/") {
+        return Some(EnclosureMediaKind::Audio);
+    }
+    if mime_essence.starts_with("video/") {
+        return Some(EnclosureMediaKind::Video);
+    }
+    if mime_essence.starts_with("image/") {
+        return None;
+    }
+    match medium {
+        Some("audio") => Some(EnclosureMediaKind::Audio),
+        Some("video") => Some(EnclosureMediaKind::Video),
+        Some("image") => None,
+        _ if is_direct_audio_url(url) => Some(EnclosureMediaKind::Audio),
+        _ if is_direct_video_url(url) => Some(EnclosureMediaKind::Video),
+        _ => None,
+    }
+}
+
+fn enclosure_format_priority(enclosure: &ExtractedEnclosure, kind: EnclosureMediaKind) -> u8 {
+    let mime = mime_essence_lower(enclosure.mime_type.as_deref());
+    match kind {
+        EnclosureMediaKind::Audio => match mime.as_deref() {
+            Some(
+                "audio/mpeg" | "audio/mp3" | "audio/x-mpeg" | "audio/x-mp3" | "audio/mpeg3"
+                | "audio/x-mpeg-3" | "audio/mp4" | "audio/m4a" | "audio/x-m4a" | "audio/aac"
+                | "audio/x-aac" | "audio/aacp",
+            ) => 4,
+            Some("audio/ogg" | "audio/opus" | "audio/vorbis" | "audio/webm") => 3,
+            Some("audio/flac" | "audio/x-flac" | "audio/wav" | "audio/x-wav" | "audio/wave") => 2,
+            Some(m) if m.starts_with("audio/") => audio_extension_priority(&enclosure.url).max(1),
+            _ => audio_extension_priority(&enclosure.url),
+        },
+        EnclosureMediaKind::Video => match mime.as_deref() {
+            Some("video/mp4" | "video/x-mp4" | "video/webm" | "video/m4v" | "video/x-m4v") => 3,
+            Some("video/quicktime" | "video/ogg") => 2,
+            Some(m) if m.starts_with("video/") => video_extension_priority(&enclosure.url).max(1),
+            _ => video_extension_priority(&enclosure.url),
+        },
+    }
+}
+
+fn should_replace_enclosure(
+    existing: &ExtractedEnclosure,
+    candidate: &ExtractedEnclosure,
+    kind: EnclosureMediaKind,
+) -> bool {
+    if candidate.is_primary_enclosure != existing.is_primary_enclosure {
+        return candidate.is_primary_enclosure;
+    }
+    let existing_fmt = enclosure_format_priority(existing, kind);
+    let candidate_fmt = enclosure_format_priority(candidate, kind);
+    if candidate_fmt != existing_fmt {
+        return candidate_fmt > existing_fmt;
+    }
+    if let (Some(existing_dur), Some(candidate_dur)) = (existing.duration, candidate.duration)
+        && candidate_dur != existing_dur
+    {
+        return candidate_dur > existing_dur;
+    }
+    if let (Some(existing_size), Some(candidate_size)) = (existing.file_size, candidate.file_size)
+        && candidate_size != existing_size
+    {
+        return candidate_size > existing_size;
+    }
+    false
+}
+
+pub(super) fn record_enclosure_candidate(
     slot: &mut Option<ExtractedEnclosure>,
     candidate: ExtractedEnclosure,
+    kind: EnclosureMediaKind,
 ) {
     match slot {
         None => *slot = Some(candidate),
@@ -48,9 +160,37 @@ fn record_enclosure_candidate(
             if existing.duration.is_none() {
                 existing.duration = candidate.duration;
             }
+            existing.is_primary_enclosure |= candidate.is_primary_enclosure;
         }
-        Some(_) => {}
+        Some(existing) => {
+            if should_replace_enclosure(existing, &candidate, kind) {
+                *existing = candidate;
+            }
+        }
     }
+}
+
+fn validate_new_feed_url(raw: &str, current_feed_url: Option<&Url>) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_SYNC_URL_LEN {
+        return None;
+    }
+    let unwrapped = unwrap_feed_subscription_url(trimmed);
+    let effective = unwrapped.as_deref().unwrap_or(trimmed);
+    let mut parsed = parse_public_url(effective).ok()?;
+    parsed.set_fragment(None);
+    if parsed.as_str().len() > MAX_SYNC_URL_LEN || is_subscribe_on_android_host(parsed.host_str()) {
+        return None;
+    }
+    if let Some(current) = current_feed_url {
+        let mut current_no_frag = current.clone();
+        current_no_frag.set_fragment(None);
+        if canonicalize_sync_url(parsed.as_str()) == canonicalize_sync_url(current_no_frag.as_str())
+        {
+            return None;
+        }
+    }
+    Some(parsed.into())
 }
 
 fn analyze_podcast_feed_signals(
@@ -157,13 +297,20 @@ pub(super) fn parse_rss_feed_batch(
     .flatten()
     .find_map(|img| resolve_raw_thumbnail(img, feed_base_url.as_ref()));
 
-    let shared_links = build_shared_entry_links(
-        &raw_feed.entries,
-        feed_base_url.as_ref(),
+    let shared_links = collect_shared_entry_links(
+        raw_feed.entries.iter().map(|entry| {
+            let entry_base = entry.xml_base.as_deref().or(feed_base_url.as_ref());
+            (select_preferred_link(&entry.links, entry_base), entry.guid.as_deref())
+        }),
         site_url.as_ref(),
         feed_url,
         effective_is_podcast || has_any_media_enclosure,
     );
+
+    let new_feed_url = raw_feed
+        .itunes_new_feed_url
+        .as_deref()
+        .and_then(|raw| validate_new_feed_url(raw, feed_url));
 
     let items = raw_feed
         .entries
@@ -175,6 +322,7 @@ pub(super) fn parse_rss_feed_batch(
                 media,
                 feed_base_url.as_ref(),
                 raw_feed.itunes_author.as_deref(),
+                effective_is_podcast,
                 (!shared_links.is_empty()).then_some(&shared_links),
             )
         })
@@ -188,6 +336,7 @@ pub(super) fn parse_rss_feed_batch(
         site_url,
         feed_thumbnail_url,
         episode_fallback_thumbnail_url,
+        new_feed_url,
         items,
     })
 }
@@ -197,6 +346,7 @@ fn build_rss_item(
     (resolved_audio, resolved_video): (Option<ExtractedEnclosure>, Option<ExtractedEnclosure>),
     feed_base_url: Option<&Url>,
     feed_itunes_author: Option<&str>,
+    effective_is_podcast: bool,
     shared_podcast_links: Option<&HashSet<String>>,
 ) -> ParsedFeedItem {
     let entry_base = entry.xml_base.as_deref().or(feed_base_url);
@@ -228,7 +378,11 @@ fn build_rss_item(
     );
 
     let base_for_thumb = primary_link.as_ref().or(entry_base);
-    let thumbnail_url = extract_entry_thumbnail_url(&entry, base_for_thumb);
+    let thumbnail_url = extract_entry_thumbnail_url(
+        &entry,
+        base_for_thumb,
+        effective_is_podcast || has_media_enclosure,
+    );
 
     let title = entry.title.or(entry.media_title).unwrap_or_default();
     let body = format_entry_text_field(entry.content_html, entry.content_is_plain_text);
@@ -306,9 +460,8 @@ fn build_rss_item(
     }
 }
 
-fn build_shared_entry_links(
-    entries: &[RawXmlEntry],
-    feed_base_url: Option<&Url>,
+pub(super) fn collect_shared_entry_links<'a>(
+    entries: impl IntoIterator<Item = (Option<Url>, Option<&'a str>)>,
     site_url: Option<&Url>,
     feed_url: Option<&Url>,
     treat_channel_urls_as_shared: bool,
@@ -325,12 +478,11 @@ fn build_shared_entry_links(
     let mut counts: HashMap<String, usize> = HashMap::new();
     let mut guid_counts: HashMap<String, usize> = HashMap::new();
     let mut distinct_guids: HashMap<String, HashSet<&str>> = HashMap::new();
-    for entry in entries {
-        let entry_base = entry.xml_base.as_deref().or(feed_base_url);
-        if let Some(pl) = select_preferred_link(&entry.links, entry_base) {
+    for (link, raw_guid) in entries {
+        if let Some(pl) = link {
             let key = canonicalize_sync_url(pl.as_str());
             *counts.entry(key.clone()).or_insert(0) += 1;
-            if let Some(guid) = entry.guid.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
+            if let Some(guid) = raw_guid.map(str::trim).filter(|g| !g.is_empty()) {
                 *guid_counts.entry(key.clone()).or_insert(0) += 1;
                 distinct_guids.entry(key).or_default().insert(guid);
             }
@@ -356,7 +508,7 @@ fn format_entry_text_field(raw: Option<String>, is_plain_text: bool) -> Option<S
     }
 }
 
-fn select_item_link(
+pub(super) fn select_item_link(
     primary_link: Option<&Url>,
     guid_permalink: Option<Url>,
     audio_url: Option<&Url>,
@@ -421,32 +573,43 @@ fn extract_entry_media(
         let Some(url) = resolve_public_url(&media.url, effective_base) else {
             continue;
         };
-        let mime_ref = media.mime_type.as_deref().unwrap_or("");
-        let medium_ref = media.medium.as_deref().unwrap_or("");
-        let is_audio =
-            mime_ref.starts_with("audio/") || medium_ref == "audio" || is_direct_audio_url(&url);
-        let is_video =
-            mime_ref.starts_with("video/") || medium_ref == "video" || is_direct_video_url(&url);
-        if !is_audio && !is_video {
+        let mime_essence =
+            media.mime_type.as_deref().and_then(|m| m.split(';').next()).map_or("", str::trim);
+        let Some(kind) = classify_enclosure_media(mime_essence, media.medium.as_deref(), &url)
+        else {
             continue;
-        }
+        };
         let candidate = ExtractedEnclosure {
             url,
             mime_type: media.mime_type.clone(),
             file_size: media.file_size,
             duration: media.duration_secs,
+            is_primary_enclosure: !media.is_media_content,
         };
-        if is_audio {
-            record_enclosure_candidate(&mut found_audio, candidate);
-        } else {
-            record_enclosure_candidate(&mut found_video, candidate);
+        match kind {
+            EnclosureMediaKind::Audio => {
+                record_enclosure_candidate(&mut found_audio, candidate, EnclosureMediaKind::Audio);
+            }
+            EnclosureMediaKind::Video => {
+                record_enclosure_candidate(&mut found_video, candidate, EnclosureMediaKind::Video);
+            }
         }
     }
 
     (found_audio, found_video)
 }
 
-fn extract_entry_thumbnail_url(entry: &RawXmlEntry, base_url: Option<&Url>) -> Option<String> {
+fn extract_entry_thumbnail_url(
+    entry: &RawXmlEntry,
+    base_url: Option<&Url>,
+    prefer_itunes_image: bool,
+) -> Option<String> {
+    if prefer_itunes_image
+        && let Some(img) = entry.itunes_image.as_ref()
+        && let Some(url) = resolve_raw_thumbnail(img, base_url)
+    {
+        return Some(url);
+    }
     for thumb in &entry.media_thumbnails {
         if let Some(url) = resolve_raw_thumbnail(thumb, base_url) {
             return Some(url);
@@ -470,7 +633,10 @@ fn extract_entry_thumbnail_url(entry: &RawXmlEntry, base_url: Option<&Url>) -> O
             return Some(url);
         }
     }
-    entry.itunes_image.as_ref().and_then(|img| resolve_raw_thumbnail(img, base_url))
+    if !prefer_itunes_image {
+        return entry.itunes_image.as_ref().and_then(|img| resolve_raw_thumbnail(img, base_url));
+    }
+    None
 }
 
 fn select_best_transcript(
@@ -513,14 +679,12 @@ fn resolve_raw_thumbnail(raw: &RawXmlUrl, fallback_base: Option<&Url>) -> Option
     resolve_and_validate_thumbnail_url(&raw.raw, raw.xml_base.as_deref().or(fallback_base))
 }
 
-fn select_feed_icon(
-    candidates: [Option<&RawXmlUrl>; 4],
-    fallback_base: Option<&Url>,
+pub(super) fn select_feed_icon_from_urls<'a>(
+    candidates: impl IntoIterator<Item = (&'a str, Option<&'a Url>)>,
 ) -> Option<String> {
     let mut first_svg: Option<String> = None;
-    for raw in candidates.into_iter().flatten() {
-        let base = raw.xml_base.as_deref().or(fallback_base).map(Url::as_str);
-        if let Some(resolved) = resolve_and_validate_favicon_url(&raw.raw, base) {
+    for (raw, base) in candidates {
+        if let Some(resolved) = resolve_and_validate_favicon_url(raw, base.map(Url::as_str)) {
             if !is_svg_favicon_url(&resolved) {
                 return Some(resolved);
             }
@@ -530,6 +694,18 @@ fn select_feed_icon(
         }
     }
     first_svg
+}
+
+fn select_feed_icon(
+    candidates: [Option<&RawXmlUrl>; 4],
+    fallback_base: Option<&Url>,
+) -> Option<String> {
+    select_feed_icon_from_urls(
+        candidates
+            .into_iter()
+            .flatten()
+            .map(|raw| (raw.raw.as_str(), raw.xml_base.as_deref().or(fallback_base))),
+    )
 }
 
 fn transcript_mime_priority(mime: Option<&str>) -> u8 {
@@ -2071,5 +2247,351 @@ mod tests {
         }
         wp_powerpress_one_of_ten.push_str("</channel></rss>");
         assert_eq!(parse_rss(&wp_powerpress_one_of_ten).unwrap().resolved_feed_type, FeedType::Rss);
+    }
+
+    #[test]
+    fn test_itunes_new_feed_url_capture_ssrf_blocking_and_scope_isolation() {
+        let migrated_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <channel>
+            <title>Migrated Show</title>
+            <link>https://old.example.com/</link>
+            <itunes:new-feed-url>  https://feeds.example.com/show.xml?token=1&amp;v=2  </itunes:new-feed-url>
+            <item>
+              <title>Ep 1</title>
+              <link>https://old.example.com/ep1</link>
+              <enclosure url="https://cdn.example.com/ep1.mp3" type="audio/mpeg" length="123456"/>
+            </item>
+          </channel>
+        </rss>"#;
+        let migrated = parse_rss(migrated_xml).unwrap();
+        assert_eq!(migrated.resolved_feed_type, FeedType::Podcast);
+        assert_eq!(
+            migrated.new_feed_url.as_deref(),
+            Some("https://feeds.example.com/show.xml?token=1&v=2")
+        );
+
+        // Subscription wrappers in <itunes:new-feed-url> unwrap cleanly when targeting a public host
+        let wrapped_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <channel>
+            <title>Wrapped Redirect</title>
+            <itunes:new-feed-url>pcast://new.example.com/podcast.xml</itunes:new-feed-url>
+          </channel>
+        </rss>"#;
+        assert_eq!(
+            parse_rss(wrapped_xml).unwrap().new_feed_url.as_deref(),
+            Some("https://new.example.com/podcast.xml")
+        );
+
+        // SSRF, credentialed, non-HTTP(S), relative, and bare subscribeonandroid URLs MUST yield None
+        for blocked in [
+            "http://127.0.0.1/evil",
+            "http://localhost:8080/feed.xml",
+            "http://169.254.169.254/latest/meta-data",
+            "http://100.64.0.1/feed.xml",
+            "https://nas.tail123.ts.net/feed.xml",
+            "https://user:pass@example.com/feed.xml",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "ftp://example.com/feed.xml",
+            "/relative/new-feed.xml",
+            "https://subscribeonandroid.com/",
+            "https://subscribeonandroid.com/about",
+            "https://subscribeonandroid.com/127.0.0.1/evil.xml",
+            "pcast://127.0.0.1/evil.xml",
+        ] {
+            let xml = format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+                <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+                  <channel>
+                    <title>Hostile</title>
+                    <itunes:new-feed-url>{blocked}</itunes:new-feed-url>
+                  </channel>
+                </rss>"#
+            );
+            assert_eq!(
+                parse_rss(&xml).unwrap().new_feed_url,
+                None,
+                "expected None for blocked new-feed-url: {blocked}"
+            );
+        }
+
+        // Must be ignored inside <item>, <source>, and <podcast:liveItem>
+        let scoped_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"
+             xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+             xmlns:podcast="https://podcastindex.org/namespace/1.0">
+          <channel>
+            <title>Scoped Feed</title>
+            <podcast:liveItem status="live">
+              <itunes:new-feed-url>https://evil.example.com/live.xml</itunes:new-feed-url>
+            </podcast:liveItem>
+            <source>
+              <itunes:new-feed-url>https://evil.example.com/source.xml</itunes:new-feed-url>
+            </source>
+            <item>
+              <title>Ep 1</title>
+              <itunes:new-feed-url>https://evil.example.com/item.xml</itunes:new-feed-url>
+              <link>https://scoped.example.com/ep1</link>
+            </item>
+          </channel>
+        </rss>"#;
+        assert_eq!(parse_rss(scoped_xml).unwrap().new_feed_url, None);
+    }
+
+    #[test]
+    fn test_episode_itunes_image_beats_media_thumbnail_and_falls_back_when_invalid() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"
+             xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+             xmlns:media="http://search.yahoo.com/mrss/">
+          <channel>
+            <title>Art Priority Show</title>
+            <link>https://pod.example.com/</link>
+            <itunes:category text="Technology"/>
+            <itunes:image href="https://cdn.example.com/show.jpg"/>
+            <item>
+              <title>Ep With Both Itunes And Media Thumbnail</title>
+              <link>https://pod.example.com/ep1</link>
+              <media:thumbnail url="https://cdn.example.com/tiny-thumb.jpg"/>
+              <media:content url="https://cdn.example.com/inline.png" type="image/png"/>
+              <itunes:image href="https://cdn.example.com/ep1-highres.jpg"/>
+              <enclosure url="https://cdn.example.com/ep1.mp3" type="audio/mpeg" length="20000000"/>
+            </item>
+            <item>
+              <title>Ep With SSRF Itunes Image Falls Back To Media Thumbnail</title>
+              <link>https://pod.example.com/ep2</link>
+              <itunes:image href="http://127.0.0.1/private.jpg"/>
+              <media:thumbnail url="https://cdn.example.com/ep2-thumb.jpg"/>
+              <enclosure url="https://cdn.example.com/ep2.mp3" type="audio/mpeg" length="20000000"/>
+            </item>
+          </channel>
+        </rss>"#;
+        let feed = parse_rss(xml).unwrap();
+        assert_eq!(feed.resolved_feed_type, FeedType::Podcast);
+        assert_eq!(
+            feed.items[0].thumbnail_url.as_deref(),
+            Some("https://cdn.example.com/ep1-highres.jpg")
+        );
+        assert_eq!(
+            feed.items[1].thumbnail_url.as_deref(),
+            Some("https://cdn.example.com/ep2-thumb.jpg")
+        );
+    }
+
+    #[test]
+    fn test_multi_enclosure_selection_ranks_format_quality_and_ties_deterministically() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <channel>
+            <title>Multi Enclosure Show</title>
+            <link>https://multi.example.com/</link>
+            <itunes:category text="Technology"/>
+            <item>
+              <title>Preview Clip Followed By Full MP3</title>
+              <link>https://multi.example.com/ep1</link>
+              <enclosure url="https://cdn.example.com/ep1-preview.mp3" type="audio/mpeg" length="450000"/>
+              <enclosure url="https://cdn.example.com/ep1-full.mp3" type="audio/mpeg" length="48000000"/>
+            </item>
+            <item>
+              <title>Obscure Format And Ogg Followed By Standard MP3</title>
+              <link>https://multi.example.com/ep2</link>
+              <enclosure url="https://cdn.example.com/ep2.wma" type="audio/x-ms-wma" length="80000000"/>
+              <enclosure url="https://cdn.example.com/ep2.ogg" type="audio/ogg; codecs=opus" length="30000000"/>
+              <enclosure url="https://cdn.example.com/ep2.mp3" type="audio/mpeg" length="25000000"/>
+            </item>
+            <item>
+              <title>Equal Priority And Length Keeps First Seen</title>
+              <link>https://multi.example.com/ep3</link>
+              <enclosure url="https://cdn.example.com/ep3.m4a" type="audio/mp4" length="20000000"/>
+              <enclosure url="https://cdn.example.com/ep3.mp3" type="audio/mpeg" length="20000000"/>
+            </item>
+            <item>
+              <title>Image Enclosure Plus Audio Enclosure</title>
+              <link>https://multi.example.com/ep4</link>
+              <enclosure url="https://cdn.example.com/ep4-cover.jpg" type="image/jpeg" length="250000"/>
+              <enclosure url="https://cdn.example.com/ep4.mp3" type="audio/mpeg" length="35000000"/>
+            </item>
+          </channel>
+        </rss>"#;
+        let feed = parse_rss(xml).unwrap();
+        assert_eq!(feed.items.len(), 4);
+
+        // 1. Full MP3 beats tiny preview clip
+        assert_eq!(
+            feed.items[0].audio_url.as_ref().map(Url::as_str),
+            Some("https://cdn.example.com/ep1-full.mp3")
+        );
+        assert_eq!(feed.items[0].enclosure_file_size, Some(48_000_000));
+
+        // 2. Standard MP3 beats obscure WMA and Ogg
+        assert_eq!(
+            feed.items[1].audio_url.as_ref().map(Url::as_str),
+            Some("https://cdn.example.com/ep2.mp3")
+        );
+        assert_eq!(feed.items[1].enclosure_mime_type.as_deref(), Some("audio/mpeg"));
+
+        // 3. Equal tier + equal size preserves first-seen deterministically
+        assert_eq!(
+            feed.items[2].audio_url.as_ref().map(Url::as_str),
+            Some("https://cdn.example.com/ep3.m4a")
+        );
+        assert_eq!(feed.items[2].enclosure_mime_type.as_deref(), Some("audio/mp4"));
+
+        // 4. Image enclosure populates thumbnail while audio enclosure populates audio_url
+        assert_eq!(
+            feed.items[3].audio_url.as_ref().map(Url::as_str),
+            Some("https://cdn.example.com/ep4.mp3")
+        );
+        assert_eq!(
+            feed.items[3].thumbnail_url.as_deref(),
+            Some("https://cdn.example.com/ep4-cover.jpg")
+        );
+    }
+
+    #[test]
+    fn test_itunes_new_feed_url_cdata_self_suppression_fragment_and_length_bounds() {
+        // 1. CDATA + fragment stripping + subscribeonandroid valid unwrap
+        let cdata_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <channel>
+            <title>CDATA Redirect</title>
+            <itunes:new-feed-url><![CDATA[https://subscribeonandroid.com/new.example.com/show.xml#frag]]></itunes:new-feed-url>
+          </channel>
+        </rss>"#;
+        let current = Url::parse("https://old.example.com/show.xml").unwrap();
+        let parsed = parse_rss_feed_batch(cdata_xml, Some(&current), true).unwrap();
+        assert_eq!(parsed.new_feed_url.as_deref(), Some("https://new.example.com/show.xml"));
+
+        // 2. Self-referential <itunes:new-feed-url> (same canonical URL, case/default-port/fragment variants) -> None
+        let self_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <channel>
+            <title>Self Redirect</title>
+            <itunes:new-feed-url>HTTPS://OLD.EXAMPLE.COM:443/show.xml#top</itunes:new-feed-url>
+          </channel>
+        </rss>"#;
+        assert_eq!(
+            parse_rss_feed_batch(self_xml, Some(&current), true).unwrap().new_feed_url,
+            None
+        );
+
+        // 3. Genuine http:// -> https:// migration is preserved!
+        let http_current = Url::parse("http://old.example.com/show.xml").unwrap();
+        assert_eq!(
+            parse_rss_feed_batch(self_xml, Some(&http_current), true)
+                .unwrap()
+                .new_feed_url
+                .as_deref(),
+            Some("https://old.example.com/show.xml")
+        );
+
+        // 4. Overlong URL (> MAX_SYNC_URL_LEN) yields None
+        let too_long = format!("https://new.example.com/{}", "a".repeat(MAX_SYNC_URL_LEN));
+        let long_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+              <channel><title>Long</title><itunes:new-feed-url>{too_long}</itunes:new-feed-url></channel>
+            </rss>"#
+        );
+        assert_eq!(parse_rss(&long_xml).unwrap().new_feed_url, None);
+    }
+
+    #[test]
+    fn test_enclosure_priority_guards_primary_duration_legacy_mime_ssrf_and_non_podcast_art() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"
+             xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+             xmlns:media="http://search.yahoo.com/mrss/">
+          <channel>
+            <title>Edge Cases</title>
+            <link>https://edge.example.com/</link>
+            <item>
+              <title>Primary Enclosure Never Hijacked By Media Content</title>
+              <link>https://edge.example.com/1</link>
+              <enclosure url="https://cdn.example.com/canonical.ogg" type="audio/ogg" length="15000000"/>
+              <media:content url="https://cdn.example.com/promo.mp3" type="audio/mpeg" fileSize="50000000" duration="3600"/>
+            </item>
+            <item>
+              <title>Duration Beats Larger File Size And Legacy X-MP3 Supported</title>
+              <link>https://edge.example.com/2</link>
+              <media:content url="https://cdn.example.com/trailer-hq.mp3" type="audio/x-mp3" fileSize="60000000" duration="300"/>
+              <media:content url="https://cdn.example.com/full-ep.mp3" type="audio/x-custom" fileSize="35000000" duration="2400"/>
+            </item>
+            <item>
+              <title>SSRF Enclosure Dropped And MIME Overrides Misleading Extension</title>
+              <link>https://edge.example.com/3</link>
+              <enclosure url="http://127.0.0.1/private.mp3" type="audio/mpeg" length="99000000"/>
+              <enclosure url="https://cdn.example.com/not-audio.mp3" type="video/mp4" length="25000000"/>
+              <enclosure url="https://cdn.example.com/thumb.mp3" type="image/jpeg" length="50000"/>
+              <enclosure url="https://cdn.example.com/real.mp3" type="audio/x-mpeg-3" length="10000000"/>
+            </item>
+          </channel>
+        </rss>"#;
+        let feed = parse_rss_feed_batch(xml, None, true).unwrap();
+        assert_eq!(feed.items.len(), 3);
+
+        // 1. Canonical <enclosure> beats <media:content> even when media:content has higher format/size
+        assert_eq!(
+            feed.items[0].audio_url.as_ref().map(Url::as_str),
+            Some("https://cdn.example.com/canonical.ogg")
+        );
+
+        // 2. Both media:content -> audio/x-custom with .mp3 extension scores tier 4 like audio/x-mp3,
+        //    and 2400s full episode beats 300s high-bitrate trailer despite smaller byte size
+        assert_eq!(
+            feed.items[1].audio_url.as_ref().map(Url::as_str),
+            Some("https://cdn.example.com/full-ep.mp3")
+        );
+        assert_eq!(feed.items[1].duration_secs, Some(2_400));
+
+        // 3. SSRF mp3 dropped; video/mp4 with .mp3 extension goes to video_url; image/jpeg with .mp3
+        //    extension goes to thumbnail_url; audio/x-mpeg-3 goes to audio_url
+        assert_eq!(
+            feed.items[2].audio_url.as_ref().map(Url::as_str),
+            Some("https://cdn.example.com/real.mp3")
+        );
+        assert_eq!(
+            feed.items[2].video_url.as_ref().map(Url::as_str),
+            Some("https://cdn.example.com/not-audio.mp3")
+        );
+        assert_eq!(
+            feed.items[2].thumbnail_url.as_deref(),
+            Some("https://cdn.example.com/thumb.mp3")
+        );
+
+        // 4. Non-podcast pure text article keeps <media:thumbnail> ahead of <itunes:image>,
+        //    and falls back to <itunes:image> when no <media:thumbnail> exists
+        let text_blog_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"
+             xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+             xmlns:media="http://search.yahoo.com/mrss/">
+          <channel>
+            <title>Text Blog</title>
+            <link>https://blog.example.com/</link>
+            <item>
+              <title>Essay With Both</title>
+              <link>https://blog.example.com/1</link>
+              <media:thumbnail url="https://cdn.example.com/article-hero.jpg"/>
+              <itunes:image href="https://cdn.example.com/generic-itunes.jpg"/>
+            </item>
+            <item>
+              <title>Essay With Only Itunes Image</title>
+              <link>https://blog.example.com/2</link>
+              <itunes:image href="https://cdn.example.com/fallback-itunes.jpg"/>
+            </item>
+          </channel>
+        </rss>"#;
+        let text_blog = parse_rss(text_blog_xml).unwrap();
+        assert_eq!(text_blog.resolved_feed_type, FeedType::Rss);
+        assert_eq!(
+            text_blog.items[0].thumbnail_url.as_deref(),
+            Some("https://cdn.example.com/article-hero.jpg")
+        );
+        assert_eq!(
+            text_blog.items[1].thumbnail_url.as_deref(),
+            Some("https://cdn.example.com/fallback-itunes.jpg")
+        );
     }
 }

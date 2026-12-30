@@ -118,6 +118,7 @@ pub(super) fn parse_youtube_feed_batch(content: &str) -> Result<ParsedFeedBatch>
         site_url,
         feed_thumbnail_url: None,
         episode_fallback_thumbnail_url: None,
+        new_feed_url: None,
         items,
     })
 }
