@@ -142,6 +142,7 @@ describe('deriveReaderItemMeta', () => {
     expect(meta.canToggleFeedFullContent).toBe(false);
     expect(meta.canResumeScroll).toBe(false);
     expect(meta.compareHref).toBeNull();
+    expect(meta.podcastTranscriptHref).toBeNull();
     expect(meta.chapters).toEqual([]);
   });
 
@@ -249,6 +250,37 @@ describe('deriveReaderItemMeta', () => {
     const dualMeta = deriveReaderItemMeta(dualPodcast);
     expect(dualMeta.videoSrc).toBe('/api/v1/media/vid-media-1');
     expect(dualMeta.hasAudio).toBe(true);
+  });
+
+  it('derives validated Podcasting 2.0 transcript links and rejects unsafe schemes or hosts', () => {
+    expect(
+      deriveReaderItemMeta(
+        makePayload({ podcast_transcript_url: 'https://transcripts.example.org/ep1.vtt' }),
+      ).podcastTranscriptHref,
+    ).toBe('https://transcripts.example.org/ep1.vtt');
+
+    expect(
+      deriveReaderItemMeta(
+        makePayload({ podcast_transcript_url: 'http://transcripts.example.org/ep1.txt' }),
+      ).podcastTranscriptHref,
+    ).toBe('http://transcripts.example.org/ep1.txt');
+
+    for (const unsafe of [
+      null,
+      undefined,
+      '',
+      'javascript:alert(1)',
+      'data:text/plain,hello',
+      'file:///etc/passwd',
+      '/ep1.vtt',
+      '//evil.example/ep1.vtt',
+      'https://user:pass@transcripts.example.org/ep1.vtt',
+      'https://roche.local/ep1.vtt',
+    ]) {
+      expect(
+        deriveReaderItemMeta(makePayload({ podcast_transcript_url: unsafe })).podcastTranscriptHref,
+      ).toBeNull();
+    }
   });
 });
 

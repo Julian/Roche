@@ -2,6 +2,7 @@ import { tick } from 'svelte';
 import type { Board, BoardOrderMode, CatalogEntry, EntryKind, Feed, FeedType } from '../api/types';
 import { confirmDialog } from '../stores/confirm.svelte';
 import { formatIsoDateInput } from './dates';
+import { clampFeedPollInterval } from './feedSubscribe';
 import { parseCsvList } from './format';
 import {
   buildPodcastUpdatePayload,
@@ -26,11 +27,15 @@ export interface FeedEditDraft {
   podcast: PodcastSettingsDraft;
 }
 
+function normalizedSavedFeedPollInterval(feed: Pick<Feed, 'poll_interval'>): number {
+  return clampFeedPollInterval(feed.poll_interval) ?? feed.poll_interval;
+}
+
 export function createFeedEditDraft(feed: Feed): FeedEditDraft {
   return {
     url: feed.url,
     title: feed.title ?? '',
-    poll_interval: String(feed.poll_interval),
+    poll_interval: String(normalizedSavedFeedPollInterval(feed)),
     feed_type: feed.feed_type,
     include_shorts: Boolean(feed.include_shorts),
     fetch_full_content: Boolean(feed.fetch_full_content),
@@ -97,7 +102,7 @@ function isPodcastSettingsDraftDirty(
 export function isFeedEditDraftDirty(feed: Feed, draft: FeedEditDraft): boolean {
   if (normalizedUrl(draft.url) !== normalizedUrl(feed.url)) return true;
   if (trimmedText(draft.title) !== trimmedText(feed.title)) return true;
-  if (isNumericFieldDirty(draft.poll_interval, feed.poll_interval)) return true;
+  if (isNumericFieldDirty(draft.poll_interval, normalizedSavedFeedPollInterval(feed))) return true;
   if (draft.feed_type !== feed.feed_type) return true;
   if (Boolean(draft.show_in_inbox) !== Boolean(feed.show_in_inbox)) return true;
   if (feed.feed_type === 'youtube' && Boolean(draft.include_shorts) !== Boolean(feed.include_shorts)) {

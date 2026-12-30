@@ -287,6 +287,16 @@
         </button>
       {/if}
     {/if}
+    {#if meta.podcastTranscriptHref}
+      <a
+        class="btn btn-small btn-ghost reader-transcript-link"
+        href={meta.podcastTranscriptHref}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        Transcript <span aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>
+      </a>
+    {/if}
     {#if meta.canFetchFullArticle}
       <button
         type="button"

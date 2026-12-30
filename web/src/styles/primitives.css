@@ -331,6 +331,12 @@ textarea {
   max-width: 100%;
 }
 
+input[type="file"] {
+  max-width: 100%;
+  width: 100%;
+  font-size: 0.84rem;
+}
+
 input::placeholder,
 textarea::placeholder {
   color: var(--ink-faint);
@@ -364,6 +370,7 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 0.22rem;
+  min-width: 0;
 }
 
 .field label {

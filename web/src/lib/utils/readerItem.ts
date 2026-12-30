@@ -74,6 +74,7 @@ export interface ReaderItemMeta {
   isPlayableAudio: boolean;
   hasAudio: boolean;
   itemHref: string | null;
+  podcastTranscriptHref: string | null;
   chapters: PodcastChapter[];
   canFetchFullArticle: boolean;
   canToggleFeedFullContent: boolean;
@@ -317,6 +318,7 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
   }
 
   const chapters = data?.chapters ?? [];
+  const podcastTranscriptHref = safeHttpHref(data?.podcast_transcript_url);
   const isPaper = isPaperReaderPayload(data);
   const isArxivPaper = Boolean(data && isArxivPaperUrl(data.detail.url));
   const isArticleOrPaper =
@@ -388,6 +390,7 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
     isPlayableAudio,
     hasAudio,
     itemHref,
+    podcastTranscriptHref,
     chapters,
     canFetchFullArticle,
     canToggleFeedFullContent,

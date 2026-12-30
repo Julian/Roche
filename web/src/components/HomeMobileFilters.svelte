@@ -15,6 +15,7 @@
     tagParam: string;
     totalUnread: number;
     sortedActiveFeeds: Feed[];
+    activeFeed?: Feed | null;
     feedTitlePlain?: Record<string, string>;
     sortedTags: Tag[];
     hasWidgets: boolean;
@@ -28,6 +29,7 @@
     tagParam,
     totalUnread,
     sortedActiveFeeds,
+    activeFeed = null,
     feedTitlePlain = {},
     sortedTags,
     hasWidgets,
@@ -36,6 +38,11 @@
 
   let activeMobileFilterCount = $derived(
     (kindParam ? 1 : 0) + (feedParam ? 1 : 0) + (tagParam ? 1 : 0),
+  );
+  let selectableFeeds = $derived(
+    activeFeed && !activeFeed.is_active
+      ? [activeFeed, ...sortedActiveFeeds]
+      : sortedActiveFeeds,
   );
 </script>
 
@@ -85,7 +92,7 @@
         </select>
       </div>
 
-      {#if sortedActiveFeeds.length > 0}
+      {#if selectableFeeds.length > 0}
         <div>
           <label for="mobile-feed-select" class="sr-only">Select feed</label>
           <select
@@ -98,9 +105,9 @@
             }}
           >
             <option value="">All active feeds</option>
-            {#each sortedActiveFeeds as feed (feed.id)}
-              <option value={feed.id}>
-                {feedLabel(feed, feedTitlePlain[feed.id])}{!feed.show_in_inbox ? ' · hidden' : ''}{feed.unread_count > 0 ? ` (${feed.unread_count})` : ''}
+            {#each selectableFeeds as feed (feed.id)}
+              <option value={feed.id} selected={feed.id === feedParam}>
+                {feedLabel(feed, feedTitlePlain[feed.id])}{!feed.is_active ? ' · paused' : ''}{!feed.show_in_inbox ? ' · hidden' : ''}{feed.unread_count > 0 ? ` (${feed.unread_count})` : ''}
               </option>
             {/each}
           </select>

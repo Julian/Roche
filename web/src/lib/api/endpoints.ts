@@ -402,9 +402,17 @@ export const endpoints = {
     backfill(id: string, body: FeedBackfillRequest): Promise<FeedBackfillResponse> {
       return api.post<FeedBackfillResponse>(`/api/v1/feeds/${enc(id)}/backfill`, body);
     },
-    importOpml(opml: string, opts?: BackgroundQuery): Promise<OpmlImportResponse> {
+    importOpml(
+      opml: string | Blob | ArrayBuffer | ArrayBufferView,
+      opts?: BackgroundQuery,
+    ): Promise<OpmlImportResponse> {
       const qs = opts?.background ? '?background=true' : '';
-      return api.post<OpmlImportResponse>(`/api/v1/import/opml${qs}`, { opml });
+      if (typeof opml === 'string') {
+        return api.post<OpmlImportResponse>(`/api/v1/import/opml${qs}`, { opml });
+      }
+      return api.post<OpmlImportResponse>(`/api/v1/import/opml${qs}`, opml, {
+        contentType: 'application/xml',
+      });
     },
     importAntennaPod(
       file: Blob | ArrayBuffer,

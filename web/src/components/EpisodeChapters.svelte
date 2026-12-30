@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { PodcastChapter } from '../lib/api/types';
   import { formatChapterTimestamp } from '../lib/utils/chapters';
-  import { safeHttpHref } from '../lib/utils/format';
+  import { safeHttpHref, safeImageSrc } from '../lib/utils/format';
   import RowThumbnail from './RowThumbnail.svelte';
 
   const COLLAPSED_LIMIT = 10;
@@ -36,7 +36,7 @@
   let hasOverflow = $derived(chapters.length > COLLAPSED_LIMIT);
   let showAll = $derived(expanded || !hasOverflow || activeIndex >= COLLAPSED_LIMIT);
   let visibleChapters = $derived(showAll ? chapters : chapters.slice(0, COLLAPSED_LIMIT));
-  let hasAnyChapterThumb = $derived(chapters.some((c) => Boolean(safeHttpHref(c.image_url))));
+  let hasAnyChapterThumb = $derived(chapters.some((c) => Boolean(safeImageSrc(c.image_url))));
 </script>
 
 {#if chapters.length > 0}
@@ -70,6 +70,13 @@
           ? `Jump to ${timestamp}, ${cleanTitle} (${isPlaying ? 'currently playing' : 'currently paused'})`
           : `Jump to ${timestamp}, ${cleanTitle}`}
         <li class="chapter-row" class:is-active={isActive} class:has-thumb={hasAnyChapterThumb}>
+          {#if hasAnyChapterThumb}
+            <RowThumbnail
+              src={chapter.image_url}
+              title={cleanTitle}
+              surface={isActive ? 'deep' : 'paper'}
+            />
+          {/if}
           <button
             type="button"
             class="chapter-btn"
@@ -77,13 +84,6 @@
             aria-label={buttonLabel}
             onclick={(e) => onSelectChapter(chapter, idx, e.currentTarget as HTMLElement)}
           >
-            {#if hasAnyChapterThumb}
-              <RowThumbnail
-                src={chapter.image_url}
-                title={cleanTitle}
-                surface={isActive ? 'deep' : 'paper'}
-              />
-            {/if}
             <span class="chapter-text">
               <span class="chapter-time">{timestamp}</span>
               <span class="chapter-title">{cleanTitle}</span>
@@ -213,10 +213,6 @@
     text-align: left;
     cursor: pointer;
     border-radius: 2px;
-  }
-
-  .chapter-row.has-thumb .chapter-btn {
-    padding-left: 0;
   }
 
   .chapter-btn:hover {

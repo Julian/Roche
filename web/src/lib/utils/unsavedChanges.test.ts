@@ -154,6 +154,20 @@ describe('unsavedChanges helpers', () => {
         podcast: { ...podDraft.podcast, volume_boost: 'light_boost' },
       }),
     ).toBe(true);
+
+    // Legacy feeds with out-of-range poll_interval (> 1440 or < 5) clamp into draft cleanly without
+    // falsely flagging the form as dirty on open
+    const legacyHigh = makeFeed({ poll_interval: 10080 });
+    const legacyHighDraft = createFeedEditDraft(legacyHigh);
+    expect(legacyHighDraft.poll_interval).toBe('1440');
+    expect(isFeedEditDraftDirty(legacyHigh, legacyHighDraft)).toBe(false);
+    expect(isFeedEditDraftDirty(legacyHigh, { ...legacyHighDraft, poll_interval: '60' })).toBe(true);
+
+    const legacyLow = makeFeed({ poll_interval: 2 });
+    const legacyLowDraft = createFeedEditDraft(legacyLow);
+    expect(legacyLowDraft.poll_interval).toBe('5');
+    expect(isFeedEditDraftDirty(legacyLow, legacyLowDraft)).toBe(false);
+    expect(isFeedEditDraftDirty(legacyLow, { ...legacyLowDraft, poll_interval: '15' })).toBe(true);
   });
 
   it('detects board settings edits with numeric poll_interval normalization', () => {

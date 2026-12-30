@@ -3,9 +3,15 @@ import type { Feed } from '../api/types';
 import {
   DEFAULT_FEED_SORT,
   FEED_SORT_OPTIONS,
+  FEED_SORT_STORAGE_KEY,
   formatFeedStatsLabel,
+  loadSavedFeedSortKey,
   parseFeedSortKey,
+  resolveInitialFeedSortKey,
+  saveFeedSortKey,
+  shouldEmitFeedSortQueryParam,
   sortFeeds,
+  tryParseFeedSortKey,
 } from './feedSort';
 
 function makeFeed(id: string, title: string, overrides: Partial<Feed> = {}): Feed {
@@ -244,5 +250,87 @@ describe('feedSort', () => {
     expect(formatFeedStatsLabel({ consumed_count: 1250, entry_count: 3400 })).toBe(
       '1,250 consumed · 3,400 entries',
     );
+  });
+
+  it('persists feed sort order in storage while giving explicit ?sort= URL params precedence', () => {
+    const map = new Map<string, string>();
+    const storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> = {
+      getItem: (k) => map.get(k) ?? null,
+      setItem: (k, v) => {
+        map.set(k, v);
+      },
+      removeItem: (k) => {
+        map.delete(k);
+      },
+    };
+
+    expect(tryParseFeedSortKey('subscribed')).toBe('subscribed');
+    expect(tryParseFeedSortKey('invalid')).toBeNull();
+    expect(loadSavedFeedSortKey(storage)).toBeNull();
+    expect(resolveInitialFeedSortKey(null, storage)).toBe('consumed');
+    expect(shouldEmitFeedSortQueryParam('consumed', storage)).toBe(false);
+
+    // Persisting a non-default sort saves under FEED_SORT_STORAGE_KEY
+    saveFeedSortKey('subscribed', storage);
+    expect(map.get(FEED_SORT_STORAGE_KEY)).toBe('subscribed');
+    expect(loadSavedFeedSortKey(storage)).toBe('subscribed');
+    expect(resolveInitialFeedSortKey(null, storage)).toBe('subscribed');
+    expect(resolveInitialFeedSortKey('bogus', storage)).toBe('subscribed');
+
+    // Explicit URL query parameter takes precedence over saved localStorage preference
+    expect(resolveInitialFeedSortKey('alphabetical', storage)).toBe('alphabetical');
+    expect(resolveInitialFeedSortKey('consumed', storage)).toBe('consumed');
+    // When explicit URL pins default 'consumed' against a conflicting saved sort, keep emitting ?sort=consumed
+    expect(shouldEmitFeedSortQueryParam('consumed', storage)).toBe(true);
+    expect(shouldEmitFeedSortQueryParam('subscribed', storage)).toBe(true);
+
+    // Saving back to default clears storage so clean URLs omit ?sort=
+    saveFeedSortKey('consumed', storage);
+    expect(map.has(FEED_SORT_STORAGE_KEY)).toBe(false);
+    expect(resolveInitialFeedSortKey(null, storage)).toBe('consumed');
+    expect(shouldEmitFeedSortQueryParam('consumed', storage)).toBe(false);
+
+    // Gracefully handles corrupt values or throwing storage (e.g. private browsing restrictions)
+    map.set(FEED_SORT_STORAGE_KEY, 'not-a-sort');
+    expect(loadSavedFeedSortKey(storage)).toBeNull();
+    expect(resolveInitialFeedSortKey(null, storage)).toBe('consumed');
+
+    const throwingStorage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> = {
+      getItem: () => {
+        throw new Error('denied');
+      },
+      setItem: () => {
+        throw new Error('denied');
+      },
+      removeItem: () => {
+        throw new Error('denied');
+      },
+    };
+    expect(() => saveFeedSortKey('updated', throwingStorage)).not.toThrow();
+    expect(loadSavedFeedSortKey(throwingStorage)).toBeNull();
+    expect(resolveInitialFeedSortKey(null, throwingStorage)).toBe('consumed');
+
+    // Survives privacy-restricted browsers where accessing the global `localStorage` getter throws SecurityError
+    const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new DOMException('Access is denied for this document.', 'SecurityError');
+      },
+    });
+    try {
+      expect(() => loadSavedFeedSortKey()).not.toThrow();
+      expect(loadSavedFeedSortKey()).toBeNull();
+      expect(() => saveFeedSortKey('subscribed')).not.toThrow();
+      expect(resolveInitialFeedSortKey(null)).toBe('consumed');
+      expect(resolveInitialFeedSortKey('updated')).toBe('updated');
+      expect(shouldEmitFeedSortQueryParam('consumed')).toBe(false);
+    } finally {
+      if (origDesc) {
+        Object.defineProperty(globalThis, 'localStorage', origDesc);
+      } else {
+        delete (globalThis as Record<string, unknown>).localStorage;
+      }
+    }
   });
 });

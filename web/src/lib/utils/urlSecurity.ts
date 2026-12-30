@@ -22,10 +22,23 @@ export function isYouTubeChannelId(raw: string | null | undefined): boolean {
   return YOUTUBE_CHANNEL_ID_RE.test(raw.trim());
 }
 
+const SCHEME_WITH_AUTHORITY_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
+// Preserves scheme-without-`//` URLs (e.g. `feed:https://...`, `pcast:http://...`,
+// `feed:javascript:...`, `mailto:...`, `about:blank`, `blob:https://...`) while still
+// letting `host:port` inputs like `localhost:3000` or `example.com:8080/feed.xml` get `https://`.
+const NON_PORT_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+-]*:(?![0-9]+(?:[/?#]|$))/;
+// Dangerous non-HTTP schemes without `//` that must be preserved verbatim even when followed
+// by digits (e.g. `javascript:8080/x`) so downstream validators reject them explicitly.
+const DANGEROUS_NON_HTTP_SCHEME_RE = /^(?:javascript|data|vbscript|file):/i;
+
 export function normalizeUrlInput(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
+  if (
+    SCHEME_WITH_AUTHORITY_RE.test(trimmed) ||
+    NON_PORT_SCHEME_RE.test(trimmed) ||
+    DANGEROUS_NON_HTTP_SCHEME_RE.test(trimmed)
+  ) {
     return trimmed;
   }
   // Preserve bare YouTube @handles and UC... channel IDs for server-side channel discovery.

@@ -9,6 +9,8 @@
   import type { Feed } from '../lib/api/types';
   import type { FeedEditDraft } from '../lib/utils/unsavedChanges';
   import { extractDisplayHost, feedTypeLabel, formatRelativeAge } from '../lib/utils/format';
+  import { MAX_FEED_POLL_INTERVAL, MIN_FEED_POLL_INTERVAL } from '../lib/utils/feedSubscribe';
+  import { feedInboxHref } from '../lib/utils/searchFeeds';
   import {
     describeFeedExternalLink,
     type FeedBackfillCursor,
@@ -51,9 +53,8 @@
     onBackfill,
   }: Props = $props();
 
-  let streamHref = $derived(
-    `/?status=${feed.unread_count > 0 ? 'new' : 'all'}&feed=${encodeURIComponent(feed.id)}`,
-  );
+  let streamHref = $derived(feedInboxHref(feed));
+  let hasExistingTitle = $derived(Boolean(feed.title?.trim()));
   let externalLink = $derived(describeFeedExternalLink(feed));
   let latestAge = $derived(feed.latest_entry_at ? formatRelativeAge(feed.latest_entry_at) : '');
 </script>
@@ -159,15 +160,22 @@
   <div class="form-grid">
     <div class="field">
       <label for={`${idPrefix}-title`}>Title</label>
-      <input id={`${idPrefix}-title`} type="text" required bind:value={draft.title} />
+      <input
+        id={`${idPrefix}-title`}
+        type="text"
+        required={hasExistingTitle}
+        placeholder={hasExistingTitle ? undefined : 'Auto-detected from feed'}
+        bind:value={draft.title}
+      />
     </div>
     <div class="field">
       <label for={`${idPrefix}-poll`}>Poll Interval (min)</label>
       <input
         id={`${idPrefix}-poll`}
         type="number"
-        min="5"
-        max="10080"
+        min={MIN_FEED_POLL_INTERVAL}
+        max={MAX_FEED_POLL_INTERVAL}
+        required
         bind:value={draft.poll_interval}
       />
     </div>
@@ -263,6 +271,7 @@
     margin: 0 0 0.65rem;
     padding: 0.45rem 0.7rem;
     font-size: 0.82rem;
+    overflow-wrap: anywhere;
   }
 
   .feed-modal-actions {

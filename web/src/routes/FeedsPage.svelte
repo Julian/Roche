@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { apiErrorMessage } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import { fetchFeedsList } from '../lib/api/feedsLoader';
@@ -7,6 +7,7 @@
     AntennaPodImportReport,
     Feed,
     FeedType,
+    OpmlImportResponse,
     UpdateFeedRequest,
   } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
@@ -26,10 +27,11 @@
     normalizeUrlInput,
   } from '../lib/utils/format';
   import {
-    DEFAULT_FEED_SORT,
     FEED_SORT_OPTIONS,
     formatFeedStatsLabel,
-    parseFeedSortKey,
+    resolveInitialFeedSortKey,
+    saveFeedSortKey,
+    shouldEmitFeedSortQueryParam,
     sortFeeds,
     type FeedSortKey,
   } from '../lib/utils/feedSort';
@@ -42,9 +44,12 @@
   } from '../lib/utils/video';
   import {
     buildCreateFeedRequest,
+    clampFeedPollInterval,
+    computePostSubscribeFilterReset,
     resolveAutoSubscribeType,
     type SubscribeFeedTypeOption,
   } from '../lib/utils/feedSubscribe';
+  import { formatOpmlImportMessage, opmlHasOutlineFeedUrls } from '../lib/utils/opmlImport';
   import {
     computeBackfillUnreadDelta,
     shouldRefreshAfterFeedUpdate,
@@ -81,6 +86,7 @@
   });
 
   let feeds = $state<Feed[]>([]);
+  let feedsLoaded = $state(false);
   let feedTitlePlain = $state<Record<string, string>>({});
   let feedFavicons = $state<Record<string, string[]>>({});
   let loading = $derived(feedsFetch.loading);
@@ -96,12 +102,12 @@
     return kd === 'rss' || kd === 'podcast' || kd === 'youtube' || kd === 'arxiv' ? kd : 'all';
   }
 
-  // Filters and sort initialized synchronously from URL (avoids initial List flash on ?kind=podcast|youtube)
+  // Filters and sort initialized synchronously from URL / persisted localStorage preference
   let statusFilter = $state<'all' | 'active' | 'errors' | 'paused'>(
     readStatusQuery(router.route.query),
   );
   let kindFilter = $state<'all' | FeedType>(readKindQuery(router.route.query));
-  let sortOrder = $state<FeedSortKey>(parseFeedSortKey(router.route.query.get('sort')));
+  let sortOrder = $state<FeedSortKey>(resolveInitialFeedSortKey(router.route.query.get('sort')));
   let searchQuery = $state(router.route.query.get('q') ?? '');
 
   // Subscribe form
@@ -114,10 +120,15 @@
   let subShowInInbox = $state(true);
   let subPodcast = $state<PodcastSettingsDraft>(createDefaultPodcastSettingsDraft());
   let subBusy = $state(false);
+  let recentlySubscribedFeedId = $state<string | null>(null);
 
   // OPML import
+  let opmlFileInputEl = $state<HTMLInputElement | null>(null);
+  let opmlFile = $state<File | null>(null);
   let opmlText = $state('');
   let opmlBusy = $state(false);
+  let opmlError = $state<string | null>(null);
+  let opmlSuccess = $state<string | null>(null);
 
   // Per-feed inline/modal edit drafts
   let editDrafts = $state<Record<string, FeedEditDraft>>({});
@@ -138,6 +149,11 @@
 
   let editingFeed = $derived(
     editingFeedId ? (feeds.find((f) => f.id === editingFeedId) ?? null) : null,
+  );
+  let recentlySubscribedFeed = $derived(
+    recentlySubscribedFeedId
+      ? (feeds.find((f) => f.id === recentlySubscribedFeedId) ?? null)
+      : null,
   );
   let editingDraft = $derived(editingFeed ? (editDrafts[editingFeed.id] ?? null) : null);
   let editingFeedDirty = $derived(
@@ -203,7 +219,7 @@
     const sp = new URLSearchParams();
     if (statusFilter !== 'all') sp.set('status', statusFilter);
     if (kindFilter !== 'all') sp.set('kind', kindFilter);
-    if (sortOrder !== DEFAULT_FEED_SORT) sp.set('sort', sortOrder);
+    if (shouldEmitFeedSortQueryParam(sortOrder)) sp.set('sort', sortOrder);
     if (searchQuery.trim()) sp.set('q', searchQuery.trim());
 
     const emitted = viewMode.emittedQueryParams({
@@ -284,6 +300,7 @@
           }
         }
         editDrafts = drafts;
+        feedsLoaded = true;
       },
     });
   }
@@ -292,11 +309,25 @@
     const q = router.route.query;
     statusFilter = readStatusQuery(q);
     kindFilter = readKindQuery(q);
-    sortOrder = parseFeedSortKey(q.get('sort'));
+    sortOrder = resolveInitialFeedSortKey(q.get('sort'));
     const nextQ = q.get('q') ?? '';
     if (untrack(() => searchQuery).trim() !== nextQ) {
       searchQuery = nextQ;
     }
+  });
+
+  $effect(() => {
+    const editId = router.route.query.get('edit')?.trim() ?? '';
+    if (!editId || !feedsLoaded) return;
+    const target = feeds.find((f) => f.id === editId) ?? null;
+    untrack(() => {
+      if (target) {
+        openFeedEditModal(target, null);
+      }
+      const sp = new URLSearchParams(router.route.query);
+      sp.delete('edit');
+      router.replaceSearch(sp);
+    });
   });
 
   function reloadInPlace(): void {
@@ -322,6 +353,7 @@
       subType = nextType;
       if (subType !== 'rss') subFetchFullContent = false;
       if (subType !== 'youtube') subIncludeShorts = false;
+      if (subType !== 'podcast') subPodcast = createDefaultPodcastSettingsDraft();
     }
   }
 
@@ -342,6 +374,13 @@
     subBusy = true;
     try {
       const created = await endpoints.feeds.create(payload, { background: true });
+      const createdLabel = feedLabel(created);
+      toast.show(`Subscribed to '${createdLabel}' (refreshing in background)`);
+      refresh.startPolling();
+      if (feedsFetch.destroyed) {
+        refresh.invalidateData();
+        return;
+      }
       subUrl = '';
       subTitle = '';
       subIncludeShorts = false;
@@ -350,15 +389,42 @@
       subPodcast = createDefaultPodcastSettingsDraft();
       subType = 'auto';
       subTypeTouched = false;
-      toast.show(`Subscribed to '${feedLabel(created)}' (refreshing in background)`);
-      refresh.startPolling();
+      recentlySubscribedFeedId = created.id;
+      const filterReset = computePostSubscribeFilterReset(created, createdLabel, {
+        statusFilter,
+        kindFilter,
+        searchQuery,
+      });
+      if (filterReset.changed) {
+        statusFilter = filterReset.statusFilter;
+        kindFilter = filterReset.kindFilter;
+        searchQuery = filterReset.searchQuery;
+        syncUrl({ resetViewForKind: filterReset.kindChanged });
+      }
       await loadFeeds({ preserveOpenDrafts: true });
+      if (feedsFetch.destroyed) return;
+      await tick();
+      if (feedsFetch.destroyed) return;
+      const cardEl = document.querySelector<HTMLElement>(
+        `[data-feed-id="${CSS.escape(created.id)}"]`,
+      );
+      if (cardEl) {
+        const reducedMotion =
+          typeof window !== 'undefined' &&
+          window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        cardEl.scrollIntoView({
+          behavior: reducedMotion ? 'auto' : 'smooth',
+          block: 'nearest',
+        });
+      }
     } catch (err) {
       toast.show(apiErrorMessage(err, 'Unable to subscribe to feed.'), {
         isError: true,
       });
     } finally {
-      subBusy = false;
+      if (!feedsFetch.destroyed) {
+        subBusy = false;
+      }
     }
   }
 
@@ -373,17 +439,24 @@
     if (!draft) return;
     busyIds = new Set([...busyIds, feed.id]);
     try {
-      const pollInt = Number.parseInt(String(draft.poll_interval ?? ''), 10);
       const normalizedUrl = normalizeUrlInput(draft.url);
       const urlChanged = normalizedUrl !== feed.url;
+      const trimmedTitle = draft.title.trim();
+      const existingTitle = (feed.title ?? '').trim();
+      const titleChanged = trimmedTitle !== existingTitle;
+      const clampedPoll = clampFeedPollInterval(draft.poll_interval);
+      const baselinePoll = clampFeedPollInterval(feed.poll_interval) ?? feed.poll_interval;
+      const pollChangedOrLegacy =
+        clampedPoll !== undefined &&
+        (clampedPoll !== baselinePoll || feed.poll_interval !== baselinePoll);
       const showInInboxChanged = Boolean(draft.show_in_inbox) !== Boolean(feed.show_in_inbox);
       const isYouTube = feed.feed_type === 'youtube' || draft.feed_type === 'youtube';
       const isRss = draft.feed_type === 'rss';
       const isPodcast = draft.feed_type === 'podcast';
       const payload: UpdateFeedRequest = {
         url: urlChanged ? normalizedUrl : undefined,
-        title: draft.title.trim() || undefined,
-        poll_interval: Number.isFinite(pollInt) ? Math.max(5, Math.min(10080, pollInt)) : undefined,
+        title: titleChanged ? trimmedTitle : undefined,
+        poll_interval: pollChangedOrLegacy ? clampedPoll : undefined,
         feed_type: draft.feed_type,
         include_shorts: isYouTube ? draft.include_shorts : undefined,
         fetch_full_content: isRss
@@ -524,6 +597,9 @@
     try {
       await endpoints.feeds.delete(feed.id);
       feeds = feeds.filter((f) => f.id !== feed.id);
+      if (recentlySubscribedFeedId === feed.id) {
+        recentlySubscribedFeedId = null;
+      }
       if (editingFeedId === feed.id) {
         closeFeedEditModal({ resetDraft: false });
       }
@@ -551,29 +627,67 @@
 
   function handleOpmlFileChange(e: Event): void {
     const input = e.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      opmlText = typeof reader.result === 'string' ? reader.result : '';
-    };
-    reader.readAsText(file);
+    const file = input.files?.[0] ?? null;
+    opmlFile = file;
+    opmlError = null;
+    opmlSuccess = null;
+    if (file) {
+      opmlText = '';
+    }
+  }
+
+  function handleOpmlTextInput(): void {
+    opmlError = null;
+    opmlSuccess = null;
+    if (opmlText && opmlFile) {
+      opmlFile = null;
+      if (opmlFileInputEl) {
+        opmlFileInputEl.value = '';
+      }
+    }
   }
 
   async function handleImportOpml(e: SubmitEvent): Promise<void> {
     e.preventDefault();
-    if (!opmlText.trim() || opmlBusy) return;
+    if (opmlBusy || (!opmlFile && !opmlText.trim())) return;
+    const fileToUpload = opmlFile;
+    const textToUpload = opmlText;
     opmlBusy = true;
+    opmlError = null;
+    opmlSuccess = null;
     try {
-      const res = await endpoints.feeds.importOpml(opmlText, { background: true });
+      let hasFeedOutlines: boolean;
+      let res: OpmlImportResponse;
+      if (fileToUpload) {
+        const bytes = await fileToUpload.arrayBuffer();
+        hasFeedOutlines = opmlHasOutlineFeedUrls(bytes);
+        res = await endpoints.feeds.importOpml(bytes, { background: true });
+      } else {
+        hasFeedOutlines = opmlHasOutlineFeedUrls(textToUpload);
+        res = await endpoints.feeds.importOpml(textToUpload, { background: true });
+      }
+      const msg = formatOpmlImportMessage({
+        importedCount: res.imported_count,
+        hasFeedOutlines,
+        hadExistingFeeds: feeds.length > 0,
+      });
       opmlText = '';
-      toast.show(`Imported ${res.imported_count} feed${res.imported_count === 1 ? '' : 's'}`);
-      if (res.imported_count > 0) refresh.startPolling();
-      await loadFeeds({ preserveOpenDrafts: true });
+      opmlSuccess = msg;
+      toast.show(msg);
+      if (res.imported_count > 0) {
+        refresh.startPolling();
+        await loadFeeds({ preserveOpenDrafts: true });
+      }
     } catch (err) {
-      toast.show(apiErrorMessage(err, 'OPML import failed.'), { isError: true });
+      const msg = apiErrorMessage(err, 'OPML import failed.');
+      opmlError = msg;
+      toast.show(msg, { isError: true });
     } finally {
       opmlBusy = false;
+      opmlFile = null;
+      if (opmlFileInputEl) {
+        opmlFileInputEl.value = '';
+      }
     }
   }
 
@@ -650,7 +764,10 @@
         <select
           id="roche-feeds-sort"
           bind:value={sortOrder}
-          onchange={() => syncUrl()}
+          onchange={() => {
+            saveFeedSortKey(sortOrder);
+            syncUrl();
+          }}
         >
           {#each FEED_SORT_OPTIONS as opt (opt.key)}
             <option value={opt.key}>{opt.label}</option>
@@ -689,6 +806,50 @@
 
     <FeedLinksPanel {feeds} {feedTitlePlain} />
 
+    {#if recentlySubscribedFeed}
+      {@const subscribedFeed = recentlySubscribedFeed}
+      {@const subscribedLabel = displayFeedLabel(subscribedFeed)}
+      {@const subscribedStatus = subscribedFeed.last_error
+        ? `Refresh failed: ${subscribedFeed.last_error}`
+        : subscribedFeed.last_polled
+          ? subscribedFeed.unread_count > 0
+            ? `${subscribedFeed.unread_count.toLocaleString('en-US')} new item${subscribedFeed.unread_count === 1 ? '' : 's'} ready`
+            : subscribedFeed.entry_count > 0
+              ? `${subscribedFeed.entry_count.toLocaleString('en-US')} item${subscribedFeed.entry_count === 1 ? '' : 's'} loaded`
+              : 'Feed checked — ready to open'
+          : 'Refreshing items in background…'}
+      <div
+        class="undo-banner feed-subscribed-banner"
+        role="region"
+        aria-label="Newly subscribed feed"
+      >
+        <div class="feed-subscribed-banner-copy">
+          <strong>Subscribed to {subscribedLabel}</strong>
+          <span
+            class="feed-subscribed-banner-sub"
+            class:is-error={Boolean(subscribedFeed.last_error)}
+          >
+            {subscribedStatus}
+          </span>
+        </div>
+        <div class="feed-subscribed-banner-actions">
+          <a class="btn btn-small btn-primary" href={feedInboxHref(subscribedFeed)}>
+            Open Feed →
+          </a>
+          <button
+            type="button"
+            class="btn btn-small btn-ghost"
+            aria-label="Dismiss subscription notice"
+            onclick={() => {
+              recentlySubscribedFeedId = null;
+            }}
+          >
+            Dismiss
+          </button>
+        </div>
+      </div>
+    {/if}
+
     {#if errorMsg}
       <div class="notice notice-error" role="alert">{errorMsg}</div>
     {/if}
@@ -722,7 +883,12 @@
           {@const externalLink = describeFeedExternalLink(feed)}
           {@const statsLabel = formatFeedStatsLabel(feed)}
           {@const latestAge = feed.latest_entry_at ? formatRelativeAge(feed.latest_entry_at) : ''}
-          <li class="feed-card" class:is-paused={!feed.is_active}>
+          <li
+            class="feed-card"
+            class:is-paused={!feed.is_active}
+            class:is-just-subscribed={feed.id === recentlySubscribedFeedId}
+            data-feed-id={feed.id}
+          >
             <div class="feed-card-top">
               <FeedListAvatar
                 {title}
@@ -859,6 +1025,7 @@
         tileDensity={viewMode.tileDensity}
         onGridLayout={viewMode.recordGridLayout}
         {feedFavicons}
+        highlightedFeedId={recentlySubscribedFeedId}
         displayLabel={displayFeedLabel}
         onOpenEdit={openFeedEditModal}
       />
@@ -881,7 +1048,7 @@
             oninput={handleSubUrlInput}
           />
           <p id="sub-url-hint" class="field-hint">
-            RSS/Atom URL, podcast feed, or YouTube @handle, channel URL, playlist URL, video link, or UC… ID.
+            RSS/Atom URL, podcast feed (or Apple Podcasts, Overcast, Pocket Casts link), or YouTube @handle, channel, playlist, or video link.
           </p>
         </div>
         <div class="field">
@@ -893,6 +1060,7 @@
               subTypeTouched = subType !== 'auto';
               if (subType !== 'rss') subFetchFullContent = false;
               if (subType !== 'youtube') subIncludeShorts = false;
+              if (subType !== 'podcast') subPodcast = createDefaultPodcastSettingsDraft();
             }}
           >
             <option value="auto">Auto-detect</option>
@@ -980,13 +1148,46 @@
         <form class="rail-form mt-sm" onsubmit={handleImportOpml}>
           <div class="field">
             <label for="opml-file">Choose .opml file</label>
-            <input id="opml-file" type="file" accept=".opml,.xml,text/xml" onchange={handleOpmlFileChange} />
+            <input
+              bind:this={opmlFileInputEl}
+              id="opml-file"
+              type="file"
+              accept=".opml,.xml,text/xml,application/xml,text/x-opml"
+              disabled={opmlBusy}
+              aria-invalid={Boolean(opmlError)}
+              aria-describedby={opmlError ? 'opml-import-error' : undefined}
+              onchange={handleOpmlFileChange}
+            />
+            {#if opmlFile}
+              <p class="field-hint">Selected file: {opmlFile.name}</p>
+            {/if}
           </div>
           <div class="field">
             <label for="opml-xml">Or paste OPML XML</label>
-            <textarea id="opml-xml" bind:value={opmlText} placeholder="<opml version='2.0'>…"></textarea>
+            <textarea
+              id="opml-xml"
+              bind:value={opmlText}
+              oninput={handleOpmlTextInput}
+              disabled={opmlBusy}
+              aria-invalid={Boolean(opmlError)}
+              aria-describedby={opmlError ? 'opml-import-error' : undefined}
+              placeholder="<opml version='2.0'>…"
+            ></textarea>
           </div>
-          <button type="submit" class="btn btn-primary btn-small" disabled={opmlBusy || !opmlText.trim()}>
+          {#if opmlError}
+            <div id="opml-import-error" class="notice notice-error opml-notice" role="alert">
+              {opmlError}
+            </div>
+          {/if}
+          {#if opmlSuccess && !opmlError}
+            <div class="notice opml-notice">{opmlSuccess}</div>
+          {/if}
+          <button
+            type="submit"
+            class="btn btn-primary btn-small"
+            disabled={opmlBusy || (!opmlFile && !opmlText.trim())}
+            aria-busy={opmlBusy}
+          >
             {opmlBusy ? 'Importing…' : 'Import OPML'}
           </button>
         </form>
@@ -1089,6 +1290,42 @@
     border-style: dashed;
   }
 
+  .feed-card.is-just-subscribed {
+    border-left: 3px solid var(--status-success);
+  }
+
+  .feed-subscribed-banner-copy {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.25rem 0.55rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .feed-subscribed-banner-sub {
+    font-size: 0.8rem;
+    color: var(--ink-soft);
+  }
+
+  .feed-subscribed-banner-sub.is-error {
+    color: var(--accent);
+  }
+
+  .feed-subscribed-banner-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+  }
+
+  .opml-notice {
+    margin: 0.15rem 0 0;
+    padding: 0.5rem 0.7rem;
+    font-size: 0.82rem;
+    line-height: 1.4;
+  }
+
   .feed-card.is-paused :global(.feed-list-avatar),
   .feed-card.is-paused :global(.feed-favicon) {
     opacity: 0.72;
@@ -1103,7 +1340,7 @@
 
   .feed-card-body {
     flex: 1;
-    min-width: 12rem;
+    min-width: min(12rem, 100%);
   }
 
   .feed-title-line {
@@ -1111,6 +1348,7 @@
     align-items: baseline;
     flex-wrap: wrap;
     gap: 0.4rem;
+    min-width: 0;
   }
 
   .feed-title {
@@ -1118,6 +1356,7 @@
     font-size: 1.06rem;
     color: var(--ink);
     text-decoration: none;
+    overflow-wrap: anywhere;
   }
 
   .feed-title:hover {
@@ -1133,6 +1372,7 @@
     font-size: 0.8rem;
     color: var(--ink-faint);
     margin-top: 0.2rem;
+    overflow-wrap: anywhere;
   }
 
   .feed-meta-external-link {
@@ -1162,6 +1402,7 @@
     margin-top: 0.35rem;
     font-size: 0.8rem;
     color: var(--accent);
+    overflow-wrap: anywhere;
   }
 
   .feed-card-actions {

@@ -22,6 +22,7 @@
     tileDensity?: WebTileDensity;
     onGridLayout?: (layout: ObservedGridLayout) => void;
     feedFavicons?: Record<string, string[]>;
+    highlightedFeedId?: string | null;
     displayLabel: (feed: Feed) => string;
     onOpenEdit: (feed: Feed, triggerEl: HTMLElement | null) => void;
   }
@@ -34,6 +35,7 @@
     tileDensity = 'regular',
     onGridLayout,
     feedFavicons = {},
+    highlightedFeedId = null,
     displayLabel,
     onOpenEdit,
   }: Props = $props();
@@ -108,7 +110,12 @@
       {showLabels}
       classPrefix="feed"
       titleClass="feed-tile-title"
-      class={!feed.is_active ? 'is-paused' : undefined}
+      class={[
+        !feed.is_active ? 'is-paused' : '',
+        feed.id === highlightedFeedId ? 'is-just-subscribed' : '',
+      ]
+        .filter(Boolean)
+        .join(' ') || undefined}
       {href}
       {title}
       galleryAriaLabel={!showLabels ? buildGalleryAriaLabel(feed, title, statsLabel) : undefined}
@@ -487,5 +494,11 @@
       .feed-gallery-top-right {
       opacity: 0;
     }
+  }
+
+  :global(li.feed-tile.is-just-subscribed) {
+    outline: 2px solid var(--status-success);
+    outline-offset: 2px;
+    border-radius: 2px;
   }
 </style>

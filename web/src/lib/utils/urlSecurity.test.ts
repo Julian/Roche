@@ -39,10 +39,61 @@ describe('urlSecurity utilities', () => {
     expect(isYouTubeChannelId('ABYO_jab_esuFRV4b17AJtAw')).toBe(false);
   });
 
-  it('normalizes bare host inputs and validates defense-in-depth safeHttpHref', () => {
+  it('normalizes bare host inputs, preserves subscription/dangerous schemes, and validates safeHttpHref', () => {
     expect(normalizeUrlInput('example.org/feed')).toBe('https://example.org/feed');
+    expect(normalizeUrlInput('example.org:8443/feed.xml')).toBe('https://example.org:8443/feed.xml');
+    expect(normalizeUrlInput('localhost:3000')).toBe('https://localhost:3000');
+    expect(normalizeUrlInput('localhost:3000/feed.xml')).toBe('https://localhost:3000/feed.xml');
+    expect(normalizeUrlInput('https://example.org/feed.xml')).toBe('https://example.org/feed.xml');
+    expect(normalizeUrlInput('http://example.org/feed.xml')).toBe('http://example.org/feed.xml');
+    expect(
+      normalizeUrlInput('https://subscribeonandroid.com/example.com/feed/podcast/'),
+    ).toBe('https://subscribeonandroid.com/example.com/feed/podcast/');
     expect(normalizeUrlInput('@3Blue1Brown')).toBe('@3Blue1Brown');
     expect(normalizeUrlInput('UCYO_jab_esuFRV4b17AJtAw')).toBe('UCYO_jab_esuFRV4b17AJtAw');
+
+    // Feed/podcast schemes with `//` and scheme-without-`//` (`feed:https://...`, etc.)
+    for (const feedUrl of [
+      'feed://example.org/feed.xml',
+      'pcast://feeds.example.org/show.xml',
+      'itpc://feeds.example.org/show.xml',
+      'podcast://feeds.example.org/show.xml',
+      'podcasts://feeds.example.org/show.xml',
+      'rss://example.org/rss.xml',
+      'feed:https://example.org/feed.xml',
+      'feed:http://example.org/feed.xml',
+      'FEED:HTTPS://example.org/feed.xml',
+      'pcast:https://feeds.example.org/show.xml',
+      'pcast:http://feeds.example.org/show.xml',
+      'PCAST:HTTPS://feeds.example.org/show.xml',
+      'itpc:https://feeds.example.org/show.xml',
+      'itpc:http://feeds.example.org/show.xml',
+      'podcast:https://feeds.example.org/show.xml',
+      'podcasts:https://feeds.example.org/show.xml',
+      'rss:https://example.org/rss.xml',
+      'rss:http://example.org/rss.xml',
+    ]) {
+      expect(normalizeUrlInput(`  ${feedUrl}  `)).toBe(feedUrl);
+    }
+
+    // Dangerous & non-HTTP schemes (including nested wrappers) are preserved verbatim
+    // so downstream validators explicitly reject them.
+    for (const dangerous of [
+      'javascript:alert(1)',
+      'JAVASCRIPT:8080/x',
+      'data:text/html,<script>alert(1)</script>',
+      'vbscript:msgbox(1)',
+      'file:///etc/passwd',
+      'file:/etc/passwd',
+      'feed:javascript:alert(1)',
+      'pcast:file:///etc/passwd',
+      'mailto:user@example.com',
+      'about:blank',
+      'blob:https://example.org/1234',
+    ]) {
+      expect(normalizeUrlInput(dangerous)).toBe(dangerous);
+      expect(safeHttpHref(normalizeUrlInput(dangerous))).toBeNull();
+    }
 
     expect(safeHttpHref('https://example.org/a')).toBe('https://example.org/a');
     expect(safeHttpHref('http://example.org/a')).toBe('http://example.org/a');

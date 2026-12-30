@@ -10,6 +10,7 @@ export type FeedSortKey =
   | 'unread';
 
 export const DEFAULT_FEED_SORT: FeedSortKey = 'consumed';
+export const FEED_SORT_STORAGE_KEY = 'roche_feeds_sort_v1';
 
 export const FEED_SORT_OPTIONS: ReadonlyArray<{ key: FeedSortKey; label: string }> = [
   { key: 'consumed', label: 'Most consumed' },
@@ -20,7 +21,7 @@ export const FEED_SORT_OPTIONS: ReadonlyArray<{ key: FeedSortKey; label: string 
   { key: 'unread', label: 'New first' },
 ];
 
-export function parseFeedSortKey(raw: string | null | undefined): FeedSortKey {
+export function tryParseFeedSortKey(raw: string | null | undefined): FeedSortKey | null {
   switch (raw) {
     case 'consumed':
     case 'entries':
@@ -30,8 +31,71 @@ export function parseFeedSortKey(raw: string | null | undefined): FeedSortKey {
     case 'unread':
       return raw;
     default:
-      return DEFAULT_FEED_SORT;
+      return null;
   }
+}
+
+export function parseFeedSortKey(raw: string | null | undefined): FeedSortKey {
+  return tryParseFeedSortKey(raw) ?? DEFAULT_FEED_SORT;
+}
+
+function defaultStorage(): Storage | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadSavedFeedSortKey(
+  storage: Pick<Storage, 'getItem'> | null = defaultStorage(),
+): FeedSortKey | null {
+  if (!storage) return null;
+  try {
+    return tryParseFeedSortKey(storage.getItem(FEED_SORT_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+export function saveFeedSortKey(
+  key: FeedSortKey,
+  storage: Pick<Storage, 'setItem' | 'removeItem'> | null = defaultStorage(),
+): void {
+  if (!storage) return;
+  try {
+    if (key === DEFAULT_FEED_SORT) {
+      storage.removeItem(FEED_SORT_STORAGE_KEY);
+    } else {
+      storage.setItem(FEED_SORT_STORAGE_KEY, key);
+    }
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+/**
+ * Resolves the active feed sort order with explicit `?sort=...` URL parameter taking
+ * precedence over the persisted `localStorage` preference, falling back to `DEFAULT_FEED_SORT`.
+ */
+export function resolveInitialFeedSortKey(
+  urlSortParam: string | null | undefined,
+  storage?: Pick<Storage, 'getItem'> | null,
+): FeedSortKey {
+  return tryParseFeedSortKey(urlSortParam) ?? loadSavedFeedSortKey(storage) ?? DEFAULT_FEED_SORT;
+}
+
+/**
+ * Returns `true` when `?sort=...` should be written to the URL: whenever `sortKey` differs
+ * from `DEFAULT_FEED_SORT` or explicitly overrides a conflicting `localStorage` preference.
+ */
+export function shouldEmitFeedSortQueryParam(
+  sortKey: FeedSortKey,
+  storage?: Pick<Storage, 'getItem'> | null,
+): boolean {
+  if (sortKey !== DEFAULT_FEED_SORT) return true;
+  const saved = loadSavedFeedSortKey(storage);
+  return saved !== null && saved !== sortKey;
 }
 
 function parseTimestampMs(raw: string | null | undefined): number | null {

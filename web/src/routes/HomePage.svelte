@@ -67,6 +67,7 @@
     formatOptionLabel,
     type HomeHrefOverrides,
   } from '../components/HomeSidebar.svelte';
+  import Icons from '../components/Icons.svelte';
   import InboxOverflowMenu from '../components/InboxOverflowMenu.svelte';
   import InProgressCatalogRow from '../components/InProgressCatalogRow.svelte';
   import ItemRow from '../components/ItemRow.svelte';
@@ -123,6 +124,9 @@
     },
   });
   let feedInboxBusy = $state(false);
+  let feedRefreshBusy = $state(false);
+  let refreshingFeedId = $state<string | null>(null);
+  let feedResumeBusy = $state(false);
   let backfillAnnouncement = $state('');
   const ytBackfill = sharedYouTubeBackfill;
   const kbdActionBusy = new Set<string>();
@@ -142,6 +146,13 @@
   );
 
   let activeFeed = $derived(feeds.find((f) => f.id === feedParam) ?? null);
+  let isActiveFeedRefreshing = $derived(
+    Boolean(
+      activeFeed &&
+        (feedRefreshBusy || (refreshingFeedId === activeFeed.id && refresh.isRefreshing)),
+    ),
+  );
+  let feedActionBusy = $derived(feedInboxBusy || isActiveFeedRefreshing || feedResumeBusy);
   let activeFeedExternalLink = $derived(describeFeedExternalLink(activeFeed));
   let activeBackfillCursor = $derived(
     activeFeed
@@ -536,6 +547,12 @@
   });
 
   $effect(() => {
+    if (!feedRefreshBusy && !refresh.isRefreshing && refreshingFeedId !== null) {
+      refreshingFeedId = null;
+    }
+  });
+
+  $effect(() => {
     if (visibleStreamItems.length === 0) {
       selectedIdx = -1;
     } else if (selectedIdx >= visibleStreamItems.length) {
@@ -683,7 +700,7 @@
   }
 
   async function handleToggleActiveFeedShowInInbox(feed: Feed): Promise<void> {
-    if (feedInboxBusy) return;
+    if (feedActionBusy) return;
     feedInboxBusy = true;
     const feedId = feed.id;
     const nextValue = !feed.show_in_inbox;
@@ -713,6 +730,60 @@
     } finally {
       if (!streamFetch.destroyed) {
         feedInboxBusy = false;
+      }
+    }
+  }
+
+  async function handleRefreshActiveFeed(feed: Feed): Promise<void> {
+    if (feedActionBusy || !feed.is_active) return;
+    feedRefreshBusy = true;
+    refreshingFeedId = feed.id;
+    try {
+      await endpoints.feeds.refresh(feed.id, { background: true });
+      if (ytBackfill.cursorFor(feed.id)?.hasMore === false) {
+        ytBackfill.clearFeed(feed.id);
+      }
+      refresh.startPolling();
+      if (!streamFetch.destroyed) {
+        toast.show(`Refreshing '${displayFeedLabel(feed)}'…`);
+      }
+    } catch (err) {
+      if (!streamFetch.destroyed) {
+        refreshingFeedId = null;
+        toast.show(apiErrorMessage(err, 'Unable to refresh feed.'), { isError: true });
+      }
+    } finally {
+      if (!streamFetch.destroyed) {
+        feedRefreshBusy = false;
+      }
+    }
+  }
+
+  async function handleResumeActiveFeed(feed: Feed): Promise<void> {
+    if (feedActionBusy || feed.is_active) return;
+    feedResumeBusy = true;
+    try {
+      const updated = await endpoints.feeds.unarchive(feed.id);
+      feedPrefs.syncSingleFeed(updated);
+      if (streamFetch.destroyed) {
+        void refresh.syncUnread();
+        return;
+      }
+      feeds = feeds.map((f) => (f.id === updated.id ? updated : f));
+      streamHeadingEl?.focus({ preventScroll: true });
+      toast.show(`Resumed '${displayFeedLabel(updated)}'`);
+      await Promise.all([
+        loadFeedsAndTags(),
+        loadHomeWidgets(),
+        loadStream({ preserveSelection: true, preserveLoadedWindow: true }),
+      ]);
+    } catch (err) {
+      if (!streamFetch.destroyed) {
+        toast.show(apiErrorMessage(err, 'Unable to resume feed.'), { isError: true });
+      }
+    } finally {
+      if (!streamFetch.destroyed) {
+        feedResumeBusy = false;
       }
     }
   }
@@ -991,6 +1062,7 @@
       {tagParam}
       {totalUnread}
       {sortedActiveFeeds}
+      {activeFeed}
       {feedTitlePlain}
       {sortedTags}
       hasWidgets={Boolean(homeData)}
@@ -1069,6 +1141,9 @@
           {/if}
         </h2>
         <span class="list-count-badge">{streamCountBadge}</span>
+        {#if activeFeed && !activeFeed.is_active}
+          <span class="badge badge-dismissed">Paused</span>
+        {/if}
         {#if activeFeed && !activeFeed.show_in_inbox}
           <span class="badge badge-dismissed">Hidden from inbox</span>
         {/if}
@@ -1105,15 +1180,31 @@
         {/if}
 
         {#if activeFeed}
-          {@const feedToToggle = activeFeed}
+          {@const currentFeed = activeFeed}
+          <button
+            type="button"
+            class="btn btn-small btn-ghost"
+            aria-busy={isActiveFeedRefreshing}
+            disabled={feedActionBusy || !currentFeed.is_active}
+            onclick={() => void handleRefreshActiveFeed(currentFeed)}
+          >
+            <Icons name="refresh" size={13} />
+            <span>{isActiveFeedRefreshing ? 'Refreshing…' : 'Refresh Feed'}</span>
+          </button>
+          <a
+            class="btn btn-small btn-ghost"
+            href={`/feeds?edit=${encodeURIComponent(currentFeed.id)}`}
+          >
+            Feed Settings
+          </a>
           <button
             type="button"
             class="btn btn-small btn-ghost"
             aria-busy={feedInboxBusy}
-            disabled={feedInboxBusy}
-            onclick={() => void handleToggleActiveFeedShowInInbox(feedToToggle)}
+            disabled={feedActionBusy}
+            onclick={() => void handleToggleActiveFeedShowInInbox(currentFeed)}
           >
-            {feedToToggle.show_in_inbox ? 'Hide from Inbox' : 'Show in Inbox'}
+            {currentFeed.show_in_inbox ? 'Hide from Inbox' : 'Show in Inbox'}
           </button>
         {/if}
 
@@ -1187,6 +1278,44 @@
       </div>
     {/if}
 
+    {#if activeFeed && !activeFeed.is_active}
+      {@const pausedFeed = activeFeed}
+      <div class="feed-status-banner feed-paused-banner" role="status">
+        <div class="feed-status-banner-copy">
+          <strong class="feed-status-banner-title">Feed updates are paused</strong>
+          <p class="feed-status-banner-text">
+            New items won’t be fetched automatically while this feed is paused.
+          </p>
+        </div>
+        <button
+          type="button"
+          class="btn btn-small btn-primary"
+          disabled={feedActionBusy}
+          aria-busy={feedResumeBusy}
+          onclick={() => void handleResumeActiveFeed(pausedFeed)}
+        >
+          {feedResumeBusy ? 'Resuming…' : 'Resume Feed'}
+        </button>
+      </div>
+    {:else if activeFeed && activeFeed.last_error}
+      {@const failingFeed = activeFeed}
+      <div class="feed-status-banner feed-error-banner" role="alert">
+        <div class="feed-status-banner-copy">
+          <strong class="feed-status-banner-title">Feed refresh failed</strong>
+          <p class="feed-status-banner-text">{failingFeed.last_error}</p>
+        </div>
+        <button
+          type="button"
+          class="btn btn-small btn-ghost"
+          disabled={feedActionBusy}
+          aria-busy={isActiveFeedRefreshing}
+          onclick={() => void handleRefreshActiveFeed(failingFeed)}
+        >
+          {isActiveFeedRefreshing ? 'Refreshing…' : 'Retry'}
+        </button>
+      </div>
+    {/if}
+
     {#if streamError}
       <div class="notice notice-error" role="alert">{streamError}</div>
     {/if}
@@ -1229,6 +1358,8 @@
               Show all items in {displayFeedLabel(activeFeed)}
             </a>
           </p>
+        {:else if activeFeed && !hasNarrowingFilters && statusParam === 'all' && !hasMore}
+          <p class="empty">No items in {displayFeedLabel(activeFeed)} yet.</p>
         {:else if statusParam === 'new' && !feedParam && !hasNarrowingFilters && !hasMore}
           <p class="empty">
             All caught up! <a href="/feeds">Manage feeds</a> or browse <a href="/boards">Boards</a>.
@@ -1346,6 +1477,11 @@
 <style>
   .home-stream-title-group {
     align-items: center;
+    min-width: 0;
+  }
+
+  .home-stream-title-group h2 {
+    overflow-wrap: anywhere;
   }
 
   .inbox-toolbar-actions {
@@ -1369,6 +1505,43 @@
 
   .tablet-rail-jump {
     display: none;
+  }
+
+  .feed-status-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem 1rem;
+    flex-wrap: wrap;
+    background: var(--paper-deep);
+    border: 1px solid var(--rule);
+    border-left: 3px solid var(--control-border);
+    border-radius: 2px;
+    padding: 0.65rem 0.9rem;
+    margin-bottom: 1rem;
+  }
+
+  .feed-error-banner {
+    border-left-color: var(--status-danger);
+  }
+
+  .feed-status-banner-copy {
+    flex: 1 1 14rem;
+    min-width: 0;
+  }
+
+  .feed-status-banner-title {
+    display: block;
+    font-size: 0.88rem;
+    color: var(--ink);
+  }
+
+  .feed-status-banner-text {
+    margin: 0.15rem 0 0;
+    font-size: 0.82rem;
+    line-height: 1.4;
+    color: var(--ink-soft);
+    overflow-wrap: anywhere;
   }
 
   .home-stream-region {
