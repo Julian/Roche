@@ -98,6 +98,70 @@ fn parse_explicit_roche_feed_type(raw: &str) -> Option<FeedType> {
 pub struct OpmlDocument;
 
 impl OpmlDocument {
+    fn parse_outline_tag(tag: &BytesStart<'_>) -> Option<OpmlOutline> {
+        let mut xml_url = None;
+        let mut html_url = None;
+        let mut title = None;
+        let mut text = None;
+        let mut roche_feed_type = None;
+        let mut fallback_feed_type = None;
+        let mut type_is_podcast = false;
+        let mut show_in_inbox = true;
+
+        for (key, val) in xml_util::iter_attrs(tag) {
+            if key.eq_ignore_ascii_case("xmlurl") {
+                xml_url = Some(val);
+            } else if key.eq_ignore_ascii_case("htmlurl") {
+                html_url = parse_public_url(&val)
+                    .ok()
+                    .filter(|u| u.as_str().len() <= MAX_SYNC_URL_LEN)
+                    .map(String::from);
+            } else if key.eq_ignore_ascii_case("title") {
+                let clean = crate::math::normalize_plain_text(&val);
+                if !clean.is_empty() {
+                    title = Some(clean);
+                }
+            } else if key.eq_ignore_ascii_case("text") {
+                let clean = crate::math::normalize_plain_text(&val);
+                if !clean.is_empty() {
+                    text = Some(clean);
+                }
+            } else if key.eq_ignore_ascii_case("rochefeedtype") {
+                if let Some(parsed_type) = parse_explicit_roche_feed_type(&val) {
+                    roche_feed_type = Some(parsed_type);
+                }
+            } else if key.eq_ignore_ascii_case("feedtype") {
+                if let Some(parsed_type) = parse_explicit_roche_feed_type(&val) {
+                    fallback_feed_type = Some(parsed_type);
+                }
+            } else if key.eq_ignore_ascii_case("type") && val.trim().eq_ignore_ascii_case("podcast")
+            {
+                type_is_podcast = true;
+            } else if key.eq_ignore_ascii_case("rocheshowininbox") {
+                let normalized = val.trim();
+                if normalized.eq_ignore_ascii_case("false") || normalized == "0" {
+                    show_in_inbox = false;
+                } else if normalized.eq_ignore_ascii_case("true") || normalized == "1" {
+                    show_in_inbox = true;
+                }
+            }
+        }
+
+        let explicit_attr_type = roche_feed_type
+            .or(fallback_feed_type)
+            .or_else(|| type_is_podcast.then_some(FeedType::Podcast));
+        let (feed_type, normalized_url, explicit_feed_type) =
+            xml_url.as_deref().and_then(|u| Self::normalize_outline_url(u, explicit_attr_type))?;
+        Some(OpmlOutline {
+            feed_type,
+            xml_url: normalized_url,
+            title: title.or(text),
+            html_url,
+            show_in_inbox,
+            explicit_feed_type,
+        })
+    }
+
     /// Parses `<outline>` elements from an OPML XML document using `quick-xml`, stripping any
     /// leading UTF-8 BOM and tolerating minor HTML/XML quirks such as unclosed `<meta>` tags or
     /// mismatched end-tag casing.
@@ -115,72 +179,10 @@ impl OpmlDocument {
             }
             match reader.read_event() {
                 Ok(Event::Start(tag) | Event::Empty(tag))
-                    if tag.name().as_ref().eq_ignore_ascii_case("outline") =>
+                    if tag.local_name().as_ref().eq_ignore_ascii_case("outline") =>
                 {
-                    let mut xml_url = None;
-                    let mut html_url = None;
-                    let mut title = None;
-                    let mut text = None;
-                    let mut roche_feed_type = None;
-                    let mut fallback_feed_type = None;
-                    let mut type_is_podcast = false;
-                    let mut show_in_inbox = true;
-
-                    for (key, val) in xml_util::iter_attrs(&tag) {
-                        if key.eq_ignore_ascii_case("xmlurl") {
-                            xml_url = Some(val);
-                        } else if key.eq_ignore_ascii_case("htmlurl") {
-                            html_url = parse_public_url(&val)
-                                .ok()
-                                .filter(|u| u.as_str().len() <= MAX_SYNC_URL_LEN)
-                                .map(String::from);
-                        } else if key.eq_ignore_ascii_case("title") {
-                            let clean = crate::math::normalize_plain_text(&val);
-                            if !clean.is_empty() {
-                                title = Some(clean);
-                            }
-                        } else if key.eq_ignore_ascii_case("text") {
-                            let clean = crate::math::normalize_plain_text(&val);
-                            if !clean.is_empty() {
-                                text = Some(clean);
-                            }
-                        } else if key.eq_ignore_ascii_case("rochefeedtype") {
-                            if let Some(parsed_type) = parse_explicit_roche_feed_type(&val) {
-                                roche_feed_type = Some(parsed_type);
-                            }
-                        } else if key.eq_ignore_ascii_case("feedtype") {
-                            if let Some(parsed_type) = parse_explicit_roche_feed_type(&val) {
-                                fallback_feed_type = Some(parsed_type);
-                            }
-                        } else if key.eq_ignore_ascii_case("type")
-                            && val.trim().eq_ignore_ascii_case("podcast")
-                        {
-                            type_is_podcast = true;
-                        } else if key.eq_ignore_ascii_case("rocheshowininbox") {
-                            let normalized = val.trim();
-                            if normalized.eq_ignore_ascii_case("false") || normalized == "0" {
-                                show_in_inbox = false;
-                            } else if normalized.eq_ignore_ascii_case("true") || normalized == "1" {
-                                show_in_inbox = true;
-                            }
-                        }
-                    }
-
-                    let explicit_attr_type = roche_feed_type
-                        .or(fallback_feed_type)
-                        .or_else(|| type_is_podcast.then_some(FeedType::Podcast));
-                    if let Some((feed_type, normalized_url, explicit_feed_type)) = xml_url
-                        .as_deref()
-                        .and_then(|u| Self::normalize_outline_url(u, explicit_attr_type))
-                    {
-                        results.push(OpmlOutline {
-                            feed_type,
-                            xml_url: normalized_url,
-                            title: title.or(text),
-                            html_url,
-                            show_in_inbox,
-                            explicit_feed_type,
-                        });
+                    if let Some(outline) = Self::parse_outline_tag(&tag) {
+                        results.push(outline);
                     }
                 }
                 Ok(Event::Eof) | Err(_) => break,
@@ -189,6 +191,93 @@ impl OpmlDocument {
         }
 
         results
+    }
+
+    /// Validates and parses an OPML XML document in a single pass.
+    ///
+    /// Rejects empty documents, non-XML/plain-text/JSON payloads, malformed XML, non-`<opml>`
+    /// root elements, and unclosed `<opml>` roots while accepting valid empty OPML documents
+    /// (`<opml/>`, `<opml><body></body></opml>`) and namespace-prefixed roots (`<opml:opml>`).
+    ///
+    /// # Errors
+    /// Returns a human-readable validation error message when `opml` is not a valid OPML document.
+    pub fn parse_strict(opml: &str) -> Result<Vec<OpmlOutline>, String> {
+        let clean = opml.strip_prefix('\u{FEFF}').unwrap_or(opml);
+        if clean.trim().is_empty() {
+            return Err("OPML document is empty".to_owned());
+        }
+        let mut reader = Reader::from_str(clean);
+        reader.config_mut().trim_text(true);
+        reader.config_mut().check_end_names = false;
+        let mut results = Vec::new();
+        let mut saw_root_element = false;
+        let mut root_is_opml = false;
+        let mut opml_depth: usize = 0;
+        let mut closed_opml_root = false;
+
+        loop {
+            match reader.read_event() {
+                Ok(Event::Text(text)) if !saw_root_element && !text.as_ref().trim().is_empty() => {
+                    return Err("Invalid OPML: expected an <opml> XML document".to_owned());
+                }
+                Ok(Event::CData(_)) if !saw_root_element => {
+                    return Err("Invalid OPML: unexpected CDATA before <opml> root".to_owned());
+                }
+                Ok(Event::End(_)) if !saw_root_element => {
+                    return Err("Invalid OPML: malformed XML before <opml> root".to_owned());
+                }
+                Ok(Event::Start(tag)) => {
+                    let is_opml = tag.local_name().as_ref().eq_ignore_ascii_case("opml");
+                    if !saw_root_element {
+                        saw_root_element = true;
+                        if !is_opml {
+                            return Err("Invalid OPML: root element must be <opml>".to_owned());
+                        }
+                        root_is_opml = true;
+                        opml_depth = 1;
+                    } else if is_opml {
+                        opml_depth = opml_depth.saturating_add(1);
+                    } else if tag.local_name().as_ref().eq_ignore_ascii_case("outline")
+                        && results.len() < MAX_OPML_OUTLINES
+                        && let Some(outline) = Self::parse_outline_tag(&tag)
+                    {
+                        results.push(outline);
+                    }
+                }
+                Ok(Event::Empty(tag)) => {
+                    let is_opml = tag.local_name().as_ref().eq_ignore_ascii_case("opml");
+                    if !saw_root_element {
+                        saw_root_element = true;
+                        if !is_opml {
+                            return Err("Invalid OPML: root element must be <opml>".to_owned());
+                        }
+                        root_is_opml = true;
+                        closed_opml_root = true;
+                    } else if tag.local_name().as_ref().eq_ignore_ascii_case("outline")
+                        && results.len() < MAX_OPML_OUTLINES
+                        && let Some(outline) = Self::parse_outline_tag(&tag)
+                    {
+                        results.push(outline);
+                    }
+                }
+                Ok(Event::End(tag)) => {
+                    if root_is_opml && tag.local_name().as_ref().eq_ignore_ascii_case("opml") {
+                        opml_depth = opml_depth.saturating_sub(1);
+                        if opml_depth == 0 {
+                            closed_opml_root = true;
+                        }
+                    }
+                }
+                Ok(Event::Eof) => break,
+                Err(_) => return Err("Invalid OPML: malformed XML".to_owned()),
+                _ => {}
+            }
+        }
+
+        if !root_is_opml || !closed_opml_root {
+            return Err("Invalid OPML: missing or unclosed <opml> root element".to_owned());
+        }
+        Ok(results)
     }
 
     #[must_use]
@@ -545,5 +634,33 @@ mod tests {
         assert!(ordered[0].explicit_feed_type);
         assert_eq!(ordered[1].feed_type, FeedType::Rss);
         assert!(ordered[1].explicit_feed_type);
+    }
+
+    #[test]
+    fn test_opml_parse_strict_accepts_prefixed_and_empty_and_rejects_invalid() {
+        let prefixed = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <opml:opml xmlns:opml="http://opml.org/spec2" version="2.0">
+          <opml:body>
+            <opml:outline type="rss" title="Prefixed" xmlUrl="https://prefixed.example.com/rss.xml" />
+          </opml:body>
+        </opml:opml>"#;
+        let parsed = OpmlDocument::parse_strict(prefixed).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].title.as_deref(), Some("Prefixed"));
+
+        assert_eq!(OpmlDocument::parse_strict("<opml/>").unwrap(), Vec::new());
+        assert_eq!(OpmlDocument::parse_strict("<opml><body></body></opml>").unwrap(), Vec::new());
+
+        for bad in [
+            "",
+            "   \n  ",
+            "not xml at all",
+            r#"{"opml": "<opml><body></body></opml>"}"#,
+            "<rss><channel><title>Not OPML</title></channel></rss>",
+            "<opml><body><outline xmlUrl=\"https://a.example/feed\" />",
+            "<opml><body",
+        ] {
+            assert!(OpmlDocument::parse_strict(bad).is_err(), "expected error for {bad:?}");
+        }
     }
 }

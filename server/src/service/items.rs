@@ -1283,7 +1283,7 @@ mod tests {
                 crate::db::CreateFeedParams {
                     title: Some("Long Essay Feed"),
                     poll_interval: 30,
-                    fetch_full_content: true,
+                    fetch_full_content: Some(true),
                     ..Default::default()
                 },
             )

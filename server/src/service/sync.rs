@@ -51,6 +51,7 @@ struct SanitizedEntryUrls {
     clean_audio_url: Option<String>,
     clean_video_url: Option<String>,
     server_modified: bool,
+    feed_url_rewritten: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -320,11 +321,22 @@ fn sanitize_sync_feed_source(
     entry_id: &str,
     fs: &mut crate::db::SyncFeedSource,
     skipped_feed_ids: &mut HashSet<String>,
-) -> Option<bool> {
+) -> Option<(bool, bool)> {
     let raw_feed_url = fs.feed_url.trim();
-    let parsed_feed_url = match parse_public_url(raw_feed_url) {
+    if raw_feed_url.len() > MAX_SYNC_URL_LEN {
+        tracing::warn!(
+            id = %entry_id,
+            url_len = raw_feed_url.len(),
+            "Skipping oversized feed URL in peer_sync"
+        );
+        record_skipped_feed(skipped_feed_ids, entry_id, raw_feed_url);
+        return None;
+    }
+    let unwrapped_feed_url = roche_core::feeds::unwrap_feed_subscription_url(raw_feed_url);
+    let candidate_feed_url = unwrapped_feed_url.as_deref().unwrap_or(raw_feed_url);
+    let parsed_feed_url = match parse_public_url(candidate_feed_url) {
         Ok(parsed)
-            if raw_feed_url.len() <= MAX_SYNC_URL_LEN
+            if candidate_feed_url.len() <= MAX_SYNC_URL_LEN
                 && parsed.as_str().len() <= MAX_SYNC_URL_LEN =>
         {
             parsed
@@ -332,9 +344,10 @@ fn sanitize_sync_feed_source(
         Ok(oversized) => {
             tracing::warn!(
                 id = %entry_id,
-                url_len = raw_feed_url.len().max(oversized.as_str().len()),
+                url_len = candidate_feed_url.len().max(oversized.as_str().len()),
                 "Skipping oversized feed URL in peer_sync"
             );
+            record_skipped_feed(skipped_feed_ids, entry_id, raw_feed_url);
             record_skipped_feed(skipped_feed_ids, entry_id, oversized.as_str());
             return None;
         }
@@ -348,9 +361,7 @@ fn sanitize_sync_feed_source(
             return None;
         }
     };
-    if roche_core::feeds::is_subscribe_on_android_host(parsed_feed_url.host_str())
-        && roche_core::feeds::unwrap_feed_subscription_url(parsed_feed_url.as_str()).is_none()
-    {
+    if roche_core::feeds::is_subscribe_on_android_host(parsed_feed_url.host_str()) {
         tracing::warn!(
             id = %entry_id,
             "Skipping bare Subscribe on Android feed URL in peer_sync"
@@ -362,7 +373,12 @@ fn sanitize_sync_feed_source(
         Ok((resolved_type, validated_url)) => {
             let validated_str = validated_url.to_string();
             let orig_site_url = fs.site_url.clone();
-            let mut modified = resolved_type != fs.source_type || validated_str != fs.feed_url;
+            let feed_url_rewritten = unwrapped_feed_url.is_some()
+                || roche_core::identity::feed_natural_key(&validated_str)
+                    != roche_core::identity::feed_natural_key(raw_feed_url);
+            let mut modified = feed_url_rewritten
+                || resolved_type != fs.source_type
+                || validated_str != fs.feed_url;
             fs.source_type = resolved_type;
             fs.feed_url = validated_str;
             let had_site_url = fs.site_url.as_deref().is_some_and(|s| !s.trim().is_empty());
@@ -376,7 +392,7 @@ fn sanitize_sync_feed_source(
                     "Clearing invalid or disallowed site_url on synced feed in peer_sync"
                 );
             }
-            Some(modified)
+            Some((modified, feed_url_rewritten))
         }
         Err(err) => {
             tracing::warn!(
@@ -402,7 +418,7 @@ fn sanitize_feed_entry_urls_parsed(
     entry: &mut SyncEntryRecord,
     skipped_feed_ids: &mut HashSet<String>,
 ) -> Option<SanitizedEntryUrls> {
-    let mut server_modified = {
+    let (mut server_modified, feed_url_rewritten) = {
         let fs = entry.feed_source.as_mut()?;
         sanitize_sync_feed_source(&entry.id, fs, skipped_feed_ids)?
     };
@@ -433,6 +449,7 @@ fn sanitize_feed_entry_urls_parsed(
         clean_audio_url,
         clean_video_url,
         server_modified,
+        feed_url_rewritten,
     })
 }
 
@@ -514,6 +531,7 @@ fn sanitize_sync_entry_urls_parsed(
         clean_audio_url,
         clean_video_url,
         server_modified,
+        feed_url_rewritten: false,
     })
 }
 
@@ -547,6 +565,7 @@ pub fn prepare_sync_entry(rec: SyncEntryRecord) -> PreparedSyncEntry {
             clean_audio_url,
             clean_video_url,
             server_modified,
+            feed_url_rewritten: false,
         },
     )
 }
@@ -652,6 +671,7 @@ fn prepare_sync_entry_with_urls(
             clean_audio_url: urls.clean_audio_url,
             clean_video_url: urls.clean_video_url,
             server_modified,
+            feed_url_rewritten: urls.feed_url_rewritten,
         },
     )
 }
@@ -1451,5 +1471,169 @@ mod tests {
         });
         let prep_feed = prepare_sync_entry(feed_rec);
         assert_eq!(prep_feed.clean_thumb.as_deref(), Some("https://blog.example.com/logo.svg"));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn test_peer_sync_unwraps_subscribeonandroid_and_pcast_and_rejects_bare_or_ssrf() {
+        let wrapped_soa = "https://subscribeonandroid.com/oxfordacademic.blubrry.net/feed/podcast/";
+        let unwrapped_soa = "https://oxfordacademic.blubrry.net/feed/podcast/";
+        let wrapped_pcast = "pcast://shows.example.com/feed.xml";
+        let unwrapped_pcast = "https://shows.example.com/feed.xml";
+
+        let peer_hlc = roche_core::hlc::HlcTimestamp::from_datetime(
+            UtcDateTime::now() + jiff::SignedDuration::from_secs(10),
+            "peer-soa",
+        )
+        .encode();
+        let make_feed_entry = |id: &str, url: &str| SyncEntryRecord {
+            id: id.to_owned(),
+            kind: EntryKind::Podcast,
+            title: "VSI Podcast".to_owned(),
+            creators: Vec::new(),
+            url: None,
+            published_at: None,
+            release_year: None,
+            summary: None,
+            thumbnail_url: None,
+            metadata: None,
+            identifiers: Vec::new(),
+            merged_into_id: None,
+            created_at: Some(UtcDateTime::now()),
+            updated_at: Some(UtcDateTime::now()),
+            hlc: peer_hlc.clone(),
+            content: None,
+            state: None,
+            collection_spec: None,
+            feed_source: Some(SyncFeedSource {
+                feed_url: url.to_owned(),
+                source_type: FeedType::Podcast,
+                feed_title: Some("VSI Podcast".to_owned()),
+                hlc: peer_hlc.clone(),
+                ..SyncFeedSource::default()
+            }),
+        };
+
+        // 1. Valid wrapped subscribeonandroid.com and pcast:// unwrap cleanly with server_modified=true
+        let mut skipped = HashSet::new();
+        let mut soa_rec = make_feed_entry(&deterministic_feed_id(wrapped_soa), wrapped_soa);
+        let soa_urls =
+            super::sanitize_sync_entry_urls_parsed(&mut soa_rec, &mut skipped).expect("kept");
+        assert!(soa_urls.server_modified);
+        assert_eq!(soa_rec.feed_source.as_ref().unwrap().feed_url, unwrapped_soa);
+
+        let mut pcast_rec = make_feed_entry(&deterministic_feed_id(wrapped_pcast), wrapped_pcast);
+        let pcast_urls =
+            super::sanitize_sync_entry_urls_parsed(&mut pcast_rec, &mut skipped).expect("kept");
+        assert!(pcast_urls.server_modified);
+        assert_eq!(pcast_rec.feed_source.as_ref().unwrap().feed_url, unwrapped_pcast);
+
+        // 2. Bare subscribeonandroid.com root and SSRF/credentialed wrapped targets are rejected
+        for bad_url in [
+            "https://subscribeonandroid.com/",
+            "https://www.subscribeonandroid.com",
+            "https://subscribeonandroid.com/127.0.0.1/feed.xml",
+            "pcast://127.0.0.1/feed.xml",
+            "pcast://user:pass@example.com/feed.xml",
+        ] {
+            let mut bad_skipped = HashSet::new();
+            let mut bad_rec = make_feed_entry("bad-feed", bad_url);
+            assert!(
+                !sanitize_sync_entry_urls(&mut bad_rec, &mut bad_skipped),
+                "must reject {bad_url}"
+            );
+            assert!(bad_skipped.contains("bad-feed"));
+        }
+
+        // 3. End-to-end SyncService::peer_sync matches a wrapped subscribeonandroid.com feed onto a
+        //    legacy uppercase/non-normalized Server feed via natural key without duplicating, and
+        //    mints a strictly newer server HLC > H_peer so dirty/strict-LWW peers converge cleanly!
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let existing = db
+            .feeds()
+            .create(
+                FeedType::Podcast,
+                &Url::parse(unwrapped_soa).unwrap(),
+                Some("VSI Podcast"),
+                None,
+            )
+            .await
+            .unwrap();
+        // Simulate legacy non-normalized feed_url casing while retaining canonical natural-key identifier
+        sqlx::query("UPDATE feed_sources SET feed_url = ? WHERE collection_id = ?")
+            .bind("https://OXFORDACADEMIC.BLUBRRY.NET/feed/podcast/")
+            .bind(&existing.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let svc = crate::service::RocheService::new(
+            db.clone(),
+            crate::ingest::OfflineFeedFetcher,
+            crate::config::Config::default(),
+        );
+        let seq_before: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        let req = PeerSyncRequest {
+            peer_id: "peer-soa".to_owned(),
+            device_name: Some("Android".to_owned()),
+            since_seq: seq_before,
+            omit_unchanged_echo: true,
+            entries: vec![make_feed_entry(&deterministic_feed_id(wrapped_soa), wrapped_soa)],
+            ..PeerSyncRequest::default()
+        };
+        let resp = svc.sync().peer_sync(req).await.unwrap();
+        let feeds = db.feeds().list().await.unwrap();
+        assert_eq!(
+            feeds.len(),
+            1,
+            "must match legacy non-normalized server feed via natural key without duplicating"
+        );
+        assert_eq!(feeds[0].id, existing.id);
+        assert_eq!(feeds[0].url.as_str(), unwrapped_soa);
+        let echoed_existing = resp
+            .entries
+            .iter()
+            .find(|e| e.id == existing.id)
+            .expect("server must echo unwrapped feed back to peer");
+        let echoed_existing_fs = echoed_existing.feed_source.as_ref().unwrap();
+        assert_eq!(echoed_existing_fs.feed_url, unwrapped_soa);
+        assert!(
+            roche_core::hlc::compare_hlc(&echoed_existing_fs.hlc, &peer_hlc).is_gt(),
+            "rewritten feed_url must advance server HLC strictly above peer HLC"
+        );
+
+        // 4. Brand-new wrapped feed synced with `since_seq > 0` ALSO receives a strictly newer
+        //    server HLC > H_peer and is echoed back cleanly!
+        let seq_before_new: i64 =
+            sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        let brand_new_id = deterministic_feed_id(wrapped_pcast);
+        let new_resp = svc
+            .sync()
+            .peer_sync(PeerSyncRequest {
+                peer_id: "peer-soa".to_owned(),
+                device_name: Some("Android".to_owned()),
+                since_seq: seq_before_new,
+                omit_unchanged_echo: true,
+                entries: vec![make_feed_entry(&brand_new_id, wrapped_pcast)],
+                ..PeerSyncRequest::default()
+            })
+            .await
+            .unwrap();
+        let echoed_new = new_resp
+            .entries
+            .iter()
+            .find(|e| e.id == brand_new_id)
+            .expect("brand-new rewritten wrapped feed must echo back with unwrapped URL");
+        let echoed_new_fs = echoed_new.feed_source.as_ref().unwrap();
+        assert_eq!(echoed_new_fs.feed_url, unwrapped_pcast);
+        assert!(
+            roche_core::hlc::compare_hlc(&echoed_new_fs.hlc, &peer_hlc).is_gt(),
+            "brand-new rewritten feed must mint server HLC strictly > peer HLC"
+        );
     }
 }

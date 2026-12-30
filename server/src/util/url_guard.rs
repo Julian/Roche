@@ -54,6 +54,12 @@ pub fn sanitize_upstream_error(err: &anyhow::Error) -> String {
                 crate::content::HttpFetchError::InvalidHeader { .. } => {
                     return "Invalid outbound HTTP request header".to_owned();
                 }
+                crate::content::HttpFetchError::RedirectFailed { .. } => {
+                    return "Upstream redirect blocked or exceeded redirect limit".to_owned();
+                }
+                crate::content::HttpFetchError::TimedOut => {
+                    return "Upstream request timed out".to_owned();
+                }
                 crate::content::HttpFetchError::BlockedUrl(_)
                 | crate::content::HttpFetchError::Transport(_) => {}
             }

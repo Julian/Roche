@@ -1951,6 +1951,53 @@ impl ItemRepo<'_> {
         Ok(changed)
     }
 
+    /// Caches fetched Podcasting 2.0 JSON chapters into `entries.metadata_json.chapters` when the
+    /// live entry does not already have non-empty chapters, ticking `updated_at` and `hlc` only
+    /// when `metadata_json` actually changes.
+    pub async fn save_podcast_chapters_if_empty(
+        &self,
+        id: &str,
+        chapters: &[roche_core::feeds::PodcastChapter],
+    ) -> Result<bool> {
+        if chapters.is_empty() {
+            return Ok(false);
+        }
+        let now = now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        let Some((canon_id, _)) =
+            Self::resolve_live_canonical_entry_kind_in_tx(tx.conn(), id, true).await?
+        else {
+            return Ok(false);
+        };
+        let cur_meta: Option<String> =
+            sqlx::query_scalar("SELECT metadata_json FROM entries WHERE id = ?")
+                .bind(&canon_id)
+                .fetch_optional(tx.conn())
+                .await?;
+        let Some(cur_meta) = cur_meta else {
+            return Ok(false);
+        };
+        let incoming_meta = roche_core::feeds::PodcastEpisodeMeta {
+            chapters: chapters.to_vec(),
+            ..Default::default()
+        };
+        let Some(next_meta) =
+            roche_core::feeds::backfill_podcast_metadata_json(&cur_meta, &incoming_meta, None)
+        else {
+            return Ok(false);
+        };
+        let entry_hlc = tx.next_hlc().await?;
+        sqlx::query("UPDATE entries SET metadata_json = ?, updated_at = ?, hlc = ? WHERE id = ?")
+            .bind(&next_meta)
+            .bind(now)
+            .bind(&entry_hlc)
+            .bind(&canon_id)
+            .execute(tx.conn())
+            .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     /// Saves lazily extracted reader HTML (e.g. reflowed PDF prose + `MathML`) when `entry_content`
     /// does not already store body HTML. Does not modify bibliographic metadata or `edited_hlc`.
     #[cfg(test)]

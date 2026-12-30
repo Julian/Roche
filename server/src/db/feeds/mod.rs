@@ -1,6 +1,7 @@
 use std::{
     collections::HashSet,
     sync::{Arc, LazyLock},
+    time::Duration,
 };
 
 use roche_core::UtcDateTime;
@@ -354,8 +355,8 @@ pub struct CreateFeedParams<'a> {
     pub description: Option<&'a str>,
     pub site_url: Option<&'a str>,
     pub poll_interval: i64,
-    pub include_shorts: bool,
-    pub fetch_full_content: bool,
+    pub include_shorts: Option<bool>,
+    pub fetch_full_content: Option<bool>,
     pub show_in_inbox: Option<bool>,
     pub thumbnail_url: Option<&'a str>,
     pub podcast_settings: Option<&'a PodcastFeedSettingsPatch>,
@@ -423,25 +424,28 @@ pub(super) const fn entry_kind_for_feed_type(feed_type: FeedType) -> EntryKind {
 
 /// Reclassifies RSS feed entries previously stamped as `podcast_episode` / `audio` back to
 /// URL-derived `ContentType` and `EntryKind::for_feed_item(Some(FeedType::Rss), target_ct)`.
+/// Returns the IDs of entries whose `kind` or `content_type` changed.
 async fn reclassify_rss_audio_rows_in_tx(
     tx: &mut WriteTx<'_>,
-    rows: Vec<(String, EntryKind, ContentType, Option<String>)>,
+    rows: Vec<(String, EntryKind, Option<ContentType>, Option<String>)>,
     now: UtcDateTime,
-) -> std::result::Result<(), sqlx::Error> {
+) -> std::result::Result<Vec<String>, sqlx::Error> {
+    let mut mutated_ids = Vec::new();
     for (entry_id, existing_kind, existing_ct, entry_url) in rows {
         let target_ct = entry_url
             .as_deref()
             .and_then(|raw| Url::parse(raw.trim()).ok())
             .map_or(ContentType::Article, |parsed| roche_core::classify::classify_url(&parsed));
         let target_kind = EntryKind::for_feed_item(Some(FeedType::Rss), target_ct);
-        if existing_ct != target_ct {
+        let content_type_changed = existing_ct.is_some_and(|ct| ct != target_ct);
+        if content_type_changed {
             sqlx::query("UPDATE entry_content SET content_type = ? WHERE entry_id = ?")
                 .bind(target_ct)
                 .bind(&entry_id)
                 .execute(tx.conn())
                 .await?;
         }
-        if existing_kind != target_kind || existing_ct != target_ct {
+        if existing_kind != target_kind || content_type_changed {
             let entry_hlc = tx.next_hlc().await?;
             sqlx::query("UPDATE entries SET kind = ?, updated_at = ?, hlc = ? WHERE id = ?")
                 .bind(target_kind)
@@ -450,9 +454,10 @@ async fn reclassify_rss_audio_rows_in_tx(
                 .bind(&entry_id)
                 .execute(tx.conn())
                 .await?;
+            mutated_ids.push(entry_id);
         }
     }
-    Ok(())
+    Ok(mutated_ids)
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -549,10 +554,65 @@ struct FeedUrlUpdateState<'a> {
     url_changed: bool,
 }
 
+const MAX_MIGRATION_GUARD_ENTRIES: u64 = 2_048;
+const MIGRATION_GUARD_TTL: Duration = Duration::from_hours(24);
+const MAX_TRACKED_MIGRATED_URLS_PER_FEED: usize = 8;
+const MAX_MIGRATIONS_PER_WINDOW: usize = 8;
+
+#[derive(Debug, Clone, Default)]
+struct FeedMigrationHistory {
+    recent_sources: Vec<String>,
+    migration_count: usize,
+}
+
+/// Bounded per-database memory of recently migrated-away feed natural keys and per-feed migration
+/// counts so misconfigured circular `301`/`308` redirects or `<itunes:new-feed-url>` cycles
+/// (`A <-> B` or longer loops) never ping-pong.
+#[derive(Debug, Clone)]
+pub struct FeedMigrationGuard {
+    history: moka::sync::Cache<String, FeedMigrationHistory>,
+}
+
+impl FeedMigrationGuard {
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        Self {
+            history: moka::sync::Cache::builder()
+                .max_capacity(MAX_MIGRATION_GUARD_ENTRIES)
+                .time_to_live(MIGRATION_GUARD_TTL)
+                .build(),
+        }
+    }
+
+    fn would_loop(&self, feed_id: &str, target_nat_key: &str) -> bool {
+        self.history.get(feed_id).is_some_and(|prev| {
+            prev.migration_count >= MAX_MIGRATIONS_PER_WINDOW
+                || prev.recent_sources.iter().any(|k| k == target_nat_key)
+        })
+    }
+
+    fn record_migrated_from(&self, feed_id: &str, old_nat_key: String) {
+        let mut entry = self.history.get(feed_id).unwrap_or_default();
+        entry.migration_count = entry.migration_count.saturating_add(1);
+        if !entry.recent_sources.iter().any(|k| k == &old_nat_key) {
+            if entry.recent_sources.len() >= MAX_TRACKED_MIGRATED_URLS_PER_FEED {
+                entry.recent_sources.remove(0);
+            }
+            entry.recent_sources.push(old_nat_key);
+        }
+        self.history.insert(feed_id.to_owned(), entry);
+    }
+
+    fn clear(&self, feed_id: &str) {
+        self.history.invalidate(feed_id);
+    }
+}
+
 pub struct FeedRepo<'a> {
     pub(crate) pool: &'a SqlitePool,
     pub(crate) write_lock: &'a WriteLock,
     pub(crate) feeds_all_cache: &'a ClockedReadCache<Vec<Feed>>,
+    pub(crate) migration_guard: &'a FeedMigrationGuard,
 }
 
 impl<'a> FeedRepo<'a> {
@@ -561,8 +621,9 @@ impl<'a> FeedRepo<'a> {
         pool: &'a SqlitePool,
         write_lock: &'a WriteLock,
         feeds_all_cache: &'a ClockedReadCache<Vec<Feed>>,
+        migration_guard: &'a FeedMigrationGuard,
     ) -> Self {
-        Self { pool, write_lock, feeds_all_cache }
+        Self { pool, write_lock, feeds_all_cache, migration_guard }
     }
 
     #[cfg(test)]
@@ -629,21 +690,26 @@ impl<'a> FeedRepo<'a> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn reactivate_archived_feed_in_tx(
         tx: &mut WriteTx<'_>,
         params: &ReactivateFeedParams<'_>,
         now: UtcDateTime,
     ) -> std::result::Result<Option<String>, sqlx::Error> {
-        let existing_archived: Option<(String, FeedType, Option<String>)> = sqlx::query_as(
-            "SELECT collection_id, source_type, feed_title FROM feed_sources
-             WHERE feed_url = ? AND is_active = 0
+        let existing_archived: Option<(String, FeedType, Option<String>, String)> = sqlx::query_as(
+            "SELECT fs.collection_id, fs.source_type, fs.feed_title, e.title
+             FROM feed_sources fs
+             JOIN entries e ON e.id = fs.collection_id
+             WHERE fs.feed_url = ? AND fs.is_active = 0
              LIMIT 1",
         )
         .bind(params.url)
         .fetch_optional(tx.conn())
         .await?;
 
-        let Some((existing_id, existing_type, existing_feed_title)) = existing_archived else {
+        let Some((existing_id, existing_type, existing_feed_title, existing_entry_title)) =
+            existing_archived
+        else {
             return Ok(None);
         };
 
@@ -662,6 +728,8 @@ impl<'a> FeedRepo<'a> {
             yt_channel_url.as_deref().and_then(roche_core::identity::canonicalize_url_match_key);
 
         let resolved_title = params.resolve_title(existing_feed_title.as_deref());
+        let effective_fetch_full_content =
+            if target_type == FeedType::Rss { params.fetch_full_content } else { Some(false) };
 
         let feed_hlc = tx.next_hlc().await?;
         sqlx::query(
@@ -683,7 +751,7 @@ impl<'a> FeedRepo<'a> {
         .bind(resolved_title)
         .bind(params.site_url)
         .bind(params.include_shorts)
-        .bind(params.fetch_full_content)
+        .bind(effective_fetch_full_content)
         .bind(params.show_in_inbox)
         .bind(&feed_hlc)
         .bind(&existing_id)
@@ -697,6 +765,9 @@ impl<'a> FeedRepo<'a> {
                 .await?;
         }
 
+        let entry_title_override = resolved_title.or_else(|| {
+            is_url_placeholder_feed_title(&existing_entry_title, params.url).then_some(params.url)
+        });
         let entry_hlc = tx.next_hlc().await?;
         sqlx::query(
             "UPDATE entries
@@ -711,7 +782,7 @@ impl<'a> FeedRepo<'a> {
              WHERE id = ?",
         )
         .bind(target_kind)
-        .bind(resolved_title)
+        .bind(entry_title_override)
         .bind(params.description)
         .bind(yt_channel_url.as_deref())
         .bind(yt_url_match_key.as_deref())
@@ -772,8 +843,7 @@ impl<'a> FeedRepo<'a> {
         SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::Feed, &nat_key).await?;
         SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::Feed, &id).await?;
 
-        let reactivate_feed_type = explicit_feed_type
-            .or_else(|| (feed_type == FeedType::Podcast).then_some(FeedType::Podcast));
+        let reactivate_feed_type = explicit_feed_type;
         if let Some(existing_id) = Self::reactivate_archived_feed_in_tx(
             &mut tx,
             &ReactivateFeedParams {
@@ -782,8 +852,8 @@ impl<'a> FeedRepo<'a> {
                 title: clean_title,
                 description,
                 site_url: clean_site_url.as_deref(),
-                include_shorts: Some(include_shorts),
-                fetch_full_content: Some(fetch_full_content),
+                include_shorts,
+                fetch_full_content,
                 show_in_inbox,
                 thumbnail_url: clean_thumb,
                 podcast_settings,
@@ -826,6 +896,9 @@ impl<'a> FeedRepo<'a> {
                 p.apply_to(PodcastFeedSettings::default())
             });
         let show_in_inbox = show_in_inbox.unwrap_or(true);
+        let effective_include_shorts = include_shorts.unwrap_or(false);
+        let effective_fetch_full_content =
+            feed_type == FeedType::Rss && fetch_full_content.unwrap_or(false);
 
         Self::insert_feed_in_tx(
             &mut tx,
@@ -840,8 +913,8 @@ impl<'a> FeedRepo<'a> {
                 language: None,
                 poll_interval,
                 is_active: true,
-                include_shorts,
-                fetch_full_content,
+                include_shorts: effective_include_shorts,
+                fetch_full_content: effective_fetch_full_content,
                 show_in_inbox,
                 podcast_settings: resolved_podcast_settings.clone(),
                 last_polled: None,
@@ -875,8 +948,8 @@ impl<'a> FeedRepo<'a> {
             last_error_by: None,
             consecutive_failures: 0,
             is_active: true,
-            include_shorts,
-            fetch_full_content,
+            include_shorts: effective_include_shorts,
+            fetch_full_content: effective_fetch_full_content,
             show_in_inbox,
             podcast_settings: resolved_podcast_settings,
             created_at: now,
@@ -1003,25 +1076,44 @@ impl<'a> FeedRepo<'a> {
         Ok(())
     }
 
+    #[cfg(test)]
     pub async fn import_outlines(
         &self,
         outlines: Vec<OpmlOutline>,
         default_interval: i64,
     ) -> Result<Vec<Feed>> {
+        self.import_outlines_with_auto_detect(outlines, default_interval)
+            .await
+            .map(|(feeds, _)| feeds)
+    }
+
+    pub async fn import_outlines_with_auto_detect(
+        &self,
+        outlines: Vec<OpmlOutline>,
+        default_interval: i64,
+    ) -> Result<(Vec<Feed>, HashSet<String>)> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         let mut imported = Vec::new();
+        let mut auto_detect_podcast_ids = HashSet::new();
 
         for outline in outlines {
+            let allow_auto_detect = !outline.explicit_feed_type;
             if let Some(feed) =
                 Self::import_single_outline_in_tx(&mut tx, outline, default_interval, now).await?
             {
+                if allow_auto_detect
+                    && feed.feed_type == FeedType::Rss
+                    && feed.last_polled.is_none()
+                {
+                    auto_detect_podcast_ids.insert(feed.id.clone());
+                }
                 imported.push(feed);
             }
         }
 
         tx.commit().await?;
-        Ok(imported)
+        Ok((imported, auto_detect_podcast_ids))
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1053,11 +1145,7 @@ impl<'a> FeedRepo<'a> {
             tx,
             &ReactivateFeedParams {
                 url: xml_url_str,
-                requested_feed_type: if outline.explicit_feed_type {
-                    Some(outline.feed_type)
-                } else {
-                    (outline.feed_type == FeedType::Podcast).then_some(FeedType::Podcast)
-                },
+                requested_feed_type: outline.explicit_feed_type.then_some(outline.feed_type),
                 title: clean_title,
                 site_url: clean_site_url.as_deref(),
                 show_in_inbox: (!outline.show_in_inbox).then_some(false),
@@ -1325,6 +1413,129 @@ impl<'a> FeedRepo<'a> {
             .await?;
 
         tx.commit().await?;
+        if url_changed {
+            self.migration_guard.clear(id);
+        }
+        Ok(true)
+    }
+
+    pub(crate) async fn has_conflicting_feed_url_owner_in_tx(
+        conn: &mut SqliteConnection,
+        exclude_feed_id: &str,
+        new_url_str: &str,
+        new_nat_key: &str,
+    ) -> std::result::Result<bool, sqlx::Error> {
+        let indexed_conflict: Option<String> = sqlx::query_scalar(
+            "SELECT fs.collection_id FROM feed_sources fs
+             WHERE fs.collection_id != ?
+               AND (fs.feed_url = ? OR EXISTS (
+                   SELECT 1 FROM entry_identifiers ei
+                   WHERE ei.entry_id = fs.collection_id
+                     AND ei.scheme = 'feed_url'
+                     AND ei.value = ?
+               ))
+             LIMIT 1",
+        )
+        .bind(exclude_feed_id)
+        .bind(new_url_str)
+        .bind(new_nat_key)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if indexed_conflict.is_some() {
+            return Ok(true);
+        }
+        let other_urls: Vec<String> =
+            sqlx::query_scalar("SELECT feed_url FROM feed_sources WHERE collection_id != ?")
+                .bind(exclude_feed_id)
+                .fetch_all(&mut *conn)
+                .await?;
+        Ok(other_urls.iter().any(|other| feed_natural_key(other) == new_nat_key))
+    }
+
+    /// Persists an automatic poll-time permanent URL migration (from `<itunes:new-feed-url>` or
+    /// an exclusive HTTP `301`/`308` redirect chain), preserving `last_polled_at`, title,
+    /// artwork, and site metadata while protecting against natural-key collisions and redirect
+    /// ping-pong loops.
+    pub async fn migrate_feed_url(&self, id: &str, new_url: &Url) -> Result<bool> {
+        let new_url_str = new_url.as_str();
+        let new_nat_key = feed_natural_key(new_url_str);
+        if self.migration_guard.would_loop(id, &new_nat_key) {
+            tracing::warn!(
+                feed_id = %id,
+                target_url = %new_url_str,
+                "Skipping circular permanent feed URL migration to prevent redirect ping-pong"
+            );
+            return Ok(false);
+        }
+
+        let now = now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        let existing: Option<(String, String)> = sqlx::query_as(
+            "SELECT fs.feed_url, e.title
+             FROM feed_sources fs
+             JOIN entries e ON e.id = fs.collection_id
+             WHERE fs.collection_id = ?
+               AND e.merged_into_id IS NULL",
+        )
+        .bind(id)
+        .fetch_optional(tx.conn())
+        .await?;
+        let Some((existing_feed_url, existing_entry_title)) = existing else {
+            return Ok(false);
+        };
+        let old_nat_key = feed_natural_key(&existing_feed_url);
+        if old_nat_key == new_nat_key {
+            return Ok(false);
+        }
+
+        if Self::has_conflicting_feed_url_owner_in_tx(tx.conn(), id, new_url_str, &new_nat_key)
+            .await?
+        {
+            return Err(DbError::Conflict(format!("Another feed already uses '{new_url_str}'")));
+        }
+
+        SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::Feed, &new_nat_key).await?;
+        SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::Feed, id).await?;
+
+        let feed_hlc = tx.next_hlc().await?;
+        sqlx::query("UPDATE feed_sources SET feed_url = ?, hlc = ? WHERE collection_id = ?")
+            .bind(new_url_str)
+            .bind(&feed_hlc)
+            .bind(id)
+            .execute(tx.conn())
+            .await?;
+
+        entries_core::replace_entry_identifier_in_tx(tx.conn(), id, "feed_url", &new_nat_key)
+            .await?;
+        SyncRepo::copy_item_tombstones_for_feed_url_change(
+            tx.conn(),
+            &existing_feed_url,
+            new_url_str,
+        )
+        .await?;
+
+        if is_url_placeholder_feed_title(&existing_entry_title, &existing_feed_url) {
+            let entry_hlc = tx.next_hlc().await?;
+            sqlx::query("UPDATE entries SET title = ?, updated_at = ?, hlc = ? WHERE id = ?")
+                .bind(new_url_str)
+                .bind(now)
+                .bind(&entry_hlc)
+                .bind(id)
+                .execute(tx.conn())
+                .await?;
+        } else {
+            sqlx::query("UPDATE entries SET updated_at = ? WHERE id = ?")
+                .bind(now)
+                .bind(id)
+                .execute(tx.conn())
+                .await?;
+        }
+        if !is_syncable_public_url(&existing_feed_url) && is_syncable_public_url(new_url_str) {
+            Self::bump_feed_member_sync_and_content_seq_in_tx(tx.conn(), id).await?;
+        }
+
+        tx.commit().await?;
+        self.migration_guard.record_migrated_from(id, old_nat_key);
         Ok(true)
     }
 
@@ -1337,20 +1548,13 @@ impl<'a> FeedRepo<'a> {
         feed_hlc: &str,
         now: UtcDateTime,
     ) -> Result<()> {
-        let conflict: Option<String> = sqlx::query_scalar(
-            "SELECT collection_id FROM feed_sources
-             WHERE collection_id != ? AND feed_url = ?
-             LIMIT 1",
-        )
-        .bind(id)
-        .bind(new_url_str)
-        .fetch_optional(tx.conn())
-        .await?;
-        if conflict.is_some() {
+        let new_nat_key = feed_natural_key(new_url_str);
+        if Self::has_conflicting_feed_url_owner_in_tx(tx.conn(), id, new_url_str, &new_nat_key)
+            .await?
+        {
             return Err(DbError::Conflict(format!("Another feed already uses '{new_url_str}'")));
         }
 
-        let new_nat_key = feed_natural_key(new_url_str);
         SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::Feed, &new_nat_key).await?;
         SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::Feed, id).await?;
 
@@ -1595,21 +1799,55 @@ impl<'a> FeedRepo<'a> {
                 .execute(tx.conn())
                 .await?;
             mutated = true;
-        } else if req.raw_title.is_some()
-            && !url_state.url_changed
-            && existing
+        } else if req.raw_title.is_some() && !url_state.url_changed {
+            let clear_feed_title = existing
                 .feed_title
                 .as_deref()
-                .is_some_and(|cur| is_url_placeholder_feed_title(cur, url_state.current_feed_url))
-        {
-            sqlx::query(
-                "UPDATE feed_sources SET feed_title = NULL, hlc = ? WHERE collection_id = ?",
-            )
-            .bind(feed_hlc)
-            .bind(id)
-            .execute(tx.conn())
-            .await?;
-            mutated = true;
+                .is_some_and(|cur| is_url_placeholder_feed_title(cur, url_state.current_feed_url));
+            let clear_entry_title =
+                is_url_placeholder_feed_title(&existing.entry_title, url_state.current_feed_url)
+                    && existing.entry_title != url_state.current_feed_url;
+            if clear_feed_title {
+                sqlx::query(
+                    "UPDATE feed_sources SET feed_title = NULL, hlc = ? WHERE collection_id = ?",
+                )
+                .bind(feed_hlc)
+                .bind(id)
+                .execute(tx.conn())
+                .await?;
+                mutated = true;
+            }
+            if clear_feed_title || clear_entry_title {
+                let next_entry_title = if clear_feed_title {
+                    if is_url_placeholder_feed_title(
+                        &existing.entry_title,
+                        url_state.current_feed_url,
+                    ) {
+                        url_state.current_feed_url
+                    } else {
+                        existing.entry_title.as_str()
+                    }
+                } else {
+                    existing
+                        .feed_title
+                        .as_deref()
+                        .filter(|t| !is_url_placeholder_feed_title(t, url_state.current_feed_url))
+                        .unwrap_or(url_state.current_feed_url)
+                };
+                if existing.entry_title != next_entry_title {
+                    let entry_hlc = tx.next_hlc().await?;
+                    sqlx::query(
+                        "UPDATE entries SET title = ?, updated_at = ?, hlc = ? WHERE id = ?",
+                    )
+                    .bind(next_entry_title)
+                    .bind(now)
+                    .bind(&entry_hlc)
+                    .bind(id)
+                    .execute(tx.conn())
+                    .await?;
+                    mutated = true;
+                }
+            }
         }
 
         Ok(mutated)
@@ -1645,7 +1883,7 @@ impl<'a> FeedRepo<'a> {
         Ok(())
     }
 
-    async fn reclassify_feed_type_in_tx(
+    pub(super) async fn reclassify_feed_type_in_tx(
         tx: &mut WriteTx<'_>,
         id: &str,
         existing_type: FeedType,
@@ -1682,7 +1920,7 @@ impl<'a> FeedRepo<'a> {
             .bind(id)
             .execute(tx.conn())
             .await?;
-        Self::reclassify_feed_items_for_type_change_in_tx(tx, id, new_type, now).await?;
+        let _ = Self::reclassify_feed_items_for_type_change_in_tx(tx, id, new_type, now).await?;
         Ok(true)
     }
 
@@ -1865,18 +2103,18 @@ impl<'a> FeedRepo<'a> {
         Ok(Some(resolved_title.to_owned()))
     }
 
-    async fn reclassify_feed_items_for_type_change_in_tx(
+    pub(crate) async fn reclassify_feed_items_for_type_change_in_tx(
         tx: &mut WriteTx<'_>,
         feed_id: &str,
         new_type: FeedType,
         now: UtcDateTime,
-    ) -> std::result::Result<(), sqlx::Error> {
+    ) -> std::result::Result<Vec<String>, sqlx::Error> {
         match new_type {
             FeedType::Podcast => {
                 Self::promote_feed_audio_items_to_podcast_in_tx(tx, feed_id, now).await
             }
             FeedType::Rss => Self::demote_feed_podcast_items_to_rss_in_tx(tx, feed_id, now).await,
-            FeedType::Youtube | FeedType::Arxiv => Ok(()),
+            FeedType::Youtube | FeedType::Arxiv => Ok(Vec::new()),
         }
     }
 
@@ -1884,8 +2122,8 @@ impl<'a> FeedRepo<'a> {
         tx: &mut WriteTx<'_>,
         feed_id: &str,
         now: UtcDateTime,
-    ) -> std::result::Result<(), sqlx::Error> {
-        let rows: Vec<(String, EntryKind, ContentType, bool, bool)> = sqlx::query_as(
+    ) -> std::result::Result<Vec<String>, sqlx::Error> {
+        let rows: Vec<(String, EntryKind, Option<ContentType>, bool, bool)> = sqlx::query_as(
             "SELECT DISTINCT
                  e.id,
                  e.kind,
@@ -1906,7 +2144,7 @@ impl<'a> FeedRepo<'a> {
                  ) AS has_video_enclosure
              FROM collection_entries ce
              JOIN entries e ON e.id = ce.entry_id
-             JOIN entry_content ec ON ec.entry_id = e.id
+             LEFT JOIN entry_content ec ON ec.entry_id = e.id
              WHERE ce.collection_id = ?
                AND e.merged_into_id IS NULL
                AND (
@@ -1931,6 +2169,7 @@ impl<'a> FeedRepo<'a> {
         .bind(feed_id)
         .fetch_all(tx.conn())
         .await?;
+        let mut mutated_ids = Vec::new();
         for (entry_id, existing_kind, existing_ct, has_audio, has_video_enclosure) in rows {
             let target_ct = if has_audio && existing_kind != EntryKind::Video {
                 ContentType::Audio
@@ -1944,15 +2183,20 @@ impl<'a> FeedRepo<'a> {
             } else {
                 existing_kind
             };
-            if existing_ct == target_ct && existing_kind == target_kind {
+            if existing_ct == Some(target_ct) && existing_kind == target_kind {
                 continue;
             }
-            if existing_ct != target_ct {
-                sqlx::query("UPDATE entry_content SET content_type = ? WHERE entry_id = ?")
-                    .bind(target_ct)
-                    .bind(&entry_id)
-                    .execute(tx.conn())
-                    .await?;
+            if existing_ct != Some(target_ct) {
+                if existing_ct.is_some() {
+                    sqlx::query("UPDATE entry_content SET content_type = ? WHERE entry_id = ?")
+                        .bind(target_ct)
+                        .bind(&entry_id)
+                        .execute(tx.conn())
+                        .await?;
+                } else {
+                    entries_core::insert_entry_content_in_tx(tx.conn(), &entry_id, None, target_ct)
+                        .await?;
+                }
             }
             let entry_hlc = tx.next_hlc().await?;
             sqlx::query("UPDATE entries SET kind = ?, updated_at = ?, hlc = ? WHERE id = ?")
@@ -1962,20 +2206,21 @@ impl<'a> FeedRepo<'a> {
                 .bind(&entry_id)
                 .execute(tx.conn())
                 .await?;
+            mutated_ids.push(entry_id);
         }
-        Ok(())
+        Ok(mutated_ids)
     }
 
     async fn demote_feed_podcast_items_to_rss_in_tx(
         tx: &mut WriteTx<'_>,
         feed_id: &str,
         now: UtcDateTime,
-    ) -> std::result::Result<(), sqlx::Error> {
-        let rows: Vec<(String, EntryKind, ContentType, Option<String>)> = sqlx::query_as(
+    ) -> std::result::Result<Vec<String>, sqlx::Error> {
+        let rows: Vec<(String, EntryKind, Option<ContentType>, Option<String>)> = sqlx::query_as(
             "SELECT DISTINCT e.id, e.kind, ec.content_type, e.url
              FROM collection_entries ce
              JOIN entries e ON e.id = ce.entry_id
-             JOIN entry_content ec ON ec.entry_id = e.id
+             LEFT JOIN entry_content ec ON ec.entry_id = e.id
              WHERE ce.collection_id = ?
                AND e.merged_into_id IS NULL
                AND (e.kind = 'podcast_episode' OR ec.content_type = 'audio')
@@ -2271,6 +2516,7 @@ impl<'a> FeedRepo<'a> {
         )
         .await?;
         tx.commit().await?;
+        self.migration_guard.clear(id);
         Ok(true)
     }
 }

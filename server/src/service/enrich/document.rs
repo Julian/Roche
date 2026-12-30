@@ -266,6 +266,15 @@ pub fn classify_html_fetch_error(
                         });
                     }
                 }
+                HttpFetchError::TimedOut => {
+                    return Some(ArticleFetchError {
+                        kind: ArticleFetchErrorKind::Timeout,
+                        message: "Upstream request timed out".to_owned(),
+                        status: None,
+                        provider: None,
+                        at,
+                    });
+                }
                 HttpFetchError::BlockedUrl(_)
                 | HttpFetchError::DisallowedContentType { .. }
                 | HttpFetchError::ContentLengthExceeded { .. }
@@ -273,7 +282,8 @@ pub fn classify_html_fetch_error(
                 | HttpFetchError::InvalidPdfMagic { .. }
                 | HttpFetchError::InvalidHeader { .. }
                 | HttpFetchError::UnsupportedContentEncoding { .. }
-                | HttpFetchError::DecompressionFailed { .. } => {}
+                | HttpFetchError::DecompressionFailed { .. }
+                | HttpFetchError::RedirectFailed { .. } => {}
             }
         }
     }
@@ -936,5 +946,17 @@ mod tests {
                 .is_none(),
             "fetch_error must clear once article HTML is saved"
         );
+    }
+
+    #[test]
+    fn classify_http_fetch_error_timed_out_maps_to_timeout_kind() {
+        let now = UtcDateTime::from_ymd_hms(2026, 12, 30, 12, 0, 0).unwrap();
+        let classified =
+            classify_html_fetch_error(&anyhow::Error::from(HttpFetchError::TimedOut), now)
+                .expect("TimedOut must produce an ArticleFetchError");
+        assert_eq!(classified.kind, ArticleFetchErrorKind::Timeout);
+        assert_eq!(classified.message, "Upstream request timed out");
+        assert_eq!(classified.status, None);
+        assert_eq!(classified.provider, None);
     }
 }

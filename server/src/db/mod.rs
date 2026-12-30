@@ -204,12 +204,46 @@ pub async fn begin_read(pool: &SqlitePool) -> std::result::Result<ReadTx<'_>, sq
     ReadTx::begin(pool).await
 }
 
+const MAX_CHAPTER_FETCH_COOLDOWN_ENTRIES: u64 = 4_096;
+const CHAPTER_FETCH_COOLDOWN_TTL: Duration = Duration::from_mins(20);
+
+/// Bounded in-memory negative-cache cooldown for failed, timed-out, malformed, or empty
+/// Podcasting 2.0 `<podcast:chapters url="...">` fetches, keyed by `(entry_id, chapter_url)`
+/// so dead endpoints never stall repeated Reader opens while URL updates retry immediately.
+#[derive(Debug, Clone)]
+pub struct ChapterFetchCooldown {
+    misses: moka::sync::Cache<(String, String), ()>,
+}
+
+impl ChapterFetchCooldown {
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        Self {
+            misses: moka::sync::Cache::builder()
+                .max_capacity(MAX_CHAPTER_FETCH_COOLDOWN_ENTRIES)
+                .time_to_live(CHAPTER_FETCH_COOLDOWN_TTL)
+                .build(),
+        }
+    }
+
+    #[must_use]
+    pub fn is_cooling_down(&self, entry_id: &str, chapter_url: &str) -> bool {
+        self.misses.contains_key(&(entry_id.to_owned(), chapter_url.to_owned()))
+    }
+
+    pub fn record_miss(&self, entry_id: &str, chapter_url: &str) {
+        self.misses.insert((entry_id.to_owned(), chapter_url.to_owned()), ());
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Db {
     pool: SqlitePool,
     write_lock: WriteLock,
     memberships_digest_cache: sync::MembershipDigestCache,
     read_caches: read_cache::DbReadCaches,
+    feed_migration_guard: feeds::FeedMigrationGuard,
+    chapter_fetch_cooldown: ChapterFetchCooldown,
     // Declared last so `pool` drops before this guard reference; `PoolInner` also holds a clone
     // via `after_connect` so the per-test directory outlives every `SqlitePool` clone, active
     // connection, transaction, and spawned `return_to_pool()` task even after `Db` drops.
@@ -309,6 +343,8 @@ impl Db {
             write_lock: WriteLock::new(),
             memberships_digest_cache: sync::MembershipDigestCache::default(),
             read_caches: read_cache::DbReadCaches::default(),
+            feed_migration_guard: feeds::FeedMigrationGuard::new(),
+            chapter_fetch_cooldown: ChapterFetchCooldown::new(),
             #[cfg(test)]
             test_dir: None,
         };
@@ -333,6 +369,8 @@ impl Db {
             write_lock: WriteLock::new(),
             memberships_digest_cache: sync::MembershipDigestCache::default(),
             read_caches: read_cache::DbReadCaches::default(),
+            feed_migration_guard: feeds::FeedMigrationGuard::new(),
+            chapter_fetch_cooldown: ChapterFetchCooldown::new(),
             test_dir: Some(test_dir),
         }
     }
@@ -398,8 +436,18 @@ impl Db {
     }
 
     #[must_use]
+    pub const fn chapter_fetch_cooldown(&self) -> &ChapterFetchCooldown {
+        &self.chapter_fetch_cooldown
+    }
+
+    #[must_use]
     pub const fn feeds(&self) -> FeedRepo<'_> {
-        FeedRepo::new(&self.pool, &self.write_lock, &self.read_caches.feeds_all)
+        FeedRepo::new(
+            &self.pool,
+            &self.write_lock,
+            &self.read_caches.feeds_all,
+            &self.feed_migration_guard,
+        )
     }
 
     #[must_use]

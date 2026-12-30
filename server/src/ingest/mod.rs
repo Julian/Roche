@@ -60,6 +60,10 @@ const MAX_YOUTUBE_METADATA_FETCHES_PER_POLL: usize = 20;
 const FULL_ARTICLE_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_FULL_ARTICLE_FETCHES_PER_POLL: usize = 20;
 const MAX_PAPER_HTML5_FETCHES_PER_POLL: usize = 20;
+const MAX_PODCAST_CHAPTER_BYTES: usize = 2 * 1024 * 1024;
+const PODCAST_CHAPTER_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_PODCAST_CHAPTER_FETCHES_PER_POLL: usize = 20;
+const ITUNES_MIGRATION_VERIFY_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_CONCURRENT_POLLS: usize = 8;
 const MEDIA_INGEST_CONCURRENCY: usize = 4;
 const MAX_ITEMS_PER_POLL: usize = 500;
@@ -152,7 +156,12 @@ pub trait FeedFetcher: Send + Sync + 'static {
         let fut = self.fetch_feed(url);
         async move {
             let text = fut.await?;
-            Ok(ConditionalTextResponse::Modified { text, etag: None, last_modified: None })
+            Ok(ConditionalTextResponse::Modified {
+                text,
+                etag: None,
+                last_modified: None,
+                permanent_redirect_url: None,
+            })
         }
     }
 
@@ -655,6 +664,10 @@ impl FeedConditionalCache {
     fn record(&self, feed_id: &str, entry: CachedFeedPoll) {
         self.entries.insert(feed_id.to_owned(), entry);
     }
+
+    pub fn invalidate(&self, feed_id: &str) {
+        self.entries.invalidate(feed_id);
+    }
 }
 
 /// Per-feed exclusive poll guard that evicts its lock entry when dropped with no remaining waiters.
@@ -691,6 +704,86 @@ pub enum PollXmlCacheOptions<'a> {
     ConditionalCache(&'a FeedConditionalCache),
 }
 
+struct ParsedPollOutcome {
+    batch: PollBatch,
+    auto_upgrade_to_podcast: bool,
+    new_feed_url: Option<String>,
+}
+
+/// Fetches a Podcasting 2.0 JSON chapters document (`<podcast:chapters url="...">`) using the
+/// SSRF-hardened fetcher (bounded to 2 MiB and a 5-second timeout), parses valid chapters via
+/// [`roche_core::feeds::parse_podcast_json_chapters`], and caches them into `entries.metadata_json`
+/// so subsequent reader opens and synced peers receive them offline.
+///
+/// Uses a bounded per-database negative-cache cooldown keyed on `(item_id, chapter_url)` so
+/// failing, timed-out, malformed, or empty chapter endpoints never stall repeated Reader opens
+/// while URL changes or recovery from offline mode retry immediately.
+pub async fn fetch_and_cache_podcast_chapters<F: FeedFetcher>(
+    db: &Db,
+    fetcher: &F,
+    item_id: &str,
+    raw_chapter_url: &str,
+) -> Vec<roche_core::feeds::PodcastChapter> {
+    let trimmed = raw_chapter_url.trim();
+    if trimmed.is_empty() || trimmed.len() > roche_core::url_guard::MAX_SYNC_URL_LEN {
+        return Vec::new();
+    }
+    let Ok(chapter_url) = roche_core::url_guard::parse_public_url(trimmed) else {
+        return Vec::new();
+    };
+    if chapter_url.as_str().len() > roche_core::url_guard::MAX_SYNC_URL_LEN {
+        return Vec::new();
+    }
+    let cooldown = db.chapter_fetch_cooldown();
+    if cooldown.is_cooling_down(item_id, chapter_url.as_str()) {
+        return Vec::new();
+    }
+    let raw_json = match tokio::time::timeout(
+        PODCAST_CHAPTER_FETCH_TIMEOUT,
+        fetcher.fetch_json_no_retry(&chapter_url, MAX_PODCAST_CHAPTER_BYTES),
+    )
+    .await
+    {
+        Ok(Ok(body)) => body,
+        Ok(Err(err)) => {
+            if !is_offline_blocked(&err) {
+                cooldown.record_miss(item_id, chapter_url.as_str());
+            }
+            tracing::debug!(
+                item_id = %item_id,
+                chapter_url = %chapter_url,
+                error = %err,
+                "Failed to fetch Podcasting 2.0 JSON chapters; falling back"
+            );
+            return Vec::new();
+        }
+        Err(_) => {
+            cooldown.record_miss(item_id, chapter_url.as_str());
+            tracing::debug!(
+                item_id = %item_id,
+                chapter_url = %chapter_url,
+                "Timed out fetching Podcasting 2.0 JSON chapters; falling back"
+            );
+            return Vec::new();
+        }
+    };
+    let chapters = tokio::task::spawn_blocking(move || {
+        roche_core::feeds::parse_podcast_json_chapters(&raw_json)
+    })
+    .await
+    .unwrap_or_default();
+    if chapters.is_empty() {
+        cooldown.record_miss(item_id, chapter_url.as_str());
+    } else if let Err(err) = db.items().save_podcast_chapters_if_empty(item_id, &chapters).await {
+        tracing::debug!(
+            item_id = %item_id,
+            error = %err,
+            "Failed to cache fetched Podcasting 2.0 chapters"
+        );
+    }
+    chapters
+}
+
 pub struct FeedIngester;
 
 impl FeedIngester {
@@ -712,6 +805,27 @@ impl FeedIngester {
         record_db_errors: bool,
         cache: PollXmlCacheOptions<'_>,
     ) -> std::result::Result<PollOutcome, PollError> {
+        Self::poll_xml_and_record_outcome_with_podcast_auto_detect(
+            db,
+            fetcher,
+            feed,
+            context_label,
+            record_db_errors,
+            cache,
+            false,
+        )
+        .await
+    }
+
+    pub async fn poll_xml_and_record_outcome_with_podcast_auto_detect<F: FeedFetcher>(
+        db: &Db,
+        fetcher: &F,
+        feed: &Feed,
+        context_label: &str,
+        record_db_errors: bool,
+        cache: PollXmlCacheOptions<'_>,
+        allow_podcast_auto_detect: bool,
+    ) -> std::result::Result<PollOutcome, PollError> {
         let (conditional_cache, favicon_cooldown) = match cache {
             PollXmlCacheOptions::None => (None, None),
             PollXmlCacheOptions::FaviconCooldown(cooldown) => (None, Some(cooldown)),
@@ -726,6 +840,7 @@ impl FeedIngester {
             fetcher,
             conditional_cache,
             favicon_cooldown,
+            allow_podcast_auto_detect,
         )
         .await
         {
@@ -814,12 +929,15 @@ impl FeedIngester {
             std::sync::atomic::AtomicUsize::new(MAX_FULL_ARTICLE_FETCHES_PER_POLL);
         let paper_html5_remaining =
             std::sync::atomic::AtomicUsize::new(MAX_PAPER_HTML5_FETCHES_PER_POLL);
+        let podcast_chapters_remaining =
+            std::sync::atomic::AtomicUsize::new(MAX_PODCAST_CHAPTER_FETCHES_PER_POLL);
         stream::iter(0..inserted.len())
             .map(|idx| {
                 let (item_id, candidate) = &inserted[idx];
                 let yt_meta_remaining = &yt_meta_remaining;
                 let full_article_remaining = &full_article_remaining;
                 let paper_html5_remaining = &paper_html5_remaining;
+                let podcast_chapters_remaining = &podcast_chapters_remaining;
                 async move {
                     Self::ingest_item_media_inner(
                         ctx,
@@ -840,6 +958,27 @@ impl FeedIngester {
                             Some(full_article_remaining),
                         )
                         .await;
+                    }
+                    if let Some(pod_meta) = candidate.podcast_meta.as_ref()
+                        && pod_meta.chapters.is_empty()
+                        && let Some(ch_url) = pod_meta.podcastindex_chapter_url.as_deref()
+                    {
+                        let reserved = podcast_chapters_remaining
+                            .try_update(
+                                std::sync::atomic::Ordering::AcqRel,
+                                std::sync::atomic::Ordering::Acquire,
+                                |cur| cur.checked_sub(1),
+                            )
+                            .is_ok();
+                        if reserved {
+                            let _ = fetch_and_cache_podcast_chapters(
+                                ctx.db,
+                                ctx.fetcher,
+                                item_id,
+                                ch_url,
+                            )
+                            .await;
+                        }
                     }
                 }
             })
@@ -1280,7 +1419,7 @@ impl FeedIngester {
         feed: &Feed,
         fetcher: &F,
     ) -> std::result::Result<PollOutcome, PollError> {
-        Self::poll_returning_inserted_with_cache(repo, feed, fetcher, None, None).await
+        Self::poll_returning_inserted_with_cache(repo, feed, fetcher, None, None, false).await
     }
 
     async fn maybe_discover_and_store_feed_icon<F: FeedFetcher>(
@@ -1331,7 +1470,6 @@ impl FeedIngester {
         feed: &Feed,
         fetcher: &F,
         cached: Option<&CachedFeedPoll>,
-        use_conditional_headers: bool,
     ) -> std::result::Result<ConditionalTextResponse, PollError> {
         if let Some(prev) = cached {
             fetcher
@@ -1344,7 +1482,7 @@ impl FeedIngester {
                 )
                 .await
                 .map_err(PollError::Upstream)
-        } else if use_conditional_headers {
+        } else {
             let res = fetcher
                 .fetch_feed_conditional(&feed.url, FeedFetchValidators::default())
                 .await
@@ -1355,9 +1493,169 @@ impl FeedIngester {
                 )));
             }
             Ok(res)
+        }
+    }
+
+    fn is_valid_arxiv_migration_path(url: &Url) -> bool {
+        let path = url.path();
+        path.starts_with("/rss/")
+            || path.starts_with("/atom/")
+            || path == "/api/query"
+            || path == "/rss"
+            || path == "/atom"
+    }
+
+    fn validate_migration_target_url(feed: &Feed, raw: &str) -> Option<Url> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.len() > roche_core::url_guard::MAX_SYNC_URL_LEN {
+            return None;
+        }
+        let mut parsed = roche_core::url_guard::parse_public_url(trimmed).ok()?;
+        if parsed.as_str().len() > roche_core::url_guard::MAX_SYNC_URL_LEN {
+            return None;
+        }
+        if roche_core::feeds::is_subscribe_on_android_host(parsed.host_str()) {
+            return None;
+        }
+        match feed.feed_type {
+            // Never auto-migrate YouTube channel/playlist feeds during polling.
+            FeedType::Youtube => return None,
+            FeedType::Arxiv => {
+                let (_, validated) =
+                    crate::feeds::FeedSource::Url(parsed).into_feed_url(FeedType::Arxiv).ok()?;
+                if !Self::is_valid_arxiv_migration_path(&validated) {
+                    return None;
+                }
+                parsed = validated;
+            }
+            FeedType::Rss | FeedType::Podcast => {}
+        }
+        let old_canon = roche_core::identity::canonicalize_sync_url(feed.url.as_str());
+        let new_canon = roche_core::identity::canonicalize_sync_url(parsed.as_str());
+        if old_canon == new_canon
+            || roche_core::identity::feed_natural_key(feed.url.as_str())
+                == roche_core::identity::feed_natural_key(parsed.as_str())
+        {
+            return None;
+        }
+        Some(parsed)
+    }
+
+    async fn verify_itunes_new_feed_url<F: FeedFetcher>(
+        feed: &Feed,
+        target_url: &Url,
+        fetcher: &F,
+    ) -> bool {
+        let target_body = match tokio::time::timeout(
+            ITUNES_MIGRATION_VERIFY_TIMEOUT,
+            fetcher.fetch_text_bounded(target_url, MAX_FEED_BYTES),
+        )
+        .await
+        {
+            Ok(Ok(body)) => body,
+            Ok(Err(err)) => {
+                if !is_offline_blocked(&err) {
+                    tracing::warn!(
+                        feed_id = %feed.id,
+                        target_url = %target_url,
+                        error = %err,
+                        "Rejecting unverified <itunes:new-feed-url> migration target"
+                    );
+                }
+                return false;
+            }
+            Err(_) => {
+                tracing::warn!(
+                    feed_id = %feed.id,
+                    target_url = %target_url,
+                    "Timed out verifying <itunes:new-feed-url> migration target"
+                );
+                return false;
+            }
+        };
+
+        let target_clone = target_url.clone();
+        let feed_type = feed.feed_type;
+        let old_nat_key = roche_core::identity::feed_natural_key(feed.url.as_str());
+        match tokio::task::spawn_blocking(move || {
+            let parsed = parse_feed_xml(&target_body, Some(&target_clone), feed_type)?;
+            if let Some(ref back_url) = parsed.new_feed_url
+                && roche_core::identity::feed_natural_key(back_url) == old_nat_key
+            {
+                anyhow::bail!("target <itunes:new-feed-url> points back to original feed URL");
+            }
+            Ok::<(), anyhow::Error>(())
+        })
+        .await
+        {
+            Ok(Ok(())) => true,
+            Ok(Err(err)) => {
+                tracing::warn!(
+                    feed_id = %feed.id,
+                    target_url = %target_url,
+                    error = %err,
+                    "Rejecting invalid or circular <itunes:new-feed-url> target"
+                );
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
+    async fn maybe_persist_feed_migration<F: FeedFetcher>(
+        repo: &FeedRepo<'_>,
+        feed: &Feed,
+        fetcher: &F,
+        xml_new_feed_url: Option<&str>,
+        permanent_redirect_url: Option<&Url>,
+        conditional_cache: Option<&FeedConditionalCache>,
+    ) -> Option<Url> {
+        let verified_itunes_target = if let Some(candidate) =
+            xml_new_feed_url.and_then(|u| Self::validate_migration_target_url(feed, u))
+        {
+            if Self::verify_itunes_new_feed_url(feed, &candidate, fetcher).await {
+                Some(candidate)
+            } else {
+                None
+            }
         } else {
-            let text = fetcher.fetch_feed(&feed.url).await.map_err(PollError::Upstream)?;
-            Ok(ConditionalTextResponse::Modified { text, etag: None, last_modified: None })
+            None
+        };
+        let target_url = verified_itunes_target.or_else(|| {
+            permanent_redirect_url
+                .and_then(|u| Self::validate_migration_target_url(feed, u.as_str()))
+        })?;
+        match repo.migrate_feed_url(&feed.id, &target_url).await {
+            Ok(true) => {
+                if let Some(cache) = conditional_cache {
+                    cache.invalidate(&feed.id);
+                }
+                tracing::info!(
+                    feed_id = %feed.id,
+                    old_url = %feed.url,
+                    new_url = %target_url,
+                    "Persisted permanent feed URL migration"
+                );
+                Some(target_url)
+            }
+            Ok(false) => None,
+            Err(DbError::Conflict(_)) => {
+                tracing::debug!(
+                    feed_id = %feed.id,
+                    target_url = %target_url,
+                    "Skipping permanent feed URL migration because another subscription already owns the target URL"
+                );
+                None
+            }
+            Err(err) => {
+                tracing::warn!(
+                    feed_id = %feed.id,
+                    target_url = %target_url,
+                    error = %err,
+                    "Failed to persist permanent feed URL migration"
+                );
+                None
+            }
         }
     }
 
@@ -1368,44 +1666,43 @@ impl FeedIngester {
         fetcher: &F,
         conditional_cache: Option<&FeedConditionalCache>,
         favicon_cooldown: Option<&FaviconDiscoveryCooldown>,
+        allow_podcast_auto_detect: bool,
     ) -> std::result::Result<PollOutcome, PollError> {
         let cached = conditional_cache.and_then(|c| c.get_matching(feed));
-        let (content, resp_etag, resp_last_modified) = match Self::fetch_feed_for_poll(
-            feed,
-            fetcher,
-            cached.as_ref(),
-            conditional_cache.is_some(),
-        )
-        .await?
-        {
-            ConditionalTextResponse::NotModified => {
-                let Some(prev) = cached else {
-                    return Err(PollError::Upstream(anyhow::anyhow!(
-                        "Upstream server returned HTTP 304 Not Modified to an unconditional request"
-                    )));
-                };
-                repo.record_unchanged_poll(&feed.id).await?;
-                Self::maybe_discover_and_store_feed_icon(
-                    repo,
-                    feed,
-                    None,
-                    fetcher,
-                    favicon_cooldown,
-                )
-                .await;
-                return Ok(PollOutcome {
-                    feed_id: feed.id.clone(),
-                    inserted: Vec::new(),
-                    feed_title: prev.feed_title,
-                    parsed_entries: prev.parsed_entries,
-                    unchanged: true,
-                    fetch_full_content: feed.feed_type == FeedType::Rss && feed.fetch_full_content,
-                });
-            }
-            ConditionalTextResponse::Modified { text, etag, last_modified } => {
-                (text, etag, last_modified)
-            }
-        };
+        let (content, resp_etag, resp_last_modified, permanent_redirect_url) =
+            match Self::fetch_feed_for_poll(feed, fetcher, cached.as_ref()).await? {
+                ConditionalTextResponse::NotModified => {
+                    let Some(prev) = cached else {
+                        return Err(PollError::Upstream(anyhow::anyhow!(
+                            "Upstream server returned HTTP 304 Not Modified to an unconditional request"
+                        )));
+                    };
+                    repo.record_unchanged_poll(&feed.id).await?;
+                    Self::maybe_discover_and_store_feed_icon(
+                        repo,
+                        feed,
+                        None,
+                        fetcher,
+                        favicon_cooldown,
+                    )
+                    .await;
+                    return Ok(PollOutcome {
+                        feed_id: feed.id.clone(),
+                        inserted: Vec::new(),
+                        feed_title: prev.feed_title,
+                        parsed_entries: prev.parsed_entries,
+                        unchanged: true,
+                        fetch_full_content: feed.feed_type == FeedType::Rss
+                            && feed.fetch_full_content,
+                    });
+                }
+                ConditionalTextResponse::Modified {
+                    text,
+                    etag,
+                    last_modified,
+                    permanent_redirect_url,
+                } => (text, etag, last_modified, permanent_redirect_url),
+            };
 
         let body_sha256: Option<[u8; 32]> = conditional_cache.map(|_| {
             let digest = Sha256::digest(content.as_bytes());
@@ -1419,7 +1716,16 @@ impl FeedIngester {
             && hash == prev.body_sha256
         {
             repo.record_unchanged_poll(&feed.id).await?;
-            if resp_etag.is_some() || resp_last_modified.is_some() {
+            let migrated_url = Self::maybe_persist_feed_migration(
+                repo,
+                feed,
+                fetcher,
+                None,
+                permanent_redirect_url.as_ref(),
+                conditional_cache,
+            )
+            .await;
+            if migrated_url.is_none() && (resp_etag.is_some() || resp_last_modified.is_some()) {
                 cache.record(
                     &feed.id,
                     CachedFeedPoll {
@@ -1429,8 +1735,19 @@ impl FeedIngester {
                     },
                 );
             }
-            Self::maybe_discover_and_store_feed_icon(repo, feed, None, fetcher, favicon_cooldown)
-                .await;
+            let icon_feed = migrated_url.map_or(std::borrow::Cow::Borrowed(feed), |new_url| {
+                let mut updated = feed.clone();
+                updated.url = new_url;
+                std::borrow::Cow::Owned(updated)
+            });
+            Self::maybe_discover_and_store_feed_icon(
+                repo,
+                icon_feed.as_ref(),
+                None,
+                fetcher,
+                favicon_cooldown,
+            )
+            .await;
             return Ok(PollOutcome {
                 feed_id: feed.id.clone(),
                 inserted: Vec::new(),
@@ -1441,25 +1758,58 @@ impl FeedIngester {
             });
         }
 
+        let effective_allow_podcast_auto_detect = allow_podcast_auto_detect
+            && feed.feed_type == FeedType::Rss
+            && feed.last_polled.is_none();
         let feed_type = feed.feed_type;
         let feed_url = feed.url.clone();
         let include_shorts = feed.include_shorts;
-        let batch = tokio::task::spawn_blocking(move || {
-            Self::parse_feed_content_for_url(feed_type, &content, Some(&feed_url), include_shorts)
+        let parsed = tokio::task::spawn_blocking(move || {
+            Self::parse_feed_content_for_url_detailed(
+                feed_type,
+                &content,
+                Some(&feed_url),
+                include_shorts,
+                effective_allow_podcast_auto_detect,
+            )
         })
         .await
         .map_err(|e| PollError::Upstream(anyhow::anyhow!("Feed parse task failed: {e}")))?
         .map_err(PollError::Upstream)?;
 
-        let parsed_entries = batch.items.len();
-        let feed_title = batch.title.clone().filter(|t| !t.trim().is_empty());
-        let inserted = repo.record_poll_batch(&feed.id, &batch).await?;
+        let parsed_entries = parsed.batch.items.len();
+        let feed_title = parsed.batch.title.clone().filter(|t| !t.trim().is_empty());
+        let record_result = repo
+            .record_poll_batch_with_podcast_auto_upgrade(
+                &feed.id,
+                &parsed.batch,
+                parsed.auto_upgrade_to_podcast.then_some(feed.url.as_str()),
+            )
+            .await?;
+        let effective_feed_type = record_result.resolved_feed_type.unwrap_or(feed.feed_type);
+        let effective_fetch_full_content =
+            effective_feed_type == FeedType::Rss && record_result.fetch_full_content;
 
-        if batch.feed_thumbnail_url.as_deref().map(str::trim).is_none_or(str::is_empty) {
+        let migrated_url = Self::maybe_persist_feed_migration(
+            repo,
+            feed,
+            fetcher,
+            parsed.new_feed_url.as_deref(),
+            permanent_redirect_url.as_ref(),
+            conditional_cache,
+        )
+        .await;
+
+        let icon_feed = migrated_url.as_ref().map_or(std::borrow::Cow::Borrowed(feed), |new_url| {
+            let mut updated = feed.clone();
+            updated.url = new_url.clone();
+            std::borrow::Cow::Owned(updated)
+        });
+        if parsed.batch.feed_thumbnail_url.as_deref().map(str::trim).is_none_or(str::is_empty) {
             Self::maybe_discover_and_store_feed_icon(
                 repo,
-                feed,
-                batch.site_url.as_deref(),
+                icon_feed.as_ref(),
+                parsed.batch.site_url.as_deref(),
                 fetcher,
                 favicon_cooldown,
             )
@@ -1467,17 +1817,19 @@ impl FeedIngester {
         } else if let Some(c) = favicon_cooldown {
             c.clear(
                 &feed.id,
-                feed.url.as_str(),
-                batch.site_url.as_deref().or(feed.site_url.as_deref()),
+                icon_feed.url.as_str(),
+                parsed.batch.site_url.as_deref().or(feed.site_url.as_deref()),
             );
         }
 
-        if let (Some(cache), Some(hash)) = (conditional_cache, body_sha256) {
+        if migrated_url.is_none()
+            && let (Some(cache), Some(hash)) = (conditional_cache, body_sha256)
+        {
             cache.record(
                 &feed.id,
                 CachedFeedPoll {
                     feed_url: feed.url.as_str().to_owned(),
-                    feed_type: feed.feed_type,
+                    feed_type: effective_feed_type,
                     include_shorts: feed.include_shorts,
                     include_filter: feed.podcast_settings.include_filter.clone(),
                     exclude_filter: feed.podcast_settings.exclude_filter.clone(),
@@ -1494,11 +1846,11 @@ impl FeedIngester {
 
         Ok(PollOutcome {
             feed_id: feed.id.clone(),
-            inserted,
+            inserted: record_result.inserted,
             feed_title,
             parsed_entries,
             unchanged: false,
-            fetch_full_content: feed.feed_type == FeedType::Rss && feed.fetch_full_content,
+            fetch_full_content: effective_fetch_full_content,
         })
     }
 
@@ -1513,18 +1865,42 @@ impl FeedIngester {
         feed_url: Option<&Url>,
         include_shorts: bool,
     ) -> Result<PollBatch> {
+        Self::parse_feed_content_for_url_detailed(
+            feed_type,
+            content,
+            feed_url,
+            include_shorts,
+            false,
+        )
+        .map(|parsed| parsed.batch)
+    }
+
+    fn parse_feed_content_for_url_detailed(
+        feed_type: FeedType,
+        content: &str,
+        feed_url: Option<&Url>,
+        include_shorts: bool,
+        allow_podcast_auto_detect: bool,
+    ) -> Result<ParsedPollOutcome> {
         let batch = parse_feed_xml(content, feed_url, feed_type)?;
-        Ok(match batch.resolved_feed_type {
+        let new_feed_url = batch.new_feed_url.clone();
+        let auto_upgrade_to_podcast = allow_podcast_auto_detect
+            && feed_type == FeedType::Rss
+            && batch.resolved_feed_type == FeedType::Podcast;
+        let poll_batch = match batch.resolved_feed_type {
             FeedType::Rss | FeedType::Podcast => {
                 // Respect the caller's feed_type when classifying items so an existing feed that
-                // the user explicitly created or toggled to RSS keeps narrated posts as articles,
-                // while still surfacing `batch.resolved_feed_type` for discovery auto-detection.
+                // the user explicitly created or toggled to RSS keeps narrated posts as articles.
+                // Do not pre-stamp `ContentType::Audio` for auto-upgrade candidates before the DB
+                // transaction confirms the upgrade: `insert_new_poll_item_in_tx` promotes enclosures
+                // whenever the DB-resolved `parent_feed_type == Some(FeedType::Podcast)`.
                 let is_podcast_feed = feed_type == FeedType::Podcast;
                 Self::map_rss_or_podcast_batch(batch, is_podcast_feed)
             }
             FeedType::Youtube => Self::map_youtube_batch(batch, feed_url, include_shorts),
             FeedType::Arxiv => Self::map_arxiv_batch(batch),
-        })
+        };
+        Ok(ParsedPollOutcome { batch: poll_batch, auto_upgrade_to_podcast, new_feed_url })
     }
 
     fn map_rss_or_podcast_batch(batch: ParsedFeedBatch, is_podcast_feed: bool) -> PollBatch {
@@ -2180,6 +2556,7 @@ mod tests {
                     text: self.xml.clone(),
                     etag: Some(self.etag.clone()),
                     last_modified: Some("Mon, 23 Nov 2026 12:00:00 GMT".to_owned()),
+                    permanent_redirect_url: None,
                 }))
             }
         }
@@ -2777,7 +3154,7 @@ Second paragraph.</media:description>
                 &feed_url,
                 crate::db::CreateFeedParams {
                     poll_interval: 30,
-                    fetch_full_content: true,
+                    fetch_full_content: Some(true),
                     ..Default::default()
                 },
             )
@@ -2950,6 +3327,7 @@ Second paragraph with a &lt; b.</summary>
                         text,
                         etag: Some("\"etag-1\"".to_owned()),
                         last_modified: None,
+                        permanent_redirect_url: None,
                     })
                     .ok_or_else(|| anyhow::anyhow!("missing feed {url}"));
                 std::future::ready(res)
@@ -3635,5 +4013,330 @@ See https://example.com/docs</media:description>
         FeedIngester::ingest_item_media(&ctx, &item.id, ContentType::Paper, &url).await;
         assert_eq!(pdf_calls.load(Ordering::SeqCst), 1, "cached PDF must not be re-downloaded");
         let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn test_poll_persists_itunes_new_feed_url_and_permanent_redirects_safely() {
+        struct MigrationMockFetcher {
+            responses: Mutex<HashMap<String, ConditionalTextResponse>>,
+            verify_bodies: Mutex<HashMap<String, String>>,
+            probed_favicons: Mutex<Vec<String>>,
+        }
+
+        impl FeedFetcher for MigrationMockFetcher {
+            fn fetch_feed(&self, url: &Url) -> impl Future<Output = Result<String>> + Send {
+                let res = self
+                    .verify_bodies
+                    .lock()
+                    .unwrap()
+                    .get(url.as_str())
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("404 verify target: {url}"));
+                std::future::ready(res)
+            }
+
+            fn fetch_feed_conditional(
+                &self,
+                url: &Url,
+                _validators: FeedFetchValidators<'_>,
+            ) -> impl Future<Output = Result<ConditionalTextResponse>> + Send {
+                let res = self
+                    .responses
+                    .lock()
+                    .unwrap()
+                    .get(url.as_str())
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("unexpected URL: {url}"));
+                std::future::ready(res)
+            }
+
+            fn probe_favicon(&self, url: &Url) -> impl Future<Output = Result<bool>> + Send {
+                self.probed_favicons.lock().unwrap().push(url.as_str().to_owned());
+                std::future::ready(Ok(false))
+            }
+        }
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let cache = FeedConditionalCache::new();
+
+        // 1. Verified `<itunes:new-feed-url>` takes precedence over HTTP 301 permanent redirect,
+        //    migrates the feed URL, preserves last_polled, invalidates conditional cache, and
+        //    passes the migrated URL into post-poll favicon discovery.
+        let url_a = Url::parse("https://old.example.com/pod.xml").unwrap();
+        let http_301_target = Url::parse("https://cdn-redirect.example.com/pod.xml").unwrap();
+        let itunes_target = "https://canonical-new.example.com/pod.xml";
+        let xml_with_itunes_move = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+              <channel>
+                <title>Moving Show</title>
+                <itunes:new-feed-url>{itunes_target}</itunes:new-feed-url>
+                <item>
+                  <title>Ep 1</title>
+                  <link>https://canonical-new.example.com/ep1</link>
+                  <enclosure url="https://cdn.example.com/ep1.mp3" length="1000" type="audio/mpeg"/>
+                </item>
+              </channel>
+            </rss>"#
+        );
+        let verified_target_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0"><channel><title>Moving Show</title></channel></rss>"#;
+        let feed1 =
+            db.feeds().create(FeedType::Podcast, &url_a, Some("Moving Show"), None).await.unwrap();
+        let fetcher = MigrationMockFetcher {
+            responses: Mutex::new(HashMap::from([(
+                url_a.as_str().to_owned(),
+                ConditionalTextResponse::Modified {
+                    text: xml_with_itunes_move,
+                    etag: Some("\"etag-old\"".to_owned()),
+                    last_modified: None,
+                    permanent_redirect_url: Some(http_301_target.clone()),
+                },
+            )])),
+            verify_bodies: Mutex::new(HashMap::from([(
+                itunes_target.to_owned(),
+                verified_target_xml.to_owned(),
+            )])),
+            probed_favicons: Mutex::new(Vec::new()),
+        };
+
+        let out1 = FeedIngester::poll_xml_and_record_outcome(
+            &db,
+            &fetcher,
+            &feed1,
+            "scheduled",
+            true,
+            PollXmlCacheOptions::ConditionalCache(&cache),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out1.inserted.len(), 1);
+        let migrated1 = db.feeds().get(&feed1.id).await.unwrap().unwrap();
+        assert_eq!(migrated1.url.as_str(), itunes_target);
+        assert!(migrated1.last_polled.is_some());
+        assert!(
+            cache.get_matching(&migrated1).is_none(),
+            "old conditional cache entry must be invalidated after URL migration"
+        );
+        assert!(
+            fetcher
+                .probed_favicons
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|u| u.starts_with("https://canonical-new.example.com/")),
+            "post-migration favicon discovery must probe the migrated URL origin: {:?}",
+            fetcher.probed_favicons.lock().unwrap()
+        );
+
+        // 2. Ping-pong protection: polling `canonical-new.example.com` returning a permanent
+        //    redirect back to `old.example.com` must NOT flip the feed back!
+        fetcher.responses.lock().unwrap().insert(
+            itunes_target.to_owned(),
+            ConditionalTextResponse::Modified {
+                text: verified_target_xml.to_owned(),
+                etag: None,
+                last_modified: None,
+                permanent_redirect_url: Some(url_a.clone()),
+            },
+        );
+        let _ = FeedIngester::poll_xml_and_record_outcome(
+            &db,
+            &fetcher,
+            &migrated1,
+            "scheduled",
+            true,
+            PollXmlCacheOptions::ConditionalCache(&cache),
+        )
+        .await
+        .unwrap();
+        let after_ping_pong = db.feeds().get(&feed1.id).await.unwrap().unwrap();
+        assert_eq!(
+            after_ping_pong.url.as_str(),
+            itunes_target,
+            "circular migration back to old URL must be suppressed"
+        );
+
+        // 3. Exclusive HTTP 301/308 redirect migrates URL when no <itunes:new-feed-url> is present.
+        let url_r1 = Url::parse("http://blog.example.com/feed.xml").unwrap();
+        let url_r2 = Url::parse("https://blog.example.com/feed.xml").unwrap();
+        let feed2 = db.feeds().create(FeedType::Rss, &url_r1, Some("Blog"), None).await.unwrap();
+        fetcher.responses.lock().unwrap().insert(
+            url_r1.as_str().to_owned(),
+            ConditionalTextResponse::Modified {
+                text: r#"<?xml version="1.0"?><rss version="2.0"><channel><title>Blog</title></channel></rss>"#.to_owned(),
+                etag: Some("\"b1\"".to_owned()),
+                last_modified: None,
+                permanent_redirect_url: Some(url_r2.clone()),
+            },
+        );
+        let _ = FeedIngester::poll_xml_and_record_outcome(
+            &db,
+            &fetcher,
+            &feed2,
+            "scheduled",
+            true,
+            PollXmlCacheOptions::ConditionalCache(&cache),
+        )
+        .await
+        .unwrap();
+        assert_eq!(db.feeds().get(&feed2.id).await.unwrap().unwrap().url, url_r2);
+
+        // 4. Conflict safety: if another subscription already owns the migration target,
+        //    the poll still succeeds and silently skips migrating onto the conflicting URL.
+        let conflict_src_url = Url::parse("https://dup-source.example.com/rss.xml").unwrap();
+        let feed3 = db
+            .feeds()
+            .create(FeedType::Rss, &conflict_src_url, Some("Dup Source"), None)
+            .await
+            .unwrap();
+        fetcher.responses.lock().unwrap().insert(
+            conflict_src_url.as_str().to_owned(),
+            ConditionalTextResponse::Modified {
+                text: r#"<?xml version="1.0"?><rss version="2.0"><channel><title>Dup Source</title></channel></rss>"#.to_owned(),
+                etag: None,
+                last_modified: None,
+                permanent_redirect_url: Some(url_r2.clone()),
+            },
+        );
+        let _ = FeedIngester::poll_xml_and_record_outcome(
+            &db,
+            &fetcher,
+            &feed3,
+            "scheduled",
+            true,
+            PollXmlCacheOptions::None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            db.feeds().get(&feed3.id).await.unwrap().unwrap().url,
+            conflict_src_url,
+            "conflicting migration target must be silently skipped"
+        );
+
+        // 5. Dead/404, HTML-body, SSRF, and self-looping `<itunes:new-feed-url>` targets MUST NOT
+        //    overwrite a working feed URL (falling back to verified 301 only when present).
+        let safe_src_url = Url::parse("https://working.example.com/pod.xml").unwrap();
+        let safe_feed = db
+            .feeds()
+            .create(FeedType::Podcast, &safe_src_url, Some("Working Pod"), None)
+            .await
+            .unwrap();
+        let html_target = "https://parked.example.com/pod.xml";
+        let loop_target = "https://loop-back.example.com/pod.xml";
+        fetcher.verify_bodies.lock().unwrap().insert(
+            html_target.to_owned(),
+            "<!doctype html><html><body>Parked</body></html>".to_owned(),
+        );
+        fetcher.verify_bodies.lock().unwrap().insert(
+            loop_target.to_owned(),
+            format!(
+                r#"<?xml version="1.0"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Loop</title><itunes:new-feed-url>{safe_src_url}</itunes:new-feed-url></channel></rss>"#
+            ),
+        );
+        for bad_target in [
+            "https://dead-404.example.com/pod.xml",
+            html_target,
+            loop_target,
+            "http://127.0.0.1/internal.xml",
+        ] {
+            let xml = format!(
+                r#"<?xml version="1.0"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Working Pod</title><itunes:new-feed-url>{bad_target}</itunes:new-feed-url></channel></rss>"#
+            );
+            fetcher.responses.lock().unwrap().insert(
+                safe_src_url.as_str().to_owned(),
+                ConditionalTextResponse::Modified {
+                    text: xml,
+                    etag: None,
+                    last_modified: None,
+                    permanent_redirect_url: None,
+                },
+            );
+            let _ = FeedIngester::poll_xml_and_record_outcome(
+                &db,
+                &fetcher,
+                &safe_feed,
+                "scheduled",
+                true,
+                PollXmlCacheOptions::None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                db.feeds().get(&safe_feed.id).await.unwrap().unwrap().url,
+                safe_src_url,
+                "unverified/bad <itunes:new-feed-url> ({bad_target}) must not overwrite working URL"
+            );
+        }
+
+        // Dead <itunes:new-feed-url> falls back cleanly to a verified HTTP 301 permanent redirect!
+        let fallback_301 = Url::parse("https://working-v2.example.com/pod.xml").unwrap();
+        fetcher.responses.lock().unwrap().insert(
+            safe_src_url.as_str().to_owned(),
+            ConditionalTextResponse::Modified {
+                text: r#"<?xml version="1.0"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Working Pod</title><itunes:new-feed-url>https://dead-404.example.com/pod.xml</itunes:new-feed-url></channel></rss>"#.to_owned(),
+                etag: None,
+                last_modified: None,
+                permanent_redirect_url: Some(fallback_301.clone()),
+            },
+        );
+        let _ = FeedIngester::poll_xml_and_record_outcome(
+            &db,
+            &fetcher,
+            &safe_feed,
+            "scheduled",
+            true,
+            PollXmlCacheOptions::None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            db.feeds().get(&safe_feed.id).await.unwrap().unwrap().url,
+            fallback_301,
+            "failed <itunes:new-feed-url> verification should fall back to verified 301 target"
+        );
+
+        // 6. YouTube poll-time migrations and non-feed arXiv migrations (/abs/, /pdf/, /list/)
+        //    are strictly rejected.
+        let yt_url = Url::parse(
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UC1234567890123456789012",
+        )
+        .unwrap();
+        let yt_feed =
+            db.feeds().create(FeedType::Youtube, &yt_url, Some("YT"), None).await.unwrap();
+        assert_eq!(
+            FeedIngester::validate_migration_target_url(
+                &yt_feed,
+                "https://www.youtube.com/feeds/videos.xml?channel_id=UC9999999999999999999999"
+            ),
+            None,
+            "YouTube feeds must never auto-migrate during polling"
+        );
+
+        let arxiv_url = Url::parse("https://rss.arxiv.org/rss/cs.AI").unwrap();
+        let arxiv_feed =
+            db.feeds().create(FeedType::Arxiv, &arxiv_url, Some("arXiv"), None).await.unwrap();
+        for bad_arxiv in [
+            "https://arxiv.org/abs/2401.12345",
+            "https://arxiv.org/pdf/2401.12345.pdf",
+            "https://arxiv.org/list/cs.AI/recent",
+            "https://evil.example.com/rss/cs.AI",
+        ] {
+            assert_eq!(
+                FeedIngester::validate_migration_target_url(&arxiv_feed, bad_arxiv),
+                None,
+                "non-feed arXiv target ({bad_arxiv}) must be rejected"
+            );
+        }
+        assert!(
+            FeedIngester::validate_migration_target_url(
+                &arxiv_feed,
+                "https://rss.arxiv.org/rss/cs.LG"
+            )
+            .is_some(),
+            "valid arXiv feed target should still be permitted"
+        );
     }
 }

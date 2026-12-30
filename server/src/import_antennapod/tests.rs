@@ -1618,3 +1618,226 @@ async fn test_antennapod_fanout_budget_out_of_order_chapters_and_streaming_plans
         i64::try_from(roche_core::feeds::MAX_ANTENNAPOD_CHAPTERS_PER_ITEM).unwrap() * 1_000
     );
 }
+
+#[tokio::test]
+async fn test_antennapod_import_promotes_existing_rss_feed_and_reclassifies_episodes() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://rss-turned-pod.example.com/feed.xml").unwrap();
+
+    // Seed an existing RSS-typed feed with `fetch_full_content = true`
+    let existing_feed = db
+        .feeds()
+        .create_with_params(
+            FeedType::Rss,
+            &feed_url,
+            crate::db::CreateFeedParams {
+                title: Some("Show Originally RSS"),
+                poll_interval: 30,
+                fetch_full_content: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(existing_feed.feed_type, FeedType::Rss);
+    assert!(existing_feed.fetch_full_content);
+
+    // Seed three existing RSS articles in that feed:
+    // - ep1: already has audio enclosure in entry_media (not in AP backup) -> reclassified via
+    //   `reclassify_feed_items_for_type_change_in_tx`!
+    // - ep2: article with no entry_media yet, matched by URL in AP backup WITH audio media ->
+    //   promoted to `podcast_episode` + `audio`!
+    // - ep3: media-less RSS article matched in AP backup WITHOUT media -> MUST stay `Article`!
+    let ep1_url = Url::parse("https://rss-turned-pod.example.com/ep1").unwrap();
+    let ep2_url = Url::parse("https://rss-turned-pod.example.com/ep2").unwrap();
+    let ep3_url = Url::parse("https://rss-turned-pod.example.com/text-only-post").unwrap();
+    let seeded = db
+        .feeds()
+        .record_poll_batch(
+            &existing_feed.id,
+            &crate::db::PollBatch {
+                title: Some("Show Originally RSS".to_owned()),
+                description: None,
+                language: None,
+                site_url: None,
+                feed_thumbnail_url: None,
+                items: vec![
+                    crate::db::PollItemCandidate {
+                        title: "Existing Enclosure Article".to_owned(),
+                        url: ep1_url.clone(),
+                        guid: Some("ep-1-guid".to_owned()),
+                        creators: vec![],
+                        published_at: None,
+                        summary: "Ep 1".to_owned(),
+                        content_html: Some("<p>Ep 1</p>".to_owned()),
+                        thumbnail_url: None,
+                        audio_url: Some("https://cdn.example.com/ep1.mp3".to_owned()),
+                        video_url: None,
+                        duration: Some(900),
+                        podcast_meta: None,
+                        content_type: crate::domain::ContentType::Article,
+                        has_shared_url: false,
+                    },
+                    crate::db::PollItemCandidate {
+                        title: "Matched Article Without Media".to_owned(),
+                        url: ep2_url.clone(),
+                        guid: Some("ep-2-guid".to_owned()),
+                        creators: vec![],
+                        published_at: None,
+                        summary: "Ep 2".to_owned(),
+                        content_html: Some("<p>Ep 2</p>".to_owned()),
+                        thumbnail_url: None,
+                        audio_url: None,
+                        video_url: None,
+                        duration: None,
+                        podcast_meta: None,
+                        content_type: crate::domain::ContentType::Article,
+                        has_shared_url: false,
+                    },
+                    crate::db::PollItemCandidate {
+                        title: "Media-less Announcement".to_owned(),
+                        url: ep3_url.clone(),
+                        guid: Some("ep-3-guid".to_owned()),
+                        creators: vec![],
+                        published_at: None,
+                        summary: "Text only".to_owned(),
+                        content_html: Some("<p>Text only</p>".to_owned()),
+                        thumbnail_url: None,
+                        audio_url: None,
+                        video_url: None,
+                        duration: None,
+                        podcast_meta: None,
+                        content_type: crate::domain::ContentType::Article,
+                        has_shared_url: false,
+                    },
+                ],
+            },
+        )
+        .await
+        .unwrap();
+    let ep1_id = seeded[0].0.clone();
+    let ep2_id = seeded[1].0.clone();
+    let ep3_id = seeded[2].0.clone();
+    assert_eq!(
+        db.catalog().get_entry(&ep1_id).await.unwrap().unwrap().kind,
+        crate::domain::EntryKind::Article
+    );
+    assert_eq!(
+        db.catalog().get_entry(&ep2_id).await.unwrap().unwrap().kind,
+        crate::domain::EntryKind::Article
+    );
+
+    // Build an AntennaPod backup matching that feed URL + ep2 (with audio media)
+    let tmp = NamedTempFile::new().unwrap();
+    {
+        let opts = SqliteConnectOptions::new().filename(tmp.path()).create_if_missing(true);
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE Feeds (
+                id INTEGER PRIMARY KEY, title TEXT, download_url TEXT, link TEXT,
+                keep_updated INTEGER DEFAULT 1, state INTEGER DEFAULT 0
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedItems (
+                id INTEGER PRIMARY KEY, title TEXT, link TEXT, item_identifier TEXT,
+                feed INTEGER, read INTEGER, pubDate INTEGER
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedMedia (
+                id INTEGER PRIMARY KEY, feeditem INTEGER, download_url TEXT,
+                duration INTEGER, filesize INTEGER, mime_type TEXT
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO Feeds (id, title, download_url, link, keep_updated, state)
+             VALUES (1, 'Show Originally RSS', ?, 'https://rss-turned-pod.example.com/', 1, 0)",
+        )
+        .bind(feed_url.as_str())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO FeedItems (id, title, link, item_identifier, feed, read, pubDate)
+             VALUES (10, 'Matched Article Without Media', ?, 'ep-2-guid', 1, 0, 1700000000000)",
+        )
+        .bind(ep2_url.as_str())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO FeedItems (id, title, link, item_identifier, feed, read, pubDate)
+             VALUES (11, 'Media-less Announcement', ?, 'ep-3-guid', 1, 0, 1700000001000)",
+        )
+        .bind(ep3_url.as_str())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO FeedMedia (id, feeditem, download_url, duration, filesize, mime_type)
+             VALUES (100, 10, 'https://cdn.example.com/ep2.mp3', 1200000, 12000000, 'audio/mpeg')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+    }
+
+    let report = import_antennapod_db(&db, tmp.path(), false).await.unwrap();
+    assert_eq!(report.feeds_matched, 1);
+    assert_eq!(report.feeds_updated, 1);
+
+    let promoted_feed = db.feeds().get(&existing_feed.id).await.unwrap().unwrap();
+    assert_eq!(promoted_feed.feed_type, FeedType::Podcast);
+    assert!(!promoted_feed.fetch_full_content);
+    let feed_entry_kind: crate::domain::EntryKind =
+        sqlx::query_scalar("SELECT kind FROM entries WHERE id = ?")
+            .bind(&existing_feed.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(feed_entry_kind, crate::domain::EntryKind::Podcast);
+
+    let after_ep1 = db.items().get(&ep1_id).await.unwrap().unwrap();
+    assert_eq!(after_ep1.entry_kind, crate::domain::EntryKind::PodcastEpisode);
+    assert_eq!(after_ep1.content_type, crate::domain::ContentType::Audio);
+
+    let after_ep2 = db.items().get(&ep2_id).await.unwrap().unwrap();
+    assert_eq!(after_ep2.entry_kind, crate::domain::EntryKind::PodcastEpisode);
+    assert_eq!(after_ep2.content_type, crate::domain::ContentType::Audio);
+    assert_eq!(after_ep2.audio_url.as_deref(), Some("https://cdn.example.com/ep2.mp3"));
+
+    // Media-less matched RSS article MUST stay Article (not falsely converted to PodcastEpisode)
+    let after_ep3 = db.items().get(&ep3_id).await.unwrap().unwrap();
+    assert_eq!(after_ep3.entry_kind, crate::domain::EntryKind::Article);
+    assert_eq!(after_ep3.content_type, crate::domain::ContentType::Article);
+
+    // Second import of the same backup is 100% idempotent with zero sync_clock churn!
+    let seq_after_first: i64 =
+        sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    let second = import_antennapod_db(&db, tmp.path(), false).await.unwrap();
+    assert_eq!(second.feeds_updated, 0);
+    assert_eq!(second.episodes_updated, 0);
+    let seq_after_second: i64 =
+        sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        seq_after_second, seq_after_first,
+        "re-importing the same AntennaPod backup must leave sync_clock unchanged"
+    );
+}

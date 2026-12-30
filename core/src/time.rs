@@ -283,6 +283,18 @@ impl UtcDateTime {
         RFC2822_PARSER.parse_timestamp(raw).ok().map(Self)
     }
 
+    /// Parses either an RFC 3339 timestamp or a legacy SQLite text timestamp (including
+    /// space-separated `YYYY-MM-DD HH:MM:SS[.fff]` without timezone, interpreted as UTC),
+    /// returning `None` if blank or invalid.
+    #[must_use]
+    pub fn parse_sqlite_or_rfc3339(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        parse_sqlite_datetime_text(trimmed).ok()
+    }
+
     /// Parses either an RFC 3339 timestamp or a strict `YYYY-MM-DD` date (at `00:00:00Z`).
     #[must_use]
     pub fn parse_rfc3339_or_ymd(raw: &str) -> Option<Self> {
@@ -372,7 +384,6 @@ fn parse_ymd_date(raw: &str) -> Option<Date> {
 /// - Space-separated with `Z` or numeric offset (e.g. `2026-01-01 00:00:00+00:00`, `2026-01-01 00:00:00Z`)
 /// - Space-separated or `T`-separated without timezone, treated as UTC (e.g. SQLite `CURRENT_TIMESTAMP`
 ///   `2026-01-01 00:00:00`, `2026-01-01 00:00:00.123`, `2026-01-01 00:00`)
-#[cfg(any(feature = "sqlx", test))]
 fn parse_sqlite_datetime_text(raw: &str) -> Result<UtcDateTime, String> {
     let trimmed = raw.trim();
     let pieces =
@@ -763,5 +774,19 @@ mod tests {
         assert_eq!(sample.format_utc("%s"), sample.timestamp_secs().to_string());
         assert_eq!(sample.format_utc("%z"), "+0000");
         assert_eq!(sample.format_utc("%:z"), "+00:00");
+    }
+
+    #[test]
+    fn parse_sqlite_or_rfc3339_handles_legacy_space_utc_and_offsets() {
+        let base = UtcDateTime::from_ymd_hms(2025, 1, 1, 0, 0, 0).unwrap();
+        assert_eq!(UtcDateTime::parse_sqlite_or_rfc3339("2025-01-01 00:00:00"), Some(base));
+        assert_eq!(
+            UtcDateTime::parse_sqlite_or_rfc3339("2025-01-01 00:00:00.500"),
+            UtcDateTime::from_unix_secs_nanos(base.timestamp_secs(), 500_000_000)
+        );
+        assert_eq!(UtcDateTime::parse_sqlite_or_rfc3339("2025-01-01T02:00:00+02:00"), Some(base));
+        assert_eq!(UtcDateTime::parse_sqlite_or_rfc3339("2025-01-01T00:00:00Z"), Some(base));
+        assert_eq!(UtcDateTime::parse_sqlite_or_rfc3339("   "), None);
+        assert_eq!(UtcDateTime::parse_sqlite_or_rfc3339("not-a-timestamp"), None);
     }
 }

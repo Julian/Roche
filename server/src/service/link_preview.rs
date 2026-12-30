@@ -266,7 +266,8 @@ fn classify_preview_error(err: &anyhow::Error) -> PreviewErrorClass {
                 HttpFetchError::BlockedUrl(_)
                 | HttpFetchError::InvalidHeader { .. }
                 | HttpFetchError::UnsupportedContentEncoding { .. }
-                | HttpFetchError::DecompressionFailed { .. } => {
+                | HttpFetchError::DecompressionFailed { .. }
+                | HttpFetchError::RedirectFailed { .. } => {
                     PreviewErrorClass::AuthoritativeEmpty { counts_as_host_success: false }
                 }
                 HttpFetchError::Transport(_) if !http_err.is_retryable() => {
@@ -275,7 +276,8 @@ fn classify_preview_error(err: &anyhow::Error) -> PreviewErrorClass {
                 HttpFetchError::HttpStatus { .. }
                 | HttpFetchError::Transport(_)
                 | HttpFetchError::ContentLengthExceeded { .. }
-                | HttpFetchError::BodyLimitExceeded { .. } => PreviewErrorClass::Transient,
+                | HttpFetchError::BodyLimitExceeded { .. }
+                | HttpFetchError::TimedOut => PreviewErrorClass::Transient,
             };
         }
         if cause.is::<SsrfBlockedError>() {

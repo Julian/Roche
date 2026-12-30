@@ -3,7 +3,8 @@ use std::collections::{HashMap, HashSet};
 use roche_core::UtcDateTime;
 use roche_core::{
     domain::{
-        EntryKind, FeedType, InboxState, NewEpisodesAction, PodcastFeedSettings, VolumeBoost,
+        ContentType, EntryKind, FeedType, InboxState, NewEpisodesAction, PodcastFeedSettings,
+        VolumeBoost,
     },
     feeds::{
         AntennaPodImportReport, MAX_ANTENNAPOD_QUEUE_ITEMS, MappedAntennaPodEpisode,
@@ -46,6 +47,8 @@ pub struct PreparedAntennaPodImport {
 #[derive(sqlx::FromRow)]
 struct ExistingFeedRow {
     collection_id: String,
+    source_type: FeedType,
+    entry_kind: EntryKind,
     feed_title: Option<String>,
     site_url: Option<String>,
     language: Option<String>,
@@ -82,6 +85,8 @@ impl ExistingFeedRow {
 
 #[derive(sqlx::FromRow)]
 struct ExistingEpisodeSnapshot {
+    kind: EntryKind,
+    content_type: Option<ContentType>,
     summary: Option<String>,
     thumbnail_url: Option<String>,
     published_at: Option<UtcDateTime>,
@@ -187,9 +192,14 @@ fn feed_backfill_would_change(
     mapped: &MappedAntennaPodFeed,
     settings_changed: bool,
 ) -> bool {
+    let promote_rss = existing.source_type == FeedType::Rss;
+    let align_podcast_kind =
+        existing.source_type == FeedType::Podcast && existing.entry_kind != EntryKind::Podcast;
     let title_heal = is_placeholder_feed_title(existing.feed_title.as_deref(), &mapped.feed_url)
         && !is_placeholder_feed_title(Some(&mapped.title), &mapped.feed_url);
-    settings_changed
+    promote_rss
+        || align_podcast_kind
+        || settings_changed
         || title_heal
         || needs_backfill(existing.site_url.as_ref(), mapped.site_url.as_ref())
         || needs_backfill(existing.language.as_ref(), mapped.language.as_ref())
@@ -223,7 +233,8 @@ async fn find_existing_feed_in_conn(
         return Ok(None);
     };
     sqlx::query_as(
-        "SELECT fs.collection_id, fs.feed_title, fs.site_url, fs.language,
+        "SELECT fs.collection_id, fs.source_type, e.kind AS entry_kind,
+                fs.feed_title, fs.site_url, fs.language,
                 e.summary, e.thumbnail_url,
                 fs.auto_download_episodes, fs.custom_playback_speed,
                 fs.skip_intro_secs, fs.skip_ending_secs, fs.skip_silence, fs.volume_boost,
@@ -367,7 +378,7 @@ async fn load_existing_episode_snapshot_in_conn(
     roche_feed_id: &str,
 ) -> Result<Option<ExistingEpisodeSnapshot>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT e.summary, e.thumbnail_url, e.published_at, e.metadata_json,
+        "SELECT e.kind, ec.content_type, e.summary, e.thumbnail_url, e.published_at, e.metadata_json,
                 COALESCE(ec.content_html_zstd, ec.content_html) AS content_html,
                 es.inbox_state, es.read_at, es.progress, es.interaction_updated_at,
                 EXISTS (
@@ -401,13 +412,19 @@ async fn update_existing_feed_in_tx(
     merged_settings: &PodcastFeedSettings,
     now: UtcDateTime,
 ) -> Result<(), sqlx::Error> {
+    let promote_rss = existing.source_type == FeedType::Rss;
+    let align_podcast_kind = promote_rss
+        || (existing.source_type == FeedType::Podcast && existing.entry_kind != EntryKind::Podcast);
+    let target_source_type = if promote_rss { FeedType::Podcast } else { existing.source_type };
     let heal_title = is_placeholder_feed_title(existing.feed_title.as_deref(), &mapped.feed_url)
         && !is_placeholder_feed_title(Some(&mapped.title), &mapped.feed_url);
     let next_title = heal_title.then_some(mapped.title.as_str());
     let feed_hlc = tx.next_hlc().await?;
     sqlx::query(
         "UPDATE feed_sources
-         SET feed_title = COALESCE(?, feed_title),
+         SET source_type = ?,
+             fetch_full_content = CASE WHEN ? THEN 0 ELSE fetch_full_content END,
+             feed_title = COALESCE(?, feed_title),
              site_url = COALESCE(site_url, ?),
              language = COALESCE(language, ?),
              auto_download_episodes = ?,
@@ -423,6 +440,8 @@ async fn update_existing_feed_in_tx(
              hlc = ?
          WHERE collection_id = ?",
     )
+    .bind(target_source_type)
+    .bind(promote_rss)
     .bind(next_title)
     .bind(mapped.site_url.as_deref())
     .bind(mapped.language.as_deref())
@@ -441,20 +460,24 @@ async fn update_existing_feed_in_tx(
     .execute(tx.conn())
     .await?;
 
-    if heal_title
+    if align_podcast_kind
+        || heal_title
         || (existing.summary.is_none() && mapped.description.is_some())
         || (existing.thumbnail_url.is_none() && mapped.thumbnail_url.is_some())
     {
         let entry_hlc = tx.next_hlc().await?;
         sqlx::query(
             "UPDATE entries
-             SET title = COALESCE(?, title),
+             SET kind = CASE WHEN ? THEN ? ELSE kind END,
+                 title = COALESCE(?, title),
                  summary = COALESCE(summary, ?),
                  thumbnail_url = COALESCE(thumbnail_url, ?),
                  updated_at = ?,
                  hlc = ?
              WHERE id = ?",
         )
+        .bind(align_podcast_kind)
+        .bind(EntryKind::Podcast)
         .bind(next_title)
         .bind(mapped.description.as_deref())
         .bind(mapped.thumbnail_url.as_deref())
@@ -462,6 +485,15 @@ async fn update_existing_feed_in_tx(
         .bind(&entry_hlc)
         .bind(&existing.collection_id)
         .execute(tx.conn())
+        .await?;
+    }
+    if promote_rss {
+        let _ = FeedRepo::reclassify_feed_items_for_type_change_in_tx(
+            tx,
+            &existing.collection_id,
+            FeedType::Podcast,
+            now,
+        )
         .await?;
     }
     Ok(())
@@ -524,13 +556,25 @@ async fn upsert_episode_in_tx(
             changed = true;
         }
 
+        let has_media = mapped.audio_url.is_some() || mapped.video_url.is_some();
+        let promote_episode_kind =
+            has_media && matches!(snap.kind, EntryKind::Article | EntryKind::Video);
+        let target_episode_ct = if mapped.audio_url.is_some() {
+            Some(ContentType::Audio)
+        } else if mapped.video_url.is_some() {
+            Some(ContentType::Video)
+        } else {
+            None
+        };
+
         let next_meta = backfill_podcast_metadata_json_with_progress(
             &snap.metadata_json,
             &mapped.podcast_meta,
             mapped.played_duration_ms,
             None,
         );
-        if next_meta.is_some()
+        if promote_episode_kind
+            || next_meta.is_some()
             || (snap.summary.is_none() && mapped.summary.is_some())
             || (snap.thumbnail_url.is_none() && mapped.thumbnail_url.is_some())
             || (snap.published_at.is_none() && published_at.is_some())
@@ -538,7 +582,8 @@ async fn upsert_episode_in_tx(
             let entry_hlc = tx.next_hlc().await?;
             sqlx::query(
                 "UPDATE entries
-                 SET summary = COALESCE(summary, ?),
+                 SET kind = CASE WHEN ? THEN ? ELSE kind END,
+                     summary = COALESCE(summary, ?),
                      thumbnail_url = COALESCE(thumbnail_url, ?),
                      published_at = COALESCE(published_at, ?),
                      release_year = COALESCE(release_year, ?),
@@ -547,6 +592,8 @@ async fn upsert_episode_in_tx(
                      hlc = ?
                  WHERE id = ?",
             )
+            .bind(promote_episode_kind)
+            .bind(EntryKind::PodcastEpisode)
             .bind(mapped.summary.as_deref())
             .bind(mapped.thumbnail_url.as_deref())
             .bind(published_at)
@@ -564,6 +611,7 @@ async fn upsert_episode_in_tx(
             report.chapters_imported += mapped.podcast_meta.chapters.len();
         }
 
+        let mut current_ct = snap.content_type;
         if snap.content_html.is_none() && mapped.content_html.is_some() {
             crate::db::content_codec::upsert_encoded_entry_content_if_empty_in_tx(
                 tx.conn(),
@@ -573,6 +621,25 @@ async fn upsert_episode_in_tx(
                 false,
             )
             .await?;
+            if current_ct.is_none() {
+                current_ct = Some(mapped.content_type);
+            }
+            changed = true;
+            owned_subtable_changed = true;
+        }
+        if let Some(target_ct) = target_episode_ct
+            && current_ct != Some(target_ct)
+        {
+            if current_ct.is_some() {
+                sqlx::query("UPDATE entry_content SET content_type = ? WHERE entry_id = ?")
+                    .bind(target_ct)
+                    .bind(&existing_id)
+                    .execute(tx.conn())
+                    .await?;
+            } else {
+                entries_core::insert_entry_content_in_tx(tx.conn(), &existing_id, None, target_ct)
+                    .await?;
+            }
             changed = true;
             owned_subtable_changed = true;
         }

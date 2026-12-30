@@ -27,7 +27,7 @@ use super::{
     },
 };
 use crate::db::{
-    ActivityEntityType, CatalogRepo, DbResult as Result, WriteTx,
+    ActivityEntityType, CatalogRepo, DbResult as Result, FeedRepo, FeedType, WriteTx,
     query_util::{
         SQLITE_BIND_CHUNK, fetch_chunked_by_ids, fetch_chunked_with_builder, push_bound_id_list,
     },
@@ -191,6 +191,7 @@ pub(super) struct MergeContext<'a> {
     pub tag_index: TagIndex,
     pub item_tombstones: ItemTombstoneIndex,
     pub deferred_entry_deletes: Vec<(String, UtcDateTime, String)>,
+    pub deferred_feed_type_reclassifications: Vec<(String, FeedType)>,
     pub echo_skip: Option<CleanEchoSkipSet>,
 }
 
@@ -214,6 +215,7 @@ impl<'a> MergeContext<'a> {
             tag_index: TagIndex::default(),
             item_tombstones: ItemTombstoneIndex::default(),
             deferred_entry_deletes: Vec::new(),
+            deferred_feed_type_reclassifications: Vec::new(),
             echo_skip: track_clean_echo.then(CleanEchoSkipSet::default),
         }
     }
@@ -1160,6 +1162,19 @@ impl SyncRepo<'_> {
 
         if !req.collection_entries.is_empty() {
             Self::merge_incoming_collection_entries_in_tx(tx, &req.collection_entries, ctx).await?;
+        }
+        // Reclassify existing member items for feeds whose `source_type` changed ONLY after
+        // Pass 1b (incoming explicit item updates) and `collection_entries` have merged, so
+        // same-batch explicit item updates (e.g., clearing audio enclosures at the same HLC)
+        // win cleanly and never collide with a freshly minted server HLC.
+        for (feed_id, new_type) in std::mem::take(&mut ctx.deferred_feed_type_reclassifications) {
+            let mutated_ids = FeedRepo::reclassify_feed_items_for_type_change_in_tx(
+                tx, &feed_id, new_type, ctx.now,
+            )
+            .await?;
+            for entry_id in mutated_ids {
+                ctx.echo(|s| s.entries.taint(entry_id));
+            }
         }
         // Merge simulcast links BEFORE `consumption_log` so same-batch `{entry_links, consumption_log}`
         // requests cleanly prune older sibling Want and Audio Up Next memberships!

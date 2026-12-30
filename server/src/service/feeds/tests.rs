@@ -2562,7 +2562,8 @@ async fn test_podcast_resubscription_toggle_update_and_conflict_edge_cases() {
     assert_eq!(reactivated_offline.feed_type, FeedType::Podcast);
     assert_eq!(reactivated_offline.title.as_deref(), Some("Saved Pod"));
 
-    // Paused RSS feed re-subscribed when podcast is auto-detected upgrades to Podcast and keeps custom title!
+    // Paused manually-toggled RSS feed re-subscribed in Auto mode preserves persisted RSS type
+    // and custom title; explicit `feed_type: Some(FeedType::Podcast)` upgrades it back to Podcast.
     let _ = svc
         .feeds()
         .update(
@@ -2576,9 +2577,22 @@ async fn test_podcast_resubscription_toggle_update_and_conflict_edge_cases() {
         .await
         .unwrap();
     let _ = svc.feeds().archive(&created.id).await.unwrap();
-    let upgraded_paused = svc
+    let reactivated_auto_rss = svc
         .feeds()
         .create(FeedService::parse_source(pod_url).unwrap(), CreateFeedInput::default())
+        .await
+        .unwrap();
+    assert_eq!(reactivated_auto_rss.id, created.id);
+    assert_eq!(reactivated_auto_rss.feed_type, FeedType::Rss);
+    assert_eq!(reactivated_auto_rss.title.as_deref(), Some("Custom Alpha"));
+
+    let _ = svc.feeds().archive(&created.id).await.unwrap();
+    let upgraded_paused = svc
+        .feeds()
+        .create(
+            FeedService::parse_source(pod_url).unwrap(),
+            CreateFeedInput { feed_type: Some(FeedType::Podcast), ..CreateFeedInput::default() },
+        )
         .await
         .unwrap();
     assert_eq!(upgraded_paused.id, created.id);
@@ -2631,4 +2645,490 @@ async fn test_podcast_resubscription_toggle_update_and_conflict_edge_cases() {
             .unwrap_err();
         assert!(matches!(err, AppError::SsrfBlocked(_)), "expected SsrfBlocked for {blocked}");
     }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_paused_feed_reactivation_preserves_include_shorts_and_fetch_full_content() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let rss_url = "https://longform.example.com/feed.xml";
+    let yt_url = "https://www.youtube.com/feeds/videos.xml?channel_id=UCPausedShortsTest000001";
+    let rss_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel><title>Longform</title><link>https://longform.example.com/</link></channel></rss>"#;
+    let fetcher = MapFeedFetcher(HashMap::from([(rss_url.to_owned(), rss_xml.to_owned())]));
+    let svc = RocheService::new(db.clone(), fetcher, Config::default());
+
+    // 1. Paused RSS feed with fetch_full_content = true preserves it when re-subscribed with None
+    let created_rss = svc
+        .feeds()
+        .create(
+            FeedService::parse_source(rss_url).unwrap(),
+            CreateFeedInput { fetch_full_content: Some(true), ..CreateFeedInput::default() },
+        )
+        .await
+        .unwrap();
+    assert!(created_rss.fetch_full_content);
+    let _ = svc.feeds().archive(&created_rss.id).await.unwrap();
+    let reactivated_rss = svc
+        .feeds()
+        .create(FeedService::parse_source(rss_url).unwrap(), CreateFeedInput::default())
+        .await
+        .unwrap();
+    assert_eq!(reactivated_rss.id, created_rss.id);
+    assert!(reactivated_rss.is_active);
+    assert!(
+        reactivated_rss.fetch_full_content,
+        "re-subscribing paused RSS feed with omitted fetch_full_content must preserve true"
+    );
+
+    // Explicit feed_type: Some(FeedType::Podcast) on paused RSS clears fetch_full_content to false
+    let _ = svc.feeds().archive(&created_rss.id).await.unwrap();
+    let flipped_to_pod = svc
+        .feeds()
+        .create(
+            FeedService::parse_source(rss_url).unwrap(),
+            CreateFeedInput { feed_type: Some(FeedType::Podcast), ..CreateFeedInput::default() },
+        )
+        .await
+        .unwrap();
+    assert_eq!(flipped_to_pod.feed_type, FeedType::Podcast);
+    assert!(!flipped_to_pod.fetch_full_content);
+
+    // 2. Paused YouTube feed with include_shorts = true preserves it when re-subscribed with None,
+    //    while explicit Some(false) overrides it.
+    let created_yt = svc
+        .feeds()
+        .create(
+            FeedService::parse_source(yt_url).unwrap(),
+            CreateFeedInput { include_shorts: Some(true), ..CreateFeedInput::default() },
+        )
+        .await
+        .unwrap();
+    assert!(created_yt.include_shorts);
+    let _ = svc.feeds().archive(&created_yt.id).await.unwrap();
+    let reactivated_yt = svc
+        .feeds()
+        .create(FeedService::parse_source(yt_url).unwrap(), CreateFeedInput::default())
+        .await
+        .unwrap();
+    assert_eq!(reactivated_yt.id, created_yt.id);
+    assert!(
+        reactivated_yt.include_shorts,
+        "re-subscribing paused YouTube feed with omitted include_shorts must preserve true"
+    );
+
+    let _ = svc.feeds().archive(&created_yt.id).await.unwrap();
+    let overridden_yt = svc
+        .feeds()
+        .create(
+            FeedService::parse_source(yt_url).unwrap(),
+            CreateFeedInput { include_shorts: Some(false), ..CreateFeedInput::default() },
+        )
+        .await
+        .unwrap();
+    assert!(!overridden_yt.include_shorts);
+
+    // 3. Paused feed poisoned with placeholder title `"Share link"` resets BOTH
+    //    `feed_sources.feed_title` (NULL) and `entries.title` (`feed_url`) on reactivation!
+    let placeholder_url = "https://placeholder-paused.example.com/rss.xml";
+    let paused_ph = db
+        .feeds()
+        .create(FeedType::Rss, &Url::parse(placeholder_url).unwrap(), Some("Share link"), None)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE feed_sources SET feed_title = 'Share link' WHERE collection_id = ?")
+        .bind(&paused_ph.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entries SET title = 'Share link' WHERE id = ?")
+        .bind(&paused_ph.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let _ = svc.feeds().archive(&paused_ph.id).await.unwrap();
+    let reactivated_ph = db
+        .feeds()
+        .create_with_params(
+            FeedType::Rss,
+            &Url::parse(placeholder_url).unwrap(),
+            crate::db::CreateFeedParams { poll_interval: 30, ..Default::default() },
+        )
+        .await
+        .unwrap();
+    assert_eq!(reactivated_ph.title, None);
+    let ph_entry_title: String = sqlx::query_scalar("SELECT title FROM entries WHERE id = ?")
+        .bind(&paused_ph.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        ph_entry_title, placeholder_url,
+        "paused reactivation must not leave 'Share link' stuck in entries.title"
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_podcast_directory_resolution_apple_overcast_pocketcasts_spotify_and_json_copy() {
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone)]
+    struct RecordingMapFetcher {
+        responses: HashMap<String, String>,
+        requested_urls: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl FeedFetcher for RecordingMapFetcher {
+        fn fetch_feed(
+            &self,
+            url: &Url,
+        ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+            self.requested_urls.lock().unwrap().push(url.as_str().to_owned());
+            let res = self
+                .responses
+                .get(url.as_str())
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("404: {url}"));
+            std::future::ready(res)
+        }
+    }
+
+    let apple_feed_url = "https://feeds.example.com/apple-show.xml";
+    let overcast_fallback_feed_url = "https://feeds.example.com/overcast-fallback.xml";
+    let pocket_feed_url = "https://feeds.example.com/pocket-show.xml";
+    let linkless_feed_url = "https://feeds.example.com/no-link-show.xml";
+
+    let pod_xml = |title: &str, site: Option<&str>| {
+        let link_tag = site.map_or_else(String::new, |s| format!("<link>{s}</link>"));
+        let img_tag =
+            site.map_or_else(String::new, |s| format!("<itunes:image href=\"{s}cover.jpg\"/>"));
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+              <channel>
+                <title>{title}</title>
+                {link_tag}
+                <itunes:category text="Technology"/>
+                <itunes:explicit>false</itunes:explicit>
+                {img_tag}
+              </channel>
+            </rss>"#
+        )
+    };
+
+    let itunes_ok_json = serde_json::json!({
+        "resultCount": 1,
+        "results": [{
+            "wrapperType": "track",
+            "kind": "podcast",
+            "collectionId": 123_456_789_u64,
+            "collectionName": "Apple Directory Show",
+            "feedUrl": apple_feed_url,
+            "artworkUrl600": "https://cdn.example.com/apple600.jpg"
+        }]
+    })
+    .to_string();
+    let itunes_ssrf_json = serde_json::json!({
+        "resultCount": 1,
+        "results": [{
+            "wrapperType": "track",
+            "kind": "podcast",
+            "collectionId": 666_666_u64,
+            "collectionName": "Evil Show",
+            "feedUrl": "http://127.0.0.1:8080/internal-rss.xml"
+        }]
+    })
+    .to_string();
+    let itunes_non_podcast_json = serde_json::json!({
+        "resultCount": 2,
+        "results": [
+            {
+                "wrapperType": "artist",
+                "kind": "song",
+                "collectionId": 555_555_u64,
+                "feedUrl": "https://wrong.example.com/artist.xml"
+            },
+            {
+                "wrapperType": "track",
+                "kind": "podcast",
+                "collectionId": 777_777_u64,
+                "feedUrl": "https://wrong.example.com/other-show.xml"
+            }
+        ]
+    })
+    .to_string();
+    let itunes_empty_json = r#"{"resultCount":0,"results":[]}"#.to_owned();
+    let itunes_malformed_json = "not valid json {{{".to_owned();
+
+    let overcast_html = format!(
+        r#"<!doctype html><html><head>
+            <title>Overcast Show</title>
+            <link rel="alternate" type="application/rss+xml" href="{overcast_fallback_feed_url}">
+        </head><body></body></html>"#
+    );
+    let overcast_share_html = r#"<!doctype html><html><head>
+        <title>Shared Ep</title>
+        <script>if (a < b && c < d) { var fake = "<a href=/itunes999999>"; }</script>
+        </head>
+        <body><a href=/itunes123456789>View Podcast</a></body></html>"#
+        .to_owned();
+    let pocket_html = format!(
+        r#"<!doctype html><html><head>
+            <title>Pocket Show</title>
+            <link rel="alternate" type="application/rss+xml" href="{pocket_feed_url}">
+        </head><body></body></html>"#
+    );
+    let pocket_linkless_html = format!(
+        r#"<!doctype html><html><head>
+            <title>Linkless Pocket Show</title>
+            <link rel="alternate" type="application/rss+xml" href="{linkless_feed_url}">
+        </head><body></body></html>"#
+    );
+    let plain_html =
+        "<!doctype html><html><head><title>Plain Page</title></head><body>Hi</body></html>"
+            .to_owned();
+
+    let requested_urls = Arc::new(Mutex::new(Vec::new()));
+    let fetcher = RecordingMapFetcher {
+        responses: HashMap::from([
+            (
+                "https://itunes.apple.com/lookup?id=123456789&entity=podcast".to_owned(),
+                itunes_ok_json,
+            ),
+            (
+                "https://itunes.apple.com/lookup?id=666666&entity=podcast".to_owned(),
+                itunes_ssrf_json,
+            ),
+            (
+                "https://itunes.apple.com/lookup?id=555555&entity=podcast".to_owned(),
+                itunes_non_podcast_json,
+            ),
+            (
+                "https://itunes.apple.com/lookup?id=444444&entity=podcast".to_owned(),
+                itunes_malformed_json,
+            ),
+            (
+                "https://itunes.apple.com/lookup?id=999999&entity=podcast".to_owned(),
+                itunes_empty_json,
+            ),
+            (
+                apple_feed_url.to_owned(),
+                pod_xml("Apple Directory Show", Some("https://appleshow.example.com/")),
+            ),
+            ("https://overcast.fm/itunes999999".to_owned(), overcast_html),
+            ("https://overcast.fm/+AAbbCCdd123".to_owned(), overcast_share_html),
+            (
+                overcast_fallback_feed_url.to_owned(),
+                pod_xml("Overcast Fallback Show", Some("https://overcastshow.example.com/")),
+            ),
+            ("https://pca.st/abc123".to_owned(), pocket_html.clone()),
+            ("https://pca.st/linkless".to_owned(), pocket_linkless_html),
+            ("https://pocketcasts.com/podcast/show/uuid-1".to_owned(), pocket_html),
+            (
+                pocket_feed_url.to_owned(),
+                pod_xml("Pocket Casts Show", Some("https://pocketshow.example.com/")),
+            ),
+            (linkless_feed_url.to_owned(), pod_xml("Linkless Show", None)),
+            ("https://pca.st/no-rss".to_owned(), plain_html.clone()),
+            // Plant a bogus blog feed on pca.st/feed.xml to prove directory fallback paths are NEVER probed!
+            (
+                "https://pca.st/feed.xml".to_owned(),
+                pod_xml("Directory Blog Hijack", Some("https://pca.st/")),
+            ),
+            ("https://nofeed.example.com/".to_owned(), plain_html),
+        ]),
+        requested_urls: Arc::clone(&requested_urls),
+    };
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let svc = RocheService::new(db.clone(), fetcher, Config::default());
+
+    // 1. Apple Podcasts show URL (including episode `?i=...` query and slug containing `id...`)
+    for apple_url in [
+        "https://podcasts.apple.com/us/podcast/my-show/id123456789",
+        "https://podcasts.apple.com/us/podcast/id999-episode/id123456789?i=1000654321",
+    ] {
+        let target = svc
+            .feeds()
+            .discover_feed_url_if_needed(FeedType::Rss, Url::parse(apple_url).unwrap(), true)
+            .await
+            .unwrap();
+        assert_eq!(target.feed_type, FeedType::Podcast);
+        assert_eq!(target.feed_url.as_str(), apple_feed_url);
+        assert_eq!(target.discovered_title.as_deref(), Some("Apple Directory Show"));
+    }
+
+    // 2. Full FeedService::create on itunes.apple.com resolves via iTunes Lookup
+    let created_apple = svc
+        .feeds()
+        .create(
+            FeedService::parse_source(
+                "https://itunes.apple.com/us/podcast/my-show/id123456789?mt=2",
+            )
+            .unwrap(),
+            CreateFeedInput::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created_apple.feed_type, FeedType::Podcast);
+    assert_eq!(created_apple.url.as_str(), apple_feed_url);
+
+    // 3. Apple Podcasts lookup returning private/SSRF feedUrl MUST be blocked
+    let ssrf_err = svc
+        .feeds()
+        .create(
+            FeedService::parse_source("https://podcasts.apple.com/us/podcast/evil/id666666")
+                .unwrap(),
+            CreateFeedInput::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(ssrf_err, AppError::SsrfBlocked(_)),
+        "expected SsrfBlocked, got: {ssrf_err:?}"
+    );
+
+    // 4. Empty, non-podcast/artist/wrong-collectionId, and malformed iTunes JSON fail cleanly
+    for bad_apple_url in [
+        "https://podcasts.apple.com/us/podcast/private/id999999",
+        "https://podcasts.apple.com/us/podcast/wrong-kind/id555555",
+        "https://podcasts.apple.com/us/podcast/malformed/id444444",
+    ] {
+        let err = svc
+            .feeds()
+            .create(FeedService::parse_source(bad_apple_url).unwrap(), CreateFeedInput::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AppError::BadRequest(_)),
+            "expected 400 for {bad_apple_url}: {err:?}"
+        );
+    }
+
+    // 5. Overcast resolves via iTunes Lookup, HTML fallback, AND `overcast.fm/+...` share link!
+    let oc_lookup = svc
+        .feeds()
+        .discover_feed_url_if_needed(
+            FeedType::Rss,
+            Url::parse("https://overcast.fm/itunes123456789").unwrap(),
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(oc_lookup.feed_type, FeedType::Podcast);
+    assert_eq!(oc_lookup.feed_url.as_str(), apple_feed_url);
+
+    let oc_share = svc
+        .feeds()
+        .discover_feed_url_if_needed(
+            FeedType::Rss,
+            Url::parse("https://overcast.fm/+AAbbCCdd123").unwrap(),
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(oc_share.feed_type, FeedType::Podcast);
+    assert_eq!(oc_share.feed_url.as_str(), apple_feed_url);
+
+    let oc_fallback = svc
+        .feeds()
+        .create(
+            FeedService::parse_source("https://overcast.fm/itunes999999").unwrap(),
+            CreateFeedInput::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(oc_fallback.feed_type, FeedType::Podcast);
+    assert_eq!(oc_fallback.url.as_str(), overcast_fallback_feed_url);
+    assert_eq!(oc_fallback.site_url.as_deref(), Some("https://overcastshow.example.com/"));
+
+    // 6. Pocket Casts resolves via HTML discovery, never leaks directory URL as `site_url` when
+    //    the RSS feed omits `<link>`, and NEVER probes directory `/feed.xml` fallback paths!
+    let pc_short = svc
+        .feeds()
+        .discover_feed_url_if_needed(
+            FeedType::Rss,
+            Url::parse("https://pca.st/abc123").unwrap(),
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(pc_short.feed_type, FeedType::Podcast);
+    assert_eq!(pc_short.feed_url.as_str(), pocket_feed_url);
+    assert_eq!(pc_short.site_url.as_deref(), Some("https://pocketshow.example.com/"));
+
+    let pc_linkless = svc
+        .feeds()
+        .discover_feed_url_if_needed(
+            FeedType::Rss,
+            Url::parse("https://pca.st/linkless").unwrap(),
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(pc_linkless.feed_url.as_str(), linkless_feed_url);
+    assert_eq!(
+        pc_linkless.site_url, None,
+        "directory discovery for feed without <link> must not leak pca.st as site_url"
+    );
+
+    let pc_web = svc
+        .feeds()
+        .create(
+            FeedService::parse_source("https://pocketcasts.com/podcast/show/uuid-1").unwrap(),
+            CreateFeedInput::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pc_web.feed_type, FeedType::Podcast);
+    assert_eq!(pc_web.url.as_str(), pocket_feed_url);
+
+    requested_urls.lock().unwrap().clear();
+    let pc_missing_err = svc
+        .feeds()
+        .create(
+            FeedService::parse_source("https://pca.st/no-rss").unwrap(),
+            CreateFeedInput::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(pc_missing_err, AppError::BadRequest(_)));
+    let probed = requested_urls.lock().unwrap().clone();
+    assert!(
+        !probed.iter().any(|u| u.contains("/feed.xml") || u.contains("/rss")),
+        "unresolved directory page must NEVER probe directory fallback feed paths: {probed:?}"
+    );
+
+    // 7. Spotify show, episode, & localized `/intl-es/show/...` return actionable BadRequest
+    for sp_url in [
+        "https://open.spotify.com/show/4rOoJ6Egrf8K2IrywzwOMk",
+        "https://open.spotify.com/episode/512ojhOuo1ktJprKbVcKyQ",
+        "https://open.spotify.com/intl-es/show/4rOoJ6Egrf8K2IrywzwOMk",
+    ] {
+        let sp_err = svc
+            .feeds()
+            .create(FeedService::parse_source(sp_url).unwrap(), CreateFeedInput::default())
+            .await
+            .unwrap_err();
+        let AppError::BadRequest(msg) = sp_err else {
+            panic!("expected BadRequest for {sp_url}, got: {sp_err:?}");
+        };
+        assert!(msg.contains("Spotify"), "got: {msg}");
+        assert!(msg.contains("RSS") && msg.contains("Apple Podcasts"), "got: {msg}");
+    }
+
+    // 8. Generic HTML page with no feed reports updated RSS, Atom, or JSON copy
+    let no_feed_err = svc
+        .feeds()
+        .create(
+            FeedService::parse_source("https://nofeed.example.com/").unwrap(),
+            CreateFeedInput::default(),
+        )
+        .await
+        .unwrap_err();
+    let AppError::BadRequest(msg) = no_feed_err else {
+        panic!("expected BadRequest, got: {no_feed_err:?}");
+    };
+    assert!(msg.contains("No RSS, Atom, or JSON feed found"), "got: {msg}");
 }

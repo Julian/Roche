@@ -6,7 +6,7 @@ mod import_export;
 #[allow(clippy::unwrap_used)]
 mod tests;
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use roche_core::UtcDateTime;
 use serde::{Deserialize, Serialize};
@@ -215,9 +215,8 @@ impl FeedService<'_> {
                     title: effective_title,
                     description: description.map(str::trim).filter(|d| !d.is_empty()),
                     poll_interval: self.service.config.feeds.default_poll_interval,
-                    include_shorts: include_shorts.unwrap_or(false),
-                    fetch_full_content: target.feed_type == FeedType::Rss
-                        && fetch_full_content.unwrap_or(false),
+                    include_shorts,
+                    fetch_full_content,
                     show_in_inbox,
                     thumbnail_url: target.icon_url.as_deref(),
                     podcast_settings: validated_podcast_settings.as_ref(),
@@ -437,14 +436,23 @@ impl FeedService<'_> {
     }
 
     async fn poll_feed_background(svc: RocheService, feed: Feed) -> Option<PollOutcome> {
+        Self::poll_feed_background_with_auto_detect(svc, feed, false).await
+    }
+
+    async fn poll_feed_background_with_auto_detect(
+        svc: RocheService,
+        feed: Feed,
+        allow_podcast_auto_detect: bool,
+    ) -> Option<PollOutcome> {
         let ctx = svc.media_ingest_context();
-        FeedIngester::poll_xml_and_record_outcome(
+        FeedIngester::poll_xml_and_record_outcome_with_podcast_auto_detect(
             ctx.db,
             ctx.fetcher,
             &feed,
             "background_refresh",
             true,
             PollXmlCacheOptions::FaviconCooldown(&svc.favicon_cooldown),
+            allow_podcast_auto_detect,
         )
         .await
         .ok()
@@ -546,13 +554,43 @@ impl FeedService<'_> {
         ))
     }
 
+    pub fn refresh_feeds_in_background_with_auto_detect(
+        &self,
+        feeds: Vec<Feed>,
+        auto_detect_podcast_feed_ids: HashSet<String>,
+    ) -> usize {
+        let active_feeds: Vec<Feed> = feeds.into_iter().filter(|f| f.is_active).collect();
+        let auto_detect = Arc::new(auto_detect_podcast_feed_ids);
+        SourceRefreshRunner::new(self.service).spawn_background_batch(
+            active_feeds,
+            |f| f.id.clone(),
+            move |svc, feed| {
+                let allow = auto_detect.contains(&feed.id);
+                Self::poll_feed_background_with_auto_detect(svc, feed, allow)
+            },
+            Self::ingest_feed_outcome,
+        )
+    }
+
     pub async fn poll_feeds_concurrently(&self, feeds: Vec<Feed>) {
+        self.poll_feeds_concurrently_with_auto_detect(feeds, HashSet::new()).await;
+    }
+
+    pub async fn poll_feeds_concurrently_with_auto_detect(
+        &self,
+        feeds: Vec<Feed>,
+        auto_detect_podcast_feed_ids: HashSet<String>,
+    ) {
+        let auto_detect = Arc::new(auto_detect_podcast_feed_ids);
         SourceRefreshRunner::new(self.service)
             .run_concurrent_batch(
                 feeds,
                 None,
                 |f| f.id.clone(),
-                Self::poll_feed_background,
+                move |svc, feed| {
+                    let allow = auto_detect.contains(&feed.id);
+                    Self::poll_feed_background_with_auto_detect(svc, feed, allow)
+                },
                 Self::ingest_feed_outcome,
             )
             .await;

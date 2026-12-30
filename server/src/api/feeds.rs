@@ -4,7 +4,7 @@ use axum::{
     Json,
     body::Body,
     extract::State,
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use futures_util::StreamExt as _;
@@ -21,7 +21,7 @@ use tokio::io::AsyncWriteExt as _;
 
 use super::{
     BackgroundQuery,
-    error::{ApiError, OptionalProblemJson, ProblemJson, ProblemPath, ProblemQuery, ProblemString},
+    error::{ApiError, OptionalProblemJson, ProblemBytes, ProblemJson, ProblemPath, ProblemQuery},
     http_auth::RequestSecurityContext,
     views::resolve_feed_favicon_candidates,
 };
@@ -215,10 +215,21 @@ pub(super) async fn feeds_backfill(
 
 pub(super) async fn import_opml(
     State(service): State<Arc<RocheService>>,
+    headers: HeaderMap,
     ProblemQuery(q): ProblemQuery<BackgroundQuery>,
-    ProblemString(body): ProblemString,
+    ProblemBytes(raw_bytes): ProblemBytes,
 ) -> Result<Json<OpmlImportResponse>, ApiError> {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let opml_str = tokio::task::spawn_blocking(move || -> Result<String, ApiError> {
+        let body = roche_core::http_body::decode_xml_or_text_owned(
+            Vec::from(raw_bytes),
+            content_type.as_deref(),
+        );
         if body.trim_start().starts_with('{') {
             serde_json::from_str::<OpmlImportRequest>(&body)
                 .map(|r| r.opml)
@@ -230,11 +241,14 @@ pub(super) async fn import_opml(
     .await
     .map_err(|e| ApiError::internal(anyhow::anyhow!("OPML request decode task failed: {e}")))??;
 
-    let imported = service.feeds().import_opml(opml_str).await?;
-    if q.background && !imported.is_empty() {
-        let _ = service.feeds().refresh_all_in_background().await;
+    let outcome = service.feeds().import_opml_detailed(opml_str).await?;
+    if q.background && !outcome.feeds.is_empty() {
+        let _ = service.feeds().refresh_feeds_in_background_with_auto_detect(
+            outcome.feeds.clone(),
+            outcome.auto_detect_podcast_feed_ids,
+        );
     }
-    Ok(Json(OpmlImportResponse { imported_count: imported.len(), feeds: imported }))
+    Ok(Json(OpmlImportResponse { imported_count: outcome.feeds.len(), feeds: outcome.feeds }))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -333,6 +347,8 @@ pub(super) async fn export_feeds_opml(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode, header},
@@ -345,7 +361,7 @@ mod tests {
         api::ApiRoutes,
         db::{Db, FeedType},
         ingest::FeedFetcher,
-        service::create_device_token,
+        service::{RocheService, create_device_token},
     };
 
     #[derive(Clone)]
@@ -407,5 +423,287 @@ mod tests {
         assert_eq!(find_title(&dollar_feed.id), Some(raw_dollar_title));
         assert_eq!(json["title_plain"][&feed.id], "Notes on O(n) & ML");
         assert_eq!(json["title_plain"][&dollar_feed.id], "uicideboy News");
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines, clippy::unwrap_used)]
+    async fn opml_import_scoped_refresh_opaque_podcast_autodetect_non_utf8_and_validation() {
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone)]
+        struct RecordingOpmlFetcher {
+            feeds: Arc<HashMap<String, String>>,
+            fetched: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl FeedFetcher for RecordingOpmlFetcher {
+            fn fetch_feed(
+                &self,
+                url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+                self.fetched.lock().unwrap().push(url.as_str().to_owned());
+                let res = self
+                    .feeds
+                    .get(url.as_str())
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("unexpected URL: {url}"));
+                std::future::ready(res)
+            }
+        }
+
+        let podcast_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <channel>
+            <title>Opaque Pod</title>
+            <link>https://opaque.example.com/</link>
+            <itunes:category text="Science"/>
+            <itunes:explicit>false</itunes:explicit>
+            <item>
+              <title>Ep 1</title>
+              <link>https://opaque.example.com/ep1</link>
+              <guid isPermaLink="false">ep-1</guid>
+              <enclosure url="https://cdn.opaque.example.com/ep1.mp3" length="5000000" type="audio/mpeg"/>
+              <itunes:duration>12:34</itunes:duration>
+            </item>
+          </channel>
+        </rss>"#;
+
+        let existing_url = "https://already-subscribed.example.com/rss.xml";
+        let opaque_url = "https://opaque.example.com/main.xml";
+        let explicit_rss_url = "https://explicit-rss.example.com/main.xml";
+        let previously_polled_url = "https://previously-polled.example.com/main.xml";
+
+        let recorded_urls = Arc::new(Mutex::new(Vec::new()));
+        let fetcher = RecordingOpmlFetcher {
+            feeds: Arc::new(HashMap::from([
+                (existing_url.to_owned(), podcast_xml.to_owned()),
+                (opaque_url.to_owned(), podcast_xml.to_owned()),
+                (explicit_rss_url.to_owned(), podcast_xml.to_owned()),
+                (previously_polled_url.to_owned(), podcast_xml.to_owned()),
+            ])),
+            fetched: Arc::clone(&recorded_urls),
+        };
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let token = create_device_token(db.auth(), "opml-audit-test", 32).await.unwrap();
+        let auth = format!("Bearer {token}");
+        let service = RocheService::new(db.clone(), fetcher, crate::config::Config::default());
+        let app = ApiRoutes::router_with_service(service.clone());
+
+        // Pre-seed an existing active feed (must NOT be touched by scoped OPML background refresh)
+        let _existing_feed = db
+            .feeds()
+            .create(FeedType::Rss, &Url::parse(existing_url).unwrap(), Some("Existing"), None)
+            .await
+            .unwrap();
+
+        // Pre-seed an archived RSS feed that WAS already polled (must NOT flip to Podcast on OPML)
+        let polled_feed = db
+            .feeds()
+            .create(
+                FeedType::Rss,
+                &Url::parse(previously_polled_url).unwrap(),
+                Some("Already Polled"),
+                None,
+            )
+            .await
+            .unwrap();
+        db.feeds().record_unchanged_poll(&polled_feed.id).await.unwrap();
+        assert!(db.feeds().archive(&polled_feed.id).await.unwrap());
+
+        // 1. Invalid / malformed / non-OPML payloads MUST return 400 Bad Request
+        for bad_body in [
+            "",
+            "   ",
+            "not xml at all",
+            "<html><body>hello</body></html>",
+            "<rss version=\"2.0\"><channel/></rss>",
+            "<opml version=\"2.0\"><body><outline xmlUrl=\"https://a.example/rss.xml\" />",
+            r#"{"opml":"not xml at all"}"#,
+            r#"{"opml":"<rss><channel/></rss>"}"#,
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/import/opml")
+                        .header(header::AUTHORIZATION, &auth)
+                        .body(Body::from(bad_body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::BAD_REQUEST,
+                "expected 400 for invalid OPML: {bad_body:?}"
+            );
+        }
+
+        // 2. Valid empty OPML returns 200 OK with imported_count: 0
+        let empty_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/import/opml")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::from(
+                        r#"<?xml version="1.0"?><opml version="2.0"><head/><body/></opml>"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_ok.status(), StatusCode::OK);
+        let empty_json: Value =
+            serde_json::from_slice(&to_bytes(empty_ok.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(empty_json["imported_count"], 0);
+
+        // 3. POST /api/v1/import/opml?background=true with scoped refresh + opaque podcast auto-detect
+        let opml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+            <opml version="2.0">
+              <body>
+                <outline type="rss" text="Opaque" xmlUrl="{opaque_url}" />
+                <outline type="rss" rocheFeedType="rss" text="Explicit RSS" xmlUrl="{explicit_rss_url}" />
+                <outline type="rss" text="Previously Polled" xmlUrl="{previously_polled_url}" />
+              </body>
+            </opml>"#
+        );
+        let import_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/import/opml?background=true")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::from(opml))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(import_resp.status(), StatusCode::OK);
+        let import_json: Value =
+            serde_json::from_slice(&to_bytes(import_resp.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(import_json["imported_count"], 3);
+
+        // Wait for background tasks to complete
+        for _ in 0..80 {
+            if !service.is_refreshing() && service.background_task_count() == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        // Scoped refresh MUST NOT poll the pre-existing unrelated feed
+        let fetched_urls = recorded_urls.lock().unwrap().clone();
+        assert!(
+            !fetched_urls.iter().any(|u| u == existing_url),
+            "existing feed must NOT be refreshed by scoped OPML import: {fetched_urls:?}"
+        );
+        assert!(fetched_urls.iter().any(|u| u == opaque_url));
+
+        let all_feeds = db.feeds().list().await.unwrap();
+        let opaque_feed = all_feeds.iter().find(|f| f.url.as_str() == opaque_url).unwrap();
+        let explicit_feed = all_feeds.iter().find(|f| f.url.as_str() == explicit_rss_url).unwrap();
+        let repolled_feed =
+            all_feeds.iter().find(|f| f.url.as_str() == previously_polled_url).unwrap();
+
+        assert_eq!(
+            opaque_feed.feed_type,
+            FeedType::Podcast,
+            "opaque OPML podcast without explicit_feed_type must auto-upgrade on first poll"
+        );
+        let opaque_items = db.items().list(None, Some(&opaque_feed.id), Some(10)).await.unwrap();
+        assert_eq!(opaque_items.len(), 1);
+        assert_eq!(opaque_items[0].entry_kind, crate::domain::EntryKind::PodcastEpisode);
+        assert_eq!(opaque_items[0].content_type, crate::domain::ContentType::Audio);
+
+        assert_eq!(
+            explicit_feed.feed_type,
+            FeedType::Rss,
+            "explicit rocheFeedType=\"rss\" must NEVER flip to Podcast"
+        );
+        let explicit_items =
+            db.items().list(None, Some(&explicit_feed.id), Some(10)).await.unwrap();
+        assert_eq!(explicit_items.len(), 1);
+        assert_eq!(explicit_items[0].entry_kind, crate::domain::EntryKind::Article);
+
+        assert_eq!(
+            repolled_feed.feed_type,
+            FeedType::Rss,
+            "already-polled feed must NEVER flip to Podcast"
+        );
+
+        // 4. Non-UTF-8 raw OPML bodies (ISO-8859-1 and UTF-16 LE with BOM) decode cleanly
+        let mut latin1_opml = b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><opml version=\"2.0\"><body><outline type=\"rss\" title=\"Caf".to_vec();
+        latin1_opml.push(0xE9);
+        latin1_opml.push(b' ');
+        latin1_opml.push(0x97);
+        latin1_opml.extend_from_slice(
+            b" News\" xmlUrl=\"https://latin1.example.com/feed.xml\" /></body></opml>",
+        );
+        let latin1_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/import/opml")
+                    .header(header::AUTHORIZATION, &auth)
+                    .header(header::CONTENT_TYPE, "text/xml; charset=iso-8859-1")
+                    .body(Body::from(latin1_opml))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(latin1_resp.status(), StatusCode::OK);
+        let latin1_json: Value =
+            serde_json::from_slice(&to_bytes(latin1_resp.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(latin1_json["imported_count"], 1);
+        assert_eq!(latin1_json["feeds"][0]["title"], "Café — News");
+
+        let utf16_src = r#"<?xml version="1.0" encoding="UTF-16"?><opml version="2.0"><body><outline type="rss" title="Ünicode Feed" xmlUrl="https://utf16.example.com/feed.xml" /></body></opml>"#;
+        let mut utf16_bytes = vec![0xFFu8, 0xFE];
+        for unit in utf16_src.encode_utf16() {
+            utf16_bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        let utf16_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/import/opml")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::from(utf16_bytes))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(utf16_resp.status(), StatusCode::OK);
+        let utf16_json: Value =
+            serde_json::from_slice(&to_bytes(utf16_resp.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(utf16_json["imported_count"], 1);
+        assert_eq!(utf16_json["feeds"][0]["title"], "Ünicode Feed");
+
+        // 5. Oversized OPML payload (> 16 MiB route limit) returns 413 Payload Too Large
+        let oversized = vec![b' '; 16 * 1024 * 1024 + 1];
+        let too_large_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/import/opml")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::from(oversized))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(too_large_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 }

@@ -22,6 +22,265 @@ const CREATE_FAVICON_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
 #[cfg(test)]
 const CREATE_FAVICON_DISCOVERY_TIMEOUT: Duration = Duration::from_millis(50);
 
+const ITUNES_LOOKUP_BASE_URL: &str = "https://itunes.apple.com/lookup";
+const MAX_ITUNES_LOOKUP_BYTES: usize = 1024 * 1024;
+const ITUNES_LOOKUP_TIMEOUT: Duration = Duration::from_secs(6);
+const MAX_APPLE_PODCAST_ID_DIGITS: usize = 20;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PodcastDirectoryUrl {
+    Spotify,
+    ApplePodcasts(String),
+    OvercastItunes(String),
+    OvercastShare,
+    PocketCasts,
+}
+
+struct ItunesPodcastLookup {
+    feed_url: Url,
+    collection_name: Option<String>,
+    artwork_url: Option<String>,
+}
+
+enum ItunesLookupOutcome {
+    Found(ItunesPodcastLookup),
+    SsrfBlocked(AppError),
+    NotFound,
+}
+
+fn normalized_url_host(url: &Url) -> Option<String> {
+    url.host_str().map(|h| h.trim().trim_end_matches('.').to_ascii_lowercase())
+}
+
+fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    s.get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| &s[prefix.len()..])
+}
+
+fn is_podcast_directory_host(host: &str) -> bool {
+    matches!(
+        host,
+        "podcasts.apple.com"
+            | "itunes.apple.com"
+            | "overcast.fm"
+            | "www.overcast.fm"
+            | "pca.st"
+            | "www.pca.st"
+            | "pocketcasts.com"
+            | "www.pocketcasts.com"
+            | "play.pocketcasts.com"
+            | "open.spotify.com"
+            | "play.spotify.com"
+            | "spotify.com"
+            | "www.spotify.com"
+    )
+}
+
+fn parse_valid_numeric_podcast_id(raw_digits: &str) -> Option<String> {
+    if raw_digits.is_empty()
+        || raw_digits.len() > MAX_APPLE_PODCAST_ID_DIGITS
+        || !raw_digits.bytes().all(|b| b.is_ascii_digit())
+        || raw_digits.bytes().all(|b| b == b'0')
+    {
+        return None;
+    }
+    Some(raw_digits.to_owned())
+}
+
+fn is_spotify_podcast_url(url: &Url, host: &str) -> bool {
+    if !matches!(host, "open.spotify.com" | "play.spotify.com" | "spotify.com" | "www.spotify.com")
+    {
+        return false;
+    }
+    let segments: Vec<&str> = url.path().split('/').filter(|s| !s.is_empty()).collect();
+    let mut idx = 0usize;
+    while let Some(&seg) = segments.get(idx) {
+        if seg.eq_ignore_ascii_case("embed")
+            || strip_prefix_ignore_ascii_case(seg, "intl-").is_some()
+        {
+            idx += 1;
+        } else {
+            break;
+        }
+    }
+    segments
+        .get(idx)
+        .is_some_and(|seg| seg.eq_ignore_ascii_case("show") || seg.eq_ignore_ascii_case("episode"))
+        && segments.get(idx + 1).is_some_and(|id| !id.trim().is_empty())
+}
+
+fn extract_apple_podcasts_id(url: &Url, host: &str) -> Option<String> {
+    if !matches!(host, "podcasts.apple.com" | "itunes.apple.com") {
+        return None;
+    }
+    let segments: Vec<&str> = url.path().split('/').filter(|s| !s.is_empty()).collect();
+    let has_podcast_segment = segments
+        .iter()
+        .any(|seg| seg.eq_ignore_ascii_case("podcast") || seg.eq_ignore_ascii_case("podcasts"));
+    let has_mt2_query = url.query_pairs().any(|(k, v)| k == "mt" && v == "2");
+    if !has_podcast_segment && !has_mt2_query {
+        return None;
+    }
+    segments.into_iter().rev().find_map(|seg| {
+        strip_prefix_ignore_ascii_case(seg, "id").and_then(parse_valid_numeric_podcast_id)
+    })
+}
+
+fn extract_overcast_itunes_id(url: &Url, host: &str) -> Option<String> {
+    if !matches!(host, "overcast.fm" | "www.overcast.fm") {
+        return None;
+    }
+    let first_seg = url.path().split('/').find(|s| !s.is_empty())?;
+    strip_prefix_ignore_ascii_case(first_seg, "itunes").and_then(parse_valid_numeric_podcast_id)
+}
+
+fn is_overcast_share_url(url: &Url, host: &str) -> bool {
+    if !matches!(host, "overcast.fm" | "www.overcast.fm") {
+        return false;
+    }
+    url.path()
+        .split('/')
+        .find(|s| !s.is_empty())
+        .is_some_and(|seg| seg.starts_with('+') && seg.len() > 1)
+}
+
+fn is_pocket_casts_podcast_url(url: &Url, host: &str) -> bool {
+    let mut segments = url.path().split('/').filter(|s| !s.is_empty());
+    if matches!(host, "pca.st" | "www.pca.st") {
+        return segments.next().is_some();
+    }
+    if matches!(host, "pocketcasts.com" | "www.pocketcasts.com" | "play.pocketcasts.com") {
+        return segments.any(|seg| {
+            seg.eq_ignore_ascii_case("podcast") || seg.eq_ignore_ascii_case("podcasts")
+        });
+    }
+    false
+}
+
+fn classify_podcast_directory_url(url: &Url) -> Option<PodcastDirectoryUrl> {
+    let host = normalized_url_host(url)?;
+    if is_spotify_podcast_url(url, &host) {
+        return Some(PodcastDirectoryUrl::Spotify);
+    }
+    if let Some(apple_id) = extract_apple_podcasts_id(url, &host) {
+        return Some(PodcastDirectoryUrl::ApplePodcasts(apple_id));
+    }
+    if let Some(apple_id) = extract_overcast_itunes_id(url, &host) {
+        return Some(PodcastDirectoryUrl::OvercastItunes(apple_id));
+    }
+    if is_overcast_share_url(url, &host) {
+        return Some(PodcastDirectoryUrl::OvercastShare);
+    }
+    if is_pocket_casts_podcast_url(url, &host) {
+        return Some(PodcastDirectoryUrl::PocketCasts);
+    }
+    None
+}
+
+fn extract_overcast_itunes_id_from_html(raw_html: &str, base_url: &Url) -> Option<String> {
+    let doc = roche_core::html::dom::parse_html_document(raw_html);
+    let mut found = None;
+    roche_core::html::dom::walk_elements(&doc.nodes, &["script", "style", "template"], &mut |el| {
+        if !matches!(el.tag.as_str(), "a" | "link") {
+            return true;
+        }
+        let Some(raw_href) = el.attr("href").map(str::trim).filter(|s| !s.is_empty()) else {
+            return true;
+        };
+        if let Ok(resolved) = base_url.join(raw_href)
+            && let Some(host) = normalized_url_host(&resolved)
+            && let Some(apple_id) = extract_overcast_itunes_id(&resolved, &host)
+        {
+            found = Some(apple_id);
+            return false;
+        }
+        true
+    });
+    found
+}
+
+fn matches_expected_collection_id(val: &serde_json::Value, expected_apple_id: &str) -> bool {
+    match val {
+        serde_json::Value::Null => true,
+        serde_json::Value::Number(n) => {
+            n.as_u64().is_some_and(|id| id.to_string() == expected_apple_id)
+        }
+        serde_json::Value::String(s) => s.trim() == expected_apple_id,
+        _ => false,
+    }
+}
+
+fn parse_itunes_lookup_response(raw_json: &str, expected_apple_id: &str) -> ItunesLookupOutcome {
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(raw_json) else {
+        return ItunesLookupOutcome::NotFound;
+    };
+    let Some(results) = root.get("results").and_then(serde_json::Value::as_array) else {
+        return ItunesLookupOutcome::NotFound;
+    };
+    for item in results {
+        if let Some(kind_val) = item.get("kind").filter(|v| !v.is_null())
+            && !kind_val.as_str().is_some_and(|k| k.trim().eq_ignore_ascii_case("podcast"))
+        {
+            continue;
+        }
+        if let Some(wrapper_val) = item.get("wrapperType").filter(|v| !v.is_null())
+            && !wrapper_val.as_str().is_some_and(|w| {
+                let t = w.trim();
+                t.eq_ignore_ascii_case("track") || t.eq_ignore_ascii_case("collection")
+            })
+        {
+            continue;
+        }
+        if let Some(col_id) = item.get("collectionId")
+            && !matches_expected_collection_id(col_id, expected_apple_id)
+        {
+            continue;
+        }
+        let Some(raw_feed_url) = item
+            .get("feedUrl")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if raw_feed_url.len() > roche_core::url_guard::MAX_SYNC_URL_LEN {
+            return ItunesLookupOutcome::NotFound;
+        }
+        let parsed_url = match roche_core::url_guard::parse_public_url(raw_feed_url) {
+            Ok(url) => url,
+            Err(err) => {
+                return ItunesLookupOutcome::SsrfBlocked(AppError::ssrf_blocked(format!(
+                    "Apple Podcasts directory returned a disallowed feed URL: {err}"
+                )));
+            }
+        };
+        if parsed_url.as_str().len() > roche_core::url_guard::MAX_SYNC_URL_LEN
+            || roche_core::feeds::is_subscribe_on_android_host(parsed_url.host_str())
+        {
+            return ItunesLookupOutcome::NotFound;
+        }
+        let collection_name = item
+            .get("collectionName")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && !is_url_placeholder_feed_title(t, parsed_url.as_str()))
+            .map(str::to_owned);
+        let artwork_url = item
+            .get("artworkUrl600")
+            .or_else(|| item.get("artworkUrl100"))
+            .and_then(serde_json::Value::as_str)
+            .and_then(|u| roche_core::feeds::resolve_and_validate_favicon_url(u, None));
+        return ItunesLookupOutcome::Found(ItunesPodcastLookup {
+            feed_url: parsed_url,
+            collection_name,
+            artwork_url,
+        });
+    }
+    ItunesLookupOutcome::NotFound
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct DiscoveredFeedTarget {
     pub(super) feed_type: FeedType,
@@ -81,16 +340,25 @@ impl FeedService<'_> {
         let needs_youtube_discovery = (initial_type == FeedType::Youtube
             || is_youtube_host(validated_url.host_str()))
             && !is_youtube_feed_url(&validated_url);
+        let directory_kind = classify_podcast_directory_url(&validated_url);
         let fallback_url = validated_url.clone();
         tokio::time::timeout(
             Duration::from_secs(15),
-            self.discover_feed_url_inner(initial_type, validated_url, allow_podcast_auto_detect),
+            Box::pin(self.discover_feed_url_inner(
+                initial_type,
+                validated_url,
+                allow_podcast_auto_detect,
+            )),
         )
         .await
         .unwrap_or_else(|_| {
             if needs_youtube_discovery {
                 Err(AppError::bad_request(format!(
                     "Timed out resolving YouTube channel from {fallback_url}. Try pasting the channel's UC... channel ID or https://www.youtube.com/channel/UC... URL instead."
+                )))
+            } else if directory_kind.is_some() {
+                Err(AppError::bad_request(format!(
+                    "Timed out resolving podcast RSS feed from {fallback_url}. Try pasting the podcast's RSS feed URL directly instead."
                 )))
             } else {
                 tracing::warn!(url = %fallback_url, "Feed discovery timed out after 15s; using submitted URL");
@@ -167,13 +435,15 @@ impl FeedService<'_> {
         initial_type: FeedType,
         allow_podcast_auto_detect: bool,
         page_url: &Url,
+        allow_page_as_site_url: bool,
         candidates: Vec<Url>,
         discovered_title: Option<String>,
         channel_avatar_url: Option<String>,
         html_favicons: &[String],
     ) -> Option<DiscoveredFeedTarget> {
-        let page_is_public_site =
-            page_url.host_str().is_some_and(|h| !roche_core::feeds::is_feed_proxy_host(h));
+        let page_is_public_site = allow_page_as_site_url
+            && page_url.host_str().is_some_and(|h| !roche_core::feeds::is_feed_proxy_host(h));
+        let favicons_for_probe = if allow_page_as_site_url { html_favicons } else { &[] };
         for cand in candidates {
             if is_youtube_feed_url(&cand) {
                 let site_url = extract_youtube_channel_id(cand.as_str())
@@ -220,7 +490,7 @@ impl FeedService<'_> {
                         None => {
                             probe_favicon_candidates_with_timeout(
                                 &self.service.fetcher,
-                                html_favicons,
+                                favicons_for_probe,
                                 page_is_public_site.then_some(page_url),
                                 CREATE_FAVICON_DISCOVERY_TIMEOUT,
                             )
@@ -239,6 +509,234 @@ impl FeedService<'_> {
             }
         }
         None
+    }
+
+    async fn lookup_apple_podcast_by_id(&self, apple_id: &str) -> ItunesLookupOutcome {
+        let Ok(mut lookup_url) = Url::parse(ITUNES_LOOKUP_BASE_URL) else {
+            return ItunesLookupOutcome::NotFound;
+        };
+        lookup_url.query_pairs_mut().append_pair("id", apple_id).append_pair("entity", "podcast");
+        let Ok(Ok(raw_json)) = tokio::time::timeout(
+            ITUNES_LOOKUP_TIMEOUT,
+            self.service.fetcher.fetch_json_no_retry(&lookup_url, MAX_ITUNES_LOOKUP_BYTES),
+        )
+        .await
+        else {
+            return ItunesLookupOutcome::NotFound;
+        };
+        parse_itunes_lookup_response(&raw_json, apple_id)
+    }
+
+    async fn resolve_discovered_itunes_lookup(
+        &self,
+        lookup: ItunesPodcastLookup,
+        initial_type: FeedType,
+        allow_podcast_auto_detect: bool,
+    ) -> Result<DiscoveredFeedTarget, AppError> {
+        let effective_type =
+            if allow_podcast_auto_detect { FeedType::Podcast } else { initial_type };
+        let mut target = self
+            .discover_direct_or_html_feed_url(
+                effective_type,
+                lookup.feed_url,
+                allow_podcast_auto_detect,
+                true,
+            )
+            .await?;
+        if target.discovered_title.is_none() {
+            target.discovered_title = lookup.collection_name;
+        }
+        if target.icon_url.is_none() {
+            target.icon_url = lookup.artwork_url;
+        }
+        Ok(target)
+    }
+
+    async fn fetch_directory_html_page(&self, validated_url: &Url) -> Option<String> {
+        match tokio::time::timeout(
+            Duration::from_secs(8),
+            self.service.fetcher.fetch_html(validated_url),
+        )
+        .await
+        {
+            Ok(Ok(Some(html))) => Some(html),
+            Ok(Ok(None)) => {
+                // Only fall back to bounded text fetch when `fetch_html` returns `Ok(None)`
+                // (e.g., unit-test stubs that implement `fetch_feed`/`fetch_text_bounded` only),
+                // NEVER on upstream HTTP errors, timeouts, SSRF blocks, or offline errors.
+                tokio::time::timeout(
+                    Duration::from_secs(8),
+                    self.service
+                        .fetcher
+                        .fetch_text_bounded(validated_url, MAX_YOUTUBE_DISCOVERY_HTML_BYTES),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+            }
+            _ => None,
+        }
+    }
+
+    async fn discover_directory_html_page(
+        &self,
+        initial_type: FeedType,
+        validated_url: &Url,
+        allow_podcast_auto_detect: bool,
+        extract_overcast_itunes_fallback: bool,
+    ) -> (Option<DiscoveredFeedTarget>, Option<String>) {
+        let effective_type =
+            if allow_podcast_auto_detect { FeedType::Podcast } else { initial_type };
+        let Some(raw_html) = self.fetch_directory_html_page(validated_url).await else {
+            return (None, None);
+        };
+        let base_clone = validated_url.clone();
+        let page_host = normalized_url_host(validated_url);
+        let (discovered, overcast_itunes_id) = tokio::task::spawn_blocking(move || {
+            if raw_html.len() > MAX_YOUTUBE_DISCOVERY_HTML_BYTES {
+                return (roche_core::feeds::DiscoveredFeedMetadata::default(), None);
+            }
+            let meta = discover_feed_metadata(&raw_html, &base_clone);
+            let itunes_id = extract_overcast_itunes_fallback
+                .then(|| extract_overcast_itunes_id_from_html(&raw_html, &base_clone))
+                .flatten();
+            (meta, itunes_id)
+        })
+        .await
+        .unwrap_or_default();
+
+        // Filter out candidates pointing back at the directory host (or any known podcast
+        // directory host) so fallback probes like `/feed.xml` or `/rss` on `pca.st` /
+        // `pocketcasts.com` / `overcast.fm` are never probed or hijacked by a directory blog.
+        let filtered_candidates: Vec<Url> = discovered
+            .candidates
+            .into_iter()
+            .filter(|cand| {
+                normalized_url_host(cand).is_some_and(|h| {
+                    !is_podcast_directory_host(&h) && page_host.as_deref() != Some(h.as_str())
+                })
+            })
+            .collect();
+
+        let target = self
+            .probe_discovered_feed_candidates(
+                effective_type,
+                allow_podcast_auto_detect,
+                validated_url,
+                false,
+                filtered_candidates,
+                None,
+                None,
+                &discovered.site_favicon_urls,
+            )
+            .await;
+        (target, overcast_itunes_id)
+    }
+
+    async fn discover_podcast_directory_url(
+        &self,
+        directory: PodcastDirectoryUrl,
+        initial_type: FeedType,
+        validated_url: &Url,
+        allow_podcast_auto_detect: bool,
+    ) -> Result<DiscoveredFeedTarget, AppError> {
+        match directory {
+            PodcastDirectoryUrl::Spotify => Err(AppError::bad_request(
+                "Spotify does not expose public RSS feed URLs for podcasts. Please paste the podcast's RSS feed URL or an Apple Podcasts link instead.",
+            )),
+            PodcastDirectoryUrl::ApplePodcasts(apple_id) => {
+                match self.lookup_apple_podcast_by_id(&apple_id).await {
+                    ItunesLookupOutcome::Found(lookup) => {
+                        self.resolve_discovered_itunes_lookup(
+                            lookup,
+                            initial_type,
+                            allow_podcast_auto_detect,
+                        )
+                        .await
+                    }
+                    ItunesLookupOutcome::SsrfBlocked(err) => Err(err),
+                    ItunesLookupOutcome::NotFound => Err(AppError::bad_request(format!(
+                        "Could not resolve a public RSS feed URL for Apple Podcasts show id{apple_id}. The show may not publish a public RSS feed."
+                    ))),
+                }
+            }
+            PodcastDirectoryUrl::OvercastItunes(apple_id) => {
+                match self.lookup_apple_podcast_by_id(&apple_id).await {
+                    ItunesLookupOutcome::Found(lookup) => {
+                        return self
+                            .resolve_discovered_itunes_lookup(
+                                lookup,
+                                initial_type,
+                                allow_podcast_auto_detect,
+                            )
+                            .await;
+                    }
+                    ItunesLookupOutcome::SsrfBlocked(err) => return Err(err),
+                    ItunesLookupOutcome::NotFound => {}
+                }
+                let (target, _) = self
+                    .discover_directory_html_page(
+                        initial_type,
+                        validated_url,
+                        allow_podcast_auto_detect,
+                        false,
+                    )
+                    .await;
+                if let Some(target) = target {
+                    return Ok(target);
+                }
+                Err(AppError::bad_request(format!(
+                    "Could not resolve a public RSS feed URL from Overcast page {validated_url}. Try pasting the podcast's RSS feed URL directly instead."
+                )))
+            }
+            PodcastDirectoryUrl::OvercastShare => {
+                let (target, linked_apple_id) = self
+                    .discover_directory_html_page(
+                        initial_type,
+                        validated_url,
+                        allow_podcast_auto_detect,
+                        true,
+                    )
+                    .await;
+                if let Some(target) = target {
+                    return Ok(target);
+                }
+                if let Some(apple_id) = linked_apple_id {
+                    match self.lookup_apple_podcast_by_id(&apple_id).await {
+                        ItunesLookupOutcome::Found(lookup) => {
+                            return self
+                                .resolve_discovered_itunes_lookup(
+                                    lookup,
+                                    initial_type,
+                                    allow_podcast_auto_detect,
+                                )
+                                .await;
+                        }
+                        ItunesLookupOutcome::SsrfBlocked(err) => return Err(err),
+                        ItunesLookupOutcome::NotFound => {}
+                    }
+                }
+                Err(AppError::bad_request(format!(
+                    "Could not resolve a public RSS feed URL from Overcast page {validated_url}. Try pasting the podcast's RSS feed URL directly instead."
+                )))
+            }
+            PodcastDirectoryUrl::PocketCasts => {
+                let (target, _) = self
+                    .discover_directory_html_page(
+                        initial_type,
+                        validated_url,
+                        allow_podcast_auto_detect,
+                        false,
+                    )
+                    .await;
+                if let Some(target) = target {
+                    return Ok(target);
+                }
+                Err(AppError::bad_request(format!(
+                    "Could not find a public RSS feed URL on Pocket Casts page {validated_url}. Try pasting the podcast's RSS feed URL or an Apple Podcasts link instead."
+                )))
+            }
+        }
     }
 
     #[allow(clippy::too_many_lines)]
@@ -298,6 +796,34 @@ impl FeedService<'_> {
             return self.discover_youtube_feed_url(&validated_url).await;
         }
 
+        if let Some(directory) = classify_podcast_directory_url(&validated_url) {
+            return self
+                .discover_podcast_directory_url(
+                    directory,
+                    initial_type,
+                    &validated_url,
+                    allow_podcast_auto_detect,
+                )
+                .await;
+        }
+
+        self.discover_direct_or_html_feed_url(
+            initial_type,
+            validated_url,
+            allow_podcast_auto_detect,
+            true,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn discover_direct_or_html_feed_url(
+        &self,
+        initial_type: FeedType,
+        validated_url: Url,
+        allow_podcast_auto_detect: bool,
+        allow_page_as_site_url: bool,
+    ) -> Result<DiscoveredFeedTarget, AppError> {
         let probe_type = match initial_type {
             FeedType::Youtube => FeedType::Rss,
             other => other,
@@ -395,6 +921,7 @@ impl FeedService<'_> {
                 initial_type,
                 allow_podcast_auto_detect,
                 &validated_url,
+                allow_page_as_site_url,
                 discovered.candidates,
                 discovered.youtube_channel_title,
                 discovered.youtube_channel_avatar_url,
@@ -407,7 +934,7 @@ impl FeedService<'_> {
 
         if looks_like_html {
             return Err(AppError::bad_request(format!(
-                "No RSS or Atom feed found at {validated_url}"
+                "No RSS, Atom, or JSON feed found at {validated_url}"
             )));
         }
 

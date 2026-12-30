@@ -437,12 +437,18 @@ impl RocheServer {
             runtime.ensure_online_cli_action("--poll")?;
         }
         let bytes = tokio::fs::read(path).await?;
-        let opml_str = content::SafeHttpClient::decode_xml_or_text_bytes(&bytes);
+        let opml_str = roche_core::http_body::decode_xml_or_text_owned(bytes, None);
         let service = Self::connect_service(cfg).await?;
-        let imported = service.feeds().import_opml(opml_str).await?;
-        let count = imported.len();
-        if poll && !imported.is_empty() {
-            service.feeds().poll_feeds_concurrently(imported).await;
+        let outcome = service.feeds().import_opml_detailed(opml_str).await?;
+        let count = outcome.feeds.len();
+        if poll && !outcome.feeds.is_empty() {
+            service
+                .feeds()
+                .poll_feeds_concurrently_with_auto_detect(
+                    outcome.feeds,
+                    outcome.auto_detect_podcast_feed_ids,
+                )
+                .await;
         }
         Ok(count)
     }

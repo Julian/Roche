@@ -71,6 +71,12 @@ pub enum HttpFetchError {
 
     #[error("Failed to decompress HTTP response body: {reason}")]
     DecompressionFailed { reason: String },
+
+    #[error("HTTP redirect failed: {reason}")]
+    RedirectFailed { reason: String },
+
+    #[error("Upstream request timed out")]
+    TimedOut,
 }
 
 impl HttpFetchError {
@@ -130,6 +136,7 @@ impl HttpFetchError {
                 }
                 true
             }
+            Self::TimedOut => true,
             Self::BlockedUrl(_)
             | Self::BotChallenge { .. }
             | Self::DisallowedContentType { .. }
@@ -140,7 +147,8 @@ impl HttpFetchError {
             | Self::OfflineModeBlocked { .. }
             | Self::InvalidHeader { .. }
             | Self::UnsupportedContentEncoding { .. }
-            | Self::DecompressionFailed { .. } => false,
+            | Self::DecompressionFailed { .. }
+            | Self::RedirectFailed { .. } => false,
         }
     }
 
@@ -236,6 +244,14 @@ struct LegacyTlsConfig {
     redirects_enabled: bool,
 }
 
+#[derive(Debug)]
+struct FallbackClients {
+    legacy_tls_client: OnceLock<Result<reqwest::Client, String>>,
+    no_redirect_client: OnceLock<Result<reqwest::Client, String>>,
+    no_redirect_legacy_tls_client: OnceLock<Result<reqwest::Client, String>>,
+    config: LegacyTlsConfig,
+}
+
 /// Shared SSRF-hardened HTTP client enforcing [`SafeDnsResolver`], redirect validation,
 /// per-request timeouts, bounded decompression via `roche_core::http_body`, and response body
 /// size limits over a primary `rustls` pool plus a lazily initialized, strictly scoped TLS 1.2
@@ -243,8 +259,7 @@ struct LegacyTlsConfig {
 #[derive(Debug, Clone)]
 pub struct SafeHttpClient {
     client: reqwest::Client,
-    legacy_tls_client: Option<Arc<OnceLock<Result<reqwest::Client, String>>>>,
-    legacy_tls_config: Option<Arc<LegacyTlsConfig>>,
+    fallback_clients: Option<Arc<FallbackClients>>,
     timeout: Duration,
     redirects_enabled: bool,
 }
@@ -280,7 +295,12 @@ where
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConditionalTextResponse {
     NotModified,
-    Modified { text: String, etag: Option<String>, last_modified: Option<String> },
+    Modified {
+        text: String,
+        etag: Option<String>,
+        last_modified: Option<String>,
+        permanent_redirect_url: Option<Url>,
+    },
 }
 
 /// Bounded HTML `<head>` prefix returned by [`SafeHttpClient::fetch_html_head_prefix`],
@@ -312,7 +332,8 @@ struct FetchedResponseBody {
 }
 
 const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (compatible; Roche/0.1)";
-const DEFAULT_ACCEPT: &str = "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html, application/xhtml+xml, */*;q=0.8";
+const DEFAULT_ACCEPT: &str = "application/rss+xml, application/atom+xml, application/feed+json, application/xml, text/xml, text/html, application/xhtml+xml, */*;q=0.8";
+const MAX_REDIRECT_HOPS: usize = 5;
 const JSON_ACCEPT: &str = "application/json, */*;q=0.5";
 const HTML_ACCEPT: &str = "text/html, application/xhtml+xml, application/xml;q=0.9, */*;q=0.8";
 const HTML_HEAD_PREFIX_ACCEPT: &str = "text/html, application/xhtml+xml;q=0.9, */*;q=0.1";
@@ -521,8 +542,7 @@ impl SafeHttpClient {
     pub fn with_timeout(&self, timeout: Duration) -> Self {
         Self {
             client: self.client.clone(),
-            legacy_tls_client: self.legacy_tls_client.clone(),
-            legacy_tls_config: self.legacy_tls_config.clone(),
+            fallback_clients: self.fallback_clients.clone(),
             timeout,
             redirects_enabled: self.redirects_enabled,
         }
@@ -553,20 +573,20 @@ impl SafeHttpClient {
             redirects_enabled,
             TlsBackendChoice::Rustls,
         )?;
-        let (legacy_tls_client, legacy_tls_config) = if redirects_enabled {
-            (
-                Some(Arc::new(OnceLock::new())),
-                Some(Arc::new(LegacyTlsConfig {
+        let fallback_clients = redirects_enabled.then(|| {
+            Arc::new(FallbackClients {
+                legacy_tls_client: OnceLock::new(),
+                no_redirect_client: OnceLock::new(),
+                no_redirect_legacy_tls_client: OnceLock::new(),
+                config: LegacyTlsConfig {
                     timeout,
                     user_agent: user_agent.to_owned(),
                     default_headers,
                     redirects_enabled,
-                })),
-            )
-        } else {
-            (None, None)
-        };
-        Ok(Self { client, legacy_tls_client, legacy_tls_config, timeout, redirects_enabled })
+                },
+            })
+        });
+        Ok(Self { client, fallback_clients, timeout, redirects_enabled })
     }
 
     fn build_reqwest_client(
@@ -599,9 +619,9 @@ impl SafeHttpClient {
     }
 
     fn get_or_init_legacy_tls_client(&self) -> Option<reqwest::Client> {
-        let cell = self.legacy_tls_client.as_ref()?;
-        let cfg = self.legacy_tls_config.as_ref()?;
-        let res = cell.get_or_init(|| {
+        let fb = self.fallback_clients.as_ref()?;
+        let cfg = &fb.config;
+        let res = fb.legacy_tls_client.get_or_init(|| {
             Self::build_reqwest_client(
                 cfg.timeout,
                 &cfg.user_agent,
@@ -683,6 +703,81 @@ impl SafeHttpClient {
             .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()))
     }
 
+    fn get_or_init_no_redirect_client(&self) -> Result<reqwest::Client, HttpFetchError> {
+        if !self.redirects_enabled {
+            return Ok(self.client.clone());
+        }
+        let Some(fb) = self.fallback_clients.as_ref() else {
+            return Ok(self.client.clone());
+        };
+        let cfg = &fb.config;
+        let res = fb.no_redirect_client.get_or_init(|| {
+            Self::build_reqwest_client(
+                cfg.timeout,
+                &cfg.user_agent,
+                cfg.default_headers.clone(),
+                false,
+                TlsBackendChoice::Rustls,
+            )
+            .map_err(|err| err.to_string())
+        });
+        match res {
+            Ok(client) => Ok(client.clone()),
+            Err(reason) => Err(HttpFetchError::RedirectFailed { reason: reason.clone() }),
+        }
+    }
+
+    fn get_or_init_no_redirect_legacy_tls_client(&self) -> Option<reqwest::Client> {
+        let fb = self.fallback_clients.as_ref()?;
+        let cfg = &fb.config;
+        let res = fb.no_redirect_legacy_tls_client.get_or_init(|| {
+            Self::build_reqwest_client(
+                cfg.timeout,
+                &cfg.user_agent,
+                cfg.default_headers.clone(),
+                false,
+                TlsBackendChoice::LegacyNativeTls,
+            )
+            .map_err(|err| err.to_string())
+        });
+        match res {
+            Ok(client) => Some(client.clone()),
+            Err(reason) => {
+                tracing::warn!(
+                    error = %reason,
+                    "Failed to initialize no-redirect legacy TLS 1.2 fallback client; keeping primary rustls error"
+                );
+                None
+            }
+        }
+    }
+
+    async fn send_public_get_no_redirect_with_legacy_tls_fallback<F>(
+        &self,
+        primary_client: &reqwest::Client,
+        url: &Url,
+        build_req: F,
+    ) -> Result<reqwest::Response, HttpFetchError>
+    where
+        F: Fn(&reqwest::Client) -> reqwest::RequestBuilder,
+    {
+        match build_req(primary_client).send().await {
+            Ok(response) => Ok(response),
+            Err(err) if should_retry_with_legacy_tls(url, &err) => {
+                let Some(legacy_client) = self.get_or_init_no_redirect_legacy_tls_client() else {
+                    return Err(err.into());
+                };
+                tracing::debug!(
+                    url = %url,
+                    error = %err,
+                    "Primary rustls TLS handshake failed; retrying public GET hop via legacy TLS 1.2 fallback"
+                );
+                Ok(build_req(&legacy_client).send().await?)
+            }
+            Err(err) => Err(err.into()),
+        }
+    }
+
     pub async fn fetch_text_conditional(
         &self,
         url: &Url,
@@ -693,6 +788,35 @@ impl SafeHttpClient {
         validate_public_url(url)?;
         #[cfg(test)]
         Self::reject_live_test_ip_literal(url)?;
+        let no_redirect_client = self.get_or_init_no_redirect_client()?;
+        self.execute_conditional_text_fetch(
+            &no_redirect_client,
+            url,
+            max_bytes,
+            etag,
+            last_modified,
+            |next_url| {
+                validate_public_url(next_url)?;
+                #[cfg(test)]
+                Self::reject_live_test_ip_literal(next_url)?;
+                Ok(())
+            },
+        )
+        .await
+    }
+
+    async fn execute_conditional_text_fetch<ValidateFn>(
+        &self,
+        no_redirect_client: &reqwest::Client,
+        url: &Url,
+        max_bytes: usize,
+        etag: Option<&str>,
+        last_modified: Option<&str>,
+        validate_hop: ValidateFn,
+    ) -> Result<ConditionalTextResponse, HttpFetchError>
+    where
+        ValidateFn: FnMut(&Url) -> Result<(), HttpFetchError>,
+    {
         let mut conditional_headers = Vec::new();
         for (header_name, raw_val) in [
             (reqwest::header::IF_NONE_MATCH, etag),
@@ -705,33 +829,71 @@ impl SafeHttpClient {
             }
         }
         let sent_conditional = !conditional_headers.is_empty();
-        let response = self
-            .send_public_get_with_legacy_tls_fallback(url, |client| {
-                let mut req = client.get(url.clone()).timeout(self.timeout);
-                for (name, val) in &conditional_headers {
-                    req = req.header(name.clone(), val.clone());
+        let tracked = follow_get_redirects_tracking_permanent(
+            url,
+            self.redirects_enabled,
+            self.timeout,
+            |hop_url, hop_idx, hop_timeout| {
+                let no_redirect_client = no_redirect_client.clone();
+                let conditional_headers = conditional_headers.clone();
+                async move {
+                    self.send_public_get_no_redirect_with_legacy_tls_fallback(
+                        &no_redirect_client,
+                        &hop_url,
+                        |client| {
+                            let mut req = client.get(hop_url.clone()).timeout(hop_timeout);
+                            if should_send_youtube_consent_cookie(&hop_url) {
+                                req = req.header(
+                                    reqwest::header::COOKIE,
+                                    reqwest::header::HeaderValue::from_static(
+                                        YOUTUBE_CONSENT_COOKIE,
+                                    ),
+                                );
+                            }
+                            // Only send conditional validators on the initial hop: never leak
+                            // origin validators across hosts and never allow a `301 -> 304` to
+                            // short-circuit without validating the redirected feed body.
+                            if hop_idx == 0 {
+                                for (name, val) in &conditional_headers {
+                                    req = req.header(name.clone(), val.clone());
+                                }
+                            }
+                            req
+                        },
+                    )
+                    .await
                 }
-                req
-            })
-            .await?;
-        if sent_conditional && response.status() == reqwest::StatusCode::NOT_MODIFIED {
+            },
+            validate_hop,
+        )
+        .await?;
+        let sent_conditional_on_final_hop = sent_conditional && tracked.redirect_count == 0;
+        if sent_conditional_on_final_hop
+            && tracked.response.status() == reqwest::StatusCode::NOT_MODIFIED
+        {
             return Ok(ConditionalTextResponse::NotModified);
         }
-        let resp_etag = response
+        let resp_etag = tracked
+            .response
             .headers()
             .get(reqwest::header::ETAG)
             .and_then(|v| v.to_str().ok())
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty() && s.len() <= 256);
-        let resp_last_modified = response
+        let resp_last_modified = tracked
+            .response
             .headers()
             .get(reqwest::header::LAST_MODIFIED)
             .and_then(|v| v.to_str().ok())
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty() && s.len() <= 256);
-        let body =
-            Self::read_validated_response_bytes(url, response, max_bytes, FetchValidation::Raw)
-                .await?;
+        let body = Self::read_validated_response_bytes(
+            &tracked.final_url,
+            tracked.response,
+            max_bytes,
+            FetchValidation::Raw,
+        )
+        .await?;
         Ok(ConditionalTextResponse::Modified {
             text: roche_core::http_body::decode_xml_or_text_owned(
                 body.bytes,
@@ -739,9 +901,11 @@ impl SafeHttpClient {
             ),
             etag: resp_etag,
             last_modified: resp_last_modified,
+            permanent_redirect_url: tracked.permanent_redirect_url,
         })
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn decode_xml_or_text_bytes(bytes: &[u8]) -> String {
         roche_core::http_body::decode_xml_or_text_bytes(bytes)
@@ -1175,7 +1339,7 @@ impl SafeHttpClient {
 
     fn redirect_policy() -> reqwest::redirect::Policy {
         reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= 5 {
+            if attempt.previous().len() >= MAX_REDIRECT_HOPS {
                 return attempt.error("Too many redirects");
             }
             if let Err(err) = validate_public_url(attempt.url()) {
@@ -1183,6 +1347,97 @@ impl SafeHttpClient {
             }
             attempt.follow()
         })
+    }
+}
+
+#[derive(Debug)]
+struct TrackedRedirectResponse {
+    response: reqwest::Response,
+    final_url: Url,
+    redirect_count: usize,
+    permanent_redirect_url: Option<Url>,
+}
+
+async fn follow_get_redirects_tracking_permanent<SendFut, SendFn, ValidateFn>(
+    initial_url: &Url,
+    redirects_enabled: bool,
+    timeout: Duration,
+    mut send_hop: SendFn,
+    mut validate_hop: ValidateFn,
+) -> Result<TrackedRedirectResponse, HttpFetchError>
+where
+    SendFn: FnMut(Url, usize, Duration) -> SendFut,
+    SendFut: Future<Output = Result<reqwest::Response, HttpFetchError>>,
+    ValidateFn: FnMut(&Url) -> Result<(), HttpFetchError>,
+{
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut current_url = initial_url.clone();
+    let mut redirect_count = 0usize;
+    let mut all_permanent = true;
+
+    loop {
+        let Some(hop_timeout) =
+            deadline.checked_duration_since(tokio::time::Instant::now()).filter(|d| !d.is_zero())
+        else {
+            return Err(HttpFetchError::TimedOut);
+        };
+        let response = send_hop(current_url.clone(), redirect_count, hop_timeout).await?;
+        let status = response.status();
+        let is_redirect = matches!(
+            status,
+            reqwest::StatusCode::MOVED_PERMANENTLY
+                | reqwest::StatusCode::FOUND
+                | reqwest::StatusCode::SEE_OTHER
+                | reqwest::StatusCode::TEMPORARY_REDIRECT
+                | reqwest::StatusCode::PERMANENT_REDIRECT
+        );
+        if !redirects_enabled || !is_redirect {
+            let permanent_redirect_url =
+                (redirect_count > 0 && all_permanent && current_url != *initial_url)
+                    .then(|| current_url.clone());
+            return Ok(TrackedRedirectResponse {
+                response,
+                final_url: current_url,
+                redirect_count,
+                permanent_redirect_url,
+            });
+        }
+
+        let Some(raw_location) = response.headers().get(reqwest::header::LOCATION) else {
+            return Ok(TrackedRedirectResponse {
+                response,
+                final_url: current_url,
+                redirect_count,
+                permanent_redirect_url: None,
+            });
+        };
+        if redirect_count >= MAX_REDIRECT_HOPS {
+            return Err(HttpFetchError::RedirectFailed { reason: "Too many redirects".to_owned() });
+        }
+        let Ok(location_str) = raw_location.to_str() else {
+            return Err(HttpFetchError::RedirectFailed {
+                reason: "Invalid non-UTF-8 Location header".to_owned(),
+            });
+        };
+        let trimmed_location = location_str.trim();
+        if trimmed_location.is_empty() {
+            return Err(HttpFetchError::RedirectFailed {
+                reason: "Empty redirect Location header".to_owned(),
+            });
+        }
+        let mut next_url = current_url.join(trimmed_location).map_err(|_| {
+            HttpFetchError::RedirectFailed { reason: "Invalid redirect Location URL".to_owned() }
+        })?;
+        next_url.set_fragment(None);
+        validate_hop(&next_url)?;
+
+        let is_permanent_hop = matches!(
+            status,
+            reqwest::StatusCode::MOVED_PERMANENTLY | reqwest::StatusCode::PERMANENT_REDIRECT
+        );
+        all_permanent &= is_permanent_hop;
+        redirect_count += 1;
+        current_url = next_url;
     }
 }
 
@@ -1481,17 +1736,17 @@ mod tests {
         // Legacy TLS client is lazily initialized and shared across `with_timeout` clones, and
         // completely disabled for no-redirect clients (form POSTs).
         assert!(
-            online_in_test.legacy_tls_client.as_ref().unwrap().get().is_none(),
+            online_in_test.fallback_clients.as_ref().unwrap().legacy_tls_client.get().is_none(),
             "legacy_tls_client must not initialize eagerly on SafeHttpClient::new"
         );
         assert!(Arc::ptr_eq(
-            online_in_test.legacy_tls_client.as_ref().unwrap(),
-            resized_client.legacy_tls_client.as_ref().unwrap(),
+            online_in_test.fallback_clients.as_ref().unwrap(),
+            resized_client.fallback_clients.as_ref().unwrap(),
         ));
         assert!(
             SafeHttpClient::new_no_redirect(Duration::from_secs(2))
                 .unwrap()
-                .legacy_tls_client
+                .fallback_clients
                 .is_none(),
             "new_no_redirect must disable legacy TLS fallback"
         );
@@ -1499,7 +1754,7 @@ mod tests {
         let dns_err = online_in_test.fetch_text(&youtube, 1024).await.unwrap_err();
         assert!(!dns_err.is_retryable());
         assert!(
-            online_in_test.legacy_tls_client.as_ref().unwrap().get().is_none(),
+            online_in_test.fallback_clients.as_ref().unwrap().legacy_tls_client.get().is_none(),
             "SafeDnsResolver block must never trigger or initialize legacy_tls_client"
         );
         if let HttpFetchError::Transport(ref req_err) = dns_err {
@@ -2410,7 +2665,7 @@ mod tests {
         });
 
         let safe = SafeHttpClient::new(Duration::from_secs(2)).unwrap();
-        assert!(safe.legacy_tls_client.as_ref().unwrap().get().is_none());
+        assert!(safe.fallback_clients.as_ref().unwrap().legacy_tls_client.get().is_none());
         let url = Url::parse(&format!("https://{addr}/feed.xml")).unwrap();
         let _ = safe
             .send_public_get_with_legacy_tls_fallback(&url, |c| c.get(url.clone()))
@@ -2419,7 +2674,7 @@ mod tests {
         let _ = server_task.await;
         assert_eq!(accepts.load(Ordering::SeqCst), 2, "expected rustls attempt + native-tls retry");
         assert!(
-            safe.legacy_tls_client.as_ref().unwrap().get().is_some(),
+            safe.fallback_clients.as_ref().unwrap().legacy_tls_client.get().is_some(),
             "legacy_tls_client should be initialized after fallback"
         );
 
@@ -2434,7 +2689,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            fresh_safe.legacy_tls_client.as_ref().unwrap().get().is_none(),
+            fresh_safe.fallback_clients.as_ref().unwrap().legacy_tls_client.get().is_none(),
             "ConnectionRefused must never initialize legacy_tls_client"
         );
 
@@ -2450,7 +2705,7 @@ mod tests {
             .await
             .unwrap_err();
         let _ = no_redir_task.await;
-        assert!(no_redir_client.legacy_tls_client.is_none());
+        assert!(no_redir_client.fallback_clients.is_none());
     }
 
     async fn spawn_tls_handshake_failure_server(
@@ -2931,5 +3186,370 @@ mod tests {
             format!("http://{dest_addr}/posts/2026/article")
         );
         assert!(redir_prefix.html.contains("/assets/hero.webp"));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn test_permanent_redirect_tracking_and_default_accept_feed_json() {
+        use std::sync::{Arc, Mutex};
+
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        assert!(
+            DEFAULT_ACCEPT.contains("application/feed+json"),
+            "DEFAULT_ACCEPT must advertise application/feed+json: {DEFAULT_ACCEPT}"
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let dest_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dest_addr = dest_listener.local_addr().unwrap();
+        let recorded_headers = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let routes = Arc::new(Mutex::new(std::collections::HashMap::<String, String>::new()));
+        {
+            let mut map = routes.lock().unwrap();
+            map.insert(
+                "/301-single".to_owned(),
+                "HTTP/1.1 301 Moved Permanently\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            );
+            map.insert(
+                "/308-single".to_owned(),
+                "HTTP/1.1 308 Permanent Redirect\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            );
+            map.insert(
+                "/301-then-308".to_owned(),
+                "HTTP/1.1 301 Moved Permanently\r\nLocation: /308-single\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            );
+            map.insert(
+                "/nested/301-relative".to_owned(),
+                "HTTP/1.1 301 Moved Permanently\r\nLocation: ../final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            );
+            map.insert(
+                "/301-proto-relative".to_owned(),
+                format!(
+                    "HTTP/1.1 301 Moved Permanently\r\nLocation: //{dest_addr}/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                ),
+            );
+            map.insert(
+                "/301-empty-location".to_owned(),
+                "HTTP/1.1 301 Moved Permanently\r\nLocation:    \r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            );
+            map.insert(
+                "/301-to-304".to_owned(),
+                "HTTP/1.1 301 Moved Permanently\r\nLocation: /returns-304\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            );
+            map.insert(
+                "/301-to-404".to_owned(),
+                "HTTP/1.1 301 Moved Permanently\r\nLocation: /missing-404\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            );
+            map.insert(
+                "/301-to-500".to_owned(),
+                "HTTP/1.1 301 Moved Permanently\r\nLocation: /error-500\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            );
+            map.insert(
+                "/returns-304".to_owned(),
+                "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            );
+            map.insert(
+                "/error-500".to_owned(),
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            );
+            map.insert(
+                "/301-then-302".to_owned(),
+                "HTTP/1.1 301 Moved Permanently\r\nLocation: /302-single\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            );
+            map.insert(
+                "/302-single".to_owned(),
+                "HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            );
+            map.insert(
+                "/302-then-301".to_owned(),
+                "HTTP/1.1 302 Found\r\nLocation: /301-single\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            );
+            map.insert(
+                "/307-single".to_owned(),
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            );
+            map.insert(
+                "/303-single".to_owned(),
+                "HTTP/1.1 303 See Other\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            );
+            map.insert(
+                "/loop".to_owned(),
+                "HTTP/1.1 301 Moved Permanently\r\nLocation: /loop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            );
+            map.insert(
+                "/ssrf".to_owned(),
+                "HTTP/1.1 301 Moved Permanently\r\nLocation: http://127.0.0.1:9999/internal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            );
+            map.insert(
+                "/final".to_owned(),
+                "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    .to_owned(),
+            );
+        }
+
+        let routes_bg = Arc::clone(&routes);
+        let headers_bg1 = Arc::clone(&recorded_headers);
+        let server_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let routes_conn = Arc::clone(&routes_bg);
+                let hdrs = Arc::clone(&headers_bg1);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/missing")
+                        .to_owned();
+                    hdrs.lock().unwrap().push((format!("origin1:{path}"), req));
+                    let resp = routes_conn.lock().unwrap().get(&path).cloned().unwrap_or_else(|| {
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_owned()
+                    });
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+
+        let headers_bg2 = Arc::clone(&recorded_headers);
+        let dest_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = dest_listener.accept().await {
+                let hdrs = Arc::clone(&headers_bg2);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/missing")
+                        .to_owned();
+                    hdrs.lock().unwrap().push((format!("origin2:{path}"), req));
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndest";
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+
+        let no_redir = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let safe = SafeHttpClient::new(Duration::from_secs(5)).unwrap();
+        let run = |path: &str| {
+            let client = no_redir.clone();
+            let start = Url::parse(&format!("http://{addr}{path}")).unwrap();
+            async move {
+                follow_get_redirects_tracking_permanent(
+                    &start,
+                    true,
+                    Duration::from_secs(5),
+                    |hop_url, _, hop_timeout| {
+                        let c = client.clone();
+                        async move { Ok(c.get(hop_url).timeout(hop_timeout).send().await?) }
+                    },
+                    |_| Ok(()),
+                )
+                .await
+            }
+        };
+
+        let expected_final = Url::parse(&format!("http://{addr}/final")).unwrap();
+        let expected_dest = Url::parse(&format!("http://{dest_addr}/final")).unwrap();
+
+        // Exclusive permanent chains (including relative & protocol-relative Location) report Some(final_url)
+        for (perm_path, expected) in [
+            ("/301-single", &expected_final),
+            ("/308-single", &expected_final),
+            ("/301-then-308", &expected_final),
+            ("/nested/301-relative", &expected_final),
+            ("/301-proto-relative", &expected_dest),
+        ] {
+            let tracked = run(perm_path).await.unwrap();
+            assert_eq!(tracked.response.status(), StatusCode::OK);
+            assert_eq!(
+                tracked.permanent_redirect_url.as_ref(),
+                Some(expected),
+                "expected permanent for {perm_path}"
+            );
+        }
+
+        // Any 302/303/307 hop in the chain yields None
+        for non_perm_path in [
+            "/301-then-302",
+            "/302-then-301",
+            "/302-single",
+            "/307-single",
+            "/303-single",
+            "/final",
+        ] {
+            let tracked = run(non_perm_path).await.unwrap();
+            assert_eq!(tracked.response.status(), StatusCode::OK);
+            assert_eq!(
+                tracked.permanent_redirect_url, None,
+                "expected non-permanent for {non_perm_path}"
+            );
+        }
+
+        // Empty / whitespace Location fails cleanly with RedirectFailed
+        let empty_loc_err = run("/301-empty-location").await.unwrap_err();
+        assert!(
+            matches!(empty_loc_err, HttpFetchError::RedirectFailed { .. }),
+            "expected RedirectFailed for blank Location, got: {empty_loc_err:?}"
+        );
+
+        // Conditional headers are sent on hop 0 and NEVER leaked across redirects (cross-host or
+        // post-301), so `301 -> dest` fetches a fresh 200 body with zero conditional headers on hop 1.
+        recorded_headers.lock().unwrap().clear();
+        let cross_host_res = safe
+            .execute_conditional_text_fetch(
+                &no_redir,
+                &Url::parse(&format!("http://{addr}/301-proto-relative")).unwrap(),
+                1024,
+                Some("\"etag-v1\""),
+                Some("Wed, 21 Oct 2015 07:28:00 GMT"),
+                |_| Ok(()),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            cross_host_res,
+            ConditionalTextResponse::Modified {
+                ref text,
+                permanent_redirect_url: Some(ref perm),
+                ..
+            } if text == "dest" && perm == &expected_dest
+        ));
+        {
+            let log = recorded_headers.lock().unwrap();
+            assert_eq!(log.len(), 2, "expected exactly 2 hops: {log:?}");
+            let hop0_lower = log[0].1.to_ascii_lowercase();
+            let hop1_lower = log[1].1.to_ascii_lowercase();
+            drop(log);
+            assert!(hop0_lower.contains("if-none-match: \"etag-v1\""));
+            assert!(hop0_lower.contains("if-modified-since:"));
+            assert!(
+                !hop1_lower.contains("if-none-match:"),
+                "hop 1 leaked If-None-Match: {hop1_lower}"
+            );
+            assert!(
+                !hop1_lower.contains("if-modified-since:"),
+                "hop 1 leaked If-Modified-Since: {hop1_lower}"
+            );
+        }
+
+        // Direct 304 on hop 0 with conditional validators yields NotModified
+        let direct_304 = safe
+            .execute_conditional_text_fetch(
+                &no_redir,
+                &Url::parse(&format!("http://{addr}/returns-304")).unwrap(),
+                1024,
+                Some("\"etag-v1\""),
+                None,
+                |_| Ok(()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(direct_304, ConditionalTextResponse::NotModified);
+
+        // `301 -> 304`, `301 -> 404`, and `301 -> 500` MUST fail with HttpStatus (never blindly
+        // return NotModified or persist a permanent redirect without a valid 200 body).
+        for (path, expected_status) in [
+            ("/301-to-304", StatusCode::NOT_MODIFIED),
+            ("/301-to-404", StatusCode::NOT_FOUND),
+            ("/301-to-500", StatusCode::INTERNAL_SERVER_ERROR),
+        ] {
+            let err = safe
+                .execute_conditional_text_fetch(
+                    &no_redir,
+                    &Url::parse(&format!("http://{addr}{path}")).unwrap(),
+                    1024,
+                    Some("\"etag-v1\""),
+                    None,
+                    |_| Ok(()),
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, HttpFetchError::HttpStatus { status } if status == expected_status),
+                "expected HttpStatus({expected_status}) for {path}, got: {err:?}"
+            );
+        }
+
+        // Expired total deadline bails out BEFORE sending hop 1 with retryable TimedOut
+        let mut hop_calls = 0usize;
+        let timeout_err = follow_get_redirects_tracking_permanent(
+            &Url::parse(&format!("http://{addr}/301-single")).unwrap(),
+            true,
+            Duration::from_millis(40),
+            |hop_url, _, hop_timeout| {
+                hop_calls += 1;
+                let c = no_redir.clone();
+                async move {
+                    let resp = c.get(hop_url).timeout(hop_timeout).send().await?;
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    Ok(resp)
+                }
+            },
+            |_| Ok(()),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(timeout_err, HttpFetchError::TimedOut), "got: {timeout_err:?}");
+        assert!(timeout_err.is_retryable());
+        assert_eq!(hop_calls, 1, "expired deadline must bail out before sending hop 1");
+
+        // Exceeding MAX_REDIRECT_HOPS fails cleanly as non-retryable RedirectFailed
+        let loop_err = run("/loop").await.unwrap_err();
+        assert!(matches!(loop_err, HttpFetchError::RedirectFailed { .. }), "got: {loop_err:?}");
+        assert!(!loop_err.is_retryable());
+        assert_eq!(
+            crate::util::url_guard::sanitize_upstream_error(&anyhow::Error::from(loop_err)),
+            "Upstream redirect blocked or exceeded redirect limit"
+        );
+
+        // SSRF validator blocks private redirect targets before connecting
+        let ssrf_start = Url::parse(&format!("http://{addr}/ssrf")).unwrap();
+        let ssrf_err = follow_get_redirects_tracking_permanent(
+            &ssrf_start,
+            true,
+            Duration::from_secs(5),
+            |hop_url, _, hop_timeout| {
+                let c = no_redir.clone();
+                async move { Ok(c.get(hop_url).timeout(hop_timeout).send().await?) }
+            },
+            |next| Ok(validate_public_url(next)?),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(ssrf_err, HttpFetchError::BlockedUrl(_)), "got: {ssrf_err:?}");
+
+        server_task.abort();
+        dest_task.abort();
     }
 }

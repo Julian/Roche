@@ -102,6 +102,7 @@ impl<'a> SourceRefreshRunner<'a> {
         };
         let refresh_guard = ActiveRefreshGuard::acquire(&self.service.active_refreshes);
         let poll_sem = Arc::clone(&self.service.poll_semaphore);
+        let post_poll_sem = Arc::clone(&self.service.post_poll_semaphore);
         let service_bg = self.service.clone();
         self.service.spawn_background(async move {
             let _refresh_guard = refresh_guard;
@@ -114,6 +115,9 @@ impl<'a> SourceRefreshRunner<'a> {
             };
             drop(poll_guard);
             if let Some(val) = outcome {
+                let Ok(_post_permit) = post_poll_sem.acquire_owned().await else {
+                    return;
+                };
                 post_poll(service_bg, val).await;
             }
         });
@@ -181,15 +185,21 @@ impl<'a> SourceRefreshRunner<'a> {
             return;
         }
         let poll_sem = Arc::clone(&self.service.poll_semaphore);
+        let post_poll_sem = Arc::clone(&self.service.post_poll_semaphore);
+        let max_inflight = crate::ingest::MAX_CONCURRENT_POLLS.saturating_mul(2).max(1);
         let mut join_set = tokio::task::JoinSet::new();
 
         for source in sources {
+            while join_set.len() >= max_inflight {
+                let _ = join_set.join_next().await;
+            }
             let lock_key = lock_key_for(&source);
             let Some(poll_guard) = self.service.feed_poll_locks.try_acquire(&lock_key) else {
                 continue;
             };
             let service_clone = self.service.clone();
             let p_sem = Arc::clone(&poll_sem);
+            let post_sem = Arc::clone(&post_poll_sem);
             let refresh_guard = ActiveRefreshGuard::acquire(&self.service.active_refreshes);
             let poll_fn = poll.clone();
             let post_fn = post_poll.clone();
@@ -204,6 +214,9 @@ impl<'a> SourceRefreshRunner<'a> {
                 };
                 drop(poll_guard);
                 if let Some(val) = outcome {
+                    let Ok(_post_permit) = post_sem.acquire_owned().await else {
+                        return;
+                    };
                     post_fn(service_clone, val).await;
                 }
             });

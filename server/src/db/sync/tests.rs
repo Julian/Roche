@@ -9430,8 +9430,8 @@ async fn test_peer_sync_feed_site_url_and_favicon_roundtrip_legacy_preservation_
                 title: Some("Sync Blog"),
                 description: None,
                 poll_interval: 30,
-                include_shorts: false,
-                fetch_full_content: false,
+                include_shorts: Some(false),
+                fetch_full_content: Some(false),
                 show_in_inbox: None,
                 thumbnail_url: Some("https://syncblog.example.com/favicon.ico"),
                 podcast_settings: None,
@@ -9613,8 +9613,8 @@ async fn test_peer_sync_feed_thumbnail_crdt_convergence_and_edited_hlc_clear_pro
                 title: Some("CRDT Blog"),
                 description: None,
                 poll_interval: 30,
-                include_shorts: false,
-                fetch_full_content: false,
+                include_shorts: Some(false),
+                fetch_full_content: Some(false),
                 show_in_inbox: None,
                 thumbnail_url: Some("https://crdtblog.example.com/old.ico"),
                 podcast_settings: None,
@@ -12773,4 +12773,412 @@ async fn test_found_in_peer_sync_incremental_export_crdt_convergence_tombstone_a
     assert_eq!(merged_fi[0].entry_id.as_deref(), Some("src-dup"));
     assert_eq!(merged_fi[0].source_name.as_deref(), Some("Dup Blog"));
     assert_eq!(merged_fi[1].entry_id.as_deref(), Some("src-canon"));
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_peer_sync_feed_type_reclassification_and_created_at_convergence() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://converge.example.com/feed.xml").unwrap();
+    let feed = db
+        .feeds()
+        .create_with_params(
+            FeedType::Rss,
+            &feed_url,
+            crate::db::CreateFeedParams {
+                title: Some("Converge Show"),
+                poll_interval: 30,
+                fetch_full_content: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(feed.fetch_full_content);
+
+    // Seed an audio-enclosure RSS article in the feed
+    let ep_url = Url::parse("https://converge.example.com/ep1").unwrap();
+    let inserted = db
+        .feeds()
+        .record_poll_batch(
+            &feed.id,
+            &PollBatch {
+                title: Some("Converge Show".to_owned()),
+                description: None,
+                language: None,
+                site_url: None,
+                feed_thumbnail_url: None,
+                items: vec![crate::db::PollItemCandidate {
+                    title: "Episode 1".to_owned(),
+                    url: ep_url,
+                    guid: Some("conv-ep-1".to_owned()),
+                    creators: vec![],
+                    published_at: None,
+                    summary: "Summary".to_owned(),
+                    content_html: Some("<p>Notes</p>".to_owned()),
+                    thumbnail_url: None,
+                    audio_url: Some("https://cdn.converge.example.com/ep1.mp3".to_owned()),
+                    video_url: None,
+                    duration: Some(1200),
+                    podcast_meta: None,
+                    content_type: ContentType::Article,
+                    has_shared_url: false,
+                }],
+            },
+        )
+        .await
+        .unwrap();
+    let ep_id = inserted[0].0.clone();
+    assert_eq!(db.items().get(&ep_id).await.unwrap().unwrap().entry_kind, EntryKind::Article);
+    assert_eq!(db.items().get(&ep_id).await.unwrap().unwrap().content_type, ContentType::Article);
+
+    let t_jan_01 = UtcDateTime::from_ymd_hms(2026, 1, 1, 10, 0, 0).unwrap();
+    let t_jan_05 = UtcDateTime::from_ymd_hms(2026, 1, 5, 10, 0, 0).unwrap();
+    let t_jan_10 = UtcDateTime::from_ymd_hms(2026, 1, 10, 10, 0, 0).unwrap();
+    let hlc_t1 = "001794000000000-0001-server".to_owned();
+    let hlc_t2 = "001795000000000-0001-phone".to_owned();
+    let hlc_t3 = "001796000000000-0001-tablet".to_owned();
+
+    sqlx::query("UPDATE entries SET created_at = ?, hlc = ? WHERE id = ?")
+        .bind(t_jan_05)
+        .bind(&hlc_t2)
+        .bind(&feed.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE feed_sources SET hlc = ? WHERE collection_id = ?")
+        .bind(&hlc_t2)
+        .bind(&feed.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    // 1. Incoming feed sync with EARLIER `created_at` (Jan 1 < Jan 5) and OLDER HLC (t1 < t2)
+    //    must STILL converge `entries.created_at` backward to Jan 1 and advance sync_seq for peers!
+    let cursor_before_converge: i64 =
+        sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-older".to_owned(),
+            entries: vec![SyncEntryRecord {
+                id: feed.id.clone(),
+                kind: EntryKind::Publication,
+                title: "Converge Show".to_owned(),
+                creators: Vec::new(),
+                url: None,
+                published_at: None,
+                release_year: None,
+                summary: None,
+                thumbnail_url: None,
+                metadata: None,
+                identifiers: Vec::new(),
+                merged_into_id: None,
+                created_at: Some(t_jan_01),
+                updated_at: Some(t_jan_05),
+                hlc: hlc_t1.clone(),
+                content: None,
+                state: None,
+                collection_spec: None,
+                feed_source: Some(SyncFeedSource {
+                    feed_url: feed_url.to_string(),
+                    source_type: FeedType::Rss,
+                    feed_title: Some("Converge Show".to_owned()),
+                    fetch_full_content: true,
+                    hlc: hlc_t1,
+                    ..SyncFeedSource::default()
+                }),
+            }],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(db.feeds().get(&feed.id).await.unwrap().unwrap().created_at, t_jan_01);
+    let (delta_after, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-observer".to_owned(),
+            since_seq: cursor_before_converge,
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        delta_after.entries.iter().any(|e| e.id == feed.id && e.created_at == Some(t_jan_01)),
+        "other peers must pull converged earlier created_at in delta sync"
+    );
+
+    // 2. Incoming newer HLC toggling RSS -> Podcast (even with `fetch_full_content: true` and
+    //    LATER `created_at: Jan 10`) must:
+    //    - clear `fetch_full_content = false`
+    //    - immediately reclassify existing audio item to `PodcastEpisode` / `ContentType::Audio`
+    //    - NEVER move `created_at` forward from Jan 1 to Jan 10!
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-tablet".to_owned(),
+            entries: vec![SyncEntryRecord {
+                id: feed.id.clone(),
+                kind: EntryKind::Podcast,
+                title: "Converge Show".to_owned(),
+                creators: Vec::new(),
+                url: None,
+                published_at: None,
+                release_year: None,
+                summary: None,
+                thumbnail_url: None,
+                metadata: None,
+                identifiers: Vec::new(),
+                merged_into_id: None,
+                created_at: Some(t_jan_10),
+                updated_at: Some(t_jan_10),
+                hlc: hlc_t3.clone(),
+                content: None,
+                state: None,
+                collection_spec: None,
+                feed_source: Some(SyncFeedSource {
+                    feed_url: feed_url.to_string(),
+                    source_type: FeedType::Podcast,
+                    feed_title: Some("Converge Show".to_owned()),
+                    fetch_full_content: true,
+                    hlc: hlc_t3,
+                    ..SyncFeedSource::default()
+                }),
+            }],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+
+    let updated_feed = db.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(updated_feed.feed_type, FeedType::Podcast);
+    assert!(!updated_feed.fetch_full_content, "non-RSS feed must clear fetch_full_content");
+    assert_eq!(updated_feed.created_at, t_jan_01, "created_at must never move forward");
+    let promoted_ep = db.items().get(&ep_id).await.unwrap().unwrap();
+    assert_eq!(promoted_ep.entry_kind, EntryKind::PodcastEpisode);
+    assert_eq!(promoted_ep.content_type, ContentType::Audio);
+
+    // 3. Toggling Podcast -> RSS via peer sync immediately demotes the episode back to Article!
+    let hlc_t4 = "001797000000000-0001-tablet".to_owned();
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-tablet".to_owned(),
+            entries: vec![SyncEntryRecord {
+                id: feed.id.clone(),
+                kind: EntryKind::Publication,
+                title: "Converge Show".to_owned(),
+                creators: Vec::new(),
+                url: None,
+                published_at: None,
+                release_year: None,
+                summary: None,
+                thumbnail_url: None,
+                metadata: None,
+                identifiers: Vec::new(),
+                merged_into_id: None,
+                created_at: None,
+                updated_at: Some(t_jan_10),
+                hlc: hlc_t4.clone(),
+                content: None,
+                state: None,
+                collection_spec: None,
+                feed_source: Some(SyncFeedSource {
+                    feed_url: feed_url.to_string(),
+                    source_type: FeedType::Rss,
+                    feed_title: Some("Converge Show".to_owned()),
+                    fetch_full_content: false,
+                    hlc: hlc_t4,
+                    ..SyncFeedSource::default()
+                }),
+            }],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let demoted_ep = db.items().get(&ep_id).await.unwrap().unwrap();
+    assert_eq!(demoted_ep.entry_kind, EntryKind::Article);
+    assert_eq!(demoted_ep.content_type, ContentType::Article);
+    assert_eq!(db.feeds().get(&feed.id).await.unwrap().unwrap().created_at, t_jan_01);
+
+    // 4. Legacy SQLite `YYYY-MM-DD HH:MM:SS[.fff]` and offset/subsecond `created_at` timestamps
+    //    must NEVER be overwritten forward by newer incoming timestamps!
+    for legacy_raw in
+        ["2025-01-01 00:00:00", "2025-01-01 00:00:00.500", "2025-01-01T02:00:00.123+02:00"]
+    {
+        let expected_legacy = UtcDateTime::parse_sqlite_or_rfc3339(legacy_raw).unwrap();
+        sqlx::query("UPDATE entries SET created_at = ? WHERE id = ?")
+            .bind(legacy_raw)
+            .bind(&feed.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let hlc_legacy = format!("00179800000000{}-0001-tablet", legacy_raw.len() % 10);
+        db.sync()
+            .merge_peer_state(&PeerSyncRequest {
+                peer_id: "peer-tablet".to_owned(),
+                entries: vec![SyncEntryRecord {
+                    id: feed.id.clone(),
+                    kind: EntryKind::Publication,
+                    title: "Converge Show".to_owned(),
+                    creators: Vec::new(),
+                    url: None,
+                    published_at: None,
+                    release_year: None,
+                    summary: None,
+                    thumbnail_url: None,
+                    metadata: None,
+                    identifiers: Vec::new(),
+                    merged_into_id: None,
+                    created_at: Some(t_jan_10),
+                    updated_at: Some(t_jan_10),
+                    hlc: hlc_legacy.clone(),
+                    content: None,
+                    state: None,
+                    collection_spec: None,
+                    feed_source: Some(SyncFeedSource {
+                        feed_url: feed_url.to_string(),
+                        source_type: FeedType::Rss,
+                        feed_title: Some("Converge Show".to_owned()),
+                        fetch_full_content: false,
+                        hlc: hlc_legacy,
+                        ..SyncFeedSource::default()
+                    }),
+                }],
+                ..PeerSyncRequest::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            db.feeds().get(&feed.id).await.unwrap().unwrap().created_at,
+            expected_legacy,
+            "legacy timestamp {legacy_raw:?} must not be overwritten forward to {t_jan_10}"
+        );
+    }
+
+    // 5. `omit_unchanged_echo: true` MUST still emit reclassified items back to the requesting peer!
+    let cursor_before_echo: i64 =
+        sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    let hlc_t5 = "001799000000000-0001-phone".to_owned();
+    let (echo_resp, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-phone".to_owned(),
+            since_seq: cursor_before_echo,
+            omit_unchanged_echo: true,
+            entries: vec![SyncEntryRecord {
+                id: feed.id.clone(),
+                kind: EntryKind::Podcast,
+                title: "Converge Show".to_owned(),
+                creators: Vec::new(),
+                url: None,
+                published_at: None,
+                release_year: None,
+                summary: None,
+                thumbnail_url: None,
+                metadata: None,
+                identifiers: Vec::new(),
+                merged_into_id: None,
+                created_at: None,
+                updated_at: Some(t_jan_10),
+                hlc: hlc_t5.clone(),
+                content: None,
+                state: None,
+                collection_spec: None,
+                feed_source: Some(SyncFeedSource {
+                    feed_url: feed_url.to_string(),
+                    source_type: FeedType::Podcast,
+                    feed_title: Some("Converge Show".to_owned()),
+                    fetch_full_content: false,
+                    hlc: hlc_t5,
+                    ..SyncFeedSource::default()
+                }),
+            }],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        echo_resp.entries.iter().any(|e| e.id == ep_id && e.kind == EntryKind::PodcastEpisode),
+        "omit_unchanged_echo must still return server-reclassified member item: {:?}",
+        echo_resp.entries.iter().map(|e| (&e.id, e.kind)).collect::<Vec<_>>()
+    );
+
+    // 6. Same-batch `{feed_type Podcast -> Rss + explicit item update}` preserves the explicit
+    //    item payload (including audio_url clearing) at the same HLC without HLC collision!
+    let hlc_t6 = "001800000000000-0001-phone".to_owned();
+    db.sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-phone".to_owned(),
+            entries: vec![
+                SyncEntryRecord {
+                    id: feed.id.clone(),
+                    kind: EntryKind::Publication,
+                    title: "Converge Show".to_owned(),
+                    creators: Vec::new(),
+                    url: None,
+                    published_at: None,
+                    release_year: None,
+                    summary: None,
+                    thumbnail_url: None,
+                    metadata: None,
+                    identifiers: Vec::new(),
+                    merged_into_id: None,
+                    created_at: None,
+                    updated_at: Some(t_jan_10),
+                    hlc: hlc_t6.clone(),
+                    content: None,
+                    state: None,
+                    collection_spec: None,
+                    feed_source: Some(SyncFeedSource {
+                        feed_url: feed_url.to_string(),
+                        source_type: FeedType::Rss,
+                        feed_title: Some("Converge Show".to_owned()),
+                        fetch_full_content: false,
+                        hlc: hlc_t6.clone(),
+                        ..SyncFeedSource::default()
+                    }),
+                },
+                SyncEntryRecord {
+                    id: ep_id.clone(),
+                    kind: EntryKind::Article,
+                    title: "Episode 1".to_owned(),
+                    creators: Vec::new(),
+                    url: Some("https://converge.example.com/ep1".to_owned()),
+                    published_at: None,
+                    release_year: None,
+                    summary: Some("Updated notes".to_owned()),
+                    thumbnail_url: None,
+                    metadata: None,
+                    identifiers: Vec::new(),
+                    merged_into_id: None,
+                    created_at: None,
+                    updated_at: Some(t_jan_10),
+                    hlc: hlc_t6,
+                    content: Some(SyncEntryContent {
+                        content_type: ContentType::Article,
+                        content_html: Some("<p>Updated notes</p>".to_owned()),
+                        audio_url: None,
+                        video_url: None,
+                        duration: None,
+                    }),
+                    state: None,
+                    collection_spec: None,
+                    feed_source: None,
+                },
+            ],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let explicit_ep = db.items().get(&ep_id).await.unwrap().unwrap();
+    assert_eq!(explicit_ep.entry_kind, EntryKind::Article);
+    assert_eq!(explicit_ep.content_type, ContentType::Article);
+    assert!(
+        explicit_ep.audio_url.is_none(),
+        "same-batch explicit item update clearing audio_url must not be clobbered by deferred reclassification"
+    );
 }

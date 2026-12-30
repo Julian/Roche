@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 use super::FeedService;
 use crate::{
@@ -9,13 +9,36 @@ use crate::{
     service::AppError,
 };
 
+#[derive(Debug, Clone)]
+pub struct OpmlImportOutcome {
+    pub feeds: Vec<Feed>,
+    pub auto_detect_podcast_feed_ids: HashSet<String>,
+}
+
 impl FeedService<'_> {
+    #[cfg(test)]
     pub async fn import_opml(&self, opml_str: String) -> Result<Vec<Feed>, AppError> {
-        let outlines = tokio::task::spawn_blocking(move || OpmlDocument::parse(&opml_str))
+        self.import_opml_detailed(opml_str).await.map(|o| o.feeds)
+    }
+
+    pub async fn import_opml_detailed(
+        &self,
+        opml_str: String,
+    ) -> Result<OpmlImportOutcome, AppError> {
+        let outlines =
+            tokio::task::spawn_blocking(move || -> Result<Vec<OpmlOutline>, AppError> {
+                OpmlDocument::parse_strict(&opml_str).map_err(AppError::bad_request)
+            })
             .await
-            .map_err(|e| anyhow::anyhow!("OPML parse task failed: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("OPML parse task failed: {e}"))??;
         let default_interval = self.service.config.feeds.default_poll_interval;
-        Ok(self.service.db.feeds().import_outlines(outlines, default_interval).await?)
+        let (feeds, auto_detect_podcast_feed_ids) = self
+            .service
+            .db
+            .feeds()
+            .import_outlines_with_auto_detect(outlines, default_interval)
+            .await?;
+        Ok(OpmlImportOutcome { feeds, auto_detect_podcast_feed_ids })
     }
 
     pub async fn import_antennapod_db(

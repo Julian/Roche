@@ -41,6 +41,13 @@ fn is_valid_channel_anchor_ts(ts: UtcDateTime, now: UtcDateTime) -> bool {
     ts <= now && min_ts.is_none_or(|min| ts >= min)
 }
 
+#[derive(Debug)]
+pub struct PollBatchRecordResult {
+    pub inserted: Vec<(String, PollItemCandidate)>,
+    pub resolved_feed_type: Option<FeedType>,
+    pub fetch_full_content: bool,
+}
+
 #[derive(sqlx::FromRow)]
 struct ExistingFeedPollMeta {
     feed_url: String,
@@ -52,6 +59,8 @@ struct ExistingFeedPollMeta {
     thumbnail_url: Option<String>,
     entry_edited_hlc: Option<String>,
     language: Option<String>,
+    fetch_full_content: bool,
+    entry_unmodified: bool,
     last_polled_at: Option<UtcDateTime>,
     new_episodes_action: NewEpisodesAction,
     include_filter: String,
@@ -153,6 +162,7 @@ struct PollFeedContext<'a> {
     feed_url: Option<String>,
     site_url: Option<String>,
     parent_feed_type: Option<FeedType>,
+    fetch_full_content: bool,
     is_first_poll: bool,
     new_episodes_action: NewEpisodesAction,
     podcast_filter_settings: Option<PodcastFeedSettings>,
@@ -286,7 +296,25 @@ impl FeedRepo<'_> {
         feed_id: &str,
         batch: &PollBatch,
     ) -> Result<Vec<(String, PollItemCandidate)>> {
-        self.record_poll_batch_by_peer(feed_id, batch, SERVER_PEER_ID).await
+        Ok(self
+            .record_poll_batch_by_peer_with_options(feed_id, batch, SERVER_PEER_ID, None)
+            .await?
+            .inserted)
+    }
+
+    pub async fn record_poll_batch_with_podcast_auto_upgrade(
+        &self,
+        feed_id: &str,
+        batch: &PollBatch,
+        auto_upgrade_expected_url: Option<&str>,
+    ) -> Result<PollBatchRecordResult> {
+        self.record_poll_batch_by_peer_with_options(
+            feed_id,
+            batch,
+            SERVER_PEER_ID,
+            auto_upgrade_expected_url,
+        )
+        .await
     }
 
     pub async fn record_poll_batch_by_peer(
@@ -295,11 +323,31 @@ impl FeedRepo<'_> {
         batch: &PollBatch,
         peer_id: &str,
     ) -> Result<Vec<(String, PollItemCandidate)>> {
+        Ok(self
+            .record_poll_batch_by_peer_with_options(feed_id, batch, peer_id, None)
+            .await?
+            .inserted)
+    }
+
+    async fn record_poll_batch_by_peer_with_options(
+        &self,
+        feed_id: &str,
+        batch: &PollBatch,
+        peer_id: &str,
+        auto_upgrade_expected_url: Option<&str>,
+    ) -> Result<PollBatchRecordResult> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
 
-        let ctx = Self::load_and_update_feed_poll_meta_in_tx(&mut tx, feed_id, batch, peer_id, now)
-            .await?;
+        let ctx = Self::load_and_update_feed_poll_meta_in_tx(
+            &mut tx,
+            feed_id,
+            batch,
+            peer_id,
+            now,
+            auto_upgrade_expected_url,
+        )
+        .await?;
 
         let has_item_tombstones = if batch.items.is_empty() {
             false
@@ -360,8 +408,10 @@ impl FeedRepo<'_> {
 
         Self::auto_queue_new_podcast_episodes_in_tx(&mut tx, &ctx, &inserted, now).await?;
 
+        let resolved_feed_type = ctx.parent_feed_type;
+        let fetch_full_content = ctx.fetch_full_content;
         tx.commit().await?;
-        Ok(inserted)
+        Ok(PollBatchRecordResult { inserted, resolved_feed_type, fetch_full_content })
     }
 
     #[allow(clippy::too_many_lines)]
@@ -371,6 +421,7 @@ impl FeedRepo<'_> {
         batch: &PollBatch,
         peer_id: &str,
         now: UtcDateTime,
+        auto_upgrade_expected_url: Option<&str>,
     ) -> std::result::Result<PollFeedContext<'f>, sqlx::Error> {
         let new_title = batch.title.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let new_desc = batch.description.as_deref().filter(|s| !s.is_empty());
@@ -387,11 +438,13 @@ impl FeedRepo<'_> {
             .as_deref()
             .and_then(|raw| roche_core::feeds::resolve_and_validate_favicon_url(raw, None));
 
-        let existing_meta: Option<ExistingFeedPollMeta> = sqlx::query_as(
+        let mut existing_meta: Option<ExistingFeedPollMeta> = sqlx::query_as(
             "SELECT fs.feed_url, fs.site_url, fs.source_type, fs.feed_title,
                     e.title AS entry_title, e.summary, e.thumbnail_url,
                     json_extract(e.metadata_json, '$.edited_hlc') AS entry_edited_hlc,
-                    fs.language, fs.last_polled_at, fs.new_episodes_action,
+                    fs.language, fs.fetch_full_content,
+                    (e.updated_at = e.created_at) AS entry_unmodified,
+                    fs.last_polled_at, fs.new_episodes_action,
                     fs.include_filter, fs.exclude_filter, fs.min_duration_secs
              FROM feed_sources fs
              JOIN entries e ON e.id = fs.collection_id
@@ -400,6 +453,28 @@ impl FeedRepo<'_> {
         .bind(feed_id)
         .fetch_optional(tx.conn())
         .await?;
+
+        if let Some(expected_url) = auto_upgrade_expected_url
+            && let Some(ref mut meta) = existing_meta
+            && meta.source_type == FeedType::Rss
+            && meta.last_polled_at.is_none()
+            && !meta.fetch_full_content
+            && meta.entry_unmodified
+            && meta.feed_url == expected_url
+        {
+            let upgrade_hlc = tx.next_hlc().await?;
+            Self::reclassify_feed_type_in_tx(
+                tx,
+                feed_id,
+                FeedType::Rss,
+                FeedType::Podcast,
+                &upgrade_hlc,
+                now,
+            )
+            .await?;
+            meta.source_type = FeedType::Podcast;
+            meta.fetch_full_content = false;
+        }
 
         let diff = FeedPollMetaDiff::compute(
             existing_meta.as_ref(),
@@ -466,6 +541,7 @@ impl FeedRepo<'_> {
             .and_then(|r| r.site_url.clone())
             .or_else(|| new_site_url.clone());
         let parent_feed_type = existing_meta.as_ref().map(|r| r.source_type);
+        let fetch_full_content = existing_meta.as_ref().is_some_and(|r| r.fetch_full_content);
         let is_first_poll = existing_meta.as_ref().is_none_or(|m| m.last_polled_at.is_none());
         let new_episodes_action =
             existing_meta.as_ref().map_or(NewEpisodesAction::Inbox, |m| m.new_episodes_action);
@@ -481,6 +557,7 @@ impl FeedRepo<'_> {
             feed_url,
             site_url,
             parent_feed_type,
+            fetch_full_content,
             is_first_poll,
             new_episodes_action,
             podcast_filter_settings,
@@ -818,11 +895,18 @@ impl FeedRepo<'_> {
         .execute(tx.conn())
         .await?;
 
+        let resolved_adopt_ct = if ctx.parent_feed_type == Some(FeedType::Rss)
+            && item.content_type == ContentType::Audio
+        {
+            roche_core::classify::classify_url(&item.url)
+        } else {
+            item.content_type
+        };
         crate::db::content_codec::upsert_encoded_entry_content_if_empty_in_tx(
             tx.conn(),
             existing_id,
             item_content_html,
-            item.content_type,
+            resolved_adopt_ct,
             true,
         )
         .await?;
@@ -930,6 +1014,10 @@ impl FeedRepo<'_> {
             ContentType::Audio
         } else if has_podcast_video {
             ContentType::Video
+        } else if ctx.parent_feed_type == Some(FeedType::Rss)
+            && item.content_type == ContentType::Audio
+        {
+            roche_core::classify::classify_url(&item.url)
         } else {
             item.content_type
         };

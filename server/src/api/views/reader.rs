@@ -214,6 +214,9 @@ pub(in crate::api) struct ItemReaderPayload {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(test, ts(as = "Option<_>", optional))]
     chapters: Vec<PodcastChapter>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    podcast_transcript_url: Option<String>,
     pdf_mode: Option<PdfMode>,
     pdf_unextracted: bool,
     discussions: Vec<ReaderDiscussionLink>,
@@ -590,10 +593,10 @@ fn resolve_video_source_candidate(
         })
 }
 
-fn resolve_linked_chapters_fallback(
-    linked_siblings: &[LinkedEntrySummary],
+fn order_linked_siblings_for_audio<'a>(
+    linked_siblings: &'a [LinkedEntrySummary],
     preferred_audio_entry_id: Option<&str>,
-) -> Vec<PodcastChapter> {
+) -> Vec<&'a LinkedEntrySummary> {
     let mut ordered: Vec<&LinkedEntrySummary> = linked_siblings.iter().collect();
     ordered.sort_by(|a, b| {
         let first_pref = u8::from(preferred_audio_entry_id != Some(a.entry_id.as_str()));
@@ -605,8 +608,14 @@ fn resolve_linked_chapters_fallback(
             })
             .then_with(|| a.entry_id.as_bytes().cmp(b.entry_id.as_bytes()))
     });
+    ordered
+}
 
-    for sib in ordered {
+fn resolve_linked_chapters_fallback(
+    linked_siblings: &[LinkedEntrySummary],
+    preferred_audio_entry_id: Option<&str>,
+) -> Vec<PodcastChapter> {
+    for sib in order_linked_siblings_for_audio(linked_siblings, preferred_audio_entry_id) {
         let mut parsed_meta = serde_json::from_str::<serde_json::Value>(&sib.metadata_json).ok();
         if let Some(ref mut meta) = parsed_meta {
             roche_core::feeds::sanitize_entry_metadata_podcast_fields(meta);
@@ -630,6 +639,28 @@ fn resolve_linked_chapters_fallback(
         }
     }
     Vec::new()
+}
+
+fn resolve_linked_transcript_url_fallback(
+    linked_siblings: &[LinkedEntrySummary],
+    preferred_audio_entry_id: Option<&str>,
+) -> Option<String> {
+    if linked_siblings.is_empty() {
+        return None;
+    }
+    for sib in order_linked_siblings_for_audio(linked_siblings, preferred_audio_entry_id) {
+        let mut parsed_meta = serde_json::from_str::<serde_json::Value>(&sib.metadata_json).ok();
+        if let Some(ref mut meta) = parsed_meta {
+            roche_core::feeds::sanitize_entry_metadata_podcast_fields(meta);
+        }
+        let pod_meta = extract_podcast_metadata_from_value(parsed_meta.as_ref());
+        if let Some(url) = sanitize_opt_href(pod_meta.podcastindex_transcript_url.as_deref())
+            .filter(|u| u.len() <= roche_core::url_guard::MAX_SYNC_URL_LEN)
+        {
+            return Some(url);
+        }
+    }
+    None
 }
 
 fn format_live_board_discussion_label(disc: &LiveBoardDiscussion) -> String {
@@ -1191,7 +1222,7 @@ async fn build_item_reader_payload(
     );
 
     sanitize_item_detail_for_web(&mut detail);
-    let metadata = detail.metadata.clone();
+    let mut metadata = detail.metadata.clone();
     let podcast_meta = extract_podcast_metadata_from_value(metadata.as_ref());
     let video_url = detail.item.video_url.clone().or(podcast_meta.video_url);
     let mut audio_source = resolve_audio_source(
@@ -1252,24 +1283,59 @@ async fn build_item_reader_payload(
         || has_direct_video_url
         || video_media_id.is_some()
         || video_source.as_ref().is_some_and(|v| v.youtube_video_id.is_some());
-    let mut chapters = if !podcast_meta.chapters.is_empty() {
-        podcast_meta.chapters
-    } else if has_audio_or_video {
-        [
-            content_html.as_deref(),
-            summary_html.as_deref(),
-            raw_item_content_html.as_deref(),
-            detail.item.summary.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .find_map(|notes| {
-            let parsed = parse_chapters_from_episode_notes(notes);
-            (!parsed.is_empty()).then_some(parsed)
-        })
-        .unwrap_or_default()
+    let podcast_transcript_url =
+        sanitize_opt_href(podcast_meta.podcastindex_transcript_url.as_deref())
+            .filter(|u| u.len() <= roche_core::url_guard::MAX_SYNC_URL_LEN)
+            .or_else(|| {
+                resolve_linked_transcript_url_fallback(
+                    &linked_siblings,
+                    audio_source.as_ref().map(|a| a.entry_id.as_str()),
+                )
+            });
+
+    let mut chapters = if podcast_meta.chapters.is_empty() {
+        let fetched_chapters = if !service.fetcher().is_offline()
+            && let Some(ch_url) = podcast_meta.podcastindex_chapter_url.as_deref()
+        {
+            let fetched = crate::ingest::fetch_and_cache_podcast_chapters(
+                service.db(),
+                &service.fetcher(),
+                &resolved_id,
+                ch_url,
+            )
+            .await;
+            if !fetched.is_empty()
+                && let Some(serde_json::Value::Object(ref mut obj)) = metadata
+                && let Ok(val) = serde_json::to_value(&fetched)
+            {
+                obj.insert("chapters".to_owned(), val);
+                detail.metadata.clone_from(&metadata);
+            }
+            fetched
+        } else {
+            Vec::new()
+        };
+        if !fetched_chapters.is_empty() {
+            fetched_chapters
+        } else if has_audio_or_video {
+            [
+                content_html.as_deref(),
+                summary_html.as_deref(),
+                raw_item_content_html.as_deref(),
+                detail.item.summary.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .find_map(|notes| {
+                let parsed = parse_chapters_from_episode_notes(notes);
+                (!parsed.is_empty()).then_some(parsed)
+            })
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        }
     } else {
-        Vec::new()
+        podcast_meta.chapters
     };
     if chapters.is_empty() && !linked_siblings.is_empty() {
         chapters = resolve_linked_chapters_fallback(
@@ -1320,6 +1386,7 @@ async fn build_item_reader_payload(
         metadata,
         fetch_error,
         chapters,
+        podcast_transcript_url,
         pdf_mode,
         pdf_unextracted,
         discussions,
@@ -1798,5 +1865,212 @@ mod tests {
             summary_html.contains("<math"),
             "demoted abstract summary_html must preserve inline LaTeX MathML: {summary_html}"
         );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines, clippy::unwrap_used)]
+    async fn test_reader_fetches_and_caches_podcast_json_chapters_and_exposes_transcript_url() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        #[derive(Clone)]
+        struct ChaptersMockFetcher {
+            chapter_hits: Arc<AtomicUsize>,
+            failing_hits: Arc<AtomicUsize>,
+            empty_count: Arc<AtomicUsize>,
+        }
+
+        impl FeedFetcher for ChaptersMockFetcher {
+            fn fetch_feed(
+                &self,
+                url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+                match url.as_str() {
+                    "https://chapters.example.com/ep1.json"
+                    | "https://chapters.example.com/ep2-fixed.json" => {
+                        self.chapter_hits.fetch_add(1, Ordering::SeqCst);
+                        std::future::ready(Ok(r#"{
+                            "version": "1.2.0",
+                            "chapters": [
+                                {"startTime": 0, "title": "Intro"},
+                                {"startTime": 125.5, "title": "Deep Dive", "url": "https://show.example.com/notes"},
+                                {"startTime": 200, "title": "Hidden Ad", "toc": false}
+                            ]
+                        }"#
+                        .to_owned()))
+                    }
+                    "https://chapters.example.com/empty.json" => {
+                        self.empty_count.fetch_add(1, Ordering::SeqCst);
+                        std::future::ready(Ok(r#"{"version":"1.2.0","chapters":[]}"#.to_owned()))
+                    }
+                    _ => {
+                        self.failing_hits.fetch_add(1, Ordering::SeqCst);
+                        std::future::ready(Err(anyhow::anyhow!("unreachable: {url}")))
+                    }
+                }
+            }
+        }
+
+        let db = Db::connect("sqlite::memory:").await.expect("in-memory db");
+        let token =
+            create_device_token(db.auth(), "podcast-2-reader", 32).await.expect("device token");
+        let auth = format!("Bearer {token}");
+        let chapter_calls = Arc::new(AtomicUsize::new(0));
+        let failing_calls = Arc::new(AtomicUsize::new(0));
+        let empty_calls = Arc::new(AtomicUsize::new(0));
+        let app = ApiRoutes::router_with_fetcher(
+            &db,
+            ChaptersMockFetcher {
+                chapter_hits: Arc::clone(&chapter_calls),
+                failing_hits: Arc::clone(&failing_calls),
+                empty_count: Arc::clone(&empty_calls),
+            },
+        );
+
+        let feed_url = Url::parse("https://show.example.com/podcast.xml").unwrap();
+        let feed =
+            db.feeds().create(FeedType::Podcast, &feed_url, Some("Pod 2.0"), None).await.unwrap();
+
+        // 1. Episode with external podcastindex_chapter_url + public podcastindex_transcript_url
+        let ep1_url = Url::parse("https://show.example.com/ep/1").unwrap();
+        let ep1 = db
+            .items()
+            .create(&NewItem {
+                feed_id: Some(&feed.id),
+                title: "Episode 1",
+                url: &ep1_url,
+                author: Some("Host"),
+                published_at: None,
+                summary: Some("Show notes"),
+                content_type: ContentType::Audio,
+            })
+            .await
+            .unwrap();
+        sqlx::query("UPDATE entries SET metadata_json = ? WHERE id = ?")
+            .bind(
+                serde_json::json!({
+                    "podcastindex_chapter_url": "https://chapters.example.com/ep1.json",
+                    "podcastindex_transcript_url": "https://transcripts.example.com/ep1.vtt",
+                    "podcastindex_transcript_type": "text/vtt"
+                })
+                .to_string(),
+            )
+            .bind(&ep1.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        let first =
+            call_json(&app, "GET", &format!("/api/v1/items/{}/reader", ep1.id), &auth, None).await;
+        assert_eq!(chapter_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(first["podcast_transcript_url"], "https://transcripts.example.com/ep1.vtt");
+        let ch1 = first["chapters"].as_array().expect("fetched chapters");
+        assert_eq!(ch1.len(), 2, "toc:false chapter must be omitted");
+        assert_eq!(ch1[0]["title"], "Intro");
+        assert_eq!(ch1[0]["start_ms"], 0);
+        assert_eq!(ch1[1]["title"], "Deep Dive");
+        assert_eq!(ch1[1]["start_ms"], 125_500);
+        assert_eq!(ch1[1]["link"], "https://show.example.com/notes");
+
+        // Second reader open MUST serve cached chapters from DB with ZERO network calls!
+        let second =
+            call_json(&app, "GET", &format!("/api/v1/items/{}/reader", ep1.id), &auth, None).await;
+        assert_eq!(chapter_calls.load(Ordering::SeqCst), 1, "second open must hit DB cache");
+        assert_eq!(second["chapters"].as_array().unwrap().len(), 2);
+
+        // 2. Unreachable chapter URL falls back cleanly to show-notes timestamps, negative-caches
+        //    so a second open makes ZERO additional upstream calls, retries immediately when the
+        //    chapter URL changes, and strips SSRF transcript URLs.
+        let ep2_url = Url::parse("https://show.example.com/ep/2").unwrap();
+        let ep2 = db
+            .items()
+            .create(&NewItem {
+                feed_id: Some(&feed.id),
+                title: "Episode 2",
+                url: &ep2_url,
+                author: Some("Host"),
+                published_at: None,
+                summary: Some("00:00 Welcome\n05:30 Main Topic"),
+                content_type: ContentType::Audio,
+            })
+            .await
+            .unwrap();
+        sqlx::query("UPDATE entries SET metadata_json = ? WHERE id = ?")
+            .bind(
+                serde_json::json!({
+                    "podcastindex_chapter_url": "https://unreachable.example.com/missing.json",
+                    "podcastindex_transcript_url": "http://127.0.0.1/private-transcript.vtt"
+                })
+                .to_string(),
+            )
+            .bind(&ep2.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        let fallback =
+            call_json(&app, "GET", &format!("/api/v1/items/{}/reader", ep2.id), &auth, None).await;
+        assert_eq!(failing_calls.load(Ordering::SeqCst), 1);
+        assert!(
+            fallback.get("podcast_transcript_url").is_none(),
+            "SSRF transcript URL must never be surfaced: {:?}",
+            fallback.get("podcast_transcript_url")
+        );
+        let fallback_ch = fallback["chapters"].as_array().expect("show-notes fallback chapters");
+        assert_eq!(fallback_ch.len(), 2);
+        assert_eq!(fallback_ch[0]["title"], "Welcome");
+        assert_eq!(fallback_ch[1]["title"], "Main Topic");
+
+        // Opening ep2 a second time hits negative-cache cooldown -> still only 1 upstream fetch!
+        let fallback_second =
+            call_json(&app, "GET", &format!("/api/v1/items/{}/reader", ep2.id), &auth, None).await;
+        assert_eq!(
+            failing_calls.load(Ordering::SeqCst),
+            1,
+            "negative-cache cooldown must suppress repeat fetches for failing chapter URL"
+        );
+        assert_eq!(fallback_second["chapters"].as_array().unwrap().len(), 2);
+
+        // Empty `{"chapters":[]}` JSON payload ALSO negative-caches across repeat opens.
+        sqlx::query("UPDATE entries SET metadata_json = ? WHERE id = ?")
+            .bind(
+                serde_json::json!({
+                    "podcastindex_chapter_url": "https://chapters.example.com/empty.json"
+                })
+                .to_string(),
+            )
+            .bind(&ep2.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let _ =
+            call_json(&app, "GET", &format!("/api/v1/items/{}/reader", ep2.id), &auth, None).await;
+        let _ =
+            call_json(&app, "GET", &format!("/api/v1/items/{}/reader", ep2.id), &auth, None).await;
+        assert_eq!(
+            empty_calls.load(Ordering::SeqCst),
+            1,
+            "empty chapters JSON must also cool down across repeat opens"
+        );
+
+        // Updating `podcastindex_chapter_url` to a new valid URL bypasses the old URL's cooldown
+        // immediately and caches the newly fetched chapters.
+        sqlx::query("UPDATE entries SET metadata_json = ? WHERE id = ?")
+            .bind(
+                serde_json::json!({
+                    "podcastindex_chapter_url": "https://chapters.example.com/ep2-fixed.json"
+                })
+                .to_string(),
+            )
+            .bind(&ep2.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let fixed =
+            call_json(&app, "GET", &format!("/api/v1/items/{}/reader", ep2.id), &auth, None).await;
+        assert_eq!(chapter_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(fixed["chapters"][0]["title"], "Intro");
     }
 }

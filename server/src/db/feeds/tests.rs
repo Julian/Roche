@@ -2719,3 +2719,358 @@ async fn test_opml_reactivation_honors_explicit_roche_rss_while_preserving_gener
     assert_eq!(reactivated[1].id, pod_explicit.id);
     assert_eq!(reactivated[1].feed_type, FeedType::Rss);
 }
+
+#[tokio::test]
+async fn test_migrate_feed_url_conflict_uses_natural_key_for_legacy_non_normalized_urls() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let source_url = Url::parse("https://source-a.example.com/rss.xml").unwrap();
+    let target_url = Url::parse("https://target.example.com/feed.xml").unwrap();
+    let source_feed =
+        db.feeds().create(FeedType::Rss, &source_url, Some("Feed A"), None).await.unwrap();
+    let target_feed =
+        db.feeds().create(FeedType::Rss, &target_url, Some("Feed B"), None).await.unwrap();
+
+    // Simulate a legacy DB row whose `feed_sources.feed_url` was stored non-normalized
+    // (`HTTPS://TARGET.EXAMPLE.COM:443/feed.xml`) and even lacked an `entry_identifiers` row.
+    sqlx::query("UPDATE feed_sources SET feed_url = ? WHERE collection_id = ?")
+        .bind("HTTPS://TARGET.EXAMPLE.COM:443/feed.xml")
+        .bind(&target_feed.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM entry_identifiers WHERE entry_id = ? AND scheme = 'feed_url'")
+        .bind(&target_feed.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    // 1. Manual URL edit via `update_with_options` -> `migrate_feed_url_in_tx` MUST return Conflict!
+    let err = db
+        .feeds()
+        .update_with_options(
+            &source_feed.id,
+            UpdateFeedParams { url: Some(&target_url), ..UpdateFeedParams::default() },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, crate::db::DbError::Conflict(_)), "expected Conflict, got: {err:?}");
+    assert_eq!(db.feeds().get(&source_feed.id).await.unwrap().unwrap().url, source_url);
+
+    // 2. Poll-time `migrate_feed_url` ALSO returns Conflict cleanly without stealing Feed B!
+    let poll_err = db.feeds().migrate_feed_url(&source_feed.id, &target_url).await.unwrap_err();
+    assert!(
+        matches!(poll_err, crate::db::DbError::Conflict(_)),
+        "expected Conflict, got: {poll_err:?}"
+    );
+    assert_eq!(db.feeds().get(&source_feed.id).await.unwrap().unwrap().url, source_url);
+}
+
+#[tokio::test]
+async fn test_patch_clearing_placeholder_feed_title_also_clears_entries_title() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://placeholder-patch.example.com/rss.xml").unwrap();
+    let feed = db
+        .feeds()
+        .create(FeedType::Rss, &feed_url, Some("Initial Real Title"), None)
+        .await
+        .unwrap();
+
+    // Poison both `feed_sources.feed_title` and `entries.title` with `"Share link"`.
+    sqlx::query("UPDATE feed_sources SET feed_title = 'Share link' WHERE collection_id = ?")
+        .bind(&feed.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entries SET title = 'Share link' WHERE id = ?")
+        .bind(&feed.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    // Patching with a placeholder title clears `feed_sources.feed_title` to NULL AND resets
+    // `entries.title` to `feed_url` so `"Share link"` never lingers in `entries.title`.
+    assert!(
+        db.feeds()
+            .update_with_options(
+                &feed.id,
+                UpdateFeedParams { title: Some("Share link"), ..UpdateFeedParams::default() },
+            )
+            .await
+            .unwrap()
+    );
+    let updated = db.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(updated.title, None);
+    let entry_title: String = sqlx::query_scalar("SELECT title FROM entries WHERE id = ?")
+        .bind(&feed.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(entry_title, feed_url.as_str());
+
+    // If `feed_sources.feed_title` is `"Share link"` while `entries.title` is already a real title,
+    // clearing `feed_title` preserves the real `entries.title`.
+    sqlx::query("UPDATE feed_sources SET feed_title = 'Share link' WHERE collection_id = ?")
+        .bind(&feed.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE entries SET title = 'Genuine Publication' WHERE id = ?")
+        .bind(&feed.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert!(
+        db.feeds()
+            .update_with_options(
+                &feed.id,
+                UpdateFeedParams { title: Some("Share link"), ..UpdateFeedParams::default() },
+            )
+            .await
+            .unwrap()
+    );
+    let entry_title_preserved: String =
+        sqlx::query_scalar("SELECT title FROM entries WHERE id = ?")
+            .bind(&feed.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(entry_title_preserved, "Genuine Publication");
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_migrate_feed_url_success_bookkeeping_and_guard_lifecycle() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let url_a = Url::parse("https://mig-a.example.com/feed.xml").unwrap();
+    let url_b = Url::parse("https://mig-b.example.com/feed.xml").unwrap();
+    let url_c = Url::parse("https://mig-c.example.com/feed.xml").unwrap();
+    let feed = db.feeds().create(FeedType::Podcast, &url_a, Some("Show A"), None).await.unwrap();
+
+    // Poison `entries.title` with placeholder `"Share link"` to verify placeholder replacement.
+    let old_ts = crate::util::clock::now_utc() - jiff::SignedDuration::from_secs(600);
+    sqlx::query("UPDATE entries SET title = 'Share link', updated_at = ? WHERE id = ?")
+        .bind(old_ts)
+        .bind(&feed.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let (hlc_before, seq_before): (String, i64) = sqlx::query_as(
+        "SELECT fs.hlc, e.sync_seq
+         FROM feed_sources fs
+         JOIN entries e ON e.id = fs.collection_id
+         WHERE fs.collection_id = ?",
+    )
+    .bind(&feed.id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+
+    assert!(db.feeds().migrate_feed_url(&feed.id, &url_b).await.unwrap());
+
+    let (hlc_after, seq_after): (String, i64) = sqlx::query_as(
+        "SELECT fs.hlc, e.sync_seq
+         FROM feed_sources fs
+         JOIN entries e ON e.id = fs.collection_id
+         WHERE fs.collection_id = ?",
+    )
+    .bind(&feed.id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert!(
+        roche_core::hlc::compare_hlc(&hlc_after, &hlc_before).is_gt(),
+        "migrate_feed_url must advance feed_sources.hlc"
+    );
+    assert!(seq_after > seq_before, "migrate_feed_url must bump feed_sources.sync_seq");
+
+    let ident_val: String = sqlx::query_scalar(
+        "SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = 'feed_url'",
+    )
+    .bind(&feed.id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(ident_val, roche_core::identity::feed_natural_key(url_b.as_str()));
+
+    let (entry_title, entry_updated_at): (String, roche_core::UtcDateTime) =
+        sqlx::query_as("SELECT title, updated_at FROM entries WHERE id = ?")
+            .bind(&feed.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        entry_title,
+        url_b.as_str(),
+        "placeholder 'Share link' entry title must update to new URL"
+    );
+    assert!(entry_updated_at > old_ts, "migrate_feed_url must bump entries.updated_at");
+
+    // Non-placeholder title is preserved while `entries.updated_at` STILL bumps!
+    sqlx::query("UPDATE entries SET title = 'Real Show Name', updated_at = ? WHERE id = ?")
+        .bind(old_ts)
+        .bind(&feed.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert!(db.feeds().migrate_feed_url(&feed.id, &url_c).await.unwrap());
+    let (title_kept, updated_kept): (String, roche_core::UtcDateTime) =
+        sqlx::query_as("SELECT title, updated_at FROM entries WHERE id = ?")
+            .bind(&feed.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(title_kept, "Real Show Name");
+    assert!(updated_kept > old_ts, "entries.updated_at must still bump when title is kept");
+
+    // Guard blocks circular migration back to url_a or url_b!
+    assert!(!db.feeds().migrate_feed_url(&feed.id, &url_a).await.unwrap());
+    assert!(!db.feeds().migrate_feed_url(&feed.id, &url_b).await.unwrap());
+
+    // Manual URL edit via `update_with_options` clears guard so migrating back to url_b works!
+    let url_d = Url::parse("https://mig-d.example.com/feed.xml").unwrap();
+    assert!(
+        db.feeds()
+            .update_with_options(
+                &feed.id,
+                UpdateFeedParams { url: Some(&url_d), ..UpdateFeedParams::default() }
+            )
+            .await
+            .unwrap()
+    );
+    assert!(db.feeds().migrate_feed_url(&feed.id, &url_b).await.unwrap());
+
+    // 24h migration-count budget (8 migrations max) stops arbitrary-length cycles!
+    for hop in 1..=7 {
+        let next = Url::parse(&format!("https://hop-{hop}.example.com/feed.xml")).unwrap();
+        assert!(db.feeds().migrate_feed_url(&feed.id, &next).await.unwrap(), "hop {hop} allowed");
+    }
+    let hop_9 = Url::parse("https://hop-9.example.com/feed.xml").unwrap();
+    assert!(
+        !db.feeds().migrate_feed_url(&feed.id, &hop_9).await.unwrap(),
+        "9th migration within 24h window must be blocked by per-feed budget"
+    );
+
+    // Deleting and re-creating a feed clears stale migration guard history for the deterministic ID.
+    assert!(db.feeds().delete(&feed.id).await.unwrap());
+    let recreated =
+        db.feeds().create(FeedType::Podcast, &url_a, Some("Recreated"), None).await.unwrap();
+    assert_eq!(recreated.id, feed.id);
+    assert!(
+        db.feeds().migrate_feed_url(&recreated.id, &url_b).await.unwrap(),
+        "delete must clear FeedMigrationGuard for deterministic feed ID"
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_poll_batch_podcast_auto_upgrade_bookkeeping_and_pre_poll_edit_guard() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let url_ok = Url::parse("https://opaque-pod-1.example.com/feed").unwrap();
+    let url_edited = Url::parse("https://opaque-pod-2.example.com/feed").unwrap();
+    let feed_ok = db.feeds().create(FeedType::Rss, &url_ok, Some("Opaque 1"), None).await.unwrap();
+    let feed_edited =
+        db.feeds().create(FeedType::Rss, &url_edited, Some("Opaque 2"), None).await.unwrap();
+
+    let (hlc_before, seq_before): (String, i64) = sqlx::query_as(
+        "SELECT fs.hlc, e.sync_seq
+         FROM feed_sources fs
+         JOIN entries e ON e.id = fs.collection_id
+         WHERE fs.collection_id = ?",
+    )
+    .bind(&feed_ok.id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+
+    let make_batch = |ep_url: &str, audio_url: &str| PollBatch {
+        title: Some("Audio Show".to_owned()),
+        description: None,
+        language: None,
+        site_url: None,
+        feed_thumbnail_url: None,
+        items: vec![PollItemCandidate {
+            title: "Ep 1".to_owned(),
+            url: Url::parse(ep_url).unwrap(),
+            guid: Some("g-1".to_owned()),
+            creators: vec![],
+            published_at: None,
+            summary: "Summary".to_owned(),
+            content_html: Some("<p>Notes</p>".to_owned()),
+            thumbnail_url: None,
+            audio_url: Some(audio_url.to_owned()),
+            video_url: None,
+            duration: Some(600),
+            podcast_meta: None,
+            content_type: ContentType::Article,
+            has_shared_url: false,
+        }],
+    };
+
+    // 1. Untouched unpolled RSS feed upgrades atomically to Podcast with HLC/sync_seq/kind updates
+    let res_ok = db
+        .feeds()
+        .record_poll_batch_with_podcast_auto_upgrade(
+            &feed_ok.id,
+            &make_batch("https://opaque-pod-1.example.com/ep1", "https://cdn.example.com/ep1.mp3"),
+            Some(url_ok.as_str()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_ok.resolved_feed_type, Some(FeedType::Podcast));
+    assert!(!res_ok.fetch_full_content);
+    let (hlc_after, seq_after): (String, i64) = sqlx::query_as(
+        "SELECT fs.hlc, e.sync_seq
+         FROM feed_sources fs
+         JOIN entries e ON e.id = fs.collection_id
+         WHERE fs.collection_id = ?",
+    )
+    .bind(&feed_ok.id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert!(roche_core::hlc::compare_hlc(&hlc_after, &hlc_before).is_gt());
+    assert!(seq_after > seq_before);
+    let entry_kind: crate::domain::EntryKind =
+        sqlx::query_scalar("SELECT kind FROM entries WHERE id = ?")
+            .bind(&feed_ok.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(entry_kind, crate::domain::EntryKind::Podcast);
+    let ep_ok = db.items().get(&res_ok.inserted[0].0).await.unwrap().unwrap();
+    assert_eq!(ep_ok.entry_kind, crate::domain::EntryKind::PodcastEpisode);
+    assert_eq!(ep_ok.content_type, ContentType::Audio);
+
+    // 2. Manual edit before first poll (e.g., user enabled `fetch_full_content = true`) blocks
+    //    auto-upgrade AND preserves RSS `Article` classification even if candidate had Audio!
+    assert!(
+        db.feeds()
+            .update_with_options(
+                &feed_edited.id,
+                UpdateFeedParams { fetch_full_content: Some(true), ..UpdateFeedParams::default() }
+            )
+            .await
+            .unwrap()
+    );
+    let mut audio_stamped_batch =
+        make_batch("https://opaque-pod-2.example.com/ep1", "https://cdn.example.com/ep2.mp3");
+    audio_stamped_batch.items[0].content_type = ContentType::Audio;
+    let res_edited = db
+        .feeds()
+        .record_poll_batch_with_podcast_auto_upgrade(
+            &feed_edited.id,
+            &audio_stamped_batch,
+            Some(url_edited.as_str()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_edited.resolved_feed_type, Some(FeedType::Rss));
+    assert!(res_edited.fetch_full_content);
+    let ep_edited = db.items().get(&res_edited.inserted[0].0).await.unwrap().unwrap();
+    assert_eq!(ep_edited.entry_kind, crate::domain::EntryKind::Article);
+    assert_eq!(
+        ep_edited.content_type,
+        ContentType::Article,
+        "non-upgraded RSS feed must clamp pre-stamped Audio back to URL-derived Article"
+    );
+}

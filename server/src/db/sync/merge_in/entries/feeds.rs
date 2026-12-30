@@ -47,6 +47,7 @@ struct ExistingFeedRow {
     site_url: Option<String>,
     feed_language: Option<String>,
     entry_title: String,
+    entry_created_at_raw: String,
     entry_summary: Option<String>,
     entry_thumbnail_url: Option<String>,
     entry_metadata_json: String,
@@ -67,6 +68,7 @@ struct ExistingFeedRow {
 struct NormalizedFeedFields<'a> {
     feed_url: &'a str,
     raw_entry_title: &'a str,
+    raw_created_at: Option<UtcDateTime>,
     det_id: String,
     entry_hlc: String,
     fs_hlc: String,
@@ -81,6 +83,7 @@ struct NormalizedFeedFields<'a> {
     clean_err_by: Option<&'a str>,
     clean_consecutive_failures: i64,
     interval: i64,
+    feed_url_rewritten: bool,
 }
 
 impl<'a> NormalizedFeedFields<'a> {
@@ -111,6 +114,7 @@ impl<'a> NormalizedFeedFields<'a> {
         Self {
             feed_url,
             raw_entry_title: rec.title.trim(),
+            raw_created_at: rec.created_at,
             det_id,
             entry_hlc,
             fs_hlc,
@@ -129,6 +133,7 @@ impl<'a> NormalizedFeedFields<'a> {
                 fs.consecutive_failures,
             ),
             interval: fs.poll_interval.clamp(5, 1440),
+            feed_url_rewritten: prep.feed_url_rewritten,
         }
     }
 }
@@ -151,6 +156,7 @@ struct ResolvedExistingFeedMerge<'a> {
     telemetry_changed_for_effective_url: bool,
     target_site_url: Option<&'a str>,
     target_thumb: Option<&'a str>,
+    converged_created_at: Option<UtcDateTime>,
     merged_metadata_json: String,
     yt_channel_id: Option<String>,
 }
@@ -186,6 +192,8 @@ impl ResolvedExistingFeedMerge<'_> {
         self.config_newer
             || self.kind_mismatch(existing)
             || self.apply_url_change()
+            || self.converged_created_at.is_some()
+            || (self.merged_type != FeedType::Rss && existing.fetch_full_content)
             || self.title_outcome.feed_title.as_deref() != existing.feed_title.as_deref()
             || self.entry_title_diverged(existing)
             || self.merged_type != existing.source_type
@@ -224,11 +232,16 @@ impl ResolvedExistingFeedMerge<'_> {
         now: UtcDateTime,
         since_seq: i64,
     ) -> bool {
+        let existing_created_at =
+            UtcDateTime::parse_sqlite_or_rfc3339(&existing.entry_created_at_raw);
         existing.entry_sync_seq <= since_seq
             && compare_hlc(&fields.fs_hlc, &existing.hlc).is_gt()
             && compare_hlc(&fields.entry_hlc, &existing.entry_hlc).is_gt()
             && self.url_change == FeedUrlChangeDisposition::Unchanged
             && !self.kind_mismatch(existing)
+            && self.converged_created_at.is_none()
+            && (fields.raw_created_at.is_none() || existing_created_at == fields.raw_created_at)
+            && (self.merged_type == FeedType::Rss || !fs.fetch_full_content)
             && !self.title_outcome.needs_heal_hlc_bump
             && self.title_outcome.feed_title.as_deref() == fs.feed_title.as_deref()
             && self.title_outcome.title == fields.raw_entry_title
@@ -252,6 +265,7 @@ struct FeedMergeOutcome {
     url_changed: bool,
     deferred_url_collision: bool,
     is_clean_echo: bool,
+    reclassify_items_to: Option<FeedType>,
 }
 
 pub(super) type Pass1aPartition<'a> = (
@@ -346,6 +360,20 @@ fn resolve_existing_feed_telemetry(
     (inc_telemetry, merged_telemetry, poll_matches_effective_url, changed)
 }
 
+fn converge_feed_created_at(
+    existing_raw: &str,
+    incoming: Option<UtcDateTime>,
+    now: UtcDateTime,
+) -> Option<UtcDateTime> {
+    let existing_created_at = UtcDateTime::parse_sqlite_or_rfc3339(existing_raw);
+    let incoming_created_at = clamp_incoming_timestamp_opt(incoming, now);
+    match (existing_created_at, incoming_created_at) {
+        (Some(ex), Some(inc)) if inc < ex => Some(inc),
+        (None, Some(inc)) => Some(inc),
+        _ => None,
+    }
+}
+
 fn resolve_existing_feed_merge<'a>(
     existing: &'a ExistingFeedRow,
     fs: &SyncFeedSource,
@@ -438,6 +466,9 @@ fn resolve_existing_feed_merge<'a>(
     } else {
         existing.entry_metadata_json.clone()
     };
+    let converged_created_at =
+        converge_feed_created_at(&existing.entry_created_at_raw, fields.raw_created_at, now);
+
     let yt_channel_id = (merged_type == FeedType::Youtube)
         .then(|| crate::util::media_urls::extract_youtube_channel_id(target_feed_url))
         .flatten();
@@ -453,6 +484,7 @@ fn resolve_existing_feed_merge<'a>(
         telemetry_changed_for_effective_url,
         target_site_url,
         target_thumb,
+        converged_created_at,
         merged_metadata_json,
         yt_channel_id,
     }
@@ -589,7 +621,8 @@ impl SyncRepo<'_> {
         let existing: Option<ExistingFeedRow> = sqlx::query_as(
             "SELECT fs.collection_id, fs.feed_url, fs.source_type, e.kind AS entry_kind,
                     fs.feed_title, fs.site_url, fs.language AS feed_language,
-                    e.title AS entry_title, e.summary AS entry_summary,
+                    e.title AS entry_title, e.created_at AS entry_created_at_raw,
+                    e.summary AS entry_summary,
                     e.thumbnail_url AS entry_thumbnail_url, e.metadata_json AS entry_metadata_json,
                     fs.last_polled_at, fs.last_polled_by, fs.last_error, fs.last_error_by,
                     fs.consecutive_failures, fs.is_active, fs.include_shorts,
@@ -599,20 +632,34 @@ impl SyncRepo<'_> {
              JOIN entries e ON e.id = fs.collection_id
              WHERE fs.collection_id = ?
                 OR fs.feed_url = ?
+                OR EXISTS (
+                    SELECT 1 FROM entry_identifiers ei
+                    WHERE ei.entry_id = fs.collection_id
+                      AND ei.scheme = 'feed_url'
+                      AND ei.value = ?
+                )
                 OR (? = '' AND fs.collection_id = ?)
              ORDER BY CASE
                  WHEN fs.collection_id = ? THEN 0
                  WHEN fs.feed_url = ? THEN 1
-                 ELSE 2
+                 WHEN EXISTS (
+                     SELECT 1 FROM entry_identifiers ei
+                     WHERE ei.entry_id = fs.collection_id
+                       AND ei.scheme = 'feed_url'
+                       AND ei.value = ?
+                 ) THEN 2
+                 ELSE 3
              END
              LIMIT 1",
         )
         .bind(incoming_id)
         .bind(feed_url)
+        .bind(&nat_key)
         .bind(incoming_id)
         .bind(&det_id)
         .bind(incoming_id)
         .bind(feed_url)
+        .bind(&nat_key)
         .fetch_optional(tx.conn())
         .await?;
 
@@ -653,6 +700,9 @@ impl SyncRepo<'_> {
             && rec.title == fields.raw_entry_title
             && !outcome.url_changed
             && !outcome.deferred_url_collision;
+        if let Some(new_type) = outcome.reclassify_items_to {
+            ctx.deferred_feed_type_reclassifications.push((outcome.local_id.clone(), new_type));
+        }
         ctx.echo(|s| s.entries.record(outcome.local_id.clone(), is_clean));
         ctx.id_resolver.record(&rec.id, &outcome.local_id);
         Ok(Some(outcome))
@@ -689,23 +739,14 @@ impl SyncRepo<'_> {
         incoming_url: &str,
     ) -> Result<bool> {
         let incoming_nat_key = feed_natural_key(incoming_url);
-        let conflicting_owner: Option<String> = sqlx::query_scalar(
-            "SELECT fs.collection_id FROM feed_sources fs
-             WHERE fs.collection_id != ?
-               AND (fs.feed_url = ? OR EXISTS (
-                   SELECT 1 FROM entry_identifiers ei
-                   WHERE ei.entry_id = fs.collection_id
-                     AND ei.scheme = 'feed_url'
-                     AND ei.value = ?
-               ))
-             LIMIT 1",
+        if FeedRepo::has_conflicting_feed_url_owner_in_tx(
+            tx,
+            &existing.collection_id,
+            incoming_url,
+            &incoming_nat_key,
         )
-        .bind(&existing.collection_id)
-        .bind(incoming_url)
-        .bind(&incoming_nat_key)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if conflicting_owner.is_some() {
+        .await?
+        {
             tracing::warn!(
                 collection_id = %existing.collection_id,
                 incoming_url = %incoming_url,
@@ -714,6 +755,23 @@ impl SyncRepo<'_> {
             return Ok(false);
         }
         Ok(true)
+    }
+
+    async fn maybe_mint_title_heal_hlc_in_tx(
+        tx: &mut WriteTx<'_>,
+        existing: &ExistingFeedRow,
+        fields: &NormalizedFeedFields<'_>,
+        needs_heal: bool,
+        now: UtcDateTime,
+    ) -> Result<Option<String>> {
+        if !needs_heal {
+            return Ok(None);
+        }
+        let now_ms = now.timestamp_millis();
+        tx.witness_hlc(&existing.hlc, now_ms).await?;
+        tx.witness_hlc(&fields.fs_hlc, now_ms).await?;
+        tx.witness_hlc(&fields.entry_hlc, now_ms).await?;
+        Ok(Some(tx.next_hlc_at(now_ms).await?))
     }
 
     async fn update_existing_feed_in_tx(
@@ -754,6 +812,7 @@ impl SyncRepo<'_> {
                 url_changed: false,
                 deferred_url_collision: false,
                 is_clean_echo: false,
+                reclassify_items_to: None,
             });
         }
 
@@ -761,15 +820,16 @@ impl SyncRepo<'_> {
         // Advance HLC when healing/guarding a placeholder title out-of-LWW-order so every peer
         // (including legacy peers holding the poisoned URL at `existing.hlc` or `fields.fs_hlc`)
         // converges to the healed title. Do not advance on a deferred URL collision.
-        let minted_hlc = if plan.title_outcome.needs_heal_hlc_bump {
-            let now_ms = now.timestamp_millis();
-            tx.witness_hlc(&existing.hlc, now_ms).await?;
-            tx.witness_hlc(&fields.fs_hlc, now_ms).await?;
-            tx.witness_hlc(&fields.entry_hlc, now_ms).await?;
-            Some(tx.next_hlc_at(now_ms).await?)
-        } else {
-            None
-        };
+        let needs_rewrite_hlc_bump =
+            fields.feed_url_rewritten && config_newer && !plan.deferred_url_collision();
+        let minted_hlc = Self::maybe_mint_title_heal_hlc_in_tx(
+            tx,
+            &existing,
+            fields,
+            plan.title_outcome.needs_heal_hlc_bump || needs_rewrite_hlc_bump,
+            now,
+        )
+        .await?;
         let fallback_hlc = if config_newer && !plan.deferred_url_collision() {
             fields.fs_hlc.as_str()
         } else {
@@ -793,13 +853,19 @@ impl SyncRepo<'_> {
             plan.resolve_final_entry_hlc(&existing, fields, target_hlc, minted_hlc.is_some());
         Self::persist_existing_feed_entry_in_tx(
             tx.conn(),
-            &existing.collection_id,
+            &existing,
             fields,
             &plan,
             now,
             final_entry_hlc,
         )
         .await?;
+
+        let reclassify_items_to = matches!(
+            (existing.source_type, plan.merged_type),
+            (FeedType::Rss, FeedType::Podcast) | (FeedType::Podcast, FeedType::Rss)
+        )
+        .then_some(plan.merged_type);
 
         let is_clean_echo = minted_hlc.is_none()
             && final_entry_hlc == fields.entry_hlc
@@ -821,6 +887,7 @@ impl SyncRepo<'_> {
             url_changed,
             deferred_url_collision,
             is_clean_echo,
+            reclassify_items_to,
         })
     }
 
@@ -837,8 +904,8 @@ impl SyncRepo<'_> {
         let target_active = if config_newer { fs.is_active } else { existing.is_active };
         let target_include_shorts =
             if config_newer { fs.include_shorts } else { existing.include_shorts };
-        let target_fetch_full_content =
-            if config_newer { fs.fetch_full_content } else { existing.fetch_full_content };
+        let target_fetch_full_content = plan.merged_type == FeedType::Rss
+            && if config_newer { fs.fetch_full_content } else { existing.fetch_full_content };
         let target_show_in_inbox = if config_newer {
             fs.show_in_inbox.unwrap_or(existing.show_in_inbox)
         } else {
@@ -981,12 +1048,13 @@ impl SyncRepo<'_> {
 
     async fn persist_existing_feed_entry_in_tx(
         conn: &mut SqliteConnection,
-        collection_id: &str,
+        existing: &ExistingFeedRow,
         fields: &NormalizedFeedFields<'_>,
         plan: &ResolvedExistingFeedMerge<'_>,
         now: UtcDateTime,
         final_entry_hlc: &str,
     ) -> Result<()> {
+        let collection_id = existing.collection_id.as_str();
         let clear_yt_channel_fields = plan.clear_yt_channel_fields();
         let yt_channel_url = plan
             .yt_channel_id
@@ -1003,6 +1071,7 @@ impl SyncRepo<'_> {
                  summary = CASE WHEN ? THEN COALESCE(?, summary) ELSE COALESCE(summary, ?) END,
                  thumbnail_url = ?,
                  metadata_json = ?,
+                 created_at = COALESCE(?, created_at),
                  updated_at = ?,
                  hlc = ?
              WHERE id = ?",
@@ -1018,11 +1087,33 @@ impl SyncRepo<'_> {
         .bind(fields.clean_desc)
         .bind(plan.target_thumb)
         .bind(&plan.merged_metadata_json)
+        .bind(plan.converged_created_at)
         .bind(now)
         .bind(final_entry_hlc)
         .bind(collection_id)
         .execute(&mut *conn)
         .await?;
+        if plan.converged_created_at.is_some() {
+            // `entries_sync_seq_au` does not watch `created_at`; advance `sync_seq` if no other
+            // column triggered a bump so peers pull the converged earlier subscription timestamp.
+            let current_seq: i64 = sqlx::query_scalar("SELECT sync_seq FROM entries WHERE id = ?")
+                .bind(collection_id)
+                .fetch_one(&mut *conn)
+                .await?;
+            if current_seq == existing.entry_sync_seq {
+                sqlx::query("UPDATE sync_clock SET current_seq = current_seq + 1 WHERE id = 1")
+                    .execute(&mut *conn)
+                    .await?;
+                sqlx::query(
+                    "UPDATE entries
+                     SET sync_seq = (SELECT current_seq FROM sync_clock WHERE id = 1)
+                     WHERE id = ?",
+                )
+                .bind(collection_id)
+                .execute(&mut *conn)
+                .await?;
+            }
+        }
         Ok(())
     }
 
@@ -1056,6 +1147,17 @@ impl SyncRepo<'_> {
         let created_at = clamp_incoming_timestamp(rec_created_at.unwrap_or(now), now);
         let clamped_polled_at = clamp_incoming_timestamp_opt(fs.last_polled_at, now);
         let podcast_settings = fs.sanitized_podcast_settings();
+        let effective_fetch_full_content = fs.source_type == FeedType::Rss && fs.fetch_full_content;
+        let rewritten_hlc = if fields.feed_url_rewritten {
+            let now_ms = now.timestamp_millis();
+            tx.witness_hlc(&fields.fs_hlc, now_ms).await?;
+            tx.witness_hlc(&fields.entry_hlc, now_ms).await?;
+            Some(tx.next_hlc_at(now_ms).await?)
+        } else {
+            None
+        };
+        let insert_entry_hlc = rewritten_hlc.as_deref().unwrap_or(&fields.entry_hlc);
+        let insert_feed_hlc = rewritten_hlc.as_deref().unwrap_or(&fields.fs_hlc);
         FeedRepo::insert_feed_in_tx(
             tx,
             &NewFeedRow {
@@ -1070,7 +1172,7 @@ impl SyncRepo<'_> {
                 poll_interval: fields.interval,
                 is_active: fs.is_active,
                 include_shorts: fs.include_shorts,
-                fetch_full_content: fs.fetch_full_content,
+                fetch_full_content: effective_fetch_full_content,
                 show_in_inbox: fs.show_in_inbox.unwrap_or(true),
                 podcast_settings: podcast_settings.clone(),
                 last_polled: clamped_polled_at,
@@ -1080,8 +1182,8 @@ impl SyncRepo<'_> {
                 consecutive_failures: fields.clean_consecutive_failures,
                 created_at,
                 updated_at: now,
-                entry_hlc: Some(&fields.entry_hlc),
-                feed_hlc: Some(&fields.fs_hlc),
+                entry_hlc: Some(insert_entry_hlc),
+                feed_hlc: Some(insert_feed_hlc),
             },
         )
         .await?;
@@ -1104,6 +1206,7 @@ impl SyncRepo<'_> {
             && local_id == incoming_id
             && fields.raw_entry_title == persisted_entry_title
             && rec_created_at == Some(created_at)
+            && effective_fetch_full_content == fs.fetch_full_content
             && fields.clean_feed_title == fs.feed_title.as_deref()
             && fields.clean_site_url == fs.site_url.as_deref()
             && fs.source_type != FeedType::Youtube
@@ -1114,6 +1217,7 @@ impl SyncRepo<'_> {
             url_changed: false,
             deferred_url_collision: false,
             is_clean_echo,
+            reclassify_items_to: None,
         })
     }
 }

@@ -695,6 +695,7 @@ pub struct PreparedSyncEntry {
     pub clean_duration: Option<i64>,
     pub resolved_content_type: ContentType,
     pub server_modified: bool,
+    pub feed_url_rewritten: bool,
 }
 
 /// Pre-sanitized URL and content fields passed into [`PreparedSyncEntry::from_sanitized_fields`].
@@ -708,6 +709,7 @@ pub struct SanitizedSyncEntryFields {
     pub clean_audio_url: Option<String>,
     pub clean_video_url: Option<String>,
     pub server_modified: bool,
+    pub feed_url_rewritten: bool,
 }
 
 impl PreparedSyncEntry {
@@ -814,6 +816,7 @@ impl PreparedSyncEntry {
             clean_duration,
             resolved_content_type,
             server_modified,
+            feed_url_rewritten: fields.feed_url_rewritten,
         }
     }
 
@@ -865,6 +868,7 @@ impl PreparedSyncEntry {
                 clean_audio_url,
                 clean_video_url,
                 server_modified: false,
+                feed_url_rewritten: false,
             },
         )
     }

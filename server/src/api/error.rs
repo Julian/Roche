@@ -5,7 +5,7 @@ use axum::{
     body::{Bytes, to_bytes},
     extract::{
         FromRequest, FromRequestParts, Path, Query, Request,
-        rejection::{JsonRejection, PathRejection, QueryRejection, StringRejection},
+        rejection::{JsonRejection, PathRejection, QueryRejection},
     },
     http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
@@ -321,17 +321,6 @@ impl ApiError {
             other => Self::bad_request(other.body_text()),
         }
     }
-
-    fn from_string_rejection(rejection: &StringRejection, max_bytes: Option<u64>) -> Self {
-        if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            max_bytes.map_or_else(
-                || Self::payload_too_large(rejection.body_text()),
-                |limit| Self::payload_too_large_with_limit(rejection.body_text(), limit),
-            )
-        } else {
-            Self::bad_request(rejection.body_text())
-        }
-    }
 }
 
 impl From<crate::db::DbError> for ApiError {
@@ -629,23 +618,23 @@ where
     }
 }
 
-/// RFC 9457-compliant UTF-8 String body extractor that converts `StringRejection` into
-/// `application/problem+json` and attaches [`RouteBodyLimit`] to `413 Payload Too Large` responses.
+/// RFC 9457-compliant raw byte body extractor enforcing [`RouteBodyLimit`] and mapping
+/// oversized bodies to `413 Payload Too Large` with `max_bytes` so endpoints such as OPML import
+/// can decode non-UTF-8 encodings (ISO-8859-1, Windows-1252, UTF-16) cleanly.
 #[derive(Debug, Clone, Default)]
-pub struct ProblemString(pub String);
+pub struct ProblemBytes(pub Bytes);
 
-impl<S> FromRequest<S> for ProblemString
+impl<S> FromRequest<S> for ProblemBytes
 where
     S: Send + Sync,
 {
     type Rejection = ApiError;
 
-    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
-        let max_bytes = req.extensions().get::<RouteBodyLimit>().map(|limit| limit.0);
-        match String::from_request(req, state).await {
-            Ok(value) => Ok(Self(value)),
-            Err(rejection) => Err(ApiError::from_string_rejection(&rejection, max_bytes)),
-        }
+    async fn from_request(req: Request, _state: &S) -> Result<Self, Self::Rejection> {
+        let route_limit = req.extensions().get::<RouteBodyLimit>().map(|limit| limit.0);
+        let bytes =
+            extract_bounded_body_bytes(req, route_limit, super::API_STANDARD_BODY_LIMIT).await?;
+        Ok(Self(bytes))
     }
 }
 

@@ -61,7 +61,7 @@ impl Cli {
     pub async fn run(self) -> anyhow::Result<()> {
         let cfg = self.load_config()?;
         match self.command {
-            Some(Command::Serve) | None => crate::RocheServer::run(cfg).await,
+            Some(Command::Serve) | None => Box::pin(crate::RocheServer::run(cfg)).await,
             Some(Command::Pair) => {
                 let code = crate::RocheServer::issue_pairing_code(&cfg).await?;
                 println!("{code}");
@@ -117,7 +117,8 @@ impl Cli {
             },
             Some(Command::Feeds { action }) => run_feeds_cmd(&cfg, action).await,
             Some(Command::Import { file, poll }) => {
-                let imported = crate::RocheServer::import_opml_file(&cfg, &file, poll).await?;
+                let imported =
+                    Box::pin(crate::RocheServer::import_opml_file(&cfg, &file, poll)).await?;
                 println!("Imported {imported} feeds from {}", file.display());
                 Ok(())
             }
