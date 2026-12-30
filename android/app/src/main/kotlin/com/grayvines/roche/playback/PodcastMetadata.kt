@@ -1,8 +1,16 @@
 package com.grayvines.roche.playback
 
+import com.grayvines.roche.core.SYNC_MAX_URL_LEN
+import com.grayvines.roche.core.isSyncableItemUrl
+import com.grayvines.roche.core.isSyncablePublicUrl
+import com.grayvines.roche.core.parseMetadataJsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import uniffi.roche_core.PodcastChapter as CorePodcastChapter
 import uniffi.roche_core.PodcastEpisodeMeta
 import uniffi.roche_core_ffi.podcastExtractMetadataChapters
+
+private const val METADATA_KEY_PODCASTINDEX_CHAPTER_URL = "podcastindex_chapter_url"
+private const val METADATA_KEY_PODCASTINDEX_TRANSCRIPT_URL = "podcastindex_transcript_url"
 
 internal data class PodcastEpisodeMetadataPatch(
     val chapters: List<PodcastChapter>? = null,
@@ -61,3 +69,22 @@ internal fun parseMetadataJsonChapters(metadataJson: String?): List<PodcastChapt
         ?.let(::podcastExtractMetadataChapters)
         ?.toDomainChapters()
         .orEmpty()
+
+internal fun extractPodcastChapterUrl(metadataJson: String?): String? =
+    extractMetadataUrlString(metadataJson, METADATA_KEY_PODCASTINDEX_CHAPTER_URL)?.takeIf {
+        it.length <= SYNC_MAX_URL_LEN && it.none(Char::isWhitespace) && isSyncablePublicUrl(it)
+    }
+
+internal fun extractPodcastTranscriptUrl(metadataJson: String?): String? =
+    extractMetadataUrlString(metadataJson, METADATA_KEY_PODCASTINDEX_TRANSCRIPT_URL)?.takeIf {
+        it.length <= SYNC_MAX_URL_LEN &&
+            it.none { ch -> ch.isWhitespace() || ch.isISOControl() } &&
+            isSyncableItemUrl(it)
+    }
+
+private fun extractMetadataUrlString(metadataJson: String?, key: String): String? {
+    val obj = parseMetadataJsonObject(metadataJson) ?: return null
+    val prim = obj[key] as? JsonPrimitive ?: return null
+    if (!prim.isString) return null
+    return prim.content.trim().takeIf { it.isNotEmpty() }
+}

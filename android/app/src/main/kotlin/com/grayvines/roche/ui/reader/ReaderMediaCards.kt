@@ -512,6 +512,8 @@ internal fun ReaderAudioPlayerCard(
     onPlayNext: () -> Unit,
     onToggleAudioUpNext: () -> Unit,
     modifier: Modifier = Modifier,
+    transcriptUrl: String? = null,
+    onOpenExternalUrl: (String) -> Unit = {},
 ) {
     val isCurrent = playerState != null && playerState.currentEntryId == entry.id
     val isPlaying = isCurrent && playerState.isPlaying
@@ -529,16 +531,19 @@ internal fun ReaderAudioPlayerCard(
             )
             val canQueueAudio = !entry.isArchived && !entry.isFinished
             val showOfflineAction = isDownloadingOffline || !entry.isCachedOffline
-            if (canQueueAudio || isInAudioUpNext || showOfflineAction) {
+            val showPlaybackStrip = canQueueAudio || isInAudioUpNext || showOfflineAction
+            if (showPlaybackStrip || transcriptUrl != null) {
                 RocheHairlineDivider()
                 ReaderAudioQueueActionStrip(
                     canQueueAudio = canQueueAudio,
                     isInAudioUpNext = isInAudioUpNext,
                     isDownloadingOffline = isDownloadingOffline,
                     isCachedOffline = entry.isCachedOffline,
+                    transcriptUrl = transcriptUrl,
                     onPlayNext = onPlayNext,
                     onToggleAudioUpNext = onToggleAudioUpNext,
                     onToggleOffline = onToggleOffline,
+                    onOpenExternalUrl = onOpenExternalUrl,
                 )
             }
         }
@@ -633,9 +638,11 @@ private fun ReaderAudioQueueActionStrip(
     isInAudioUpNext: Boolean,
     isDownloadingOffline: Boolean,
     isCachedOffline: Boolean,
+    transcriptUrl: String?,
     onPlayNext: () -> Unit,
     onToggleAudioUpNext: () -> Unit,
     onToggleOffline: () -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
 ) {
     FlowRow(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
@@ -663,6 +670,16 @@ private fun ReaderAudioQueueActionStrip(
             isCachedOffline = isCachedOffline,
             onToggleOffline = onToggleOffline,
         )
+        if (transcriptUrl != null) {
+            HeaderActionButton(
+                label = "Transcript ↗",
+                contentDescription = "Open transcript in browser",
+                style = RocheButtonStyle.SECONDARY,
+                horizontalPadding = 12.dp,
+                onClick = { onOpenExternalUrl(transcriptUrl) },
+                modifier = Modifier.testTag("reader_audio_transcript_btn"),
+            )
+        }
     }
 }
 

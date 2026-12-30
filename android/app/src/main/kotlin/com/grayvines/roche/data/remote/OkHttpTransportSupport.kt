@@ -299,6 +299,8 @@ internal suspend fun readBoundedHttpResponse(
     maxTextBytesCap: Int = defaultTextMaxBytes,
 ): HttpResponse {
     val statusCode = response.code
+    val permanentRedirectUrl =
+        response.header(INTERNAL_PERMANENT_REDIRECT_HEADER)?.trim()?.takeIf { it.isNotEmpty() }
     val headers = flattenOkHttpHeaders(response.headers)
     val finalUrl = response.request.url.toString()
     val isSuccess = statusCode in HTTP_OK_START..HTTP_OK_END
@@ -309,6 +311,7 @@ internal suspend fun readBoundedHttpResponse(
             body = "",
             headers = headers,
             finalUrl = finalUrl,
+            permanentRedirectUrl = permanentRedirectUrl,
         )
     }
     val maxBytes =
@@ -344,6 +347,7 @@ internal suspend fun readBoundedHttpResponse(
         headers = headers,
         bodyBytes = wireBytes.takeIf { request.expectBinary },
         finalUrl = finalUrl,
+        permanentRedirectUrl = permanentRedirectUrl,
     )
 }
 
@@ -778,6 +782,7 @@ internal fun flattenOkHttpHeaders(headers: Headers): Map<String, String> {
     val canonicalKeyByLower = HashMap<String, String>(headers.size)
     for (i in 0 until headers.size) {
         val rawName = headers.name(i)
+        if (rawName.equals(INTERNAL_PERMANENT_REDIRECT_HEADER, ignoreCase = true)) continue
         val rawValue = headers.value(i)
         val lower = rawName.lowercase(Locale.ROOT)
         val existingKey = canonicalKeyByLower[lower]

@@ -70,6 +70,7 @@ import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ReaderRebroadcastBundle
 import com.grayvines.roche.model.ReaderSimulcastBundle
 import com.grayvines.roche.playback.PodcastPlayerState
+import com.grayvines.roche.playback.extractPodcastTranscriptUrl
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.playback.smarttube.toSmartTubeVideoRequest
 import com.grayvines.roche.reader.ArticleBlock
@@ -1033,17 +1034,13 @@ private fun LazyListScope.readerPreBodyItems(
             )
         }
     }
-    content.simulcast.audioEntry?.let { audioEntry ->
-        item(key = "reader_audio_bar") {
-            ReaderAudioBarSlot(
-                entry = audioEntry,
-                playerStateFlow = playerStateFlow,
-                isDownloadingOffline = content.simulcast.isAudioDownloadingOffline,
-                callbacks = callbacks,
-                modifier = proseModifier,
-            )
-        }
-    }
+    readerAudioBarItem(
+        entry = entry,
+        content = content,
+        playerStateFlow = playerStateFlow,
+        proseModifier = proseModifier,
+        callbacks = callbacks,
+    )
     content.simulcast.videoEntry?.let { videoEntry ->
         item(key = "reader_video_hero") {
             ReaderVideoMediaSlot(
@@ -1068,6 +1065,29 @@ private fun LazyListScope.readerPreBodyItems(
                 modifier = proseModifier,
             )
         }
+    }
+}
+
+private fun LazyListScope.readerAudioBarItem(
+    entry: InboxEntry,
+    content: ReaderContentBundle,
+    playerStateFlow: StateFlow<PodcastPlayerState>?,
+    proseModifier: Modifier,
+    callbacks: ReaderArticleCallbacks,
+) {
+    val audioEntry = content.simulcast.audioEntry ?: return
+    val transcriptUrl =
+        extractPodcastTranscriptUrl(audioEntry.metadataJson)
+            ?: extractPodcastTranscriptUrl(entry.metadataJson)
+    item(key = "reader_audio_bar") {
+        ReaderAudioBarSlot(
+            entry = audioEntry,
+            playerStateFlow = playerStateFlow,
+            isDownloadingOffline = content.simulcast.isAudioDownloadingOffline,
+            transcriptUrl = transcriptUrl,
+            callbacks = callbacks,
+            modifier = proseModifier,
+        )
     }
 }
 
@@ -1123,6 +1143,7 @@ private fun ReaderAudioBarSlot(
     entry: InboxEntry,
     playerStateFlow: StateFlow<PodcastPlayerState>?,
     isDownloadingOffline: Boolean,
+    transcriptUrl: String?,
     callbacks: ReaderArticleCallbacks,
     modifier: Modifier = Modifier,
 ) {
@@ -1132,11 +1153,13 @@ private fun ReaderAudioBarSlot(
         playerState = playerState,
         isDownloadingOffline = isDownloadingOffline,
         isInAudioUpNext = callbacks.isInAudioUpNext,
+        transcriptUrl = transcriptUrl,
         onTogglePlay = callbacks.onToggleAudio,
         onOpenPlayer = callbacks.onOpenAudioPlayer,
         onToggleOffline = callbacks.onToggleOfflineAudio,
         onPlayNext = callbacks.onPlayNextAudio,
         onToggleAudioUpNext = callbacks.onToggleAudioUpNext,
+        onOpenExternalUrl = callbacks.onOpenExternalUrl,
         modifier = modifier,
     )
 }

@@ -90,6 +90,7 @@ internal class PublicUrlRedirectInterceptor(
         val initial = chain.request()
         val initialTarget =
             validateAndUpgradePublicUrl(initial.url.toString(), isCleartextPermitted)
+        val initialUrl = initialTarget.canonicalUrl.substringBefore('#')
         var currentUrl = initialTarget.canonicalUrl
         var currentRequest =
             initial
@@ -97,11 +98,19 @@ internal class PublicUrlRedirectInterceptor(
                 .url(parseValidatedHttpUrl(currentUrl))
                 .removeHeader(HEADER_HOST)
                 .build()
+        var redirectCount = 0
+        var allPermanent = true
 
         for (hop in 0..maxRedirects) {
             val response = chain.proceed(currentRequest)
             if (response.code !in REDIRECT_STATUS_CODES) {
-                return response
+                return attachPermanentRedirectMetadata(
+                    response = response,
+                    initialUrl = initialUrl,
+                    finalUrl = currentUrl,
+                    redirectCount = redirectCount,
+                    allPermanent = allPermanent,
+                )
             }
             val (statusCode, location) =
                 response.use { res -> res.code to extractRedirectLocation(res) }
@@ -113,10 +122,32 @@ internal class PublicUrlRedirectInterceptor(
                     location = location,
                     hop = hop,
                 )
+            allPermanent = allPermanent && statusCode in PERMANENT_REDIRECT_STATUS_CODES
+            redirectCount++
             currentRequest = nextRequest
             currentUrl = nextUrl
         }
         throw IOException(TOO_MANY_REDIRECTS_MESSAGE)
+    }
+
+    private fun attachPermanentRedirectMetadata(
+        response: Response,
+        initialUrl: String,
+        finalUrl: String,
+        redirectCount: Int,
+        allPermanent: Boolean,
+    ): Response {
+        val builder = response.newBuilder().removeHeader(INTERNAL_PERMANENT_REDIRECT_HEADER)
+        val cleanFinal = finalUrl.substringBefore('#')
+        val isVerifiedPermanent =
+            redirectCount > 0 &&
+                allPermanent &&
+                response.code in HTTP_OK_START..HTTP_OK_END &&
+                cleanFinal != initialUrl
+        if (isVerifiedPermanent) {
+            builder.header(INTERNAL_PERMANENT_REDIRECT_HEADER, cleanFinal)
+        }
+        return builder.build()
     }
 
     private fun resolveNextRedirect(

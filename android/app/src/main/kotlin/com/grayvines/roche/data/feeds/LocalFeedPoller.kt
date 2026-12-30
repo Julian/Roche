@@ -98,6 +98,17 @@ internal data class ParsedFeedBatch(
     val resolvedFeedType: String? = null,
     val rawFfiItems: List<ParsedFeedItem>? = null,
     val episodeFallbackThumbnailUrl: String? = null,
+    val newFeedUrl: String? = null,
+)
+
+internal data class PolledFeedOutcome(
+    val itemCount: Int,
+    val effectiveFeedUrl: String,
+)
+
+internal data class FetchedFeedBatch(
+    val batch: ParsedFeedBatch,
+    val permanentRedirectUrl: String? = null,
 )
 
 internal enum class FeedPollAbortReason {
@@ -146,7 +157,35 @@ internal object LocalFeedPoller {
         prefetchedBatch: ParsedFeedBatch? = null,
         clock: () -> Instant = { Instant.now().truncatedTo(ChronoUnit.SECONDS) },
         faviconCooldown: FeedFaviconDiscoveryCooldown = defaultFeedFaviconCooldown,
+        migrationLoopGuard: FeedMigrationLoopGuard = defaultFeedMigrationLoopGuard,
     ): Result<Int> =
+        pollFeedDetailed(
+                dao = dao,
+                publicWebFetcher = publicWebFetcher,
+                feed = feed,
+                localPeerId = localPeerId,
+                writeLock = writeLock,
+                nowInstant = nowInstant,
+                prefetchedBatch = prefetchedBatch,
+                clock = clock,
+                faviconCooldown = faviconCooldown,
+                migrationLoopGuard = migrationLoopGuard,
+            )
+            .map { it.itemCount }
+
+    @Suppress("LongParameterList")
+    suspend fun pollFeedDetailed(
+        dao: RocheDao,
+        publicWebFetcher: PublicWebFetcher,
+        feed: FeedRow,
+        localPeerId: String,
+        writeLock: DbWriteLock,
+        nowInstant: Instant? = null,
+        prefetchedBatch: ParsedFeedBatch? = null,
+        clock: () -> Instant = { Instant.now().truncatedTo(ChronoUnit.SECONDS) },
+        faviconCooldown: FeedFaviconDiscoveryCooldown = defaultFeedFaviconCooldown,
+        migrationLoopGuard: FeedMigrationLoopGuard = defaultFeedMigrationLoopGuard,
+    ): Result<PolledFeedOutcome> =
         withContext(Dispatchers.Default) {
             pollFeedInternal(
                 dao = dao,
@@ -157,6 +196,7 @@ internal object LocalFeedPoller {
                 prefetchedBatch = prefetchedBatch,
                 writeLock = writeLock,
                 faviconCooldown = faviconCooldown,
+                migrationLoopGuard = migrationLoopGuard,
             )
         }
 
@@ -169,12 +209,15 @@ internal object LocalFeedPoller {
         prefetchedBatch: ParsedFeedBatch?,
         writeLock: DbWriteLock,
         faviconCooldown: FeedFaviconDiscoveryCooldown,
-    ): Result<Int> {
+        migrationLoopGuard: FeedMigrationLoopGuard,
+    ): Result<PolledFeedOutcome> {
         val fetchUrl = canonicalizeFeedUrl(feed.url)
         val syncableFeed = isSyncablePublicUrl(feed.url)
         val effectiveNodeId = localPeerId.ifBlank { DEFAULT_LOCAL_HLC_NODE }
-        val batch =
-            prefetchedBatch?.let { retargetBatchItemsForFeedType(it, feed.feedType) }
+        val fetched =
+            prefetchedBatch?.let {
+                FetchedFeedBatch(batch = retargetBatchItemsForFeedType(it, feed.feedType))
+            }
                 ?: fetchAndParseFeedBatch(
                         dao = dao,
                         publicWebFetcher = publicWebFetcher,
@@ -189,6 +232,7 @@ internal object LocalFeedPoller {
                     .getOrElse { error ->
                         return Result.failure(error)
                     }
+        val batch = fetched.batch
 
         val nowIso = formatUtcMillisIso(resolveNow())
         val upsertResult =
@@ -206,29 +250,25 @@ internal object LocalFeedPoller {
         upsertResult.abortReason?.let { reason ->
             return Result.failure(FeedPollAbortedException(reason, feed.title))
         }
-        val effectiveFeed = upsertResult.effectiveFeed ?: feed
-        runPostPollEnrichments(
-            dao = dao,
-            publicWebFetcher = publicWebFetcher,
-            originalFeed = feed,
-            effectiveFeed = effectiveFeed,
-            batch = batch,
-            upsertResult = upsertResult,
-            nowIso = nowIso,
-            syncableFeed = syncableFeed,
-            nodeId = effectiveNodeId,
-            writeLock = writeLock,
-            faviconCooldown = faviconCooldown,
-        )
-        val eligibleCount =
-            batch.items.count {
-                !shouldSkipShortCandidate(effectiveFeed, it) &&
-                    !shouldSkipPodcastCandidate(effectiveFeed, it)
-            }
-        return Result.success(maxOf(upsertResult.newCount, eligibleCount))
+        val baseFeed = upsertResult.effectiveFeed ?: feed
+        val outcome =
+            finalizePolledFeed(
+                dao = dao,
+                publicWebFetcher = publicWebFetcher,
+                originalFeed = feed,
+                baseFeed = baseFeed,
+                fetched = fetched,
+                upsertResult = upsertResult,
+                nowIso = nowIso,
+                nodeId = effectiveNodeId,
+                writeLock = writeLock,
+                faviconCooldown = faviconCooldown,
+                migrationLoopGuard = migrationLoopGuard,
+            )
+        return Result.success(outcome)
     }
 
-    private suspend fun runPostPollEnrichments(
+    internal suspend fun runPostPollEnrichments(
         dao: RocheDao,
         publicWebFetcher: PublicWebFetcher,
         originalFeed: FeedRow,
@@ -290,9 +330,9 @@ internal object LocalFeedPoller {
         syncableFeed: Boolean,
         nodeId: String,
         writeLock: DbWriteLock,
-    ): Result<ParsedFeedBatch> {
-        val xml =
-            publicWebFetcher.fetchFeedXml(fetchUrl).getOrElse { error ->
+    ): Result<FetchedFeedBatch> {
+        val payload =
+            publicWebFetcher.fetchFeedPayload(fetchUrl).getOrElse { error ->
                 val abortReason =
                     recordPollFailure(
                         dao = dao,
@@ -310,7 +350,12 @@ internal object LocalFeedPoller {
                 )
             }
         return runSuspendCatching {
-                parseFeedXml(xml = xml, feedUrl = fetchUrl, feedType = feed.feedType)
+                val parsed =
+                    parseFeedXml(xml = payload.body, feedUrl = fetchUrl, feedType = feed.feedType)
+                FetchedFeedBatch(
+                    batch = parsed,
+                    permanentRedirectUrl = payload.permanentRedirectUrl,
+                )
             }
             .fold(
                 onSuccess = { Result.success(it) },
@@ -594,12 +639,8 @@ internal object LocalFeedPoller {
         val cleanSiteUrl =
             feed.siteUrl?.takeIf { it.isNotBlank() }
                 ?: batch.siteUrl?.trim()?.takeIf(::isSyncablePublicUrl)
-        val cleanBatchThumb =
-            if (allowAutoThumbnail && feed.thumbnailUrl.isNullOrBlank()) {
-                selectRasterHttpsFaviconUrl(batch.feedThumbnailUrl, cleanSiteUrl ?: feed.url)
-            } else {
-                null
-            }
+        val resolvedThumbnailUrl =
+            resolvePolledFeedThumbnail(feed, batch, cleanSiteUrl, allowAutoThumbnail)
         return feed.copy(
             title = resolvedTitle,
             siteUrl = cleanSiteUrl,
@@ -612,7 +653,7 @@ internal object LocalFeedPoller {
             lastErrorBy = null,
             consecutiveFailures = 0,
             isLocalDirty = syncableFeed || feed.isLocalDirty,
-            thumbnailUrl = feed.thumbnailUrl?.takeIf { it.isNotBlank() } ?: cleanBatchThumb,
+            thumbnailUrl = resolvedThumbnailUrl,
         )
     }
 
@@ -683,7 +724,83 @@ internal object LocalFeedPoller {
             resolvedFeedType = effectiveFeedType,
             rawFfiItems = ffiBatch.items,
             episodeFallbackThumbnailUrl = episodeArtwork,
+            newFeedUrl = ffiBatch.newFeedUrl,
         )
+    }
+}
+
+@Suppress("LongParameterList")
+internal suspend fun LocalFeedPoller.finalizePolledFeed(
+    dao: RocheDao,
+    publicWebFetcher: PublicWebFetcher,
+    originalFeed: FeedRow,
+    baseFeed: FeedRow,
+    fetched: FetchedFeedBatch,
+    upsertResult: PolledUpsertResult,
+    nowIso: String,
+    nodeId: String,
+    writeLock: DbWriteLock,
+    faviconCooldown: FeedFaviconDiscoveryCooldown,
+    migrationLoopGuard: FeedMigrationLoopGuard,
+): PolledFeedOutcome {
+    val migratedUrl =
+        maybePersistPollFeedMigration(
+            dao = dao,
+            writeLock = writeLock,
+            feed = baseFeed,
+            publicWebFetcher = publicWebFetcher,
+            xmlNewFeedUrl = fetched.batch.newFeedUrl,
+            permanentRedirectUrl = fetched.permanentRedirectUrl,
+            nowIso = nowIso,
+            nodeId = nodeId,
+            loopGuard = migrationLoopGuard,
+        )
+    val effectiveFeed = migratedUrl?.let { baseFeed.copy(url = it) } ?: baseFeed
+    runPostPollEnrichments(
+        dao = dao,
+        publicWebFetcher = publicWebFetcher,
+        originalFeed = originalFeed,
+        effectiveFeed = effectiveFeed,
+        batch = fetched.batch,
+        upsertResult = upsertResult,
+        nowIso = nowIso,
+        syncableFeed = isSyncablePublicUrl(effectiveFeed.url),
+        nodeId = nodeId,
+        writeLock = writeLock,
+        faviconCooldown = faviconCooldown,
+    )
+    val eligibleCount =
+        fetched.batch.items.count {
+            !shouldSkipShortCandidate(effectiveFeed, it) &&
+                !shouldSkipPodcastCandidate(effectiveFeed, it)
+        }
+    return PolledFeedOutcome(
+        itemCount = maxOf(upsertResult.newCount, eligibleCount),
+        effectiveFeedUrl = effectiveFeed.url,
+    )
+}
+
+internal fun resolvePolledFeedThumbnail(
+    feed: FeedRow,
+    batch: ParsedFeedBatch,
+    cleanSiteUrl: String?,
+    allowAutoThumbnail: Boolean,
+): String? {
+    val isPodcastFeed = feed.feedType.equals(FEED_TYPE_PODCAST, ignoreCase = true)
+    val existingThumb = feed.thumbnailUrl?.takeIf { it.isNotBlank() }
+    val shouldResolveBatchThumb =
+        allowAutoThumbnail &&
+            (existingThumb == null || isPodcastFeed && !batch.feedThumbnailUrl.isNullOrBlank())
+    val cleanBatchThumb =
+        if (shouldResolveBatchThumb) {
+            selectRasterHttpsFaviconUrl(batch.feedThumbnailUrl, cleanSiteUrl ?: feed.url)
+        } else {
+            null
+        }
+    return if (isPodcastFeed && cleanBatchThumb != null) {
+        cleanBatchThumb
+    } else {
+        existingThumb ?: cleanBatchThumb
     }
 }
 
@@ -776,19 +893,16 @@ internal fun mapFfiFeedItem(
     val sanitizedHtml = sanitizeCandidateHtml(rawContent, resolvedUrl)
     val resolvedContentType =
         resolveCandidateMediaType(feedType, resolvedUrl, effectiveAudioUrl, effectiveVideoUrl)
-    val summaryMaxChars = resolveSummaryExcerptMaxChars(feedType, resolvedContentType)
-    val summarySource = item.description.takeIf { it.isNotBlank() } ?: item.contentHtml
-    val summaryText =
-        summarySource
-            ?.let { plainTextExcerpt(it, summaryMaxChars) }
-            .orEmpty()
-            .ifBlank {
-                stripInlineMathDelimiters(rawTitle)
-            }
+    val summaryText = resolveMappedItemSummary(item, feedType, resolvedContentType, rawTitle)
     val thumbnailUrl =
-        item.thumbnailUrl
-            ?: sanitizedHtml?.let { extractFirstImgUrl(it, resolvedUrl) }
-            ?: channelArtworkUrl?.takeIf { hasMedia && !isNonThumbnailUrl(it) }
+        resolveMappedItemThumbnail(
+            item = item,
+            isPodcastFeed = isPodcastFeed,
+            hasMedia = hasMedia,
+            channelArtworkUrl = channelArtworkUrl,
+            sanitizedHtml = sanitizedHtml,
+            resolvedUrl = resolvedUrl,
+        )
     val duration = if (hasMedia) item.durationSecs?.let(::formatDurationSecondsLabel) else null
     return ParsedFeedCandidateItem(
         title = rawTitle.ifBlank { resolvedUrl },
@@ -808,6 +922,39 @@ internal fun mapFfiFeedItem(
         podcastMetadata = buildPodcastMetadataPatch(item, effectiveVideoUrl),
         hasSharedUrl = item.hasSharedUrl,
     )
+}
+
+private fun resolveMappedItemSummary(
+    item: ParsedFeedItem,
+    feedType: String,
+    resolvedContentType: String,
+    rawTitle: String,
+): String {
+    val summaryMaxChars = resolveSummaryExcerptMaxChars(feedType, resolvedContentType)
+    val summarySource = item.description.takeIf { it.isNotBlank() } ?: item.contentHtml
+    return summarySource
+        ?.let { plainTextExcerpt(it, summaryMaxChars) }
+        .orEmpty()
+        .ifBlank {
+            stripInlineMathDelimiters(rawTitle)
+        }
+}
+
+private fun resolveMappedItemThumbnail(
+    item: ParsedFeedItem,
+    isPodcastFeed: Boolean,
+    hasMedia: Boolean,
+    channelArtworkUrl: String?,
+    sanitizedHtml: String?,
+    resolvedUrl: String,
+): String? {
+    val channelFallbackThumb = channelArtworkUrl?.takeIf { hasMedia && !isNonThumbnailUrl(it) }
+    val htmlThumb = { sanitizedHtml?.let { extractFirstImgUrl(it, resolvedUrl) } }
+    return if (isPodcastFeed) {
+        item.thumbnailUrl ?: channelFallbackThumb ?: htmlThumb()
+    } else {
+        item.thumbnailUrl ?: htmlThumb() ?: channelFallbackThumb
+    }
 }
 
 private fun resolveSummaryExcerptMaxChars(feedType: String, contentType: String): Int =

@@ -79,6 +79,7 @@ import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.PlayerDrawerTab
 import com.grayvines.roche.playback.PodcastChapter
 import com.grayvines.roche.playback.PodcastPlayerState
+import com.grayvines.roche.playback.extractPodcastTranscriptUrl
 import com.grayvines.roche.playback.formatPlaybackClock
 import com.grayvines.roche.playback.formatPlaybackSpeedLabel
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
@@ -89,6 +90,7 @@ import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.LocalOnOpenVideo
 import com.grayvines.roche.ui.components.LocalSmartTubeConnected
 import com.grayvines.roche.ui.components.PodcastSpeedStrip
+import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.SettingToggleRow
@@ -489,12 +491,27 @@ private fun PlayerDrawerMainTabsBody(
         Box(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
             when (activeTab) {
                 PlayerDrawerTab.SHOW_NOTES -> {
+                    val transcriptUrl =
+                        remember(entry.metadataJson) {
+                            extractPodcastTranscriptUrl(entry.metadataJson)
+                        }
                     Column(
                         modifier =
                             Modifier.fillMaxWidth()
                                 .verticalScroll(showNotesScrollState)
                                 .padding(horizontal = 20.dp, vertical = 12.dp)
                     ) {
+                        if (transcriptUrl != null) {
+                            HeaderActionButton(
+                                label = "Transcript ↗",
+                                contentDescription = "Open transcript in browser",
+                                style = RocheButtonStyle.SECONDARY,
+                                onClick = { onOpenExternalUrl(transcriptUrl) },
+                                modifier =
+                                    Modifier.padding(bottom = 12.dp)
+                                        .testTag("player_show_notes_transcript_btn"),
+                            )
+                        }
                         ReaderBodyContent(
                             entry = entry,
                             onOpenExternalUrl = onOpenExternalUrl,

@@ -318,6 +318,7 @@ class PodcastPlayerController(
         tickerJob?.cancel()
         val clampedSpeed = clampPlaybackSpeed(speed)
         val bounds = resolveInitialPlaybackBounds(entry, skipIntroSecs)
+        val hasStructuredChapters = parseMetadataJsonChapters(entry.metadataJson).isNotEmpty()
         val parsedChapters = extractBestChaptersFromEntry(entry)
         val resolvedArtworkUrl = resolvePlayerArtworkUrl(entry)
         val publicArtworkUrl = resolvePlayerPublicArtworkUrl(entry)
@@ -327,6 +328,7 @@ class PodcastPlayerController(
             skipEndingMs = clampSkipTrimMs(skipEndingSecs),
             sleepTimerMode = _state.value.sleepTimerMode,
             parsedChapters = parsedChapters,
+            hasStructuredChapters = hasStructuredChapters,
             sourceUriOrPath = sourceUriOrPath,
             remoteAudioUrl = remoteAudioUrl,
             publicArtworkUrl = publicArtworkUrl,
@@ -469,6 +471,10 @@ class PodcastPlayerController(
 
     fun refreshChaptersFromEntry(entry: InboxEntry) {
         if (_state.value.currentEntryId != entry.id) return
+        val structured = parseMetadataJsonChapters(entry.metadataJson)
+        if (structured.isNotEmpty()) {
+            runtime.hasStructuredChapters = true
+        }
         val updated = extractBestChaptersFromEntry(entry)
         if (updated.isNotEmpty() && updated != _state.value.chapters) {
             _state.update { it.copy(chapters = updated) }
@@ -476,7 +482,7 @@ class PodcastPlayerController(
     }
 
     fun refreshChaptersFromNotes(entryId: String, vararg notesCandidates: String?) {
-        if (_state.value.currentEntryId != entryId) return
+        if (_state.value.currentEntryId != entryId || runtime.hasStructuredChapters) return
         val updated = resolveChaptersFromNotes(notesCandidates)
         if (updated.isNotEmpty() && updated != _state.value.chapters) {
             _state.update { it.copy(chapters = updated) }
@@ -851,6 +857,7 @@ internal class PlaybackSessionRuntime {
     @Volatile var backendFailed: Boolean = false
     @Volatile var lastPersistedEntryId: String? = null
     @Volatile var lastPersistedProgress: Double = -1.0
+    @Volatile var hasStructuredChapters: Boolean = false
 
     @Suppress("LongParameterList")
     fun prepareForEntry(
@@ -859,6 +866,7 @@ internal class PlaybackSessionRuntime {
         skipEndingMs: Long,
         sleepTimerMode: SleepTimerMode,
         parsedChapters: List<PodcastChapter>,
+        hasStructuredChapters: Boolean = false,
         sourceUriOrPath: String,
         remoteAudioUrl: String?,
         publicArtworkUrl: String?,
@@ -867,6 +875,7 @@ internal class PlaybackSessionRuntime {
         pendingResumeProgress = bounds.pendingResume
         pendingSkipIntroMs = bounds.pendingSkipIntroMs
         this.announceIntroSkip = announceIntroSkip
+        this.hasStructuredChapters = hasStructuredChapters
         activeSkipEndingMs = skipEndingMs
         skipEndingBypassed = false
         lastSkippedOutroSecs = null
@@ -918,5 +927,6 @@ internal class PlaybackSessionRuntime {
         backendFailed = false
         lastPersistedEntryId = null
         lastPersistedProgress = -1.0
+        hasStructuredChapters = false
     }
 }

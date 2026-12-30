@@ -531,24 +531,40 @@ internal class MainInboxReaderDelegate(
     }
 
     private suspend fun performSetFeedAutoDownload(feedId: String, enabled: Boolean) {
-        host.repository.feeds.setFeedAutoDownload(feedId = feedId, enabled = enabled)
-        val msg =
-            if (enabled) {
-                "Auto-downloading new episodes for this podcast"
-            } else {
-                "Disabled auto-download for this podcast"
+        host.repository.feeds
+            .setFeedAutoDownload(feedId = feedId, enabled = enabled)
+            .onSuccess { updatedEnabled ->
+                val msg =
+                    if (updatedEnabled) {
+                        "Auto-downloading new episodes for this podcast"
+                    } else {
+                        "Disabled auto-download for this podcast"
+                    }
+                host.showFeedStatusFeedback(feedId = feedId, message = msg)
             }
-        host.showFeedStatusFeedback(feedId = feedId, message = msg)
+            .onFailure { error ->
+                host.showFeedStatusFeedback(
+                    feedId = feedId,
+                    message = "Feed update failed (${formatErrorDetail(error, "error")})",
+                    isError = true,
+                )
+            }
     }
 
     private suspend fun performSetFeedPlaybackSpeed(feedId: String, speed: Float?) {
         val clamped = speed?.let(::clampPlaybackSpeed)
-        host.repository.feeds.setFeedPlaybackSpeed(feedId = feedId, speed = clamped)
-        val currentEntryId = host.playerController.state.value.currentEntryId
-        val activeEntry = currentEntryId?.let { id -> host.repository.inbox.loadInboxEntry(id) }
-        if (activeEntry?.feedId == feedId && clamped != null) {
-            host.playerController.setPlaybackSpeed(clamped)
-        }
+        host.repository.feeds
+            .setFeedPlaybackSpeed(feedId = feedId, speed = clamped)
+            .onSuccess { updated ->
+                host.syncActiveFeedPlayback(feedId = feedId, settings = updated)
+            }
+            .onFailure { error ->
+                host.showFeedStatusFeedback(
+                    feedId = feedId,
+                    message = "Feed update failed (${formatErrorDetail(error, "error")})",
+                    isError = true,
+                )
+            }
     }
 }
 

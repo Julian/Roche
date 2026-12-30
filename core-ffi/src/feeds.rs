@@ -10,17 +10,17 @@ use roche_core::{
         YouTubeBrowsePage, backfill_podcast_metadata_json_with_progress,
         build_youtube_browse_continuation_url, build_youtube_browse_post_body,
         clean_non_placeholder_title, count_antennapod_queue_changes, discover_feed_metadata,
-        export_opml_xml, extract_html_favicon_urls, extract_podcast_metadata_from_json_str,
-        extract_youtube_html_channel_avatar, extract_youtube_video_duration_secs,
-        format_plain_text_description_html, is_placeholder_feed_title,
-        is_url_placeholder_feed_title, is_valid_youtube_api_key, is_valid_youtube_client_version,
-        is_valid_youtube_continuation_token, map_antennapod_episode, map_antennapod_feed,
-        matches_podcast_episode_filter, merge_antennapod_feed_settings,
-        merge_antennapod_queue_order, parse_chapters_from_episode_notes, parse_duration_secs,
-        parse_feed_xml, parse_podcast_json_chapters,
-        parse_youtube_browse_continuation_with_options, parse_youtube_browse_html_with_options,
-        resolve_subscribed_feed_title, sanitize_entry_metadata_podcast_json_str,
-        validate_antennapod_db_header,
+        export_opml_xml, extract_html_favicon_urls, extract_overcast_itunes_id_from_html,
+        extract_podcast_metadata_from_json_str, extract_youtube_html_channel_avatar,
+        extract_youtube_video_duration_secs, format_plain_text_description_html,
+        is_placeholder_feed_title, is_url_placeholder_feed_title, is_valid_youtube_api_key,
+        is_valid_youtube_client_version, is_valid_youtube_continuation_token,
+        map_antennapod_episode, map_antennapod_feed, matches_podcast_episode_filter,
+        merge_antennapod_feed_settings, merge_antennapod_queue_order,
+        parse_chapters_from_episode_notes, parse_duration_secs, parse_feed_xml,
+        parse_podcast_json_chapters, parse_youtube_browse_continuation_with_options,
+        parse_youtube_browse_html_with_options, resolve_subscribed_feed_title,
+        sanitize_entry_metadata_podcast_json_str, validate_antennapod_db_header,
     },
 };
 use url::Url;
@@ -131,10 +131,7 @@ pub fn opml_parse_document(opml_xml: String) -> Result<Vec<OpmlOutline>, FfiFeed
     if opml_xml.len() > MAX_OPML_INPUT_BYTES {
         return Err(invalid_input("OPML file is too large"));
     }
-    if opml_xml.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    Ok(OpmlDocument::parse(&opml_xml))
+    OpmlDocument::parse_strict(&opml_xml).map_err(invalid_input)
 }
 
 #[uniffi::export]
@@ -178,6 +175,13 @@ pub fn feed_discover_metadata(raw_html: String, base_url: String) -> DiscoveredF
         return DiscoveredFeedMetadata::default();
     };
     discover_feed_metadata(&raw_html, &parsed_url)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn feed_extract_overcast_itunes_id(raw_html: String, base_url: String) -> Option<String> {
+    let parsed_url = Url::parse(base_url.trim()).ok()?;
+    extract_overcast_itunes_id_from_html(&raw_html, &parsed_url)
 }
 
 // ---------------------------------------------------------------------------
@@ -889,5 +893,25 @@ mod tests {
         assert!(!outlines[0].explicit_feed_type);
         assert_eq!(outlines[1].feed_type, FeedType::Rss);
         assert!(outlines[1].explicit_feed_type);
+
+        // 5. Strict OPML validation rejects plain text, RSS XML, and truncated OPML
+        assert!(opml_parse_document("not opml at all".to_owned()).is_err());
+        assert!(opml_parse_document("<rss version=\"2.0\"><channel/></rss>".to_owned()).is_err());
+        assert!(
+            opml_parse_document("<opml version=\"2.0\"><body><outline text=\"Unclosed".to_owned())
+                .is_err()
+        );
+
+        // 6. Overcast HTML5 iTunes ID extraction across FFI
+        let overcast_html = r#"<html><head><script>if (a < b) { x = "/itunes111"; }</script></head>
+            <body><!-- <a href="/itunes222">c</a> --><a data-href="/itunes999" href="/about">x</a>
+            <a title="1 > 0" href="/itunes123456">Show</a></body></html>"#;
+        assert_eq!(
+            feed_extract_overcast_itunes_id(
+                overcast_html.to_owned(),
+                "https://overcast.fm/+AbCdEf".to_owned()
+            ),
+            Some("123456".to_owned())
+        );
     }
 }

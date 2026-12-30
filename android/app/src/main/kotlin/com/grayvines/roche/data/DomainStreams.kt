@@ -434,6 +434,9 @@ internal constructor(
     internal val liveEntryExistenceStamp: Flow<Pair<Long, Long>> =
         throttledStampFlow.map { it.entriesStamp to it.statesStamp }.distinctUntilChanged()
 
+    internal val liveFeedExistenceStamp: Flow<Long> =
+        throttledStampFlow.map { it.feedsStamp }.distinctUntilChanged()
+
     internal fun shellUnreadSnapshot(
         optimisticIdsProvider: () -> Set<String>
     ): Flow<ShellUnreadSnapshot> =

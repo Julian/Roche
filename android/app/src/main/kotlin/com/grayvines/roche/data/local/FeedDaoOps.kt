@@ -37,6 +37,7 @@ import com.grayvines.roche.model.sanitizePodcastPlaybackSpeed
 import com.grayvines.roche.model.sanitizePodcastSkipSeconds
 
 private const val SOURCE_TYPE_YOUTUBE = "youtube"
+private const val SCHEME_FEED_URL = "feed_url"
 
 internal fun entryKindForFeedTypeWire(feedType: String): String =
     when {
@@ -53,30 +54,29 @@ internal suspend fun RocheDao.upsertFeed(
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
 ) {
     executeInTransaction {
-        val nowIso = feed.lastPolled ?: nowUtcIso()
+        val currentNowIso = nowUtcIso()
+        val hlcFallbackIso = feed.lastPolled ?: currentNowIso
         val existingEntry = getEntryById(feed.id)
         val existingSource = getFeedSourceById(feed.id)
         val effectiveHlc =
-            resolveFeedEffectiveHlc(feed, existingSource, nowIso, markDirty, hlcOverride, nodeId)
+            resolveFeedEffectiveHlc(
+                feed,
+                existingSource,
+                hlcFallbackIso,
+                markDirty,
+                hlcOverride,
+                nodeId,
+            )
         val isYoutube = feed.feedType.equals(SOURCE_TYPE_YOUTUBE, ignoreCase = true)
         val youtubeChannelId = if (isYoutube) extractYoutubeFeedChannelId(feed.url) else null
-        val youtubePlaylistId = if (isYoutube) extractYoutubePlaylistId(feed.url) else null
-        val fallbackSiteUrl =
-            youtubeChannelId?.let(::buildYoutubeChannelUrl)
-                ?: youtubePlaylistId?.let(::buildYoutubePlaylistUrl)
-        val resolvedFeed =
-            if (feed.siteUrl.isNullOrBlank() && fallbackSiteUrl != null) {
-                feed.copy(siteUrl = fallbackSiteUrl)
-            } else {
-                feed
-            }
+        val resolvedFeed = resolveUpsertFeedSiteUrl(feed, isYoutube, youtubeChannelId)
         val cleanTitle = resolveUpsertFeedTitle(resolvedFeed, existingSource)
         upsertEntry(
             buildUpsertFeedEntry(
                 resolvedFeed,
                 existingEntry,
                 cleanTitle,
-                nowIso,
+                currentNowIso,
                 effectiveHlc,
                 markDirty,
             )
@@ -93,18 +93,37 @@ internal suspend fun RocheDao.upsertFeed(
         upsertFeedSource(
             buildUpsertFeedSource(resolvedFeed, existingSource, cleanTitle, effectiveHlc, markDirty)
         )
-        val canonUrl = canonicalizeSyncUrl(resolvedFeed.url)
-        if (canonUrl.isNotEmpty()) {
-            insertEntryIdentifierIgnore(
-                EntryIdentifierEntity("feed_url", canonUrl, resolvedFeed.id)
-            )
-        }
-        if (youtubeChannelId != null) {
-            insertEntryIdentifierIgnore(
-                EntryIdentifierEntity(SOURCE_TYPE_YOUTUBE, youtubeChannelId, resolvedFeed.id)
-            )
-        }
+        insertUpsertedFeedIdentifiersInTx(resolvedFeed, youtubeChannelId)
         clearFallbackFeedTitleForFeed(resolvedFeed.id)
+    }
+}
+
+private fun resolveUpsertFeedSiteUrl(
+    feed: FeedRow,
+    isYoutube: Boolean,
+    youtubeChannelId: String?,
+): FeedRow {
+    if (!feed.siteUrl.isNullOrBlank() || !isYoutube) return feed
+    val fallbackSiteUrl =
+        youtubeChannelId?.let(::buildYoutubeChannelUrl)
+            ?: extractYoutubePlaylistId(feed.url)?.let(::buildYoutubePlaylistUrl)
+    return if (fallbackSiteUrl != null) feed.copy(siteUrl = fallbackSiteUrl) else feed
+}
+
+private suspend fun RocheDao.insertUpsertedFeedIdentifiersInTx(
+    resolvedFeed: FeedRow,
+    youtubeChannelId: String?,
+) {
+    val canonUrl = canonicalizeSyncUrl(resolvedFeed.url)
+    if (canonUrl.isNotEmpty()) {
+        insertEntryIdentifierIgnore(
+            EntryIdentifierEntity(SCHEME_FEED_URL, canonUrl, resolvedFeed.id)
+        )
+    }
+    if (youtubeChannelId != null) {
+        insertEntryIdentifierIgnore(
+            EntryIdentifierEntity(SOURCE_TYPE_YOUTUBE, youtubeChannelId, resolvedFeed.id)
+        )
     }
 }
 
@@ -255,6 +274,86 @@ internal suspend fun RocheDao.copyItemTombstonesForFeedUrl(
     return migrated
 }
 
+internal enum class FeedPollMigrationResult {
+    MIGRATED,
+    UNCHANGED,
+    CONFLICT,
+}
+
+internal suspend fun RocheDao.migrateFeedUrlForPollInTx(
+    feedId: String,
+    expectedCurrentUrl: String,
+    newFeedUrl: String,
+    nowIso: String,
+    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
+): FeedPollMigrationResult {
+    val source = getFeedSourceById(feedId)
+    val entry = getEntryById(feedId)
+    if (!isPollMigrationSourceEligible(source, entry, expectedCurrentUrl, newFeedUrl)) {
+        return FeedPollMigrationResult.UNCHANGED
+    }
+    val activeSource = checkNotNull(source)
+    val newNatKey = feedNaturalKey(newFeedUrl)
+    val hasConflict =
+        getAllFeedSources().any { other ->
+            other.collectionId != feedId && feedNaturalKey(other.feedUrl) == newNatKey
+        }
+    if (hasConflict) return FeedPollMigrationResult.CONFLICT
+
+    val markDirty = isSyncablePublicUrl(newFeedUrl)
+    deleteTombstone(TOMBSTONE_ENTITY_FEED, newNatKey)
+    deleteTombstone(TOMBSTONE_ENTITY_FEED, feedId)
+
+    val feedHlc = PersistedHlcClock.tickInTx(this, nodeId)
+    upsertFeedSource(
+        activeSource.copy(
+            feedUrl = newFeedUrl,
+            hlc = feedHlc,
+            isLocalDirty = markDirty || activeSource.isLocalDirty,
+        )
+    )
+    replaceEntryIdentifier(feedId, SCHEME_FEED_URL, newNatKey)
+    copyItemTombstonesForFeedUrl(activeSource.feedUrl, newFeedUrl, markDirty)
+    updateMigratedFeedEntryInTx(feedId, activeSource.feedUrl, newFeedUrl, markDirty, nowIso, nodeId)
+    return FeedPollMigrationResult.MIGRATED
+}
+
+private fun isPollMigrationSourceEligible(
+    source: FeedSourceEntity?,
+    entry: EntryEntity?,
+    expectedCurrentUrl: String,
+    newFeedUrl: String,
+): Boolean {
+    if (source == null || !source.isActive) return false
+    if (entry == null || !entry.mergedIntoId.isNullOrEmpty()) return false
+    val matchesExpected =
+        canonicalizeSyncUrl(source.feedUrl) == canonicalizeSyncUrl(expectedCurrentUrl)
+    return matchesExpected && feedNaturalKey(source.feedUrl) != feedNaturalKey(newFeedUrl)
+}
+
+private suspend fun RocheDao.updateMigratedFeedEntryInTx(
+    feedId: String,
+    oldFeedUrl: String,
+    newFeedUrl: String,
+    markDirty: Boolean,
+    nowIso: String,
+    nodeId: String,
+) {
+    val entry = getEntryById(feedId) ?: return
+    val titleIsPlaceholder = isUrlPlaceholderFeedTitle(entry.title, oldFeedUrl)
+    val replaceUrl = entry.url == null || entry.url == oldFeedUrl
+    val entryHlc = if (titleIsPlaceholder) PersistedHlcClock.tickInTx(this, nodeId) else entry.hlc
+    upsertEntry(
+        entry.copy(
+            title = if (titleIsPlaceholder) newFeedUrl else entry.title,
+            url = if (replaceUrl) newFeedUrl else entry.url,
+            updatedAt = nowIso,
+            hlc = entryHlc,
+            isLocalDirty = titleIsPlaceholder && markDirty || entry.isLocalDirty,
+        )
+    )
+}
+
 internal suspend fun RocheDao.updateFeedUrlGraph(
     feedId: String,
     newFeedUrl: String,
@@ -317,7 +416,7 @@ private suspend fun RocheDao.applyFeedUrlUpdateInTx(
         replaceThumbnail = true,
         nextThumbnailUrl = discoveredThumbnailUrl?.trim()?.takeIf { it.isNotEmpty() },
     )
-    replaceEntryIdentifier(feedId, "feed_url", feedNaturalKey(newFeedUrl))
+    replaceEntryIdentifier(feedId, SCHEME_FEED_URL, feedNaturalKey(newFeedUrl))
     syncYoutubeFeedIdInTx(feedId, youtubeChannelId, oldYoutubeChannelId)
     copyItemTombstonesForFeedUrl(source.feedUrl, newFeedUrl, markDirty)
     return true
@@ -646,50 +745,68 @@ internal suspend fun RocheDao.updateFeedTypeGraph(
         val source = getFeedSourceById(feedId)
         val feedEntry = getEntryById(feedId)
         val currentType = source?.sourceType?.trim()?.lowercase()
-        val canToggle =
-            source != null &&
-                feedEntry != null &&
-                (currentType == FEED_TYPE_RSS || currentType == FEED_TYPE_PODCAST)
-        if (canToggle) {
-            val nowIso = nowUtcIso()
-            val expectedFeedKind = entryKindForFeedTypeWire(normalizedTarget)
-            if (currentType != normalizedTarget) {
-                val fsHlc = PersistedHlcClock.tickInTx(this, nodeId)
-                applyFeedSourceUpdateInTx(
-                    source,
-                    source.copy(sourceType = normalizedTarget),
-                    markDirty,
-                    fsHlc,
-                )
-            }
-            if (feedEntry.kind != expectedFeedKind) {
-                val entryHlc = PersistedHlcClock.tickInTx(this, nodeId)
-                upsertEntry(
-                    feedEntry.copy(
-                        kind = expectedFeedKind,
-                        updatedAt = nowIso,
-                        hlc = entryHlc,
-                        isLocalDirty = markDirty || feedEntry.isLocalDirty,
-                    )
-                )
-            }
-            reclassifyFeedItemsForType(
-                feedId = feedId,
-                targetFeedType = normalizedTarget,
+        val isToggleable = currentType == FEED_TYPE_RSS || currentType == FEED_TYPE_PODCAST
+        if (source != null && feedEntry != null && isToggleable) {
+            applyFeedTypeTransitionInTx(
+                source = source,
+                feedEntry = feedEntry,
+                currentType = currentType,
+                normalizedTarget = normalizedTarget,
                 markDirty = markDirty,
-                nowIso = nowIso,
                 nodeId = nodeId,
             )
         }
     }
 }
 
-private suspend fun RocheDao.reclassifyFeedItemsForType(
+private suspend fun RocheDao.applyFeedTypeTransitionInTx(
+    source: FeedSourceEntity,
+    feedEntry: EntryEntity,
+    currentType: String,
+    normalizedTarget: String,
+    markDirty: Boolean,
+    nodeId: String,
+) {
+    val nowIso = nowUtcIso()
+    val expectedFeedKind = entryKindForFeedTypeWire(normalizedTarget)
+    val nextFetchFullContent =
+        if (normalizedTarget == FEED_TYPE_RSS) source.fetchFullContent else false
+    if (currentType != normalizedTarget || source.fetchFullContent != nextFetchFullContent) {
+        val fsHlc = PersistedHlcClock.tickInTx(this, nodeId)
+        applyFeedSourceUpdateInTx(
+            source,
+            source.copy(sourceType = normalizedTarget, fetchFullContent = nextFetchFullContent),
+            markDirty,
+            fsHlc,
+        )
+    }
+    if (feedEntry.kind != expectedFeedKind) {
+        val entryHlc = PersistedHlcClock.tickInTx(this, nodeId)
+        upsertEntry(
+            feedEntry.copy(
+                kind = expectedFeedKind,
+                updatedAt = nowIso,
+                hlc = entryHlc,
+                isLocalDirty = markDirty || feedEntry.isLocalDirty,
+            )
+        )
+    }
+    reclassifyFeedItemsForType(
+        feedId = source.collectionId,
+        targetFeedType = normalizedTarget,
+        markDirty = markDirty,
+        nowIso = nowIso,
+        nodeId = nodeId,
+    )
+}
+
+internal suspend fun RocheDao.reclassifyFeedItemsForType(
     feedId: String,
     targetFeedType: String,
     markDirty: Boolean,
     nowIso: String,
     nodeId: String,
+    bumpHlc: Boolean = true,
 ) {
     val memberIds = getCollectionMemberships(feedId).map { it.entryId }.distinct()
     if (memberIds.isEmpty()) return
@@ -721,6 +838,7 @@ private suspend fun RocheDao.reclassifyFeedItemsForType(
                 markDirty = markDirty,
                 nowIso = nowIso,
                 nodeId = nodeId,
+                bumpHlc = bumpHlc,
             )
         }
     }
@@ -734,6 +852,7 @@ private suspend fun RocheDao.reclassifyItemForFeedType(
     markDirty: Boolean,
     nowIso: String,
     nodeId: String,
+    bumpHlc: Boolean = true,
 ) {
     val hasAudio =
         !content.audioUrl.isNullOrBlank() ||
@@ -752,8 +871,8 @@ private suspend fun RocheDao.reclassifyItemForFeedType(
         upsertEntryContent(content.copy(contentType = targetCt))
     }
     if (entry.kind != targetKind || content.contentType != targetCt) {
-        val itemHlc = PersistedHlcClock.tickInTx(this, nodeId)
-        upsertEntry(
+        val itemHlc = if (bumpHlc) PersistedHlcClock.tickInTx(this, nodeId) else entry.hlc
+        upsertEntryPreservingMatchKey(
             entry.copy(
                 kind = targetKind,
                 updatedAt = nowIso,

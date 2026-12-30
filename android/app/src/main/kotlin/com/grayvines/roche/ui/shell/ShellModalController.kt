@@ -184,8 +184,13 @@ internal class ShellModalController(
                                 ModalDataPayload(
                                     activeTab = env.navBackStack.value.activeTab,
                                     viewingFeedId =
-                                        initialFeedContextId?.let {
+                                        if (
+                                            initialFeedContextId != null ||
+                                                modal.entryContextId != null
+                                        ) {
                                             env.navBackStack.value.topScopedFeedId
+                                        } else {
+                                            null
                                         },
                                     refreshingFeedIds = initialRefreshingFeeds,
                                 ),
@@ -244,7 +249,8 @@ internal class ShellModalController(
                 .distinctUntilChanged(),
             env.optimisticFavoritesFlow,
             env.optimisticArchivesFlow,
-        ) { data, optimisticFavorites, optimisticArchives ->
+            env.navBackStack.map { it.topScopedFeedId }.distinctUntilChanged(),
+        ) { data, optimisticFavorites, optimisticArchives, viewingFeedId ->
             val rawEntry = data.entry
             val archivePatch = optimisticArchives[entryId]
             val effectiveEntry =
@@ -256,6 +262,7 @@ internal class ShellModalController(
             ModalDataPayload(
                 tags = data.tags,
                 feeds = data.feeds,
+                viewingFeedId = viewingFeedId,
                 audioQueueEntryIds = data.audioQueueEntryIds,
                 catalog =
                     CatalogSnapshot(
@@ -593,6 +600,8 @@ internal fun normalizeModalForQueryKey(modal: ActiveModalSheet?): ActiveModalShe
         is ActiveModalSheet.LinkEntry -> modal.copy(hasUpdates = false)
         is ActiveModalSheet.AddUrlOrFeed -> modal.copy(isSubmitting = false, errorMessage = null)
         is ActiveModalSheet.FeedContext -> modal.copy(feedback = null, draftSettlement = null)
+        is ActiveModalSheet.FeedLinks -> modal.copy(feedback = null)
+        is ActiveModalSheet.AntennaPodImport -> modal.copy(errorMessage = null, errorSequence = 0L)
         else -> modal
     }
 

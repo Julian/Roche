@@ -23,7 +23,7 @@ use crate::{
     },
     html::{
         HtmlSanitizer,
-        dom::{DomElement, DomNode, parse_html_document},
+        dom::{DomElement, DomNode, parse_html_document, walk_elements},
         policy::{META_CLEAN_CONTENT_TAGS, is_core_prose_block_tag_ignore_ascii_case},
     },
     html_escape::push_escaped_html,
@@ -874,6 +874,52 @@ fn push_escaped_and_linkified_line(out: &mut String, line: &str) {
     }
 }
 
+const MAX_APPLE_PODCAST_ID_DIGITS: usize = 20;
+
+fn extract_overcast_itunes_id_from_url(url: &Url) -> Option<String> {
+    let host = url.host_str()?.trim().trim_end_matches('.').to_ascii_lowercase();
+    if !matches!(host.as_str(), "overcast.fm" | "www.overcast.fm") {
+        return None;
+    }
+    let first_seg = url.path().split('/').find(|s| !s.is_empty())?;
+    let prefix = first_seg.get(..6)?;
+    if !prefix.eq_ignore_ascii_case("itunes") {
+        return None;
+    }
+    let digits = first_seg.get(6..)?;
+    let valid = !digits.is_empty()
+        && digits.len() <= MAX_APPLE_PODCAST_ID_DIGITS
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && digits.bytes().any(|b| b != b'0');
+    valid.then(|| digits.to_owned())
+}
+
+/// Extracts an Overcast `/itunes<digits>` show ID from `<a>` or `<link>` `href` attributes.
+///
+/// Uses the `html5ever` DOM parser, ignoring `<script>`, `<style>`, `<template>`, HTML comments,
+/// and non-`href` attributes such as `data-href`.
+#[must_use]
+pub fn extract_overcast_itunes_id_from_html(raw_html: &str, base_url: &Url) -> Option<String> {
+    let doc = parse_html_document(raw_html);
+    let mut found = None;
+    walk_elements(&doc.nodes, &["script", "style", "template"], &mut |el| {
+        if !matches!(el.tag.as_str(), "a" | "link") {
+            return true;
+        }
+        let Some(raw_href) = el.attr("href").map(str::trim).filter(|s| !s.is_empty()) else {
+            return true;
+        };
+        if let Ok(resolved) = base_url.join(raw_href)
+            && let Some(apple_id) = extract_overcast_itunes_id_from_url(&resolved)
+        {
+            found = Some(apple_id);
+            return false;
+        }
+        true
+    });
+    found
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -1550,5 +1596,31 @@ mod tests {
                 "must not treat {excluded} as JSON feed: {fp_urls:?}"
             );
         }
+    }
+
+    #[test]
+    fn extract_overcast_itunes_id_uses_html5_dom_and_ignores_traps() {
+        let base = Url::parse("https://overcast.fm/+AbCdEf").unwrap();
+
+        // Ignores <script> containing `<` comparison, HTML comments, and `data-href`
+        let tricky = r#"<!DOCTYPE html><html><head>
+            <script>if (a < b) { location.href = "/itunes111111"; }</script>
+            <!-- <a href="/itunes222222">commented</a> -->
+        </head><body>
+            <a data-href="/itunes999999" href="/about">Not real</a>
+            <a title="1 > 0" href="/itunes123456/show">Real Show</a>
+        </body></html>"#;
+        assert_eq!(extract_overcast_itunes_id_from_html(tricky, &base).as_deref(), Some("123456"));
+
+        // Supports unquoted href attributes and rejects non-overcast hosts & all-zero IDs
+        let unquoted = r#"<html><body>
+            <a href="https://evil.example.com/itunes777">Evil</a>
+            <a href="/itunes0000">Zeros</a>
+            <a href=/itunes987654>Unquoted</a>
+        </body></html>"#;
+        assert_eq!(
+            extract_overcast_itunes_id_from_html(unquoted, &base).as_deref(),
+            Some("987654")
+        );
     }
 }

@@ -60,6 +60,7 @@ sealed interface ActiveModalSheet {
     data class FeedLinks(
         val preselectedFeedId: String? = null,
         val retryToken: Int = 0,
+        val feedback: FeedSheetFeedback? = null,
     ) : ActiveModalSheet
 
     data class AddUrlOrFeed(
@@ -130,6 +131,7 @@ sealed interface ActiveModalSheet {
         val isImporting: Boolean = false,
         val previewReport: AntennaPodImportReport? = null,
         val errorMessage: String? = null,
+        val errorSequence: Long = 0L,
     ) : ActiveModalSheet
 }
 

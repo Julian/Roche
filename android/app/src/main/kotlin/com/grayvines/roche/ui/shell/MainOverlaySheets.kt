@@ -113,6 +113,7 @@ private fun EntryContextSheetSlot(
         isDownloadingOffline = contextEntry.id in state.inFlightOfflineEntryIds,
         isSmartTubeConnected = isSmartTubeConnected,
         hasFeedSettings = contextFeed != null,
+        isViewingFeed = contextEntry.feedId != null && state.viewingFeedId == contextEntry.feedId,
         feedAffinitySummary = contextFeed?.computeAffinity()?.summary,
         foundInLinks = state.contextSheetFoundInLinks,
         onAction = onAction,
@@ -242,6 +243,8 @@ private fun FeedLinksSheetSlot(
         onScanRebroadcasts = { onAction(MainAction.ScanRebroadcasts) },
         onRetryLoad = { onAction(MainAction.RetryLoadFeedLinks) },
         onDismiss = { onAction(MainAction.CloseFeedLinksSheet) },
+        feedback = feedLinksModal.feedback,
+        onDismissFeedback = { onAction(MainAction.ClearFeedLinksFeedback) },
     )
 }
 
@@ -345,6 +348,7 @@ private fun AntennaPodImportSheetSlot(
             onAction(MainAction.DismissAntennaPodImport)
             onImportAntennaPod()
         },
+        onDismissError = { onAction(MainAction.ClearAntennaPodImportError) },
         onDismiss = { onAction(MainAction.DismissAntennaPodImport) },
     )
 }

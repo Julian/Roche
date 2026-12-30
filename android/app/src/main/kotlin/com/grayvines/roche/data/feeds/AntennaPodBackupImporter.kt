@@ -3,6 +3,7 @@
 package com.grayvines.roche.data.feeds
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
+import com.grayvines.roche.core.ENTRY_KIND_PODCAST
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_FEED
@@ -24,6 +25,7 @@ import com.grayvines.roche.data.local.applyAudioQueueOrderInTx
 import com.grayvines.roche.data.local.ensureStarredSpecExists
 import com.grayvines.roche.data.local.ensureUpNextSpecExists
 import com.grayvines.roche.data.local.followMergedIdInDao
+import com.grayvines.roche.data.local.reclassifyFeedItemsForType
 import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.NewEpisodesAction
@@ -368,8 +370,14 @@ private fun feedBackfillWouldChange(
     mapped: MappedAntennaPodFeed,
     settingsChanged: Boolean,
 ): Boolean {
+    val promoteRss = existing.source.sourceType.equals(FeedType.RSS.wireValue, ignoreCase = true)
+    val alignPodcastKind =
+        existing.source.sourceType.equals(FeedType.PODCAST.wireValue, ignoreCase = true) &&
+            existing.entry.kind != ENTRY_KIND_PODCAST
     val healTitle = shouldHealFeedTitle(existing.source.feedTitle, mapped)
-    return settingsChanged ||
+    return promoteRss ||
+        alignPodcastKind ||
+        settingsChanged ||
         healTitle ||
         needsTextBackfill(existing.source.siteUrl, mapped.siteUrl) ||
         needsTextBackfill(existing.source.language, mapped.language) ||
@@ -437,11 +445,21 @@ private suspend fun updateExistingFeedInTx(
     nowIso: String,
     nodeId: String,
 ) {
+    val promoteRss = existing.source.sourceType.equals(FeedType.RSS.wireValue, ignoreCase = true)
+    val alignPodcastKind =
+        promoteRss ||
+            existing.source.sourceType.equals(FeedType.PODCAST.wireValue, ignoreCase = true) &&
+                existing.entry.kind != ENTRY_KIND_PODCAST
+    val targetSourceType =
+        if (promoteRss) FeedType.PODCAST.wireValue else existing.source.sourceType
+    val targetFetchFullContent = if (promoteRss) false else existing.source.fetchFullContent
     val healTitle = shouldHealFeedTitle(existing.source.feedTitle, mapped)
     val markDirty = isSyncablePublicUrl(existing.source.feedUrl)
     val feedHlc = PersistedHlcClock.tickInTx(dao, nodeId)
     dao.upsertFeedSource(
         existing.source.copy(
+            sourceType = targetSourceType,
+            fetchFullContent = targetFetchFullContent,
             feedTitle = if (healTitle) mapped.title else existing.source.feedTitle,
             siteUrl = existing.source.siteUrl?.takeIf { it.isNotBlank() } ?: mapped.siteUrl,
             language = existing.source.language?.takeIf { it.isNotBlank() } ?: mapped.language,
@@ -459,13 +477,32 @@ private suspend fun updateExistingFeedInTx(
             isLocalDirty = markDirty || existing.source.isLocalDirty,
         )
     )
-    updateExistingFeedEntryInTx(dao, existing.entry, mapped, healTitle, nowIso, nodeId, markDirty)
+    updateExistingFeedEntryInTx(
+        dao = dao,
+        entry = existing.entry,
+        mapped = mapped,
+        alignPodcastKind = alignPodcastKind,
+        healTitle = healTitle,
+        nowIso = nowIso,
+        nodeId = nodeId,
+        markDirty = markDirty,
+    )
+    if (promoteRss) {
+        dao.reclassifyFeedItemsForType(
+            feedId = existing.source.collectionId,
+            targetFeedType = FeedType.PODCAST.wireValue,
+            markDirty = markDirty,
+            nowIso = nowIso,
+            nodeId = nodeId,
+        )
+    }
 }
 
 private suspend fun updateExistingFeedEntryInTx(
     dao: RocheDao,
     entry: EntryEntity,
     mapped: MappedAntennaPodFeed,
+    alignPodcastKind: Boolean,
     healTitle: Boolean,
     nowIso: String,
     nodeId: String,
@@ -473,10 +510,12 @@ private suspend fun updateExistingFeedEntryInTx(
 ) {
     val needSummary = needsTextBackfill(entry.summary, mapped.description)
     val needThumb = needsTextBackfill(entry.thumbnailUrl, mapped.thumbnailUrl)
-    if (!healTitle && !needSummary && !needThumb) return
+    val needMetaBackfill = needSummary || needThumb
+    if (!alignPodcastKind && !healTitle && !needMetaBackfill) return
     val entryHlc = PersistedHlcClock.tickInTx(dao, nodeId)
     dao.upsertEntry(
         entry.copy(
+            kind = if (alignPodcastKind) ENTRY_KIND_PODCAST else entry.kind,
             title = if (healTitle) mapped.title else entry.title,
             summary = entry.summary?.takeIf { it.isNotBlank() } ?: mapped.description,
             thumbnailUrl = entry.thumbnailUrl?.takeIf { it.isNotBlank() } ?: mapped.thumbnailUrl,

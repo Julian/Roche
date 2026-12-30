@@ -2,7 +2,9 @@
 
 package com.grayvines.roche.data.feeds
 
+import com.grayvines.roche.core.ENTRY_KIND_ARTICLE
 import com.grayvines.roche.core.ENTRY_KIND_PODCAST_EPISODE
+import com.grayvines.roche.core.ENTRY_KIND_VIDEO
 import com.grayvines.roche.core.SCHEME_ARXIV
 import com.grayvines.roche.core.SCHEME_FEED_GUID
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
@@ -335,12 +337,35 @@ private fun backfillEpisodeMetadataJson(
         replaceVideoUrl = false,
     )
 
+private fun resolvePromotedEpisodeContentType(
+    existing: EntryContentEntity?,
+    mapped: FfiAntennaPodMappedEpisode,
+): String? {
+    val effectiveAudio = existing?.audioUrl?.takeIf { it.isNotBlank() } ?: mapped.audioUrl
+    val effectiveVideo = existing?.videoUrl?.takeIf { it.isNotBlank() } ?: mapped.videoUrl
+    return when {
+        !effectiveAudio.isNullOrBlank() -> "audio"
+        !effectiveVideo.isNullOrBlank() -> "video"
+        else -> null
+    }
+}
+
+private fun shouldPromoteEpisodeKind(
+    entry: EntryEntity,
+    mapped: FfiAntennaPodMappedEpisode,
+): Boolean =
+    isPlayableMappedEpisode(mapped) &&
+        (entry.kind == ENTRY_KIND_ARTICLE || entry.kind == ENTRY_KIND_VIDEO)
+
 private fun contentBackfillChanges(
     existing: EntryContentEntity?,
     mapped: FfiAntennaPodMappedEpisode,
 ): Boolean {
     val mappedDur = mapped.durationSecs?.let(::formatDurationSecondsLabel)
-    return needsTextBackfill(existing?.contentHtml, mapped.contentHtml) ||
+    val promotedCt = resolvePromotedEpisodeContentType(existing, mapped)
+    val contentTypePromotes = promotedCt != null && existing?.contentType != promotedCt
+    return contentTypePromotes ||
+        needsTextBackfill(existing?.contentHtml, mapped.contentHtml) ||
         needsTextBackfill(existing?.audioUrl, mapped.audioUrl) ||
         needsTextBackfill(existing?.videoUrl, mapped.videoUrl) ||
         needsTextBackfill(existing?.duration, mappedDur)
@@ -510,12 +535,16 @@ private suspend fun updateExistingEntryMetaInTx(
     if (!snap.hasChapters && mappedChaptersCount > 0) {
         acc.chaptersImported += mappedChaptersCount
     }
-    if (nextMeta == null && !entryFieldsNeedBackfill(snap.entry, mapped)) return false
+    val promoteKind = shouldPromoteEpisodeKind(snap.entry, mapped)
+    if (!promoteKind && nextMeta == null && !entryFieldsNeedBackfill(snap.entry, mapped)) {
+        return false
+    }
     val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
     val publishedIso = mapped.publishedAtMs?.let(::epochMsToUtcIso)
     val nextPublished = snap.entry.publishedAt?.takeIf { it.isNotBlank() } ?: publishedIso
     dao.upsertEntryPreservingMatchKey(
         snap.entry.copy(
+            kind = if (promoteKind) ENTRY_KIND_PODCAST_EPISODE else snap.entry.kind,
             summary =
                 snap.entry.summary?.takeIf { it.isNotBlank() }
                     ?: mapped.summary?.take(MAX_SQLITE_SUMMARY_CHARS),
@@ -538,12 +567,17 @@ private suspend fun updateExistingContentInTx(
     mapped: FfiAntennaPodMappedEpisode,
 ): Boolean {
     if (!contentBackfillChanges(snap.content, mapped)) return false
+    val promotedCt = resolvePromotedEpisodeContentType(snap.content, mapped)
     val base =
         snap.content
-            ?: EntryContentEntity(entryId = snap.entry.id, contentType = mapped.contentType)
+            ?: EntryContentEntity(
+                entryId = snap.entry.id,
+                contentType = promotedCt ?: mapped.contentType,
+            )
     val mappedDur = mapped.durationSecs?.let(::formatDurationSecondsLabel)
     dao.upsertEntryContent(
         base.copy(
+            contentType = promotedCt ?: base.contentType,
             contentHtml =
                 base.contentHtml?.takeIf { it.isNotBlank() }
                     ?: mapped.contentHtml?.take(MAX_SQLITE_HTML_CHARS),

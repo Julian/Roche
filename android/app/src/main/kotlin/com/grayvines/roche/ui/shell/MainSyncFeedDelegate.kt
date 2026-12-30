@@ -21,6 +21,7 @@ import com.grayvines.roche.data.remote.formatProblemDetailsMessage
 import com.grayvines.roche.data.settings.normalizeServerUrl
 import com.grayvines.roche.data.sync.IncompleteSyncException
 import com.grayvines.roche.data.sync.SyncDelta
+import com.grayvines.roche.formatOpmlViewImportMessage
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.PodcastFeedSettings
 import com.grayvines.roche.ui.components.formatIntegerCount
@@ -198,13 +199,17 @@ internal class MainSyncFeedDelegate(
     }
 
     internal suspend fun performImportOpml(opmlXml: String) {
-        if (!host.tryAcquireSyncLock()) return
+        if (!host.tryAcquireSyncLock()) {
+            host.showStatusMessage(
+                "Another sync or import is already running — try again once sync finishes"
+            )
+            return
+        }
         try {
             host.repository.feeds
                 .importOpml(opmlXml)
                 .onSuccess { importedCount ->
-                    val noun = if (importedCount == 1) LABEL_FEED else LABEL_FEEDS
-                    host.showStatusMessage("Imported $importedCount $noun from OPML")
+                    host.showStatusMessage(formatOpmlViewImportMessage(importedCount))
                 }
                 .onFailure { error ->
                     host.showStatusMessage(
@@ -458,26 +463,33 @@ internal class MainSyncFeedDelegate(
     private suspend fun performDeleteFeed(feedId: String) {
         invalidateBackfillFeed(feedId)
         feedRefreshTracker.cancel(feedId)
-        val feedEntryIds = host.repository.inbox.loadLiveEntryIdsForFeed(feedId).toSet()
-        host.repository.feeds
-            .deleteFeed(feedId)
-            .onSuccess { title ->
-                invalidateBackfillFeed(feedId)
-                feedRefreshTracker.cancel(feedId)
-                if (feedEntryIds.isNotEmpty()) {
-                    host.cleanupRemovedEntries(
-                        removedIds = feedEntryIds,
-                        closeCatalogDetail = true,
+        host.locallyDeletingFeedIds.add(feedId)
+        try {
+            val feedEntryIds = host.repository.inbox.loadLiveEntryIdsForFeed(feedId).toSet()
+            host.repository.feeds
+                .deleteFeed(feedId)
+                .onSuccess { title ->
+                    invalidateBackfillFeed(feedId)
+                    feedRefreshTracker.cancel(feedId)
+                    if (feedEntryIds.isNotEmpty()) {
+                        host.cleanupRemovedEntries(
+                            removedIds = feedEntryIds,
+                            closeCatalogDetail = true,
+                        )
+                    }
+                    host.navController.clearDeletedFeedScope(feedId)
+                    host.updateTransient { current ->
+                        applyDeletedFeedState(current = current, feedId = feedId, title = title)
+                    }
+                }
+                .onFailure { error ->
+                    host.showStatusMessage(
+                        "Unsubscribe failed (${formatErrorDetail(error, "error")})"
                     )
                 }
-                host.navController.clearDeletedFeedScope(feedId)
-                host.updateTransient { current ->
-                    applyDeletedFeedState(current = current, feedId = feedId, title = title)
-                }
-            }
-            .onFailure { error ->
-                host.showStatusMessage("Unsubscribe failed (${formatErrorDetail(error, "error")})")
-            }
+        } finally {
+            host.locallyDeletingFeedIds.remove(feedId)
+        }
     }
 
     private fun applyDeletedFeedState(

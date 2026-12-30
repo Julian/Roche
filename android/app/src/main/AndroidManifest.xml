@@ -188,8 +188,11 @@
                 <data android:scheme="https" />
                 <data android:host="*" />
                 <data android:pathSuffix=".rss" />
+                <data android:pathSuffix=".RSS" />
                 <data android:pathSuffix=".xml" />
+                <data android:pathSuffix=".XML" />
                 <data android:pathSuffix=".atom" />
+                <data android:pathSuffix=".ATOM" />
                 <data android:path="/feed" />
                 <data android:path="/feed/" />
                 <data android:path="/feed/podcast" />
@@ -230,6 +233,44 @@
                 <data android:host="feeds.blubrry.com" />
                 <data android:host="feeds.feedburner.com" />
                 <data android:pathPrefix="/" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- Direct ACTION_VIEW handler for local .opml subscription exports -->
+        <activity-alias
+            android:name=".ViewImportOpmlAlias"
+            android:targetActivity=".ShareReceiveActivity"
+            android:label="Roche — Import OPML"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="text/x-opml" />
+                <data android:mimeType="text/opml" />
+                <data android:mimeType="application/opml+xml" />
+                <data android:mimeType="application/x-opml" />
+                <data android:mimeType="text/x-opml+xml" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathSuffix=".opml" />
+                <data android:pathSuffix=".OPML" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathSuffix=".opml" />
+                <data android:pathSuffix=".OPML" />
             </intent-filter>
         </activity-alias>
 

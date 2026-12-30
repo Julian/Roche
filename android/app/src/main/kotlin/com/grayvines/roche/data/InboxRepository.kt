@@ -376,6 +376,9 @@ internal constructor(
             }
         }
 
+    internal suspend fun hydratePodcastChaptersIfNeeded(itemId: String): Boolean =
+        withContext(dispatchers.io) { offlineCacheManager.hydratePodcastChaptersIfNeeded(itemId) }
+
     internal suspend fun fetchFullArticleContent(
         itemId: String,
         shouldUndoAutoFinish: () -> Boolean = { false },

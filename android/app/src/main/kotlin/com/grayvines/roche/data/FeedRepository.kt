@@ -14,6 +14,7 @@ import com.grayvines.roche.data.feeds.DEFAULT_YT_BACKFILL_MAX_PAGES
 import com.grayvines.roche.data.feeds.FeedPollAbortReason
 import com.grayvines.roche.data.feeds.FeedPollAbortedException
 import com.grayvines.roche.data.feeds.LocalFeedPoller
+import com.grayvines.roche.data.feeds.PolledFeedOutcome
 import com.grayvines.roche.data.feeds.SharedPdfCacheStore
 import com.grayvines.roche.data.feeds.YoutubeBackfillCoordinator
 import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
@@ -112,17 +113,23 @@ internal constructor(
     internal val hasBackgroundScope: Boolean
         get() = backgroundScope != null
 
-    suspend fun setFeedAutoDownload(feedId: String, enabled: Boolean) =
+    suspend fun setFeedAutoDownload(feedId: String, enabled: Boolean): Result<Boolean> =
         withContext(dispatchers.default) {
             updatePodcastFeedSettingsField(database, syncManager, mutationNotifier, feedId) {
-                it.copy(autoDownloadEpisodes = enabled)
-            }
-            if (enabled) {
-                triggerAutoDownloadNewEpisodes()
-            }
+                    it.copy(autoDownloadEpisodes = enabled)
+                }
+                .map { updated ->
+                    if (updated.autoDownloadEpisodes) {
+                        triggerAutoDownloadNewEpisodes()
+                    }
+                    updated.autoDownloadEpisodes
+                }
         }
 
-    suspend fun setFeedPlaybackSpeed(feedId: String, speed: Float?) =
+    suspend fun setFeedPlaybackSpeed(
+        feedId: String,
+        speed: Float?,
+    ): Result<PodcastFeedSettings> =
         withContext(dispatchers.default) {
             val clamped = speed?.takeIf { it.isFinite() }?.let(::clampPlaybackSpeed)
             updatePodcastFeedSettingsField(database, syncManager, mutationNotifier, feedId) {
@@ -228,16 +235,7 @@ internal constructor(
         }
 
     internal suspend fun exportOpml(): Result<String> =
-        withContext(dispatchers.default) {
-            runSuspendCatching {
-                exportOpmlCore(
-                    dao = dao,
-                    settings = settings,
-                    syncManager = syncManager,
-                    serverApi = serverApi,
-                )
-            }
-        }
+        withContext(dispatchers.default) { runSuspendCatching { exportOpmlCore(dao = dao) } }
 
     internal suspend fun previewAntennaPodImport(backupFile: File): Result<AntennaPodImportReport> =
         withContext(dispatchers.default) {
@@ -388,7 +386,7 @@ internal constructor(
                 syncManager.withSyncIndicator {
                     val currentSettings = settings.settings.first()
                     val localPoll =
-                        LocalFeedPoller.pollFeed(
+                        LocalFeedPoller.pollFeedDetailed(
                             dao = dao,
                             publicWebFetcher = publicWebFetcher,
                             feed = localFeed,
@@ -702,7 +700,7 @@ private suspend fun resolveRefreshFeedOutcome(
     localFeed: FeedRow,
     initialFetchUrl: String,
     currentSettings: Settings,
-    localPoll: Result<Int>,
+    localPoll: Result<PolledFeedOutcome>,
     triggerAutoDownload: suspend () -> Unit,
 ): String {
     val localError = localPoll.exceptionOrNull()
@@ -712,7 +710,9 @@ private suspend fun resolveRefreshFeedOutcome(
     val resolvedFeed =
         if (localPoll.isSuccess) {
             mutationNotifier.notifyLocalMutation()
-            requireUnchangedActiveFeed(dao, localFeed.id, initialFetchUrl)
+            val expectedFetchUrl =
+                canonicalizeFeedUrl(localPoll.getOrNull()?.effectiveFeedUrl ?: initialFetchUrl)
+            requireUnchangedActiveFeed(dao, localFeed.id, expectedFetchUrl)
         } else {
             val pollFailure = localError ?: IllegalStateException("Feed refresh failed")
             if (!syncManager.canAttemptServerAutoRequest(currentSettings)) {

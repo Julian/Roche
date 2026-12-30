@@ -118,6 +118,7 @@ private fun reduceOverlayUiAction(
             reduceSetLinkEntryHasUpdates(state, action.hasUpdates)
         is MainAction.OpenFeedLinksSheet ->
             state.copy(activeModal = ActiveModalSheet.FeedLinks(action.preselectedFeedId))
+        MainAction.ClearFeedLinksFeedback -> reduceClearFeedLinksFeedback(state)
         MainAction.CloseFeedLinksSheet ->
             state.copy(activeModal = state.activeModal.clearFeedLinks())
         MainAction.RetryLoadFeedLinks -> reduceRetryLoadFeedLinks(state)
@@ -148,7 +149,25 @@ private fun reduceSetLinkEntryHasUpdates(
 private fun reduceRetryLoadFeedLinks(state: TransientUiState): TransientUiState {
     val current = state.activeModal as? ActiveModalSheet.FeedLinks
     return if (current != null) {
-        state.copy(activeModal = current.copy(retryToken = current.retryToken + 1))
+        state.copy(activeModal = current.copy(retryToken = current.retryToken + 1, feedback = null))
+    } else {
+        state
+    }
+}
+
+private fun reduceClearFeedLinksFeedback(state: TransientUiState): TransientUiState {
+    val current = state.activeModal as? ActiveModalSheet.FeedLinks
+    return if (current != null && current.feedback != null) {
+        state.copy(activeModal = current.copy(feedback = null))
+    } else {
+        state
+    }
+}
+
+private fun reduceClearAntennaPodImportError(state: TransientUiState): TransientUiState {
+    val current = state.activeModal as? ActiveModalSheet.AntennaPodImport
+    return if (current != null && current.errorMessage != null) {
+        state.copy(activeModal = current.copy(errorMessage = null))
     } else {
         state
     }
@@ -200,6 +219,7 @@ private fun reduceCoreOverlayModalAction(
                 nextAddSheetInstanceId = state.nextAddSheetInstanceId + 1L,
             )
         MainAction.ClearAddSheetError -> reduceClearAddSheetError(state)
+        MainAction.ClearAntennaPodImportError -> reduceClearAntennaPodImportError(state)
         MainAction.CloseAddSheet -> state.copy(activeModal = state.activeModal.clearAddSheet())
         else -> reduceCastOverlayModalAction(state, action)
     }

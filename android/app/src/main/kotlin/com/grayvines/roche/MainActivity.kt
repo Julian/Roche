@@ -22,12 +22,12 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.grayvines.roche.core.copyStreamBounded
 import com.grayvines.roche.core.isLocalPdfUrl
-import com.grayvines.roche.core.readBoundedText
 import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.feeds.MAX_ANTENNAPOD_DB_BYTES
 import com.grayvines.roche.data.sync.PeerSyncScheduler
+import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.InboxEntry
@@ -208,11 +208,19 @@ class MainActivity : ComponentActivity() {
             viewModel.dispatch(MainAction.OpenFullscreenPlayer)
         }
         val openFeedCommand = consumeOpenFeedIntentExtra(currentIntent)
-        if (openFeedCommand != null) {
-            viewModel.dispatch(MainAction.FilterByFeed(openFeedCommand.feedId))
-            openFeedCommand.statusMessage?.let(viewModel::showStatusMessage)
-        } else {
-            consumeSharePrefillAction(currentIntent)?.let(viewModel::dispatch)
+        val openFeedsTabMsg = consumeOpenFeedsTabStatusExtra(currentIntent)
+        when {
+            openFeedCommand != null -> {
+                viewModel.dispatch(MainAction.FilterByFeed(openFeedCommand.feedId))
+                openFeedCommand.statusMessage?.let(viewModel::showStatusMessage)
+            }
+            openFeedsTabMsg != null -> {
+                viewModel.dispatch(MainAction.SelectTab(AppTab.FEEDS))
+                viewModel.showStatusMessage(openFeedsTabMsg)
+            }
+            else -> {
+                consumeSharePrefillAction(currentIntent)?.let(viewModel::dispatch)
+            }
         }
     }
 
@@ -270,20 +278,21 @@ class MainActivity : ComponentActivity() {
 
     private fun importOpmlFromUri(uri: Uri) {
         lifecycleScope.launch {
-            val xml =
+            val xmlResult =
                 withContext(Dispatchers.IO) {
                     runCatching {
                         contentResolver.openInputStream(uri)?.let { stream ->
-                            readBoundedText(stream)
-                        }
+                            readBoundedOpmlText(stream).getOrThrow()
+                        } ?: throw IllegalStateException("Could not read OPML file")
                     }
-                        .getOrNull()
                 }
-            if (xml.isNullOrBlank()) {
-                viewModel.showStatusMessage("Could not read OPML file")
-            } else {
-                viewModel.dispatch(MainAction.ImportOpml(xml))
-            }
+            xmlResult
+                .onSuccess { xml -> viewModel.dispatch(MainAction.ImportOpml(xml)) }
+                .onFailure { err ->
+                    viewModel.showStatusMessage(
+                        err.message?.takeIf { it.isNotBlank() } ?: "Could not read OPML file"
+                    )
+                }
         }
     }
 
@@ -370,6 +379,8 @@ class MainActivity : ComponentActivity() {
         internal const val EXTRA_OPEN_FEED_ID = "com.grayvines.roche.EXTRA_OPEN_FEED_ID"
         internal const val EXTRA_OPEN_FEED_STATUS_MESSAGE =
             "com.grayvines.roche.EXTRA_OPEN_FEED_STATUS_MESSAGE"
+        internal const val EXTRA_OPEN_FEEDS_STATUS_MESSAGE =
+            "com.grayvines.roche.EXTRA_OPEN_FEEDS_STATUS_MESSAGE"
         internal const val EXTRA_SHARE_PREFILL_URL = "com.grayvines.roche.EXTRA_SHARE_PREFILL_URL"
         internal const val EXTRA_SHARE_PREFILL_TITLE =
             "com.grayvines.roche.EXTRA_SHARE_PREFILL_TITLE"
@@ -416,6 +427,25 @@ internal fun consumeOpenFeedIntentExtras(
 internal fun consumeOpenFeedIntentExtra(intent: Intent?): OpenFeedIntentCommand? {
     val current = intent ?: return null
     return consumeOpenFeedIntentExtras(
+        readExtra = current::getStringExtra,
+        removeExtra = current::removeExtra,
+    )
+}
+
+internal fun consumeOpenFeedsTabStatusExtras(
+    readExtra: (String) -> String?,
+    removeExtra: (String) -> Unit,
+): String? {
+    val msg =
+        readExtra(MainActivity.EXTRA_OPEN_FEEDS_STATUS_MESSAGE)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return null
+    removeExtra(MainActivity.EXTRA_OPEN_FEEDS_STATUS_MESSAGE)
+    return msg
+}
+
+internal fun consumeOpenFeedsTabStatusExtra(intent: Intent?): String? {
+    val current = intent ?: return null
+    return consumeOpenFeedsTabStatusExtras(
         readExtra = current::getStringExtra,
         removeExtra = current::removeExtra,
     )

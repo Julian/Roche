@@ -53,6 +53,8 @@ import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
 import com.grayvines.roche.ui.components.RocheSurfaceCard
 import com.grayvines.roche.ui.components.SettingToggleRow
+import com.grayvines.roche.ui.components.SheetInlineFeedbackBanner
+import com.grayvines.roche.ui.shell.FeedSheetFeedback
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
@@ -74,41 +76,86 @@ internal fun FeedLinksBottomSheet(
     isScanningRebroadcasts: Boolean = false,
     isBusy: Boolean = isScanning || isScanningRebroadcasts,
     onRetryLoad: () -> Unit = {},
+    feedback: FeedSheetFeedback? = null,
+    onDismissFeedback: () -> Unit = {},
 ) {
     RocheFormModalBottomSheet(
         hasUnsavedChanges = false,
         guardKey = preselectedFeedId ?: Unit,
         onDismiss = onDismiss,
     ) { _ ->
-        Column(
-            modifier =
-                Modifier.fillMaxWidth()
-                    .imePadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 10.dp)
-                    .testTag("feed_links_bottom_sheet"),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            FeedLinksSheetHeader(
+        val scrollState = rememberScrollState()
+        Column(modifier = Modifier.fillMaxWidth().imePadding().testTag("feed_links_bottom_sheet")) {
+            FeedLinksPinnedHeader(
                 isScanning = isScanning,
                 isScanningRebroadcasts = isScanningRebroadcasts,
                 isBusy = isBusy,
+                feedback = feedback,
+                showBottomDivider = scrollState.canScrollBackward,
                 onScanSimulcasts = onScanSimulcasts,
                 onScanRebroadcasts = onScanRebroadcasts,
+                onDismissFeedback = onDismissFeedback,
             )
-            FeedLinksSheetBody(
-                overview = overview,
-                preselectedFeedId = preselectedFeedId,
-                isLoading = isLoading,
-                isBusy = isBusy,
-                errorMessage = errorMessage,
-                onLinkFeeds = onLinkFeeds,
-                onUpdateStaticVideo = onUpdateStaticVideo,
-                onUnlinkFeeds = onUnlinkFeeds,
-                onRetryLoad = onRetryLoad,
-            )
-            Spacer(modifier = Modifier.height(16.dp))
+            Column(
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(scrollState)
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                FeedLinksSheetBody(
+                    overview = overview,
+                    preselectedFeedId = preselectedFeedId,
+                    isLoading = isLoading,
+                    isBusy = isBusy,
+                    errorMessage = errorMessage,
+                    onLinkFeeds = onLinkFeeds,
+                    onUpdateStaticVideo = onUpdateStaticVideo,
+                    onUnlinkFeeds = onUnlinkFeeds,
+                    onRetryLoad = onRetryLoad,
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+            }
         }
+    }
+}
+
+@Composable
+private fun FeedLinksPinnedHeader(
+    isScanning: Boolean,
+    isScanningRebroadcasts: Boolean,
+    isBusy: Boolean,
+    feedback: FeedSheetFeedback?,
+    showBottomDivider: Boolean,
+    onScanSimulcasts: () -> Unit,
+    onScanRebroadcasts: () -> Unit,
+    onDismissFeedback: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        FeedLinksSheetHeader(
+            isScanning = isScanning,
+            isScanningRebroadcasts = isScanningRebroadcasts,
+            isBusy = isBusy,
+            onScanSimulcasts = onScanSimulcasts,
+            onScanRebroadcasts = onScanRebroadcasts,
+        )
+        if (feedback != null) {
+            SheetInlineFeedbackBanner(
+                feedback = feedback,
+                onDismiss = onDismissFeedback,
+                bannerTestTag = "feed_links_feedback_banner",
+                textTestTag = "feed_links_feedback_text",
+                dismissTestTag = "feed_links_feedback_dismiss_btn",
+            )
+        }
+    }
+    if (showBottomDivider) {
+        HorizontalDivider(color = colors.border, thickness = 1.dp)
     }
 }
 

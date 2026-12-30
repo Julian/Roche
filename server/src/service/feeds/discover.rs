@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use roche_core::feeds::extract_overcast_itunes_id_from_html;
 use url::Url;
 
 use super::FeedService;
@@ -176,28 +177,6 @@ fn classify_podcast_directory_url(url: &Url) -> Option<PodcastDirectoryUrl> {
         return Some(PodcastDirectoryUrl::PocketCasts);
     }
     None
-}
-
-fn extract_overcast_itunes_id_from_html(raw_html: &str, base_url: &Url) -> Option<String> {
-    let doc = roche_core::html::dom::parse_html_document(raw_html);
-    let mut found = None;
-    roche_core::html::dom::walk_elements(&doc.nodes, &["script", "style", "template"], &mut |el| {
-        if !matches!(el.tag.as_str(), "a" | "link") {
-            return true;
-        }
-        let Some(raw_href) = el.attr("href").map(str::trim).filter(|s| !s.is_empty()) else {
-            return true;
-        };
-        if let Ok(resolved) = base_url.join(raw_href)
-            && let Some(host) = normalized_url_host(&resolved)
-            && let Some(apple_id) = extract_overcast_itunes_id(&resolved, &host)
-        {
-            found = Some(apple_id);
-            return false;
-        }
-        true
-    });
-    found
 }
 
 fn matches_expected_collection_id(val: &serde_json::Value, expected_apple_id: &str) -> bool {

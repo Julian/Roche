@@ -30,6 +30,7 @@ import com.grayvines.roche.model.sanitizePodcastFilter
 import com.grayvines.roche.model.sanitizePodcastMinDuration
 import com.grayvines.roche.model.sanitizePodcastPlaybackSpeed
 import com.grayvines.roche.model.sanitizePodcastSkipSeconds
+import java.util.Locale
 import kotlinx.serialization.json.JsonObject
 import uniffi.roche_core.EditMergeAuthority
 import uniffi.roche_core.FeedTitleMergeInput
@@ -42,6 +43,7 @@ import uniffi.roche_core_ffi.hlcClampIncomingTimestampIso
 internal const val MIN_POLL_INTERVAL_MINUTES = 5
 internal const val MAX_POLL_INTERVAL_MINUTES = 1_440
 private const val DEFAULT_FEED_SOURCE_TYPE = "rss"
+private const val PODCAST_FEED_SOURCE_TYPE = "podcast"
 
 internal fun clampPollIntervalMinutes(raw: Int): Int =
     raw.coerceIn(MIN_POLL_INTERVAL_MINUTES, MAX_POLL_INTERVAL_MINUTES)
@@ -134,6 +136,17 @@ private suspend fun persistMergedFeedAndEntry(
     ensureFeedCollectionSpec(ctx.txCtx, targetId)
     if (existing == null || merged != existing) {
         dao.upsertFeedSource(merged)
+    }
+    if (existing != null) {
+        val oldType = existing.sourceType.trim().lowercase(Locale.ROOT)
+        val newType = merged.sourceType.trim().lowercase(Locale.ROOT)
+        val toggledRssPodcast =
+            oldType != newType &&
+                (oldType == DEFAULT_FEED_SOURCE_TYPE || oldType == PODCAST_FEED_SOURCE_TYPE) &&
+                (newType == DEFAULT_FEED_SOURCE_TYPE || newType == PODCAST_FEED_SOURCE_TYPE)
+        if (toggledRssPodcast) {
+            ctx.deferredFeedTypeReclassifications.add(targetId to newType)
+        }
     }
     if (isUserVisibleFeedChange(existingEntry, alignedEntry, existing, merged)) {
         ctx.txCtx.pullAppliedChanges?.recordFeed(targetId)
@@ -339,13 +352,14 @@ private fun buildNewFeedSourceEntity(
         }
     val cleanEntryTitle =
         entryTitle.trim().takeIf { it.isNotEmpty() && !isUrlPlaceholderFeedTitle(it, trimmedUrl) }
+    val resolvedSourceType = fsDto.sourceType.ifBlank { DEFAULT_FEED_SOURCE_TYPE }
     return FeedSourceEntity(
         collectionId = targetId,
         feedUrl = trimmedUrl,
         siteUrl =
             fsDto.siteUrl?.trim()?.takeIf(::isSyncablePublicUrl)
                 ?: deriveYoutubeFeedExternalUrl(trimmedUrl),
-        sourceType = fsDto.sourceType.ifBlank { DEFAULT_FEED_SOURCE_TYPE },
+        sourceType = resolvedSourceType,
         feedTitle = cleanFsTitle ?: cleanEntryTitle,
         language = fsDto.language?.trim()?.takeIf { it.isNotEmpty() },
         pollInterval = clampPollIntervalMinutes(fsDto.pollInterval),
@@ -367,7 +381,9 @@ private fun buildNewFeedSourceEntity(
         hlc = fsHlc,
         isLocalDirty = false,
         includeShorts = fsDto.includeShorts,
-        fetchFullContent = fsDto.fetchFullContent,
+        fetchFullContent =
+            resolvedSourceType.equals(DEFAULT_FEED_SOURCE_TYPE, ignoreCase = true) &&
+                fsDto.fetchFullContent,
         showInInbox = fsDto.showInInbox ?: true,
         volumeBoost = VolumeBoost.fromWireValueOrNull(fsDto.volumeBoost)?.wireValue,
     )
@@ -394,11 +410,15 @@ private fun assembleMergedFeedSource(
             configWins = configWins,
             urlChanged = decision.urlChanged,
         )
+    val mergedSourceType = resolveMergedFeedSourceType(existing, fsDto, configWins)
+    val mergedFetchFullContent =
+        mergedSourceType.equals(DEFAULT_FEED_SOURCE_TYPE, ignoreCase = true) &&
+            if (configWins) fsDto.fetchFullContent else existing.fetchFullContent
     return FeedSourceEntity(
         collectionId = existing.collectionId,
         feedUrl = decision.resolvedFeedUrl,
         siteUrl = mergedSiteUrl,
-        sourceType = resolveMergedFeedSourceType(existing, fsDto, configWins),
+        sourceType = mergedSourceType,
         feedTitle = decision.resolvedTitle,
         language = mergedLanguage,
         pollInterval = pollInterval,
@@ -420,7 +440,7 @@ private fun assembleMergedFeedSource(
         hlc = decision.targetHlc,
         isLocalDirty = mergedDirty,
         includeShorts = if (configWins) fsDto.includeShorts else existing.includeShorts,
-        fetchFullContent = if (configWins) fsDto.fetchFullContent else existing.fetchFullContent,
+        fetchFullContent = mergedFetchFullContent,
         showInInbox =
             if (configWins) fsDto.showInInbox ?: existing.showInInbox else existing.showInInbox,
         volumeBoost = podcastSettings.volumeBoost?.wireValue,

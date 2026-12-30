@@ -36,6 +36,7 @@ import com.grayvines.roche.ui.settings.SettingsFeatureModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -93,6 +94,48 @@ internal fun MainViewModel.showFeedStatusFeedback(
             message = message,
             isError = isError,
             draftSettlement = draftSettlement,
+        )
+    }
+}
+
+internal fun applyFeedLinksFeedbackToTransientState(
+    current: TransientUiState,
+    message: String,
+    isError: Boolean = false,
+): TransientUiState {
+    val openLinksModal = current.activeModal as? ActiveModalSheet.FeedLinks
+    val nextSeq = current.messageSequence + 1
+    return if (openLinksModal != null) {
+        current.copy(
+            activeModal =
+                openLinksModal.copy(
+                    feedback =
+                        FeedSheetFeedback(
+                            message = message,
+                            isError = isError,
+                            sequence = nextSeq,
+                        )
+                ),
+            messageSequence = nextSeq,
+        )
+    } else {
+        current.copy(
+            undoEvent = null,
+            statusBanner = message,
+            messageSequence = nextSeq,
+        )
+    }
+}
+
+internal fun MainViewModel.showFeedLinksFeedback(
+    message: String,
+    isError: Boolean = false,
+) {
+    updateTransient { current ->
+        applyFeedLinksFeedbackToTransientState(
+            current = current,
+            message = message,
+            isError = isError,
         )
     }
 }
@@ -653,6 +696,86 @@ internal suspend fun observeRemovedActiveReaderNarrow(host: MainViewModel) {
                 host.readerFeature.pruneMissingReader(openReaderId)
                 host.navController.closeReaderIfMatches(openReaderId)
                 syncReaderFeatureWithBackStackForHost(host)
+            }
+        }
+}
+
+private const val FEED_REMOVED_REMOTELY_MESSAGE = "Feed was removed on another device"
+
+@OptIn(ExperimentalCoroutinesApi::class)
+internal suspend fun observeRemovedScopedFeedNarrow(host: MainViewModel) {
+    observeRemoteFeedDeletion(
+        host = host,
+        watchedFeedIdFlow = host.navController.backStack.map { it.selectedFeedId },
+    ) { scopedFeedId ->
+        if (host.navController.current().selectedFeedId == scopedFeedId) {
+            host.navController.clearDeletedFeedScope(scopedFeedId)
+            host.updateTransient { current ->
+                current.copy(
+                    activeModal = current.activeModal.clearFeedContextIfMatching(scopedFeedId),
+                    feedBackfillCursors = current.feedBackfillCursors - scopedFeedId,
+                    scopedFeedFilter = null,
+                    scopedFeedFormatFilter = null,
+                    undoEvent = null,
+                    statusBanner = FEED_REMOVED_REMOTELY_MESSAGE,
+                    messageSequence = current.messageSequence + 1,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+internal suspend fun observeRemovedFeedContextModalNarrow(host: MainViewModel) {
+    observeRemoteFeedDeletion(
+        host = host,
+        watchedFeedIdFlow = host.transientState.map { it.activeModal.feedContextId },
+    ) { modalFeedId ->
+        if (
+            host.currentTransientState().activeModal.feedContextId == modalFeedId &&
+                host.navController.current().selectedFeedId != modalFeedId
+        ) {
+            host.updateTransient { current ->
+                if (current.activeModal.feedContextId != modalFeedId) {
+                    current
+                } else {
+                    current.copy(
+                        activeModal = current.activeModal.clearFeedContextIfMatching(modalFeedId),
+                        feedBackfillCursors = current.feedBackfillCursors - modalFeedId,
+                        statusBanner = FEED_REMOVED_REMOTELY_MESSAGE,
+                        messageSequence = current.messageSequence + 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+private suspend fun observeRemoteFeedDeletion(
+    host: MainViewModel,
+    watchedFeedIdFlow: Flow<String?>,
+    onRemoved: (String) -> Unit,
+) {
+    watchedFeedIdFlow
+        .distinctUntilChanged()
+        .flatMapLatest { watchedFeedId ->
+            if (watchedFeedId == null) {
+                emptyFlow()
+            } else {
+                var seenExisting = false
+                host.repository.domainStreams.liveFeedExistenceStamp.conflate().map {
+                    val exists = host.repository.domainStreams.dao.feedExists(watchedFeedId)
+                    if (exists) {
+                        seenExisting = true
+                    }
+                    Triple(watchedFeedId, seenExisting, exists)
+                }
+            }
+        }
+        .collect { (watchedFeedId, seenExisting, stillExists) ->
+            if (seenExisting && !stillExists && watchedFeedId !in host.locallyDeletingFeedIds) {
+                onRemoved(watchedFeedId)
             }
         }
 }

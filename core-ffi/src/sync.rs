@@ -351,7 +351,7 @@ fn clamp_incoming_iso(
     clamp_fn: fn(UtcDateTime, UtcDateTime) -> UtcDateTime,
 ) -> Option<String> {
     let clean = raw_iso.map(str::trim).filter(|s| !s.is_empty())?;
-    let Some(parsed_utc) = UtcDateTime::parse_rfc3339_trimmed(clean) else {
+    let Some(parsed_utc) = UtcDateTime::parse_sqlite_or_rfc3339(clean) else {
         return Some(clean.to_owned());
     };
     Some(clamp_fn(parsed_utc, epoch_millis_to_utc(now_ms)).to_rfc3339_z())
@@ -1707,5 +1707,41 @@ mod tests {
         assert_eq!(actual_no_redirects, expected_no_redirects);
         assert_eq!(actual_no_redirects[1], vec![vec![s("a")]]);
         assert_eq!(actual_no_redirects[4], vec![vec![s("keep")], vec![s("other")]]);
+    }
+
+    #[test]
+    fn ffi_clamp_incoming_iso_clamps_and_canonicalizes_sqlite_and_rfc3339_timestamps() {
+        // 2026-06-01T00:00:00Z
+        let now_ms = 1_780_272_000_000_i64;
+
+        // Space-separated SQLite UTC is canonicalized to RFC 3339 Z
+        assert_eq!(
+            hlc_clamp_incoming_timestamp_iso(Some(s("2026-05-01 09:00:00")), now_ms).as_deref(),
+            Some("2026-05-01T09:00:00Z")
+        );
+        // Fractional seconds & explicit offsets canonicalize cleanly
+        assert_eq!(
+            hlc_clamp_incoming_timestamp_iso(Some(s("2026-05-01 09:00:00.500")), now_ms).as_deref(),
+            Some("2026-05-01T09:00:00.500Z")
+        );
+        assert_eq!(
+            hlc_clamp_incoming_timestamp_iso(Some(s("2026-05-01T11:00:00+02:00")), now_ms)
+                .as_deref(),
+            Some("2026-05-01T09:00:00Z")
+        );
+        // Pre-1970 SQLite timestamp clamps to Unix epoch
+        assert_eq!(
+            hlc_clamp_incoming_timestamp_iso(Some(s("1960-01-01 09:00:00")), now_ms).as_deref(),
+            Some("1970-01-01T00:00:00Z")
+        );
+        // Far-future SQLite timestamp clamps to now + drift cap (not 2099!)
+        let clamped_future =
+            hlc_clamp_incoming_timestamp_iso(Some(s("2099-01-01 09:00:00")), now_ms).unwrap();
+        assert!(clamped_future.starts_with("2026-06-01T") && clamped_future.ends_with('Z'));
+        // Malformed timestamp passes through unchanged
+        assert_eq!(
+            hlc_clamp_incoming_timestamp_iso(Some(s("not-a-timestamp")), now_ms).as_deref(),
+            Some("not-a-timestamp")
+        );
     }
 }

@@ -60,10 +60,13 @@ internal suspend fun performLinkFeeds(
             .onSuccess { view ->
                 val titleA = stripInlineMathDelimiters(view.feedATitle).take(FEED_LINK_TITLE_LIMIT)
                 val titleB = stripInlineMathDelimiters(view.feedBTitle).take(FEED_LINK_TITLE_LIMIT)
-                host.showStatusMessage("""Linked "$titleA" and "$titleB"""")
+                host.showFeedLinksFeedback("""Linked "$titleA" and "$titleB"""")
             }
             .onFailure { error ->
-                host.showStatusMessage("Could not link feeds (${formatSimulcastError(error)})")
+                host.showFeedLinksFeedback(
+                    "Could not link feeds (${formatSimulcastError(error)})",
+                    isError = true,
+                )
             }
     }
 }
@@ -89,11 +92,12 @@ internal suspend fun performUpdateFeedLinkStaticVideo(
                     } else {
                         "Restored full video preview"
                     }
-                host.showStatusMessage(msg)
+                host.showFeedLinksFeedback(msg)
             }
             .onFailure { error ->
-                host.showStatusMessage(
-                    "Could not update feed link (${formatSimulcastError(error)})"
+                host.showFeedLinksFeedback(
+                    "Could not update feed link (${formatSimulcastError(error)})",
+                    isError = true,
                 )
             }
     }
@@ -114,11 +118,12 @@ internal suspend fun performUnlinkFeeds(
                     } else {
                         "Unlinked feeds"
                     }
-                host.showStatusMessage(msg)
+                host.showFeedLinksFeedback(msg)
             }
             .onFailure { error ->
-                host.showStatusMessage(
-                    "Could not update feed link (${formatSimulcastError(error)})"
+                host.showFeedLinksFeedback(
+                    "Could not update feed link (${formatSimulcastError(error)})",
+                    isError = true,
                 )
             }
     }
@@ -129,9 +134,14 @@ internal suspend fun performScanSimulcasts(host: MainViewModel) {
     host.updateTransient { it.copy(isScanningSimulcasts = true) }
     try {
         runSuspendCatching { host.repository.simulcast.scanSimulcasts() }
-            .onSuccess { outcome -> host.showStatusMessage(formatSimulcastScanMessage(outcome)) }
+            .onSuccess { outcome ->
+                host.showFeedLinksFeedback(formatSimulcastScanMessage(outcome))
+            }
             .onFailure { error ->
-                host.showStatusMessage("Simulcast scan failed (${formatSimulcastError(error)})")
+                host.showFeedLinksFeedback(
+                    "Simulcast scan failed (${formatSimulcastError(error)})",
+                    isError = true,
+                )
             }
     } finally {
         host.updateTransient { it.copy(isScanningSimulcasts = false) }
@@ -143,9 +153,17 @@ internal suspend fun performScanRebroadcasts(host: MainViewModel) {
     host.updateTransient { it.copy(isScanningRebroadcasts = true) }
     try {
         runSuspendCatching { host.repository.rebroadcast.scanRebroadcasts() }
-            .onSuccess { outcome -> host.showStatusMessage(formatRebroadcastScanMessage(outcome)) }
+            .onSuccess { outcome ->
+                host.showFeedLinksFeedback(
+                    formatRebroadcastScanMessage(outcome),
+                    isError = !outcome.usedServer,
+                )
+            }
             .onFailure { error ->
-                host.showStatusMessage("Rebroadcast scan failed (${formatSimulcastError(error)})")
+                host.showFeedLinksFeedback(
+                    "Rebroadcast scan failed (${formatSimulcastError(error)})",
+                    isError = true,
+                )
             }
     } finally {
         host.updateTransient { it.copy(isScanningRebroadcasts = false) }

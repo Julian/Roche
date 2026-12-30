@@ -15,25 +15,26 @@ internal suspend fun updatePodcastFeedSettingsField(
     mutationNotifier: LocalMutationNotifier,
     feedId: String,
     transform: (PodcastFeedSettings) -> PodcastFeedSettings,
-) {
+): Result<PodcastFeedSettings> = runSuspendCatching {
     val dao = database.dao()
     val nodeId = syncManager.currentLocalPeerId()
-    val changed = database.inWriteTx {
-        val existing = dao.getFeedById(feedId)
-        if (existing == null) {
-            false
-        } else {
-            dao.updateFeedPodcastSettingsGraph(
-                feedId = feedId,
-                settings = transform(existing.toPodcastFeedSettings()),
-                markDirty = isSyncablePublicUrl(existing.url),
-                nodeId = nodeId,
-            )
+    val (updated, changed) =
+        database.inWriteTx {
+            val existing = dao.getFeedById(feedId) ?: missingFeedError(feedId)
+            val next = transform(existing.toPodcastFeedSettings())
+            val didChange =
+                dao.updateFeedPodcastSettingsGraph(
+                    feedId = feedId,
+                    settings = next,
+                    markDirty = isSyncablePublicUrl(existing.url),
+                    nodeId = nodeId,
+                )
+            next to didChange
         }
-    }
     if (changed) {
         mutationNotifier.notifyLocalMutation()
     }
+    updated
 }
 
 internal suspend fun updateFeedFlagPref(

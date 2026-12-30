@@ -73,10 +73,15 @@ internal enum class ShareTarget {
     WANT_TO_READ,
     CATALOG_QUEUE,
     SUBSCRIBE_FEED,
+    IMPORT_OPML,
 }
 
 internal fun resolveShareTarget(action: String?, componentClass: String): ShareTarget =
     when {
+        componentClass.endsWith(
+            ShareReceiveActivity.VIEW_IMPORT_OPML_ALIAS_SUFFIX,
+            ignoreCase = true,
+        ) -> ShareTarget.IMPORT_OPML
         action == Intent.ACTION_VIEW -> ShareTarget.SUBSCRIBE_FEED
         componentClass.endsWith(
             ShareReceiveActivity.CATALOG_QUEUE_ALIAS_SUFFIX,
@@ -155,6 +160,8 @@ internal sealed interface ShareConfirmOutcome {
         val statusMessage: String,
     ) : ShareConfirmOutcome
 
+    data class OpenFeedsTab(val statusMessage: String) : ShareConfirmOutcome
+
     data class OpenRecovery(
         val payload: SharedContentPayload,
         val errorMessage: String,
@@ -192,6 +199,19 @@ internal class ShareConfirmActivityViewModel : ViewModel() {
         )
     }
 
+    fun confirmOpmlImport(
+        appContext: Context,
+        graph: AppGraph,
+        uri: Uri,
+    ) {
+        submit(
+            scope = graph.appScope,
+            workerDispatcher = Dispatchers.IO,
+            execute = { executeConfirmedOpmlImport(appContext, graph, uri) },
+            onClearedOutcome = { outcome -> emitClearedFallbackToast(appContext, outcome) },
+        )
+    }
+
     internal fun submit(
         scope: CoroutineScope,
         workerDispatcher: CoroutineDispatcher,
@@ -225,6 +245,8 @@ internal fun emitClearedFallbackToast(
     when (outcome) {
         is ShareConfirmOutcome.OpenFeed ->
             Toast.makeText(appContext, outcome.statusMessage, Toast.LENGTH_SHORT).show()
+        is ShareConfirmOutcome.OpenFeedsTab ->
+            Toast.makeText(appContext, outcome.statusMessage, Toast.LENGTH_SHORT).show()
         is ShareConfirmOutcome.OpenRecovery ->
             Toast.makeText(appContext, outcome.errorMessage, Toast.LENGTH_LONG).show()
         ShareConfirmOutcome.Finished -> Unit
@@ -251,16 +273,18 @@ class ShareReceiveActivity : ComponentActivity() {
                 action = incomingIntent?.action,
                 componentClass = incomingIntent?.component?.className.orEmpty(),
             )
-        if (target == ShareTarget.CATALOG_QUEUE) {
-            handleCatalogQueueShare(appContext, graph, incomingIntent)
-        } else {
-            handleStandardShare(
-                appContext = appContext,
-                graph = graph,
-                incomingIntent = incomingIntent,
-                isSubscribeFeedTarget = target == ShareTarget.SUBSCRIBE_FEED,
-                isRecreated = savedInstanceState != null,
-            )
+        when (target) {
+            ShareTarget.CATALOG_QUEUE -> handleCatalogQueueShare(appContext, graph, incomingIntent)
+            ShareTarget.IMPORT_OPML -> handleOpmlViewImport(appContext, graph, incomingIntent)
+            ShareTarget.WANT_TO_READ,
+            ShareTarget.SUBSCRIBE_FEED ->
+                handleStandardShare(
+                    appContext = appContext,
+                    graph = graph,
+                    incomingIntent = incomingIntent,
+                    isSubscribeFeedTarget = target == ShareTarget.SUBSCRIBE_FEED,
+                    isRecreated = savedInstanceState != null,
+                )
         }
     }
 
@@ -349,6 +373,48 @@ class ShareReceiveActivity : ComponentActivity() {
         }
     }
 
+    private fun handleOpmlViewImport(
+        appContext: Context,
+        graph: AppGraph,
+        incomingIntent: Intent?,
+    ) {
+        val request = extractOpmlImportRequest(incomingIntent, ::queryStreamDisplayName)
+        if (request == null || !isAllowedOpmlImportUri(appContext, request.uri)) {
+            Toast.makeText(appContext, "Could not open OPML file", Toast.LENGTH_LONG).show()
+            finishQuietly()
+            return
+        }
+        lifecycleScope.launch {
+            val outcome = confirmShareViewModel.uiState.mapNotNull { it.outcome }.first()
+            if (!hasStartedOnce) {
+                lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
+            }
+            deliverShareConfirmOutcome(appContext, outcome)
+            finishQuietly()
+        }
+        setThemedContent(graph) {
+            val uiState by confirmShareViewModel.uiState.collectAsStateWithLifecycle()
+            if (uiState.outcome == null) {
+                OpmlImportConfirmationDialog(
+                    displayName = request.displayName,
+                    isBusy = uiState.isBusy,
+                    onDismiss = {
+                        if (!uiState.isBusy) {
+                            finishQuietly()
+                        }
+                    },
+                    onConfirm = {
+                        confirmShareViewModel.confirmOpmlImport(
+                            appContext = appContext,
+                            graph = graph,
+                            uri = request.uri,
+                        )
+                    },
+                )
+            }
+        }
+    }
+
     private fun renderConfirmationDialog(
         appContext: Context,
         graph: AppGraph,
@@ -401,6 +467,13 @@ class ShareReceiveActivity : ComponentActivity() {
                     appContext = appContext,
                     isForegrounded = isForegrounded,
                     feedId = outcome.feedId,
+                    statusMessage = outcome.statusMessage,
+                )
+            is ShareConfirmOutcome.OpenFeedsTab ->
+                launchFeedsTabFromActivity(
+                    activity = this,
+                    appContext = appContext,
+                    isForegrounded = isForegrounded,
                     statusMessage = outcome.statusMessage,
                 )
             is ShareConfirmOutcome.OpenRecovery ->
@@ -457,6 +530,7 @@ class ShareReceiveActivity : ComponentActivity() {
     companion object {
         internal const val SUBSCRIBE_FEED_ALIAS_SUFFIX = ".ShareSubscribeFeedAlias"
         internal const val VIEW_SUBSCRIBE_FEED_ALIAS_SUFFIX = ".ViewSubscribeFeedAlias"
+        internal const val VIEW_IMPORT_OPML_ALIAS_SUFFIX = ".ViewImportOpmlAlias"
         internal const val CATALOG_QUEUE_ALIAS_SUFFIX = ".ShareCatalogQueueAlias"
     }
 }

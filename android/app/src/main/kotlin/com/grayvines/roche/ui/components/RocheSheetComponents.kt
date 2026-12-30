@@ -1,5 +1,7 @@
 package com.grayvines.roche.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -27,30 +29,38 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.data.settings.PLAYBACK_SPEED_PRESETS
 import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.playback.formatPlaybackSpeedLabel
+import com.grayvines.roche.ui.shell.FeedSheetFeedback
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
 import kotlin.math.abs
 
 private const val SPEED_MATCH_EPSILON = 0.02f
+private const val INLINE_FEEDBACK_MAX_LINES = 4
+private const val INLINE_FEEDBACK_BORDER_ALPHA = 0.5f
 
 @OptIn(ExperimentalMaterial3Api::class)
 private val EXPANDED_ONLY_SHEET_VALUES = setOf(SheetValue.Hidden, SheetValue.Expanded)
@@ -378,5 +388,56 @@ internal fun SheetActionFooter(
             },
             modifier = confirmMod,
         )
+    }
+}
+
+@Composable
+internal fun SheetInlineFeedbackBanner(
+    feedback: FeedSheetFeedback,
+    onDismiss: () -> Unit,
+    bannerTestTag: String,
+    textTestTag: String,
+    dismissTestTag: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRocheColors.current
+    val accent = if (feedback.isError) colors.accentIndianRed else colors.accentVerdigris
+    val textColor = if (feedback.isError) colors.accentIndianRed else colors.textPrimary
+    val shape = RocheShapes.Control
+    key(feedback.sequence) {
+        Row(
+            modifier =
+                modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(colors.surfaceElevated)
+                    .border(1.dp, accent.copy(alpha = INLINE_FEEDBACK_BORDER_ALPHA), shape)
+                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                    .testTag(bannerTestTag),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = feedback.message,
+                color = textColor,
+                fontSize = 12.5.sp,
+                lineHeight = 17.sp,
+                maxLines = INLINE_FEEDBACK_MAX_LINES,
+                overflow = TextOverflow.Ellipsis,
+                modifier =
+                    Modifier.weight(1f)
+                        .padding(vertical = 4.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite }
+                        .testTag(textTestTag),
+            )
+            RocheIconActionButton(
+                contentDescription = "Dismiss message",
+                outlined = false,
+                onClick = onDismiss,
+                modifier = Modifier.testTag(dismissTestTag),
+            ) {
+                DismissIcon(tint = accent, size = 16.dp)
+            }
+        }
     }
 }

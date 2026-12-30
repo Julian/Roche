@@ -509,10 +509,15 @@ private fun PodcastEpisodeFiltersCard(
             )
         },
         onClear = {
-            includeDraft = ""
-            excludeDraft = ""
-            minDurDraft = ""
-            onSaveFilters("", "", null, "Saved episode filters")
+            clearPodcastFilterDrafts(
+                hasPersistedFilters = hasActive,
+                onResetDrafts = {
+                    includeDraft = ""
+                    excludeDraft = ""
+                    minDurDraft = ""
+                },
+                onPersistClear = { onSaveFilters("", "", null, "Cleared episode filters") },
+            )
         },
     )
 }
@@ -775,6 +780,17 @@ internal fun formatCompactSecondsLabel(seconds: Int): String {
     val mins = clean / SECONDS_PER_MINUTE
     val rem = clean % SECONDS_PER_MINUTE
     return if (rem == 0) "${mins}m" else "${mins}m ${rem}s"
+}
+
+internal fun clearPodcastFilterDrafts(
+    hasPersistedFilters: Boolean,
+    onResetDrafts: () -> Unit,
+    onPersistClear: () -> Unit,
+) {
+    onResetDrafts()
+    if (hasPersistedFilters) {
+        onPersistClear()
+    }
 }
 
 internal fun summarizePodcastFilters(settings: PodcastFeedSettings): String = buildList {

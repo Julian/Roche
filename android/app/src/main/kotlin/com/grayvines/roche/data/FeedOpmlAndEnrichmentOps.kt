@@ -99,41 +99,7 @@ private fun isMissingEndpointFailure(error: Throwable): Boolean =
         else -> false
     }
 
-internal suspend fun exportOpmlCore(
-    dao: RocheDao,
-    settings: SettingsRepository,
-    syncManager: SyncManager,
-    serverApi: RocheServerApi,
-): String {
-    val currentSettings = settings.settings.first()
-    val endpoint =
-        if (syncManager.canAttemptServerAutoRequest(currentSettings)) {
-            syncManager.resolveAuthorizedServer(currentSettings)
-        } else {
-            null
-        }
-    return if (endpoint != null) {
-        runSuspendCatching {
-            serverApi.exportOpml(
-                serverUrl = endpoint.serverUrl,
-                token = endpoint.bearerToken,
-            )
-        }
-            .onFailure { err ->
-                RocheLog.warn(
-                    FEED_LOG_TAG,
-                    "Server OPML export failed; falling back to local",
-                    err,
-                )
-                if (isServerUnreachableFailure(err)) {
-                    syncManager.recordServerTransportFailure()
-                }
-            }
-            .getOrElse { buildLocalOpmlXml(dao.getAllFeeds()) }
-    } else {
-        buildLocalOpmlXml(dao.getAllFeeds())
-    }
-}
+internal suspend fun exportOpmlCore(dao: RocheDao): String = buildLocalOpmlXml(dao.getAllFeeds())
 
 internal suspend fun importOpmlCore(
     database: RocheDatabase,

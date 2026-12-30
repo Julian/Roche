@@ -20,6 +20,7 @@ import com.grayvines.roche.core.resolveSubscribedFeedTitle
 import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.feeds.ParsedFeedBatch
 import com.grayvines.roche.data.feeds.canonicalizeFeedUrl
+import com.grayvines.roche.data.feeds.defaultFeedMigrationLoopGuard
 import com.grayvines.roche.data.feeds.discoverFeedFromUrl
 import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
 import com.grayvines.roche.data.feeds.validateEditedFeedUrl
@@ -149,6 +150,7 @@ internal suspend fun applyEditedFeedUrl(
         }
     }
     if (outcome.second) {
+        defaultFeedMigrationLoopGuard.clear(feedId)
         mutationNotifier.notifyLocalMutation()
     }
     return outcome
@@ -185,6 +187,7 @@ internal suspend fun deleteFeedLocally(
             offlineCacheManager.evictCachedItemFiles(itemId)
         }
     }
+    defaultFeedMigrationLoopGuard.clear(feedId)
     mutationNotifier.notifyLocalMutation()
     return deletedTitle
 }

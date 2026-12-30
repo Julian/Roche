@@ -211,6 +211,31 @@ private suspend fun probeSiteForRssFeed(
     explicitFeedType: FeedType? = null,
     inputHintFeedType: String? = null,
 ): DiscoveredFeedResult {
+    classifyPodcastDirectoryUrl(siteUrl)?.let { directory ->
+        return discoverPodcastDirectoryFeed(
+            publicWebFetcher = publicWebFetcher,
+            directory = directory,
+            directoryUrl = siteUrl,
+            explicitFeedType = explicitFeedType,
+            inputHintFeedType = inputHintFeedType,
+        )
+    }
+    return probeDirectOrHtmlFeed(
+        publicWebFetcher = publicWebFetcher,
+        siteUrl = siteUrl,
+        explicitFeedType = explicitFeedType,
+        inputHintFeedType = inputHintFeedType,
+        allowPageAsSiteUrl = true,
+    )
+}
+
+internal suspend fun probeDirectOrHtmlFeed(
+    publicWebFetcher: PublicWebFetcher,
+    siteUrl: String,
+    explicitFeedType: FeedType? = null,
+    inputHintFeedType: String? = null,
+    allowPageAsSiteUrl: Boolean = true,
+): DiscoveredFeedResult {
     val allowPodcastAutoDetect = explicitFeedType == null
     val explicitWire = explicitFeedType?.wireValue
     val isYoutubeHtmlPage = isYoutubeUrl(siteUrl) && !isYoutubeFeedUrl(siteUrl)
@@ -244,28 +269,32 @@ private suspend fun probeSiteForRssFeed(
     }
 
     val meta = feedDiscoverMetadata(rawHtml = pageBody, baseUrl = effectiveSiteUrl)
-    return probeDiscoveredHtmlCandidates(
+    return probeCandidateListOrNull(
         publicWebFetcher = publicWebFetcher,
         effectiveSiteUrl = effectiveSiteUrl,
         isYoutubeHtmlPage = isYoutubeHtmlPage,
+        candidates = meta.candidates,
         meta = meta,
         explicitWire = explicitWire,
         inputHintFeedType = inputHintFeedType,
         allowPodcastAutoDetect = allowPodcastAutoDetect,
-    )
+        allowPageAsSiteUrl = allowPageAsSiteUrl,
+    ) ?: error("No RSS, Atom, or JSON feed found at ${extractHostTitle(effectiveSiteUrl)}")
 }
 
-private suspend fun probeDiscoveredHtmlCandidates(
+internal suspend fun probeCandidateListOrNull(
     publicWebFetcher: PublicWebFetcher,
     effectiveSiteUrl: String,
     isYoutubeHtmlPage: Boolean,
+    candidates: List<String>,
     meta: DiscoveredFeedMetadata,
     explicitWire: String?,
     inputHintFeedType: String?,
     allowPodcastAutoDetect: Boolean,
-): DiscoveredFeedResult {
+    allowPageAsSiteUrl: Boolean = true,
+): DiscoveredFeedResult? {
     val pageTitle = if (isYoutubeHtmlPage) meta.youtubeChannelTitle else meta.pageTitle
-    for (candidateUrl in meta.candidates.take(MAX_DISCOVERY_PROBES)) {
+    for (candidateUrl in candidates.take(MAX_DISCOVERY_PROBES)) {
         val candBaseType = resolveDiscoveryFeedType(candidateUrl, explicitWire, inputHintFeedType)
         val probed =
             probeCandidateFeedUrl(
@@ -275,41 +304,70 @@ private suspend fun probeDiscoveredHtmlCandidates(
                 allowPodcastAutoDetect = allowPodcastAutoDetect,
             )
         if (probed != null) {
-            val cleanProbedTitle =
-                probed.title?.trim()?.takeIf {
-                    it.isNotEmpty() && !isPlaceholderFeedTitle(it, candidateUrl)
-                }
-            val resolvedType =
-                FeedType.fromWireValue(
-                    resolveDiscoveredBatchFeedType(
-                        baseFeedType = candBaseType,
-                        batchResolvedFeedType = probed.resolvedFeedType ?: candBaseType,
-                        allowPodcastAutoDetect = allowPodcastAutoDetect,
-                    )
-                )
-            val discoveredSiteUrl =
-                probed.siteUrl?.trim()?.takeIf(::isSyncablePublicUrl)
-                    ?: effectiveSiteUrl.takeIf { !isYoutubeHtmlPage && isSyncablePublicUrl(it) }
-            val discoveredThumb =
-                resolveDiscoveredHtmlFeedThumbnail(
-                    publicWebFetcher = publicWebFetcher,
-                    isYoutubeHtmlPage = isYoutubeHtmlPage,
-                    isPodcastFeed = resolvedType == FeedType.PODCAST,
-                    meta = meta,
-                    probedFeedThumbnailUrl = probed.feedThumbnailUrl,
-                    baseUrl = discoveredSiteUrl ?: effectiveSiteUrl,
-                )
-            return DiscoveredFeedResult(
-                feedUrl = candidateUrl,
-                siteTitle = cleanProbedTitle ?: pageTitle,
-                siteUrl = discoveredSiteUrl,
-                prefetchedBatch = probed,
-                thumbnailUrl = discoveredThumb,
-                resolvedFeedType = resolvedType,
+            return buildProbedHtmlFeedDiscoveryResult(
+                publicWebFetcher = publicWebFetcher,
+                effectiveSiteUrl = effectiveSiteUrl,
+                isYoutubeHtmlPage = isYoutubeHtmlPage,
+                candidateUrl = candidateUrl,
+                candBaseType = candBaseType,
+                probed = probed,
+                meta = meta,
+                pageTitle = if (allowPageAsSiteUrl) pageTitle else null,
+                allowPodcastAutoDetect = allowPodcastAutoDetect,
+                allowPageAsSiteUrl = allowPageAsSiteUrl,
             )
         }
     }
-    error("No RSS or Atom feed found at ${extractHostTitle(effectiveSiteUrl)}")
+    return null
+}
+
+private suspend fun buildProbedHtmlFeedDiscoveryResult(
+    publicWebFetcher: PublicWebFetcher,
+    effectiveSiteUrl: String,
+    isYoutubeHtmlPage: Boolean,
+    candidateUrl: String,
+    candBaseType: String,
+    probed: ParsedFeedBatch,
+    meta: DiscoveredFeedMetadata,
+    pageTitle: String?,
+    allowPodcastAutoDetect: Boolean,
+    allowPageAsSiteUrl: Boolean,
+): DiscoveredFeedResult {
+    val cleanProbedTitle =
+        probed.title?.trim()?.takeIf {
+            it.isNotEmpty() && !isPlaceholderFeedTitle(it, candidateUrl)
+        }
+    val resolvedType =
+        FeedType.fromWireValue(
+            resolveDiscoveredBatchFeedType(
+                baseFeedType = candBaseType,
+                batchResolvedFeedType = probed.resolvedFeedType ?: candBaseType,
+                allowPodcastAutoDetect = allowPodcastAutoDetect,
+            )
+        )
+    val discoveredSiteUrl =
+        probed.siteUrl?.trim()?.takeIf(::isSyncablePublicUrl)
+            ?: effectiveSiteUrl.takeIf {
+                allowPageAsSiteUrl && !isYoutubeHtmlPage && isSyncablePublicUrl(it)
+            }
+    val discoveredThumb =
+        resolveDiscoveredHtmlFeedThumbnail(
+            publicWebFetcher = publicWebFetcher,
+            isYoutubeHtmlPage = isYoutubeHtmlPage,
+            isPodcastFeed = resolvedType == FeedType.PODCAST,
+            meta = meta,
+            probedFeedThumbnailUrl = probed.feedThumbnailUrl,
+            baseUrl = discoveredSiteUrl ?: effectiveSiteUrl,
+            allowHtmlFavicons = allowPageAsSiteUrl,
+        )
+    return DiscoveredFeedResult(
+        feedUrl = candidateUrl,
+        siteTitle = cleanProbedTitle ?: pageTitle,
+        siteUrl = discoveredSiteUrl,
+        prefetchedBatch = probed,
+        thumbnailUrl = discoveredThumb,
+        resolvedFeedType = resolvedType,
+    )
 }
 
 private fun buildDirectFeedDiscoveryResult(
@@ -342,8 +400,12 @@ private suspend fun resolveDiscoveredHtmlFeedThumbnail(
     meta: DiscoveredFeedMetadata,
     probedFeedThumbnailUrl: String?,
     baseUrl: String,
+    allowHtmlFavicons: Boolean = true,
 ): String? {
     if (isYoutubeHtmlPage) return meta.youtubeChannelAvatarUrl
+    if (!allowHtmlFavicons) {
+        return selectRasterHttpsFaviconUrl(probedFeedThumbnailUrl, baseUrl)
+    }
     val htmlCandidates = meta.siteFaviconUrls.ifEmpty { listOfNotNull(meta.siteFaviconUrl) }
     val orderedCandidates =
         if (isPodcastFeed) {

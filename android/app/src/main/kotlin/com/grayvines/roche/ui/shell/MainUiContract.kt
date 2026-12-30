@@ -268,6 +268,10 @@ sealed interface MainAction {
 
     data class OpenFeedLinksSheet(val preselectedFeedId: String? = null) : OverlayUi
 
+    data object ClearFeedLinksFeedback : OverlayUi
+
+    data object ClearAntennaPodImportError : OverlayUi
+
     data object CloseFeedLinksSheet : OverlayUi
 
     data object RetryLoadFeedLinks : OverlayUi

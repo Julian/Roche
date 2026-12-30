@@ -38,6 +38,7 @@ data class HttpResponse(
     val headers: Map<String, String> = emptyMap(),
     val bodyBytes: ByteArray? = null,
     val finalUrl: String? = null,
+    val permanentRedirectUrl: String? = null,
 )
 
 fun interface HttpTransport {
@@ -127,7 +128,10 @@ internal fun shouldRetainRedirectHeader(
     sameOrigin: Boolean,
     dropPayloadHeaders: Boolean,
 ): Boolean {
-    if (name.equals(HEADER_HOST, ignoreCase = true)) {
+    if (
+        name.equals(HEADER_HOST, ignoreCase = true) ||
+            CONDITIONAL_REQUEST_HEADERS.any { it.equals(name, ignoreCase = true) }
+    ) {
         return false
     }
     val allowedOrigin =
@@ -253,7 +257,14 @@ private const val METHOD_HEAD = "HEAD"
 private const val HTTP_MOVED_PERMANENTLY = 301
 private const val HTTP_FOUND = 302
 private const val HTTP_SEE_OTHER = 303
+private const val HTTP_PERMANENT_REDIRECT = 308
 internal val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
+internal val PERMANENT_REDIRECT_STATUS_CODES =
+    setOf(HTTP_MOVED_PERMANENTLY, HTTP_PERMANENT_REDIRECT)
+internal const val INTERNAL_PERMANENT_REDIRECT_HEADER = "X-Roche-Internal-Permanent-Redirect-Url"
+internal const val HEADER_IF_NONE_MATCH = "If-None-Match"
+internal const val HEADER_IF_MODIFIED_SINCE = "If-Modified-Since"
+private val CONDITIONAL_REQUEST_HEADERS = listOf(HEADER_IF_NONE_MATCH, HEADER_IF_MODIFIED_SINCE)
 internal const val REDIRECT_MISSING_LOCATION_MESSAGE = "Redirect missing Location header"
 internal const val TOO_MANY_REDIRECTS_MESSAGE = "Too many redirects"
 internal const val INVALID_REDIRECT_TARGET_MESSAGE = "Invalid redirect target"

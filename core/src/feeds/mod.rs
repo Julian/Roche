@@ -33,8 +33,8 @@ pub use favicon::{
     resolve_favicon_candidates, resolve_favicon_homepage_url, upgrade_http_default_port_to_https,
 };
 pub use html_discovery::{
-    DiscoveredFeedMetadata, discover_feed_metadata, format_plain_text_description_html,
-    format_strict_plain_text_description_html,
+    DiscoveredFeedMetadata, discover_feed_metadata, extract_overcast_itunes_id_from_html,
+    format_plain_text_description_html, format_strict_plain_text_description_html,
 };
 pub use opml::{OpmlDocument, OpmlExportEntry, export_opml_xml};
 pub use podcast::{

@@ -12,6 +12,7 @@ import com.grayvines.roche.model.PodcastFeedSettings
 import com.grayvines.roche.model.VolumeBoost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -245,6 +246,17 @@ class PodcastPlaybackOrchestrator(
                 .map { Triple(it.entries, it.feeds, it.audioQueueEntryIds) }
                 .distinctUntilChanged()
         return scope.launch {
+            launch {
+                currentEntryIdFlow.collectLatest { entryId ->
+                    if (
+                        entryId != null && repository.inbox.hydratePodcastChaptersIfNeeded(entryId)
+                    ) {
+                        repository.inbox
+                            .loadInboxEntry(entryId)
+                            ?.let(playerController::refreshChaptersFromEntry)
+                    }
+                }
+            }
             combine(
                     audioSourceFlow,
                     settingsRepository.settings

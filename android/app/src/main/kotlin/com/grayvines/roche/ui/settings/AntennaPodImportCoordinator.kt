@@ -58,6 +58,7 @@ internal class AntennaPodImportCoordinator(
                             isLoadingPreview = false,
                             previewReport = null,
                             errorMessage = detail,
+                            errorSequence = current.errorSequence + 1L,
                         )
                     }
                 } else {
@@ -75,7 +76,12 @@ internal class AntennaPodImportCoordinator(
                 modal.previewReport != null
         if (!canConfirm) return
         if (!tryAcquireSyncLock()) {
-            onShowStatusMessage("Another sync or import is already running")
+            updateMatchingModal(modal.stagedFilePath) { current ->
+                current.copy(
+                    errorMessage = "Another sync or import is already running",
+                    errorSequence = current.errorSequence + 1L,
+                )
+            }
             return
         }
         val targetFile = stagedFile ?: File(modal.stagedFilePath)
@@ -94,7 +100,12 @@ internal class AntennaPodImportCoordinator(
                     cleanupStagedFile()
                     val detail = formatErrorDetail(error, "Import failed")
                     updateMatchingModal(modal.stagedFilePath) { current ->
-                        current.copy(isImporting = false, errorMessage = detail)
+                        current.copy(
+                            isImporting = false,
+                            previewReport = null,
+                            errorMessage = detail,
+                            errorSequence = current.errorSequence + 1L,
+                        )
                     }
                 }
         } finally {

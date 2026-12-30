@@ -25,33 +25,47 @@ import kotlinx.coroutines.withContext
  * directly to validated public IPs without ever sharing the Tailnet server [ServerOkHttpTransport]
  * path.
  */
+internal data class FetchedFeedPayload(
+    val body: String,
+    val finalUrl: String? = null,
+    val permanentRedirectUrl: String? = null,
+)
+
 class PublicWebFetcher(internal val transport: HttpTransport = PinnedPublicHttpTransport()) {
-    internal suspend fun fetchFeedXml(feedUrl: String): Result<String> = runSuspendCatching {
-        val (trimmed, isYoutubeWeb) = resolvePublicFetchTarget(feedUrl)
-        val headers = buildMap {
-            put(
-                HEADER_USER_AGENT,
-                if (isYoutubeWeb) YOUTUBE_DESKTOP_USER_AGENT else EXTERNAL_BROWSER_USER_AGENT,
-            )
-            put(HEADER_ACCEPT, PUBLIC_FEED_ACCEPT)
-            if (isYoutubeWeb) {
-                put(HEADER_ACCEPT_LANGUAGE, YOUTUBE_ACCEPT_LANGUAGE)
-                put(HEADER_COOKIE, YOUTUBE_CONSENT_COOKIE)
-            }
-        }
-        val response =
-            transport.execute(
-                HttpRequest(
-                    method = METHOD_GET_PUBLIC,
-                    url = trimmed,
-                    headers = headers,
-                    requirePublicIp = true,
-                    maxResponseBytes = MAX_PUBLIC_FEED_BYTES,
+    internal suspend fun fetchFeedPayload(feedUrl: String): Result<FetchedFeedPayload> =
+        runSuspendCatching {
+            val (trimmed, isYoutubeWeb) = resolvePublicFetchTarget(feedUrl)
+            val headers = buildMap {
+                put(
+                    HEADER_USER_AGENT,
+                    if (isYoutubeWeb) YOUTUBE_DESKTOP_USER_AGENT else EXTERNAL_BROWSER_USER_AGENT,
                 )
+                put(HEADER_ACCEPT, PUBLIC_FEED_ACCEPT)
+                if (isYoutubeWeb) {
+                    put(HEADER_ACCEPT_LANGUAGE, YOUTUBE_ACCEPT_LANGUAGE)
+                    put(HEADER_COOKIE, YOUTUBE_CONSENT_COOKIE)
+                }
+            }
+            val response =
+                transport.execute(
+                    HttpRequest(
+                        method = METHOD_GET_PUBLIC,
+                        url = trimmed,
+                        headers = headers,
+                        requirePublicIp = true,
+                        maxResponseBytes = MAX_PUBLIC_FEED_BYTES,
+                    )
+                )
+            ensureExternalSuccess(response)
+            FetchedFeedPayload(
+                body = response.body,
+                finalUrl = response.finalUrl,
+                permanentRedirectUrl = response.permanentRedirectUrl,
             )
-        ensureExternalSuccess(response)
-        response.body
-    }
+        }
+
+    internal suspend fun fetchFeedXml(feedUrl: String): Result<String> =
+        fetchFeedPayload(feedUrl).map { it.body }
 
     internal suspend fun fetchHtml(pageUrl: String): Result<String> = runSuspendCatching {
         val (trimmed, isYoutubeWeb) = resolvePublicFetchTarget(pageUrl)
@@ -149,9 +163,11 @@ class PublicWebFetcher(internal val transport: HttpTransport = PinnedPublicHttpT
     internal suspend fun fetchJson(
         url: String,
         headers: Map<String, String> = emptyMap(),
+        maxBytes: Int = MAX_PUBLIC_JSON_BYTES,
     ): Result<String> = runSuspendCatching {
         val trimmed = url.trim()
         PublicUrlValidator.ensurePublicUrlSyntax(trimmed)
+        val boundedMax = maxBytes.coerceIn(1, MAX_PUBLIC_JSON_BYTES)
         val mergedHeaders = buildMap {
             put(HEADER_USER_AGENT, EXTERNAL_BROWSER_USER_AGENT)
             put(HEADER_ACCEPT, PUBLIC_JSON_ACCEPT)
@@ -164,7 +180,7 @@ class PublicWebFetcher(internal val transport: HttpTransport = PinnedPublicHttpT
                     url = trimmed,
                     headers = mergedHeaders,
                     requirePublicIp = true,
-                    maxResponseBytes = MAX_PUBLIC_JSON_BYTES,
+                    maxResponseBytes = boundedMax,
                 )
             )
         ensureExternalSuccess(response)
@@ -401,8 +417,8 @@ internal const val MAX_PUBLIC_JSON_BYTES = 5 * 1024 * 1024
 internal const val MAX_PUBLIC_PDF_BYTES = 25 * 1024 * 1024
 private const val MIN_PDF_BYTES = 5
 private const val PDF_MAGIC_SCAN_LIMIT = 1024
-private const val PUBLIC_FEED_ACCEPT =
-    "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.5"
+internal const val PUBLIC_FEED_ACCEPT =
+    "application/rss+xml, application/atom+xml, application/feed+json, application/xml, text/xml;q=0.9, application/json;q=0.8, */*;q=0.5"
 private const val PUBLIC_HTML_ACCEPT =
     "text/html, application/xhtml+xml, application/xml;q=0.9, */*;q=0.8"
 private const val PUBLIC_HTML_HEAD_PREFIX_ACCEPT =

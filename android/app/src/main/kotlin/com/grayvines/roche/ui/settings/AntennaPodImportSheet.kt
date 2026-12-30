@@ -38,9 +38,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -53,7 +55,9 @@ import androidx.compose.ui.unit.sp
 import com.grayvines.roche.data.feeds.AntennaPodImportReport
 import com.grayvines.roche.ui.components.RocheModalBottomSheet
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.SheetInlineFeedbackBanner
 import com.grayvines.roche.ui.shell.ActiveModalSheet
+import com.grayvines.roche.ui.shell.FeedSheetFeedback
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
 
@@ -63,6 +67,7 @@ internal fun AntennaPodImportSheet(
     state: ActiveModalSheet.AntennaPodImport,
     onConfirmImport: () -> Unit,
     onChooseAnotherFile: () -> Unit = {},
+    onDismissError: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val latestIsImporting by rememberUpdatedState(state.isImporting)
@@ -84,6 +89,7 @@ internal fun AntennaPodImportSheet(
             state = state,
             onConfirmImport = onConfirmImport,
             onChooseAnotherFile = onChooseAnotherFile,
+            onDismissError = onDismissError,
             onDismiss = onDismiss,
             onDismissSafe = dismissSafe,
         )
@@ -95,6 +101,7 @@ private fun AntennaPodImportSheetBody(
     state: ActiveModalSheet.AntennaPodImport,
     onConfirmImport: () -> Unit,
     onChooseAnotherFile: () -> Unit,
+    onDismissError: () -> Unit,
     onDismiss: () -> Unit,
     onDismissSafe: () -> Unit,
 ) {
@@ -126,23 +133,58 @@ private fun AntennaPodImportSheetBody(
             )
         }
         when {
-            state.isLoadingPreview -> AntennaPodImportLoadingBody(onCancel = onDismiss)
-            state.errorMessage != null ->
+            state.isLoadingPreview -> {
+                AntennaPodImportLoadingBody(onCancel = onDismiss)
+            }
+            state.previewReport != null -> {
+                AntennaPodPreviewSection(
+                    state = state,
+                    report = state.previewReport,
+                    onConfirmImport = onConfirmImport,
+                    onDismissError = onDismissError,
+                    onCancel = onDismissSafe,
+                )
+            }
+            state.errorMessage != null -> {
                 AntennaPodImportErrorBody(
                     message = state.errorMessage,
                     onChooseAnotherFile = onChooseAnotherFile,
                     onClose = onDismiss,
                 )
-            state.previewReport != null ->
-                AntennaPodImportPreviewBody(
-                    report = state.previewReport,
-                    isImporting = state.isImporting,
-                    onConfirmImport = onConfirmImport,
-                    onCancel = onDismissSafe,
-                )
+            }
         }
         Spacer(modifier = Modifier.height(6.dp))
     }
+}
+
+@Composable
+private fun AntennaPodPreviewSection(
+    state: ActiveModalSheet.AntennaPodImport,
+    report: AntennaPodImportReport,
+    onConfirmImport: () -> Unit,
+    onDismissError: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    if (state.errorMessage != null) {
+        SheetInlineFeedbackBanner(
+            feedback =
+                FeedSheetFeedback(
+                    message = state.errorMessage,
+                    isError = true,
+                    sequence = state.errorSequence,
+                ),
+            onDismiss = onDismissError,
+            bannerTestTag = "antennapod_import_error_banner",
+            textTestTag = "antennapod_import_error_text",
+            dismissTestTag = "antennapod_import_error_dismiss_btn",
+        )
+    }
+    AntennaPodImportPreviewBody(
+        report = report,
+        isImporting = state.isImporting,
+        onConfirmImport = onConfirmImport,
+        onCancel = onCancel,
+    )
 }
 
 @Composable
@@ -185,11 +227,7 @@ private fun AntennaPodImportLoadingBody(onCancel: () -> Unit) {
 }
 
 @Composable
-private fun AntennaPodImportErrorBody(
-    message: String,
-    onChooseAnotherFile: () -> Unit,
-    onClose: () -> Unit,
-) {
+private fun AntennaPodInlineErrorBanner(message: String) {
     val colors = LocalRocheColors.current
     Column(
         modifier =
@@ -210,9 +248,21 @@ private fun AntennaPodImportErrorBody(
             text = message,
             color = colors.textPrimary,
             fontSize = 12.5.sp,
-            modifier = Modifier.testTag("antennapod_import_error_text"),
+            modifier =
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    .testTag("antennapod_import_error_text"),
         )
     }
+}
+
+@Composable
+private fun AntennaPodImportErrorBody(
+    message: String,
+    onChooseAnotherFile: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    AntennaPodInlineErrorBanner(message = message)
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp),

@@ -6,6 +6,7 @@ import com.grayvines.roche.core.extractEntryFetchError
 import com.grayvines.roche.core.hasFullPaperReaderHtml
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.data.feeds.fetchAndCachePodcastChaptersIfNeeded
 import com.grayvines.roche.data.isServerUnreachableFailure
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.DbWritePriority
@@ -73,6 +74,7 @@ internal class OfflineCacheManager(
     private val activeFlights = ConcurrentHashMap<String, DownloadFlight>()
     private val itemEpochs = ConcurrentHashMap<String, AtomicLong>()
     private val itemLocks = KeyedMutexMap()
+    private val chapterHydrationLocks = KeyedMutexMap()
     private val quotaMutex = Mutex()
     private val _inFlightEntryIds = MutableStateFlow<Set<String>>(emptySet())
     internal val inFlightEntryIds: StateFlow<Set<String>> = _inFlightEntryIds.asStateFlow()
@@ -221,25 +223,24 @@ internal class OfflineCacheManager(
 
     internal suspend fun hydrateItemForReader(itemId: String) {
         val existing = dao.getItemById(itemId) ?: return
-        if (!needsReaderHtmlHydration(existing)) return
-        hydrateItemDetailFromServerForReader(itemId)
-        val afterServer = dao.getItemById(itemId) ?: return
-        val hasRecordedError = extractEntryFetchError(afterServer.metadataJson) != null
-        if (!hasRecordedError && needsReaderHtmlHydration(afterServer)) {
-            hydrateReaderArticleOrArxivOnDevice(
+        if (needsReaderHtmlHydration(existing)) {
+            hydrateItemDetailFromServerForReader(itemId)
+            hydrateReaderHtmlOnDeviceIfNeeded(dao, writeLock, publicWebFetcher, itemId)
+        }
+        hydratePodcastChaptersIfNeeded(itemId)
+    }
+
+    internal suspend fun hydratePodcastChaptersIfNeeded(itemId: String): Boolean =
+        chapterHydrationLocks.withKeyLock(itemId) {
+            hydratePodcastChaptersForItem(
                 dao = dao,
                 writeLock = writeLock,
                 publicWebFetcher = publicWebFetcher,
-                item = afterServer,
-                writePriority = DbWritePriority.INTERACTIVE,
+                settings = settings,
+                networkTierProvider = networkTierProvider,
+                itemId = itemId,
             )
         }
-    }
-
-    private fun needsReaderHtmlHydration(item: InboxItemRow): Boolean =
-        item.contentHtml.isNullOrBlank() ||
-            extractArxivIdentifier(item.url) != null &&
-                !hasFullPaperReaderHtml(item.contentHtml, item.summary)
 
     private suspend fun hydrateItemDetailFromServerForReader(itemId: String) {
         val currentSettings = settings.settings.first()
@@ -702,3 +703,50 @@ internal class OfflineCacheManager(
 
 private const val MAX_CONCURRENT_AUTO_DOWNLOADS = 3
 private const val LOG_TAG = "OfflineCacheManager"
+
+internal fun needsReaderHtmlHydration(item: InboxItemRow): Boolean =
+    item.contentHtml.isNullOrBlank() ||
+        extractArxivIdentifier(item.url) != null &&
+            !hasFullPaperReaderHtml(item.contentHtml, item.summary)
+
+internal suspend fun hydrateReaderHtmlOnDeviceIfNeeded(
+    dao: RocheDao,
+    writeLock: DbWriteLock,
+    publicWebFetcher: PublicWebFetcher,
+    itemId: String,
+) {
+    val afterServer = dao.getItemById(itemId) ?: return
+    val hasRecordedError = extractEntryFetchError(afterServer.metadataJson) != null
+    if (!hasRecordedError && needsReaderHtmlHydration(afterServer)) {
+        hydrateReaderArticleOrArxivOnDevice(
+            dao = dao,
+            writeLock = writeLock,
+            publicWebFetcher = publicWebFetcher,
+            item = afterServer,
+            writePriority = DbWritePriority.INTERACTIVE,
+        )
+    }
+}
+
+internal suspend fun hydratePodcastChaptersForItem(
+    dao: RocheDao,
+    writeLock: DbWriteLock,
+    publicWebFetcher: PublicWebFetcher,
+    settings: SettingsRepository,
+    networkTierProvider: NetworkTierProvider,
+    itemId: String,
+): Boolean {
+    val nodeId = settings.currentLocalPeerId()
+    return runSuspendCatching {
+            fetchAndCachePodcastChaptersIfNeeded(
+                dao = dao,
+                writeLock = writeLock,
+                publicWebFetcher = publicWebFetcher,
+                entryId = itemId,
+                nodeId = nodeId,
+                writePriority = DbWritePriority.INTERACTIVE,
+                isOffline = { networkTierProvider.currentNetworkTier() == NetworkTier.OFFLINE },
+            )
+        }
+        .getOrDefault(false)
+}

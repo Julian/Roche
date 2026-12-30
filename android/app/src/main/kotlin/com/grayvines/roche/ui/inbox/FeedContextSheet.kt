@@ -1,7 +1,5 @@
 package com.grayvines.roche.ui.inbox
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -21,21 +19,17 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
@@ -49,15 +43,14 @@ import com.grayvines.roche.data.BATCH_DISMISS_OLDER_THAN_7_DAYS
 import com.grayvines.roche.data.InboxBatchDismissSummary
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.VolumeBoost
-import com.grayvines.roche.ui.components.DismissIcon
 import com.grayvines.roche.ui.components.FeedListAvatar
 import com.grayvines.roche.ui.components.RocheActionPillVisual
 import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
-import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheSheetActionCardGroup
 import com.grayvines.roche.ui.components.RocheSheetActionSpec
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.SheetInlineFeedbackBanner
 import com.grayvines.roche.ui.components.SheetUnsavedGuardScope
 import com.grayvines.roche.ui.components.formatRelativeTimeAgo
 import com.grayvines.roche.ui.shell.FeedDraftSettlement
@@ -65,7 +58,6 @@ import com.grayvines.roche.ui.shell.FeedSheetFeedback
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
-import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -290,9 +282,7 @@ private fun FeedContextPinnedHeader(
     ) {
         FeedContextHeaderRow(feed = feed)
         if (feedback != null) {
-            key(feedback.sequence) {
-                FeedContextFeedbackBanner(feedback = feedback, onDismiss = onDismissFeedback)
-            }
+            FeedContextFeedbackBanner(feedback = feedback, onDismiss = onDismissFeedback)
         }
     }
     if (showBottomDivider) {
@@ -360,43 +350,13 @@ internal fun FeedContextFeedbackBanner(
     feedback: FeedSheetFeedback,
     onDismiss: () -> Unit,
 ) {
-    val colors = LocalRocheColors.current
-    val accent = if (feedback.isError) colors.accentIndianRed else colors.accentVerdigris
-    val textColor = if (feedback.isError) colors.accentIndianRed else colors.textPrimary
-    val shape = RocheShapes.Control
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .clip(shape)
-                .background(colors.surfaceElevated)
-                .border(1.dp, accent.copy(alpha = 0.5f), shape)
-                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
-                .testTag("feed_context_feedback_banner"),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = feedback.message,
-            color = textColor,
-            fontSize = 12.5.sp,
-            lineHeight = 17.sp,
-            maxLines = 4,
-            overflow = TextOverflow.Ellipsis,
-            modifier =
-                Modifier.weight(1f)
-                    .padding(vertical = 4.dp)
-                    .semantics { liveRegion = LiveRegionMode.Polite }
-                    .testTag("feed_context_feedback_text"),
-        )
-        RocheIconActionButton(
-            contentDescription = "Dismiss message",
-            outlined = false,
-            onClick = onDismiss,
-            modifier = Modifier.testTag("feed_context_feedback_dismiss_btn"),
-        ) {
-            DismissIcon(tint = accent, size = 16.dp)
-        }
-    }
+    SheetInlineFeedbackBanner(
+        feedback = feedback,
+        onDismiss = onDismiss,
+        bannerTestTag = "feed_context_feedback_banner",
+        textTestTag = "feed_context_feedback_text",
+        dismissTestTag = "feed_context_feedback_dismiss_btn",
+    )
 }
 
 @Composable

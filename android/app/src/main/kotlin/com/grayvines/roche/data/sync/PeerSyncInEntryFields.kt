@@ -16,6 +16,7 @@ import com.grayvines.roche.core.WANT_TO_READ_SLUG
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.clearEntryFetchError
 import com.grayvines.roche.core.compareHlc
+import com.grayvines.roche.core.convergeEarlierCreatedAtIso
 import com.grayvines.roche.core.decodeCreatorsJson
 import com.grayvines.roche.core.deriveCollectionIdentity
 import com.grayvines.roche.core.encodeCreatorsJson
@@ -427,9 +428,12 @@ private fun assembleMergedEntryEntity(
             existing.updatedAt
         }
     val nextCreatedAt =
-        existing.createdAt.ifBlank {
-            hlcClampIncomingTimestampIso(rec.createdAt, txCtx.nowMs) ?: txCtx.nowIso
-        }
+        convergeEarlierCreatedAtIso(
+            existingRaw = existing.createdAt,
+            incomingRaw = rec.createdAt,
+            nowMs = txCtx.nowMs,
+            fallbackIso = txCtx.nowIso,
+        )
     val nextDirty =
         resolveMergedEntryDirtyFlag(
             existing = existing,

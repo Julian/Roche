@@ -23,6 +23,7 @@ import com.grayvines.roche.playback.PodcastPlayerState
 import com.grayvines.roche.playback.cast.CastSessionManager
 import com.grayvines.roche.playback.cast.ChromecastUiState
 import com.grayvines.roche.playback.createManagedPlayerController
+import com.grayvines.roche.playback.parseMetadataJsonChapters
 import com.grayvines.roche.playback.smarttube.SmartTubeController
 import com.grayvines.roche.playback.smarttube.SmartTubeUiState
 import com.grayvines.roche.ui.boards.BoardsDestinationController
@@ -59,6 +60,7 @@ import com.grayvines.roche.ui.search.SearchFeatureState
 import com.grayvines.roche.ui.search.SearchUiState
 import com.grayvines.roche.ui.settings.SettingsDestinationController
 import com.grayvines.roche.ui.settings.SettingsUiState
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -135,6 +137,7 @@ internal constructor(
         sharedSmartTubeController?.state ?: MutableStateFlow(SmartTubeUiState())
 
     private val catalogActionMutex = Mutex()
+    internal val locallyDeletingFeedIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     private val inboxFeedsFeature =
         InboxFeedsFeatureModel(
@@ -408,6 +411,8 @@ internal constructor(
 
     private fun observeRemovedActiveReader() {
         viewModelScope.launch { observeRemovedActiveReaderNarrow(this@MainViewModel) }
+        viewModelScope.launch { observeRemovedScopedFeedNarrow(this@MainViewModel) }
+        viewModelScope.launch { observeRemovedFeedContextModalNarrow(this@MainViewModel) }
         viewModelScope.launch { observeCatalogDetailLifecycleNarrow(this@MainViewModel) }
     }
 
@@ -445,6 +450,7 @@ internal constructor(
 
     private fun refreshActivePlayerChapters(entryId: String, content: ReaderItemContent) {
         val base = peekCachedEntry(entryId)
+        if (parseMetadataJsonChapters(base?.metadataJson).isNotEmpty()) return
         playerController.refreshChaptersFromNotes(
             entryId = entryId,
             pickLongerReaderText(content.contentHtml, base?.contentHtml),

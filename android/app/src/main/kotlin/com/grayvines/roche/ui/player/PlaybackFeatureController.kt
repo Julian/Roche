@@ -14,6 +14,7 @@ import com.grayvines.roche.playback.cast.CastSessionManager
 import com.grayvines.roche.playback.cast.ChromecastUiState
 import com.grayvines.roche.playback.formatSleepTimerToast
 import com.grayvines.roche.ui.shell.MainAction
+import com.grayvines.roche.ui.shell.formatErrorDetail
 import kotlinx.coroutines.flow.first
 
 private const val DEFAULT_CHROMECAST_LABEL = "Chromecast"
@@ -291,9 +292,15 @@ internal class PlaybackFeatureController(
 
     private suspend fun performSetRememberPodcastSpeed(feedId: String, enabled: Boolean) {
         val currentSpeed = playerController.state.value.playbackSpeed
-        feedsRepository.setFeedPlaybackSpeed(
-            feedId = feedId,
-            speed = if (enabled) currentSpeed else null,
-        )
+        feedsRepository
+            .setFeedPlaybackSpeed(
+                feedId = feedId,
+                speed = if (enabled) currentSpeed else null,
+            )
+            .onFailure { error ->
+                callbacks.onShowStatusMessage(
+                    "Feed update failed (${formatErrorDetail(error, "error")})"
+                )
+            }
     }
 }

@@ -67,6 +67,11 @@ import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
 internal const val LABEL_ADD_TO_QUEUE = "Add to Queue"
 
+internal fun resolveEntryViewFeedLabel(feedTitle: String): String {
+    val cleanTitle = stripInlineMathDelimiters(feedTitle).trim()
+    return if (cleanTitle.isNotEmpty()) "View $cleanTitle" else "View Feed Items"
+}
+
 internal class GuardedSheetDispatcher(
     private val guard: SheetUnsavedGuardScope,
     private val closeAction: MainAction,
@@ -148,6 +153,7 @@ fun EntryContextBottomSheet(
     isDownloadingOffline: Boolean = false,
     isSmartTubeConnected: Boolean = false,
     hasFeedSettings: Boolean = false,
+    isViewingFeed: Boolean = false,
     feedAffinitySummary: String? = null,
     foundInLinks: List<ResolvedFoundInLink>? = null,
 ) {
@@ -180,6 +186,7 @@ fun EntryContextBottomSheet(
             isDownloadingOffline = isDownloadingOffline,
             isSmartTubeConnected = isSmartTubeConnected,
             hasFeedSettings = hasFeedSettings,
+            isViewingFeed = isViewingFeed,
             feedAffinitySummary = feedAffinitySummary,
             foundInLinks = effectiveFoundInLinks,
         )
@@ -199,6 +206,7 @@ private fun EntryContextSheetBody(
     isDownloadingOffline: Boolean,
     isSmartTubeConnected: Boolean,
     hasFeedSettings: Boolean,
+    isViewingFeed: Boolean,
     feedAffinitySummary: String?,
     foundInLinks: List<ResolvedFoundInLink>,
 ) {
@@ -232,6 +240,7 @@ private fun EntryContextSheetBody(
             isDownloadingOffline = isDownloadingOffline,
             isSmartTubeConnected = isSmartTubeConnected,
             hasFeedSettings = hasFeedSettings,
+            isViewingFeed = isViewingFeed,
             foundInLinks = foundInLinks,
             onAction = dispatcher::dispatch,
             onDismissAndAction = dispatcher::dismissAndDispatch,
@@ -402,6 +411,7 @@ private fun ContextSheetActionsList(
     isDownloadingOffline: Boolean,
     isSmartTubeConnected: Boolean,
     hasFeedSettings: Boolean,
+    isViewingFeed: Boolean,
     foundInLinks: List<ResolvedFoundInLink>,
     onAction: (MainAction) -> Unit,
     onDismissAndAction: (MainAction) -> Unit,
@@ -431,6 +441,7 @@ private fun ContextSheetActionsList(
             entry = entry,
             isLocalPdf = isLocalPdf,
             hasFeedSettings = hasFeedSettings,
+            isViewingFeed = isViewingFeed,
             foundInLinks = foundInLinks,
             onAction = onAction,
             onDismissAndAction = onDismissAndAction,
@@ -467,10 +478,11 @@ private fun ContextSheetActionsList(
     }
 }
 
-private fun buildEntrySecondaryActions(
+internal fun buildEntrySecondaryActions(
     entry: InboxEntry,
     isLocalPdf: Boolean,
     hasFeedSettings: Boolean,
+    isViewingFeed: Boolean = false,
     foundInLinks: List<ResolvedFoundInLink>,
     onAction: (MainAction) -> Unit,
     onDismissAndAction: (MainAction) -> Unit,
@@ -492,12 +504,15 @@ private fun buildEntrySecondaryActions(
     )
     addDocumentContentActions(entry = entry, onDismissAndAction = onDismissAndAction)
     if (entry.feedId != null) {
-        add(
-            RocheSheetActionSpec(
-                label = "Filter Inbox by ${stripInlineMathDelimiters(entry.feedTitle)}",
-                onClick = { onAction(MainAction.FilterByFeed(entry.feedId)) },
+        if (!isViewingFeed) {
+            add(
+                RocheSheetActionSpec(
+                    label = resolveEntryViewFeedLabel(entry.feedTitle),
+                    onClick = { onAction(MainAction.FilterByFeed(entry.feedId)) },
+                    modifier = Modifier.testTag("context_view_feed_btn"),
+                )
             )
-        )
+        }
         if (hasFeedSettings) {
             add(
                 RocheSheetActionSpec(

@@ -27,6 +27,7 @@ import com.grayvines.roche.data.local.ensureUpNextSpecExists
 import com.grayvines.roche.data.local.ensureWantToReadSpecExists
 import com.grayvines.roche.data.local.hasOmittedUrlIdentityIdentifiers
 import com.grayvines.roche.data.local.isDynamic
+import com.grayvines.roche.data.local.reclassifyFeedItemsForType
 import com.grayvines.roche.data.remote.PeerSyncRequestDto
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
 import com.grayvines.roche.data.remote.SyncCollectionEntryDto
@@ -64,6 +65,7 @@ private data class MergedIncomingEntriesResult(
     val redirects: MergeRedirectIndex,
     val suppressedEntryIds: Set<String>,
     val idRemap: Map<String, String> = emptyMap(),
+    val deferredFeedTypeReclassifications: List<Pair<String, String>> = emptyList(),
 )
 
 internal data class IncomingEntriesMergeCtx(
@@ -73,6 +75,7 @@ internal data class IncomingEntriesMergeCtx(
     val movedFeedsById: MutableMap<String, String>,
     val deferredFeedUrlIds: MutableSet<String>,
     val syncedFeedIds: MutableSet<String>,
+    val deferredFeedTypeReclassifications: MutableList<Pair<String, String>>,
     val parentFeedsByEntryId: Map<String, Set<String>>,
     val incomingWtrEntryIds: Set<String>,
     val incomingCatalogReferencedIds: Set<String>,
@@ -202,6 +205,7 @@ private suspend fun reconcilePeerSyncInTx(
         suppressedEntryIds = mergedEntries.suppressedEntryIds,
         onEntityStage = onEntityStage,
     )
+    applyDeferredFeedTypeReclassificationsInTx(txCtx, mergedEntries)
     mergeIncomingSimulcastLinksInTx(
         txCtx = txCtx,
         feedLinks = response.feedLinks,
@@ -295,7 +299,33 @@ private suspend fun mergeIncomingEntriesInTx(
         redirects = combinedRedirects,
         suppressedEntryIds = ctx.suppressedEntryIds,
         idRemap = ctx.idRemap,
+        deferredFeedTypeReclassifications = ctx.deferredFeedTypeReclassifications,
     )
+}
+
+private suspend fun applyDeferredFeedTypeReclassificationsInTx(
+    txCtx: SyncTransactionContext,
+    mergedEntries: MergedIncomingEntriesResult,
+) {
+    if (mergedEntries.deferredFeedTypeReclassifications.isEmpty()) return
+    val dao = txCtx.dao
+    val seen = LinkedHashMap<String, String>()
+    for ((rawFeedId, targetType) in mergedEntries.deferredFeedTypeReclassifications) {
+        seen[mergedEntries.redirects.resolve(rawFeedId)] = targetType
+    }
+    for ((feedId, targetType) in seen) {
+        val liveSource = dao.getFeedSourceById(feedId)
+        if (liveSource != null && liveSource.sourceType.equals(targetType, ignoreCase = true)) {
+            dao.reclassifyFeedItemsForType(
+                feedId = feedId,
+                targetFeedType = targetType,
+                markDirty = false,
+                nowIso = txCtx.nowIso,
+                nodeId = txCtx.localPeerId,
+                bumpHlc = false,
+            )
+        }
+    }
 }
 
 private suspend fun mergeOrderedIncomingEntries(
@@ -429,6 +459,7 @@ private suspend fun buildIncomingEntriesMergeCtx(
         movedFeedsById = LinkedHashMap(),
         deferredFeedUrlIds = HashSet(),
         syncedFeedIds = LinkedHashSet(),
+        deferredFeedTypeReclassifications = ArrayList(),
         parentFeedsByEntryId = parentFeedsByEntryId,
         incomingWtrEntryIds = incomingWtrEntryIds,
         incomingCatalogReferencedIds = preprocessed.incomingCatalogReferencedIds,
