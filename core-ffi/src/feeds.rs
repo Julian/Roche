@@ -754,4 +754,56 @@ mod tests {
         assert!(backfilled.contains(r#""played_duration_ms":500000"#));
         assert_eq!(podcast_extract_metadata_chapters(backfilled).len(), 1);
     }
+
+    #[test]
+    fn ffi_podcast_auto_detection_and_share_placeholder_title_hygiene() {
+        let pod_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <channel>
+            <title>VSI Podcast</title>
+            <link>https://oxfordacademic.blubrry.net/</link>
+            <itunes:category text="Education"/>
+            <itunes:explicit>false</itunes:explicit>
+            <itunes:image href="https://oxfordacademic.blubrry.net/cover.jpg"/>
+            <item>
+              <title>Ep 1</title>
+              <link>https://oxfordacademic.blubrry.net/ep1</link>
+              <enclosure url="https://media.blubrry.com/vsi/ep1.mp3" type="audio/mpeg" length="10000"/>
+              <itunes:duration>10:00</itunes:duration>
+            </item>
+          </channel>
+        </rss>"#;
+        let batch = feed_parse_xml(
+            pod_xml.to_owned(),
+            "https://oxfordacademic.blubrry.net/feed/podcast/".to_owned(),
+            FeedType::Rss,
+        )
+        .unwrap();
+        assert_eq!(batch.resolved_feed_type, FeedType::Podcast);
+        assert_eq!(
+            batch.feed_thumbnail_url.as_deref(),
+            Some("https://oxfordacademic.blubrry.net/cover.jpg")
+        );
+
+        let feed_url = "https://oxfordacademic.blubrry.net/feed/podcast/".to_owned();
+        assert!(feed_is_placeholder_title(Some("Share link".to_owned()), feed_url.clone()));
+        assert!(feed_is_url_placeholder_title(Some("Share link".to_owned()), feed_url.clone()));
+        assert_eq!(
+            feed_clean_non_placeholder_title(
+                Some("Share link".to_owned()),
+                feed_url.clone(),
+                feed_url.clone(),
+            ),
+            None
+        );
+        assert_eq!(
+            feed_resolve_subscribed_title(
+                "oxfordacademic.blubrry.net".to_owned(),
+                feed_url,
+                Some("Share link".to_owned()),
+                "VSI Podcast".to_owned(),
+            ),
+            "VSI Podcast"
+        );
+    }
 }

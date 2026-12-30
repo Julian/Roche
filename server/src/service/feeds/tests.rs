@@ -41,7 +41,7 @@ async fn test_discover_feed_url_does_not_bypass_or_misclassify_spoofed_youtube_u
     let svc_plain = RocheService::new(db.clone(), fetcher_plain, Config::default());
     let err = svc_plain
         .feeds()
-        .discover_feed_url_if_needed(FeedType::Rss, Url::parse(spoofed_page).unwrap())
+        .discover_feed_url_if_needed(FeedType::Rss, Url::parse(spoofed_page).unwrap(), true)
         .await
         .unwrap_err();
     assert!(matches!(err, AppError::BadRequest(_)));
@@ -55,7 +55,7 @@ async fn test_discover_feed_url_does_not_bypass_or_misclassify_spoofed_youtube_u
     let svc_rss = RocheService::new(db, fetcher_rss, Config::default());
     let discovered = svc_rss
         .feeds()
-        .discover_feed_url_if_needed(FeedType::Rss, Url::parse(spoofed_page).unwrap())
+        .discover_feed_url_if_needed(FeedType::Rss, Url::parse(spoofed_page).unwrap(), true)
         .await
         .unwrap();
     assert_eq!(discovered.feed_type, FeedType::Rss);
@@ -153,7 +153,7 @@ async fn test_youtube_channel_discovery_create_update_metadata_and_no_raw_html_f
         .feeds()
         .create(
             broken_source,
-            CreateFeedInput { feed_type: FeedType::Youtube, ..CreateFeedInput::default() },
+            CreateFeedInput { feed_type: Some(FeedType::Youtube), ..CreateFeedInput::default() },
         )
         .await
         .unwrap_err();
@@ -2199,4 +2199,436 @@ async fn test_slow_favicon_never_aborts_rss_discovery_and_refresh_avatars_surfac
         db.feeds().get(&yt_feed.id).await.unwrap().unwrap().site_url.as_deref(),
         Some(format!("https://www.youtube.com/channel/{cid}").as_str())
     );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_podcast_discovery_subscription_unwrapping_title_hygiene_and_manual_override() {
+    let subscribe_page = "https://oxfordacademic.blubrry.net/subscribe-to-the-vsi-podcast/";
+    let podcast_feed_url = "https://oxfordacademic.blubrry.net/feed/podcast/";
+    let blog_feed_url = "https://oxfordacademic.blubrry.net/feed/";
+    let subscribe_html = r#"<!DOCTYPE html><html><head>
+        <title>Subscribe to the VSI Podcast</title>
+        <link rel="alternate" type="application/rss+xml"
+              title="Very Short Introductions Podcast » Feed"
+              href="https://oxfordacademic.blubrry.net/feed/">
+    </head><body>
+        <a href="https://subscribeonandroid.com/oxfordacademic.blubrry.net/feed/podcast/">Subscribe on Android</a>
+        <a href="https://oxfordacademic.blubrry.net/feed/podcast/">RSS</a>
+    </body></html>"#;
+    let podcast_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"
+         xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+         xmlns:podcast="https://podcastindex.org/namespace/1.0">
+      <channel>
+        <title>Very Short Introductions Podcast</title>
+        <link>https://oxfordacademic.blubrry.net/</link>
+        <description>Oxford Academic VSI Podcast.</description>
+        <itunes:author>Oxford University Press</itunes:author>
+        <itunes:category text="Education"/>
+        <itunes:explicit>false</itunes:explicit>
+        <itunes:owner><itunes:name>Oxford Academic</itunes:name></itunes:owner>
+        <itunes:image href="https://oxfordacademic.blubrry.net/vsi-cover.jpg"/>
+        <podcast:guid>917393e3-1b1e-5cef-ace4-edaa54e1f810</podcast:guid>
+        <item>
+          <title>Episode 1: Logic</title>
+          <link>https://oxfordacademic.blubrry.net/ep/1</link>
+          <guid isPermaLink="false">vsi-ep-1</guid>
+          <description>Intro to logic.</description>
+          <enclosure url="https://media.blubrry.com/vsi/ep1.mp3" length="12000000" type="audio/mpeg"/>
+          <itunes:duration>15:30</itunes:duration>
+        </item>
+      </channel>
+    </rss>"#;
+    let generic_blog_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel><title>Generic WP Feed</title><link>https://oxfordacademic.blubrry.net/</link></channel></rss>"#;
+    let unmarked_podcast_url = "https://shows.example.com/main.xml";
+
+    let fetcher = MapFeedFetcher(HashMap::from([
+        (subscribe_page.to_owned(), subscribe_html.to_owned()),
+        (podcast_feed_url.to_owned(), podcast_xml.to_owned()),
+        (blog_feed_url.to_owned(), generic_blog_xml.to_owned()),
+        (unmarked_podcast_url.to_owned(), podcast_xml.to_owned()),
+    ]));
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let svc = RocheService::new(db.clone(), fetcher, Config::default());
+
+    // 1. Subscribing to Blubrry subscribe page with generic "Share link" title discovers
+    //    `/feed/podcast/`, auto-detects FeedType::Podcast, and ignores "Share link" title.
+    let created = svc
+        .feeds()
+        .create(
+            FeedService::parse_source(subscribe_page).unwrap(),
+            CreateFeedInput { title: Some("Share link"), ..CreateFeedInput::default() },
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.feed_type, FeedType::Podcast);
+    assert_eq!(created.url.as_str(), podcast_feed_url);
+    assert_eq!(created.title.as_deref(), Some("Very Short Introductions Podcast"));
+    assert_eq!(
+        created.thumbnail_url.as_deref(),
+        Some("https://oxfordacademic.blubrry.net/vsi-cover.jpg")
+    );
+
+    // Polling the auto-detected podcast feed creates PodcastEpisode + Audio items.
+    let _ = svc.feeds().refresh(&created.id).await.unwrap();
+    let items = db.items().list(None, Some(&created.id), Some(10)).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].entry_kind, crate::domain::EntryKind::PodcastEpisode);
+    assert_eq!(items[0].content_type, crate::domain::ContentType::Audio);
+    assert_eq!(items[0].duration, Some(15 * 60 + 30));
+
+    // 2. Manually toggling the feed to RSS and refreshing NEVER forcibly flips it back to Podcast.
+    let toggled = svc
+        .feeds()
+        .update(
+            &created.id,
+            UpdateFeedInput { feed_type: Some(FeedType::Rss), ..UpdateFeedInput::default() },
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(toggled.feed_type, FeedType::Rss);
+    let refreshed = svc.feeds().refresh(&created.id).await.unwrap();
+    assert_eq!(refreshed.feed_type, FeedType::Rss);
+
+    // 3. Explicit `feed_type: Some(FeedType::Rss)` override on a podcast XML feed stays RSS.
+    let explicit_rss = svc
+        .feeds()
+        .create(
+            FeedService::parse_source(unmarked_podcast_url).unwrap(),
+            CreateFeedInput {
+                feed_type: Some(FeedType::Rss),
+                title: Some("Untitled"),
+                ..CreateFeedInput::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(explicit_rss.feed_type, FeedType::Rss);
+    assert_eq!(explicit_rss.title.as_deref(), Some("Very Short Introductions Podcast"));
+
+    // 4. Unwrapping `subscribeonandroid.com/...` and `pcast://...` on a fresh DB auto-detects Podcast.
+    let db2 = Db::connect("sqlite::memory:").await.unwrap();
+    let svc2 = RocheService::new(
+        db2.clone(),
+        MapFeedFetcher(HashMap::from([
+            (podcast_feed_url.to_owned(), podcast_xml.to_owned()),
+            (unmarked_podcast_url.to_owned(), podcast_xml.to_owned()),
+        ])),
+        Config::default(),
+    );
+    let via_soa = svc2
+        .feeds()
+        .create(
+            FeedService::parse_source(
+                "https://subscribeonandroid.com/oxfordacademic.blubrry.net/feed/podcast/",
+            )
+            .unwrap(),
+            CreateFeedInput::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(via_soa.feed_type, FeedType::Podcast);
+    assert_eq!(via_soa.url.as_str(), podcast_feed_url);
+
+    let via_pcast = svc2
+        .feeds()
+        .create(
+            FeedService::parse_source("pcast://shows.example.com/main.xml").unwrap(),
+            CreateFeedInput::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(via_pcast.feed_type, FeedType::Podcast);
+    assert_eq!(via_pcast.url.as_str(), unmarked_podcast_url);
+
+    // 5. Poisoned "Share link" title on an existing DB feed heals cleanly on poll.
+    sqlx::query("UPDATE feed_sources SET feed_title = 'Share link' WHERE collection_id = ?")
+        .bind(&via_soa.id)
+        .execute(db2.pool())
+        .await
+        .unwrap();
+    let healed = svc2.feeds().refresh(&via_soa.id).await.unwrap();
+    assert_eq!(healed.title.as_deref(), Some("Very Short Introductions Podcast"));
+
+    // 6. SSRF targets inside subscription wrappers remain blocked.
+    for blocked in [
+        "https://subscribeonandroid.com/127.0.0.1/feed.xml",
+        "pcast://127.0.0.1/feed.xml",
+        "pcast://user:pass@example.com/feed.xml",
+    ] {
+        assert!(
+            matches!(FeedService::parse_source(blocked), Err(AppError::SsrfBlocked(_))),
+            "expected SsrfBlocked for {blocked}"
+        );
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_podcast_resubscription_toggle_update_and_conflict_edge_cases() {
+    use std::sync::Mutex;
+
+    struct MutableMapFetcher(Arc<Mutex<HashMap<String, String>>>);
+    impl FeedFetcher for MutableMapFetcher {
+        fn fetch_feed(
+            &self,
+            url: &Url,
+        ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+            let res = self
+                .0
+                .lock()
+                .unwrap()
+                .get(url.as_str())
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("unexpected URL: {url}"));
+            std::future::ready(res)
+        }
+    }
+
+    let pod_url = "https://pod.example.com/feed/podcast/";
+    let subscribe_page = "https://myshow.example.com/subscribe/";
+    let ext_pod_url = "https://feeds.simplecast.com/abc123";
+    let alt_pod_url = "https://moved.example.com/feed/podcast/";
+
+    let pod_xml_v1 = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+      <channel>
+        <title>Show Alpha</title>
+        <link>https://pod.example.com/</link>
+        <itunes:category text="Science"/>
+        <itunes:explicit>false</itunes:explicit>
+        <item>
+          <title>Ep 1</title>
+          <link>https://pod.example.com/ep/1</link>
+          <guid isPermaLink="false">ep-1</guid>
+          <enclosure url="https://cdn.pod.example.com/ep1.mp3" length="5000000" type="audio/mpeg"/>
+          <itunes:duration>10:00</itunes:duration>
+        </item>
+      </channel>
+    </rss>"#;
+    let pod_xml_v2 = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+      <channel>
+        <title>Show Alpha</title>
+        <link>https://pod.example.com/</link>
+        <itunes:category text="Science"/>
+        <itunes:explicit>false</itunes:explicit>
+        <item>
+          <title>Ep 1</title>
+          <link>https://pod.example.com/ep/1</link>
+          <guid isPermaLink="false">ep-1</guid>
+          <enclosure url="https://cdn.pod.example.com/ep1.mp3" length="5000000" type="audio/mpeg"/>
+          <itunes:duration>10:00</itunes:duration>
+        </item>
+        <item>
+          <title>Ep 2 New After Toggle</title>
+          <link>https://pod.example.com/ep/2</link>
+          <guid isPermaLink="false">ep-2</guid>
+          <enclosure url="https://cdn.pod.example.com/ep2.mp3" length="6000000" type="audio/mpeg"/>
+          <itunes:duration>12:00</itunes:duration>
+        </item>
+      </channel>
+    </rss>"#;
+    let ext_subscribe_html = r#"<!DOCTYPE html><html><head>
+        <link rel="alternate" type="application/rss+xml" title="Site » Feed" href="/feed/">
+    </head><body>
+        <a href="https://subscribeonandroid.com/feeds.simplecast.com/abc123">Android</a>
+    </body></html>"#;
+    let ext_pod_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+      <channel>
+        <title>Cross-Host Show</title>
+        <link>https://myshow.example.com/</link>
+        <itunes:category text="Technology"/>
+        <itunes:explicit>false</itunes:explicit>
+      </channel>
+    </rss>"#;
+
+    let responses = Arc::new(Mutex::new(HashMap::from([
+        (pod_url.to_owned(), pod_xml_v1.to_owned()),
+        (subscribe_page.to_owned(), ext_subscribe_html.to_owned()),
+        (ext_pod_url.to_owned(), ext_pod_xml.to_owned()),
+    ])));
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let svc =
+        RocheService::new(db.clone(), MutableMapFetcher(Arc::clone(&responses)), Config::default());
+
+    // 1. Auto-detected podcast toggled to RSS: newly published audio episode on next poll stays Article
+    let created = svc
+        .feeds()
+        .create(FeedService::parse_source(pod_url).unwrap(), CreateFeedInput::default())
+        .await
+        .unwrap();
+    assert_eq!(created.feed_type, FeedType::Podcast);
+    let _ = svc.feeds().refresh(&created.id).await.unwrap();
+    let _ = svc
+        .feeds()
+        .update(
+            &created.id,
+            UpdateFeedInput { feed_type: Some(FeedType::Rss), ..UpdateFeedInput::default() },
+            false,
+        )
+        .await
+        .unwrap();
+    responses.lock().unwrap().insert(pod_url.to_owned(), pod_xml_v2.to_owned());
+    let refreshed = svc.feeds().refresh(&created.id).await.unwrap();
+    assert_eq!(refreshed.feed_type, FeedType::Rss);
+    let items = db.items().list(None, Some(&created.id), Some(10)).await.unwrap();
+    let ep2 = items.iter().find(|i| i.title == "Ep 2 New After Toggle").unwrap();
+    assert_eq!(ep2.entry_kind, crate::domain::EntryKind::Article);
+    assert_eq!(ep2.content_type, crate::domain::ContentType::Article);
+
+    // 2. Re-subscribing to an already-active feed via subscribeonandroid.com, pcast://, or subscribe page returns Conflict
+    for dup_raw in [
+        format!("https://subscribeonandroid.com/{}", pod_url.trim_start_matches("https://")),
+        format!("pcast://{}", pod_url.trim_start_matches("https://")),
+    ] {
+        let err = svc
+            .feeds()
+            .create(FeedService::parse_source(&dup_raw).unwrap(), CreateFeedInput::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::Conflict(_)), "expected Conflict for {dup_raw}: {err:?}");
+    }
+
+    // 3. Cross-host discovery: submitted site's bare hostname in `title` yields to discovered show title,
+    //    and re-subscribing via the subscribe page returns Conflict.
+    let cross_host = svc
+        .feeds()
+        .create(
+            FeedService::parse_source(subscribe_page).unwrap(),
+            CreateFeedInput { title: Some("myshow.example.com"), ..CreateFeedInput::default() },
+        )
+        .await
+        .unwrap();
+    assert_eq!(cross_host.feed_type, FeedType::Podcast);
+    assert_eq!(cross_host.url.as_str(), ext_pod_url);
+    assert_eq!(cross_host.title.as_deref(), Some("Cross-Host Show"));
+    let dup_page_err = svc
+        .feeds()
+        .create(FeedService::parse_source(subscribe_page).unwrap(), CreateFeedInput::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(dup_page_err, AppError::Conflict(_)));
+
+    // 4. Paused feed re-subscription:
+    //    - Preserves custom user title when re-subscribing with `None` or `"Share link"`
+    //    - Does NOT demote a paused Podcast when `feed_type: None` and upstream discovery fails
+    //    - Upgrades a paused RSS feed to Podcast when podcast is auto-detected
+    let _ = svc
+        .feeds()
+        .update(
+            &cross_host.id,
+            UpdateFeedInput {
+                title: Some("My Custom Show".to_owned()),
+                ..UpdateFeedInput::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    let _ = svc.feeds().archive(&cross_host.id).await.unwrap();
+    // Simulate unreachable feed during re-subscribe (discovery falls back to initial_type = Rss
+    // for an unmarked URL, or here we also test an unmarked paused podcast).
+    let reactivated_share = svc
+        .feeds()
+        .create(
+            FeedService::parse_source(subscribe_page).unwrap(),
+            CreateFeedInput { title: Some("Share link"), ..CreateFeedInput::default() },
+        )
+        .await
+        .unwrap();
+    assert_eq!(reactivated_share.id, cross_host.id);
+    assert_eq!(reactivated_share.title.as_deref(), Some("My Custom Show"));
+    assert_eq!(reactivated_share.feed_type, FeedType::Podcast);
+
+    // Paused unmarked-URL Podcast re-subscribed with `feed_type: None` while unreachable stays Podcast!
+    let offline_pod_url = "https://unreachable.example.com/main.xml";
+    let offline_pod = db
+        .feeds()
+        .create(FeedType::Podcast, &Url::parse(offline_pod_url).unwrap(), Some("Saved Pod"), None)
+        .await
+        .unwrap();
+    let _ = svc.feeds().archive(&offline_pod.id).await.unwrap();
+    let reactivated_offline = svc
+        .feeds()
+        .create(FeedService::parse_source(offline_pod_url).unwrap(), CreateFeedInput::default())
+        .await
+        .unwrap();
+    assert_eq!(reactivated_offline.id, offline_pod.id);
+    assert_eq!(reactivated_offline.feed_type, FeedType::Podcast);
+    assert_eq!(reactivated_offline.title.as_deref(), Some("Saved Pod"));
+
+    // Paused RSS feed re-subscribed when podcast is auto-detected upgrades to Podcast and keeps custom title!
+    let _ = svc
+        .feeds()
+        .update(
+            &created.id,
+            UpdateFeedInput {
+                title: Some("Custom Alpha".to_owned()),
+                ..UpdateFeedInput::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    let _ = svc.feeds().archive(&created.id).await.unwrap();
+    let upgraded_paused = svc
+        .feeds()
+        .create(FeedService::parse_source(pod_url).unwrap(), CreateFeedInput::default())
+        .await
+        .unwrap();
+    assert_eq!(upgraded_paused.id, created.id);
+    assert_eq!(upgraded_paused.feed_type, FeedType::Podcast);
+    assert_eq!(upgraded_paused.title.as_deref(), Some("Custom Alpha"));
+
+    // 5. FeedService::update unwraps subscribeonandroid.com and pcast://, and blocks SSRF wrappers.
+    let updated_soa = svc
+        .feeds()
+        .update(
+            &upgraded_paused.id,
+            UpdateFeedInput {
+                url: Some(format!(
+                    "https://subscribeonandroid.com/{}",
+                    alt_pod_url.trim_start_matches("https://")
+                )),
+                ..UpdateFeedInput::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated_soa.url.as_str(), alt_pod_url);
+
+    let updated_pcast = svc
+        .feeds()
+        .update(
+            &upgraded_paused.id,
+            UpdateFeedInput {
+                url: Some(format!("pcast://{}", pod_url.trim_start_matches("https://"))),
+                ..UpdateFeedInput::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated_pcast.url.as_str(), pod_url);
+
+    for blocked in
+        ["https://subscribeonandroid.com/127.0.0.1/feed.xml", "pcast://127.0.0.1/feed.xml"]
+    {
+        let err = svc
+            .feeds()
+            .update(
+                &upgraded_paused.id,
+                UpdateFeedInput { url: Some(blocked.to_owned()), ..UpdateFeedInput::default() },
+                false,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::SsrfBlocked(_)), "expected SsrfBlocked for {blocked}");
+    }
 }

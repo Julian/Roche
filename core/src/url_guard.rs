@@ -31,7 +31,7 @@ pub(crate) fn has_ascii_control_byte(s: &str) -> bool {
     s.bytes().any(|b| b <= 0x1F || b == 0x7F)
 }
 
-fn is_strict_decimal_ipv4(raw_host: &str) -> bool {
+pub(crate) fn is_strict_decimal_ipv4(raw_host: &str) -> bool {
     let single_dot_trimmed = raw_host.strip_suffix('.').unwrap_or(raw_host);
     single_dot_trimmed.parse::<Ipv4Addr>().is_ok()
 }

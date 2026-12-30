@@ -146,7 +146,7 @@ async fn run_feeds_action_checked(
             let collected = collect_feed_sources(sources, file.as_deref()).await?;
             let opts = FeedAddOptions {
                 input: CreateFeedInput {
-                    feed_type: feed_type.map_or_default(FeedType::from),
+                    feed_type: feed_type.map(FeedType::from),
                     title: title.as_deref(),
                     description: description.as_deref(),
                     include_shorts: include_shorts.then_some(true),

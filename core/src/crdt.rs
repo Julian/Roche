@@ -2138,6 +2138,41 @@ mod tests {
         assert_eq!(healed.title, "3Blue1Brown");
         assert!(healed.needs_heal_hlc_bump);
 
+        // Newer incoming "Share link" placeholder MUST NOT clobber a real local feed title,
+        // and an older incoming real title MUST heal a local "Share link" placeholder.
+        let pod_url = "https://oxfordacademic.blubrry.net/feed/podcast/";
+        let kept_real = resolve_merged_feed_source_title(&FeedTitleMergeInput {
+            existing_feed_title: Some("Very Short Introductions Podcast".to_owned()),
+            existing_entry_title: Some("Very Short Introductions Podcast".to_owned()),
+            existing_feed_url: pod_url.to_owned(),
+            incoming_feed_title: Some("Share link".to_owned()),
+            incoming_entry_title: Some("Share link".to_owned()),
+            incoming_feed_url: pod_url.to_owned(),
+            target_feed_url: pod_url.to_owned(),
+            config_wins: true,
+            url_changed: false,
+            deferred_url_collision: false,
+        });
+        assert_eq!(kept_real.feed_title.as_deref(), Some("Very Short Introductions Podcast"));
+        assert_eq!(kept_real.title, "Very Short Introductions Podcast");
+        assert!(kept_real.needs_heal_hlc_bump);
+
+        let healed_share = resolve_merged_feed_source_title(&FeedTitleMergeInput {
+            existing_feed_title: Some("Share link".to_owned()),
+            existing_entry_title: Some("Share link".to_owned()),
+            existing_feed_url: pod_url.to_owned(),
+            incoming_feed_title: Some("Very Short Introductions Podcast".to_owned()),
+            incoming_entry_title: Some("Very Short Introductions Podcast".to_owned()),
+            incoming_feed_url: pod_url.to_owned(),
+            target_feed_url: pod_url.to_owned(),
+            config_wins: false,
+            url_changed: false,
+            deferred_url_collision: false,
+        });
+        assert_eq!(healed_share.feed_title.as_deref(), Some("Very Short Introductions Podcast"));
+        assert_eq!(healed_share.title, "Very Short Introductions Podcast");
+        assert!(healed_share.needs_heal_hlc_bump);
+
         let raw_auto = deterministic_auto_consumption_log_id("dup-1");
         let canon_auto = deterministic_auto_consumption_log_id("canon-1");
         let resolved_log = resolve_incoming_consumption_log_id(

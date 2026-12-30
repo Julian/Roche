@@ -630,7 +630,7 @@ pub(super) enum FeedCommand {
         /// Read newline-separated sources from a file (or `-` for stdin; ignores blank lines and `#` comments)
         #[arg(short = 'f', long, value_name = "FILE")]
         file: Option<PathBuf>,
-        /// Explicit feed type (auto-detected for YouTube and arXiv when omitted)
+        /// Explicit feed type (auto-detected for podcasts, YouTube, and arXiv when omitted)
         #[arg(short = 't', long = "type", value_enum)]
         feed_type: Option<CliFeedType>,
         /// Custom feed title (only valid when adding a single feed)

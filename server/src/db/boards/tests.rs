@@ -1091,6 +1091,7 @@ async fn test_board_item_view_hydrates_linked_feed_site_url_and_thumbnail_url() 
                 show_in_inbox: None,
                 thumbnail_url: Some("https://systemsblog.example.com/favicon.ico"),
                 podcast_settings: None,
+                ..Default::default()
             },
         )
         .await

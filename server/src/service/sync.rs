@@ -348,6 +348,16 @@ fn sanitize_sync_feed_source(
             return None;
         }
     };
+    if roche_core::feeds::is_subscribe_on_android_host(parsed_feed_url.host_str())
+        && roche_core::feeds::unwrap_feed_subscription_url(parsed_feed_url.as_str()).is_none()
+    {
+        tracing::warn!(
+            id = %entry_id,
+            "Skipping bare Subscribe on Android feed URL in peer_sync"
+        );
+        record_skipped_feed(skipped_feed_ids, entry_id, raw_feed_url);
+        return None;
+    }
     match FeedSource::Url(parsed_feed_url).into_feed_url(fs.source_type) {
         Ok((resolved_type, validated_url)) => {
             let validated_str = validated_url.to_string();
@@ -886,6 +896,19 @@ mod tests {
             valid_feed.feed_source.as_ref().unwrap().feed_url,
             "https://example.com/feed.xml"
         );
+
+        // Bare un-unwrappable Subscribe on Android root URL is rejected cleanly.
+        let mut bare_soa_feed = sample_sync_entry("feed-bare-soa");
+        bare_soa_feed.kind = EntryKind::Collection;
+        bare_soa_feed.url = None;
+        bare_soa_feed.feed_source = Some(SyncFeedSource {
+            feed_url: "https://subscribeonandroid.com/".to_owned(),
+            source_type: FeedType::Podcast,
+            ..SyncFeedSource::default()
+        });
+        let mut skipped_soa = HashSet::new();
+        assert!(!sanitize_sync_entry_urls(&mut bare_soa_feed, &mut skipped_soa));
+        assert!(skipped_soa.contains("feed-bare-soa"));
     }
 
     #[test]

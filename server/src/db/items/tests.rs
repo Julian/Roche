@@ -1128,6 +1128,7 @@ async fn test_item_hydrates_feed_site_url_and_feed_thumbnail_url() {
                 show_in_inbox: None,
                 thumbnail_url: Some("https://exampleblog.org/apple-touch-icon.png"),
                 podcast_settings: None,
+                ..Default::default()
             },
         )
         .await

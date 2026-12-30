@@ -359,6 +359,8 @@ pub struct CreateFeedParams<'a> {
     pub show_in_inbox: Option<bool>,
     pub thumbnail_url: Option<&'a str>,
     pub podcast_settings: Option<&'a PodcastFeedSettingsPatch>,
+    pub explicit_feed_type: Option<FeedType>,
+    pub prefer_existing_title_on_reactivate: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -525,7 +527,16 @@ impl ReactivateFeedParams<'_> {
         let clean_existing = existing_feed_title
             .map(str::trim)
             .filter(|t| !t.is_empty() && !is_url_placeholder_feed_title(t, self.url));
-        if self.prefer_incoming_title || is_placeholder_feed_title(clean_existing, self.url) {
+        let incoming_is_host_placeholder =
+            clean_incoming.is_some_and(|t| is_placeholder_feed_title(Some(t), self.url));
+        let existing_is_placeholder = is_placeholder_feed_title(clean_existing, self.url);
+        if existing_is_placeholder {
+            if incoming_is_host_placeholder {
+                clean_existing.or(clean_incoming)
+            } else {
+                clean_incoming.or(clean_existing)
+            }
+        } else if self.prefer_incoming_title && !incoming_is_host_placeholder {
             clean_incoming.or(clean_existing)
         } else {
             clean_existing.or(clean_incoming)
@@ -687,7 +698,6 @@ impl<'a> FeedRepo<'a> {
         }
 
         let entry_hlc = tx.next_hlc().await?;
-        let summary_update = params.prefer_incoming_title.then_some(params.description).flatten();
         sqlx::query(
             "UPDATE entries
              SET kind = ?,
@@ -702,7 +712,7 @@ impl<'a> FeedRepo<'a> {
         )
         .bind(target_kind)
         .bind(resolved_title)
-        .bind(summary_update)
+        .bind(params.description)
         .bind(yt_channel_url.as_deref())
         .bind(yt_url_match_key.as_deref())
         .bind(params.thumbnail_url)
@@ -741,6 +751,8 @@ impl<'a> FeedRepo<'a> {
             show_in_inbox,
             thumbnail_url,
             podcast_settings,
+            explicit_feed_type,
+            prefer_existing_title_on_reactivate,
         } = params;
         let url_str = url.as_str();
         let clean_title = title
@@ -760,11 +772,13 @@ impl<'a> FeedRepo<'a> {
         SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::Feed, &nat_key).await?;
         SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::Feed, &id).await?;
 
+        let reactivate_feed_type = explicit_feed_type
+            .or_else(|| (feed_type == FeedType::Podcast).then_some(FeedType::Podcast));
         if let Some(existing_id) = Self::reactivate_archived_feed_in_tx(
             &mut tx,
             &ReactivateFeedParams {
                 url: url_str,
-                requested_feed_type: Some(feed_type),
+                requested_feed_type: reactivate_feed_type,
                 title: clean_title,
                 description,
                 site_url: clean_site_url.as_deref(),
@@ -773,7 +787,7 @@ impl<'a> FeedRepo<'a> {
                 show_in_inbox,
                 thumbnail_url: clean_thumb,
                 podcast_settings,
-                prefer_incoming_title: true,
+                prefer_incoming_title: !prefer_existing_title_on_reactivate,
             },
             now,
         )

@@ -9,8 +9,8 @@ use super::{
     non_empty_opt,
     podcast::{PodcastChapter, normalize_podcast_chapters},
     xml_feed::{
-        RawXmlEntry, RawXmlTranscript, RawXmlUrl, parse_xml_feed, select_feed_base_link,
-        select_preferred_link,
+        RawXmlEntry, RawXmlFeed, RawXmlTranscript, RawXmlUrl, parse_xml_feed,
+        select_feed_base_link, select_preferred_link,
     },
 };
 use crate::{
@@ -53,6 +53,63 @@ fn record_enclosure_candidate(
     }
 }
 
+fn analyze_podcast_feed_signals(
+    raw_feed: &RawXmlFeed,
+    extracted_media: &[(Option<ExtractedEnclosure>, Option<ExtractedEnclosure>)],
+) -> (bool, bool) {
+    let sig = raw_feed.podcast_signals;
+    let strong_channel_signals = usize::from(sig.has_itunes_category)
+        + usize::from(sig.has_itunes_owner)
+        + usize::from(sig.has_itunes_type)
+        + usize::from(sig.has_itunes_explicit)
+        + usize::from(sig.has_podcast_locked)
+        + usize::from(sig.has_podcast_guid)
+        + usize::from(sig.has_other_podcast_channel_tag);
+    let weak_channel_signals = usize::from(raw_feed.itunes_image.is_some())
+        + usize::from(raw_feed.itunes_author.is_some())
+        + usize::from(raw_feed.itunes_summary.is_some() || raw_feed.itunes_subtitle.is_some());
+
+    let total_items = raw_feed.entries.len();
+    if total_items == 0 {
+        let is_empty_podcast = strong_channel_signals >= 2
+            || (strong_channel_signals >= 1 && weak_channel_signals >= 1);
+        return (is_empty_podcast, false);
+    }
+
+    let mut audio_items = 0usize;
+    let mut media_items = 0usize;
+    let mut podcast_item_signals = 0usize;
+
+    for (entry, (audio, video)) in raw_feed.entries.iter().zip(extracted_media) {
+        if audio.is_some() {
+            audio_items += 1;
+            media_items += 1;
+        } else if video.is_some() {
+            media_items += 1;
+        }
+        if entry.itunes_duration_secs.is_some()
+            || entry.has_itunes_episode_meta
+            || !entry.chapters.is_empty()
+            || entry.podcastindex_chapter_url.is_some()
+            || !entry.transcripts.is_empty()
+        {
+            podcast_item_signals += 1;
+        }
+    }
+
+    let has_any_media = media_items > 0;
+    if !has_any_media {
+        return (false, false);
+    }
+
+    let has_any_podcast_meta =
+        strong_channel_signals > 0 || weak_channel_signals > 0 || podcast_item_signals > 0;
+    let detected = (strong_channel_signals >= 1 && media_items * 2 >= total_items)
+        || (has_any_podcast_meta && media_items * 2 > total_items)
+        || (total_items >= 2 && audio_items * 2 > total_items);
+    (detected, true)
+}
+
 pub(super) fn parse_rss_feed_batch(
     content: &str,
     feed_url: Option<&Url>,
@@ -61,8 +118,19 @@ pub(super) fn parse_rss_feed_batch(
     let raw_feed = parse_xml_feed(content, feed_url)?;
     let site_url = select_preferred_link(&raw_feed.links, feed_url);
     let feed_base_url = select_feed_base_link(&raw_feed.links, feed_url);
+    let extracted_media: Vec<(Option<ExtractedEnclosure>, Option<ExtractedEnclosure>)> = raw_feed
+        .entries
+        .iter()
+        .map(|entry| {
+            let entry_base = entry.xml_base.as_deref().or(feed_base_url.as_ref());
+            extract_entry_media(entry, entry_base)
+        })
+        .collect();
+    let (detected_podcast, has_any_media_enclosure) =
+        analyze_podcast_feed_signals(&raw_feed, &extracted_media);
+    let effective_is_podcast = is_podcast || detected_podcast;
 
-    let icon_candidates = if is_podcast {
+    let icon_candidates = if effective_is_podcast {
         [
             raw_feed.itunes_image.as_ref(),
             raw_feed.channel_image.as_ref(),
@@ -89,25 +157,22 @@ pub(super) fn parse_rss_feed_batch(
     .flatten()
     .find_map(|img| resolve_raw_thumbnail(img, feed_base_url.as_ref()));
 
-    let has_any_media_enclosure = raw_feed.entries.iter().any(|entry| {
-        let entry_base = entry.xml_base.as_deref().or(feed_base_url.as_ref());
-        let (audio, video) = extract_entry_media(entry, entry_base);
-        audio.is_some() || video.is_some()
-    });
     let shared_links = build_shared_entry_links(
         &raw_feed.entries,
         feed_base_url.as_ref(),
         site_url.as_ref(),
         feed_url,
-        is_podcast || has_any_media_enclosure,
+        effective_is_podcast || has_any_media_enclosure,
     );
 
     let items = raw_feed
         .entries
         .into_iter()
-        .map(|entry| {
+        .zip(extracted_media)
+        .map(|(entry, media)| {
             build_rss_item(
                 entry,
+                media,
                 feed_base_url.as_ref(),
                 raw_feed.itunes_author.as_deref(),
                 (!shared_links.is_empty()).then_some(&shared_links),
@@ -116,7 +181,7 @@ pub(super) fn parse_rss_feed_batch(
         .collect();
 
     Ok(ParsedFeedBatch {
-        resolved_feed_type: if is_podcast { FeedType::Podcast } else { FeedType::Rss },
+        resolved_feed_type: if effective_is_podcast { FeedType::Podcast } else { FeedType::Rss },
         title: non_empty_opt(raw_feed.title),
         description: non_empty_opt(raw_feed.description),
         language: non_empty_opt(raw_feed.language),
@@ -129,13 +194,13 @@ pub(super) fn parse_rss_feed_batch(
 
 fn build_rss_item(
     entry: RawXmlEntry,
+    (resolved_audio, resolved_video): (Option<ExtractedEnclosure>, Option<ExtractedEnclosure>),
     feed_base_url: Option<&Url>,
     feed_itunes_author: Option<&str>,
     shared_podcast_links: Option<&HashSet<String>>,
 ) -> ParsedFeedItem {
     let entry_base = entry.xml_base.as_deref().or(feed_base_url);
     let published_at = entry.published_at.or(entry.updated_at);
-    let (resolved_audio, resolved_video) = extract_entry_media(&entry, entry_base);
     let primary_enclosure = resolved_audio.as_ref().or(resolved_video.as_ref());
     let enclosure_mime_type = primary_enclosure.and_then(|e| e.mime_type.clone());
     let enclosure_file_size = primary_enclosure.and_then(|e| e.file_size);
@@ -1728,5 +1793,283 @@ mod tests {
         assert!(!perm_items[0].has_shared_url);
         assert_eq!(perm_items[1].url.as_ref().map(Url::as_str), Some("https://perm.example.com/"));
         assert!(perm_items[1].has_shared_url);
+    }
+
+    #[test]
+    fn test_podcast_auto_detection_positive_fixtures() {
+        // 1. Realistic Blubrry PowerPress podcast feed parsed with is_podcast = false -> Podcast!
+        let blubrry_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"
+             xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+             xmlns:podcast="https://podcastindex.org/namespace/1.0"
+             xmlns:content="http://purl.org/rss/1.0/modules/content/">
+          <channel>
+            <title>Very Short Introductions Podcast</title>
+            <link>https://oxfordacademic.blubrry.net/</link>
+            <description>Concise introductions to big topics.</description>
+            <image><url>https://oxfordacademic.blubrry.net/wp-icon.png</url></image>
+            <itunes:author>Oxford University Press</itunes:author>
+            <itunes:explicit>false</itunes:explicit>
+            <itunes:type>episodic</itunes:type>
+            <itunes:owner>
+              <itunes:name>Oxford Academic</itunes:name>
+              <itunes:email>podcast@example.com</itunes:email>
+            </itunes:owner>
+            <itunes:image href="https://oxfordacademic.blubrry.net/vsi-cover.jpg"/>
+            <itunes:category text="Education">
+              <itunes:category text="Courses"/>
+            </itunes:category>
+            <podcast:locked>yes</podcast:locked>
+            <podcast:guid>917393e3-1b1e-5cef-ace4-edaa54e1f810</podcast:guid>
+            <item>
+              <title>Quantum Theory</title>
+              <link>https://oxfordacademic.blubrry.net/2026/01/quantum-theory/</link>
+              <guid isPermaLink="false">https://oxfordacademic.blubrry.net/?p=101</guid>
+              <description>An introduction to quantum mechanics.</description>
+              <enclosure url="https://media.blubrry.com/vsi/ep101.mp3" length="24000000" type="audio/mpeg"/>
+              <itunes:duration>18:45</itunes:duration>
+              <itunes:episode>101</itunes:episode>
+            </item>
+          </channel>
+        </rss>"#;
+        let blubrry = parse_rss(blubrry_xml).unwrap();
+        assert_eq!(blubrry.resolved_feed_type, FeedType::Podcast);
+        assert_eq!(
+            blubrry.feed_thumbnail_url.as_deref(),
+            Some("https://oxfordacademic.blubrry.net/vsi-cover.jpg"),
+            "auto-detected podcast must prefer <itunes:image> over <image><url>"
+        );
+        assert_eq!(blubrry.items.len(), 1);
+        assert_eq!(
+            blubrry.items[0].audio_url.as_ref().map(Url::as_str),
+            Some("https://media.blubrry.com/vsi/ep101.mp3")
+        );
+        assert_eq!(blubrry.items[0].duration_secs, Some(18 * 60 + 45));
+        assert_eq!(blubrry.items[0].authors, vec!["Oxford University Press"]);
+
+        // 2. Brand-new podcast with strong podcast channel metadata and 0 episodes -> Podcast!
+        let brand_new_empty_pod = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"
+             xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+             xmlns:podcast="https://podcastindex.org/namespace/1.0">
+          <channel>
+            <title>Upcoming Show</title>
+            <link>https://upcoming.example.com/</link>
+            <itunes:category text="Technology"/>
+            <itunes:explicit>false</itunes:explicit>
+            <itunes:owner><itunes:name>Host</itunes:name></itunes:owner>
+            <itunes:image href="https://upcoming.example.com/art.jpg"/>
+            <podcast:guid>11111111-2222-3333-4444-555555555555</podcast:guid>
+          </channel>
+        </rss>"#;
+        assert_eq!(parse_rss(brand_new_empty_pod).unwrap().resolved_feed_type, FeedType::Podcast);
+
+        // 3. Brand-new podcast with 1 episode -> Podcast!
+        let one_ep_pod = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <channel>
+            <title>Pilot Episode Pod</title>
+            <link>https://pilot.example.com/</link>
+            <itunes:category text="Science"/>
+            <item>
+              <title>Trailer</title>
+              <link>https://pilot.example.com/trailer</link>
+              <enclosure url="https://cdn.pilot.example.com/trailer.mp3" length="5000000" type="audio/mpeg"/>
+              <itunes:duration>03:10</itunes:duration>
+            </item>
+          </channel>
+        </rss>"#;
+        assert_eq!(parse_rss(one_ep_pod).unwrap().resolved_feed_type, FeedType::Podcast);
+    }
+
+    #[test]
+    fn test_podcast_auto_detection_video_bare_audio_and_atom_fixtures() {
+        // Video podcast (iTunes channel metadata + video enclosures) -> Podcast!
+        let video_pod = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <channel>
+            <title>Video Pod</title>
+            <link>https://videopod.example.com/</link>
+            <itunes:category text="Technology"/>
+            <item>
+              <title>Ep 1</title>
+              <link>https://videopod.example.com/1</link>
+              <enclosure url="https://cdn.videopod.example.com/1.mp4" length="50000000" type="video/mp4"/>
+              <itunes:duration>25:00</itunes:duration>
+            </item>
+          </channel>
+        </rss>"#;
+        assert_eq!(parse_rss(video_pod).unwrap().resolved_feed_type, FeedType::Podcast);
+
+        // 5. Bare 2-item audio-only RSS podcast (no iTunes/Podcasting 2.0 tags) -> Podcast!
+        let bare_audio_pod = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0">
+          <channel>
+            <title>Minimal Audio Feed</title>
+            <link>https://audio.example.com/</link>
+            <item>
+              <title>Ep 1</title>
+              <link>https://audio.example.com/1</link>
+              <enclosure url="https://cdn.audio.example.com/1.mp3" length="1000000" type="audio/mpeg"/>
+            </item>
+            <item>
+              <title>Ep 2</title>
+              <link>https://audio.example.com/2</link>
+              <enclosure url="https://cdn.audio.example.com/2.mp3" length="1000000" type="audio/mpeg"/>
+            </item>
+          </channel>
+        </rss>"#;
+        assert_eq!(parse_rss(bare_audio_pod).unwrap().resolved_feed_type, FeedType::Podcast);
+
+        // 6. Atom feed with audio enclosures + podcast metadata -> Podcast!
+        let atom_pod = r#"<?xml version="1.0" encoding="utf-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom"
+              xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <title>Atom Podcast</title>
+          <link rel="alternate" href="https://atompod.example.com/"/>
+          <itunes:author>Host</itunes:author>
+          <entry>
+            <id>ep-1</id>
+            <title>Ep 1</title>
+            <link rel="enclosure" href="https://cdn.atompod.example.com/1.mp3" type="audio/mpeg"/>
+          </entry>
+        </feed>"#;
+        assert_eq!(parse_rss(atom_pod).unwrap().resolved_feed_type, FeedType::Podcast);
+    }
+
+    #[test]
+    fn test_podcast_auto_detection_negative_fixtures() {
+        // 1. NEGATIVE: Text blog with 10 articles where 1 article embeds an .mp3 enclosure -> Rss!
+        let mut blog_with_one_mp3 = String::from(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+              <channel>
+                <title>Essays Newsletter</title>
+                <link>https://essays.example.com/</link>
+                <itunes:image href="https://essays.example.com/logo.png"/>
+                <item>
+                  <title>Narrated Essay 1</title>
+                  <link>https://essays.example.com/1</link>
+                  <enclosure url="https://cdn.essays.example.com/1.mp3" length="1000000" type="audio/mpeg"/>
+                  <itunes:duration>10:00</itunes:duration>
+                </item>"#,
+        );
+        for idx in 2..=10 {
+            use std::fmt::Write as _;
+            let _ = write!(
+                blog_with_one_mp3,
+                "<item><title>Essay {idx}</title><link>https://essays.example.com/{idx}</link><description>Text post {idx}</description></item>"
+            );
+        }
+        blog_with_one_mp3.push_str("</channel></rss>");
+        assert_eq!(parse_rss(&blog_with_one_mp3).unwrap().resolved_feed_type, FeedType::Rss);
+
+        // 2. NEGATIVE: WordPress site with generic <itunes:image> and text posts (0 audio) -> Rss!
+        let wp_itunes_img_blog = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <channel>
+            <title>WordPress Blog</title>
+            <link>https://wp.example.com/</link>
+            <itunes:image href="https://wp.example.com/logo.png"/>
+            <item><title>Post 1</title><link>https://wp.example.com/1</link></item>
+            <item><title>Post 2</title><link>https://wp.example.com/2</link></item>
+          </channel>
+        </rss>"#;
+        assert_eq!(parse_rss(wp_itunes_img_blog).unwrap().resolved_feed_type, FeedType::Rss);
+
+        // 3. NEGATIVE: Regular Atom news feed (even with <source> containing itunes tags) -> Rss!
+        let atom_news = r#"<?xml version="1.0" encoding="utf-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom"
+              xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <title>Tech News</title>
+          <link rel="alternate" href="https://news.example.com/"/>
+          <entry>
+            <id>tag:news.example.com,2026:1</id>
+            <title>Breaking Story</title>
+            <link rel="alternate" href="https://news.example.com/1"/>
+            <source>
+              <itunes:category text="News"/>
+              <itunes:owner><itunes:name>Origin</itunes:name></itunes:owner>
+            </source>
+          </entry>
+        </feed>"#;
+        assert_eq!(parse_rss(atom_news).unwrap().resolved_feed_type, FeedType::Rss);
+    }
+
+    #[test]
+    fn test_podcast_auto_detection_negative_media_and_powerpress_blog_fixtures() {
+        // Plain video MediaRSS feed (no iTunes/podcast tags) -> Rss!
+        let plain_video_rss = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+          <channel>
+            <title>Video Clips</title>
+            <link>https://clips.example.com/</link>
+            <item>
+              <title>Clip 1</title>
+              <link>https://clips.example.com/1</link>
+              <media:content url="https://cdn.clips.example.com/1.mp4" type="video/mp4"/>
+            </item>
+          </channel>
+        </rss>"#;
+        assert_eq!(parse_rss(plain_video_rss).unwrap().resolved_feed_type, FeedType::Rss);
+
+        // 5. NEGATIVE: RSS with image enclosures (`image/jpeg`) -> Rss!
+        let image_enclosure_rss = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0">
+          <channel>
+            <title>Photo Blog</title>
+            <link>https://photos.example.com/</link>
+            <item>
+              <title>Photo 1</title>
+              <link>https://photos.example.com/1</link>
+              <enclosure url="https://cdn.photos.example.com/1.jpg" length="50000" type="image/jpeg"/>
+            </item>
+            <item>
+              <title>Photo 2</title>
+              <link>https://photos.example.com/2</link>
+              <enclosure url="https://cdn.photos.example.com/2.jpg" length="50000" type="image/jpeg"/>
+            </item>
+          </channel>
+        </rss>"#;
+        assert_eq!(parse_rss(image_enclosure_rss).unwrap().resolved_feed_type, FeedType::Rss);
+
+        // 6. NEGATIVE: WordPress blog with PowerPress channel tags but 0 audio or 1/10 audio -> Rss!
+        let wp_powerpress_zero_audio = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <channel>
+            <title>Main Blog Feed</title>
+            <link>https://wp-blog.example.com/</link>
+            <itunes:category text="Education"/>
+            <itunes:owner><itunes:name>Org</itunes:name></itunes:owner>
+            <item><title>Post 1</title><link>https://wp-blog.example.com/1</link></item>
+            <item><title>Post 2</title><link>https://wp-blog.example.com/2</link></item>
+            <item><title>Post 3</title><link>https://wp-blog.example.com/3</link></item>
+          </channel>
+        </rss>"#;
+        assert_eq!(parse_rss(wp_powerpress_zero_audio).unwrap().resolved_feed_type, FeedType::Rss);
+
+        let mut wp_powerpress_one_of_ten = String::from(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+              <channel>
+                <title>Main Blog Feed</title>
+                <link>https://wp-blog.example.com/</link>
+                <itunes:category text="Education"/>
+                <itunes:owner><itunes:name>Org</itunes:name></itunes:owner>
+                <item>
+                  <title>Audio Post</title>
+                  <link>https://wp-blog.example.com/1</link>
+                  <enclosure url="https://cdn.wp-blog.example.com/1.mp3" length="100000" type="audio/mpeg"/>
+                </item>"#,
+        );
+        for idx in 2..=10 {
+            use std::fmt::Write as _;
+            let _ = write!(
+                wp_powerpress_one_of_ten,
+                "<item><title>Post {idx}</title><link>https://wp-blog.example.com/{idx}</link></item>"
+            );
+        }
+        wp_powerpress_one_of_ten.push_str("</channel></rss>");
+        assert_eq!(parse_rss(&wp_powerpress_one_of_ten).unwrap().resolved_feed_type, FeedType::Rss);
     }
 }

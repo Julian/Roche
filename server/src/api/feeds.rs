@@ -39,8 +39,8 @@ use crate::{
 pub(super) struct CreateFeedRequest {
     url: String,
     #[serde(default)]
-    #[cfg_attr(test, ts(as = "Option<_>", optional))]
-    feed_type: FeedType,
+    #[cfg_attr(test, ts(optional))]
+    feed_type: Option<FeedType>,
     #[cfg_attr(test, ts(optional = nullable))]
     title: Option<String>,
     #[cfg_attr(test, ts(optional = nullable))]

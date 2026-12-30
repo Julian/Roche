@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use url::Url;
 
@@ -7,13 +7,17 @@ use super::{
         RawFaviconCandidate, collect_link_favicon_candidate, collect_meta_favicon_candidate,
         rank_favicon_candidates, resolve_public_base_href,
     },
+    subscription_url::{
+        FeedSubscriptionSchemeKind, is_subscribe_on_android_host,
+        unwrap_feed_subscription_url_with_kind,
+    },
     youtube_html::{
         clean_youtube_channel_title, extract_youtube_channel_title_from_tags,
         order_youtube_discovery_candidates,
     },
 };
 use crate::{
-    classify::is_direct_feed_url,
+    classify::{is_direct_feed_url, is_podcast_feed_url},
     html::{
         HtmlSanitizer,
         dom::{DomElement, DomNode, parse_html_document},
@@ -82,6 +86,217 @@ fn render_and_clean_plain_text_description(trimmed: &str) -> String {
     if html.is_empty() { String::new() } else { HtmlSanitizer::clean(&html) }
 }
 
+const PODCAST_PAGE_HOST_SUFFIXES: [&str; 19] = [
+    ".blubrry.net",
+    ".blubrry.com",
+    ".libsyn.com",
+    ".simplecast.com",
+    ".transistor.fm",
+    ".buzzsprout.com",
+    ".podbean.com",
+    ".captivate.fm",
+    ".fireside.fm",
+    ".megaphone.fm",
+    ".spreaker.com",
+    ".acast.com",
+    ".anchor.fm",
+    ".redcircle.com",
+    ".castos.com",
+    ".podigee.io",
+    ".omny.fm",
+    ".art19.com",
+    ".pinecast.com",
+];
+
+fn normalize_host_for_compare(url: &Url) -> Option<String> {
+    let raw = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+    let stripped = raw.strip_prefix("www.").unwrap_or(&raw);
+    (!stripped.is_empty()).then(|| stripped.to_owned())
+}
+
+fn same_site_host(a: &Url, b: &Url) -> bool {
+    matches!(
+        (normalize_host_for_compare(a), normalize_host_for_compare(b)),
+        (Some(ha), Some(hb)) if ha == hb
+    )
+}
+
+fn is_podcast_hosting_domain(base_url: &Url) -> bool {
+    let Some(raw_host) = base_url.host_str() else {
+        return false;
+    };
+    let host = raw_host.trim_end_matches('.').to_ascii_lowercase();
+    PODCAST_PAGE_HOST_SUFFIXES.iter().any(|suffix| host == suffix[1..] || host.ends_with(suffix))
+}
+
+fn is_subscribe_or_podcast_segment(seg: &str) -> bool {
+    seg == "subscribe"
+        || seg.starts_with("subscribe-")
+        || seg.ends_with("-subscribe")
+        || seg == "podcast"
+        || seg == "podcasts"
+        || seg == "listen"
+}
+
+fn is_dedicated_podcast_or_subscribe_path(path: &str) -> bool {
+    let segments: Vec<String> =
+        path.split('/').filter(|s| !s.is_empty()).map(str::to_ascii_lowercase).collect();
+    match segments.as_slice() {
+        [only] => is_subscribe_or_podcast_segment(only),
+        [first, second] => {
+            is_subscribe_or_podcast_segment(first) && is_subscribe_or_podcast_segment(second)
+        }
+        _ => false,
+    }
+}
+
+fn looks_like_podcast_or_subscribe_page(base_url: &Url) -> bool {
+    is_podcast_hosting_domain(base_url) || is_dedicated_podcast_or_subscribe_path(base_url.path())
+}
+
+fn discovery_candidate_dedup_key(url: &Url) -> String {
+    let host = url.host_str().unwrap_or("").trim_end_matches('.').to_ascii_lowercase();
+    let port = url.port().map_or_else(String::new, |p| format!(":{p}"));
+    let path = url.path().trim_end_matches('/');
+    let query = url.query().map_or_else(String::new, |q| format!("?{q}"));
+    format!("{host}{port}{path}{query}")
+}
+
+fn is_comments_feed_url(url: &Url, title_lower: Option<&str>) -> bool {
+    let path_lower = url.path().to_ascii_lowercase();
+    let url_lower = url.as_str().to_ascii_lowercase();
+    path_lower.contains("/comments/feed")
+        || path_lower.contains("/feeds/comments/")
+        || url_lower.contains("comments-rss")
+        || title_lower.is_some_and(|t| t.contains("comments"))
+}
+
+fn resolve_and_unwrap_candidate_href(
+    raw_href: &str,
+    base: Option<&Url>,
+) -> Option<(Url, Option<FeedSubscriptionSchemeKind>)> {
+    let trimmed = raw_href.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((unwrapped, kind)) = unwrap_feed_subscription_url_with_kind(trimmed) {
+        let parsed = Url::parse(&unwrapped).ok()?;
+        return Some((parsed, Some(kind)));
+    }
+    let resolved = resolve_html_url(trimmed, base)?;
+    if let Some((unwrapped, kind)) = unwrap_feed_subscription_url_with_kind(resolved.as_str()) {
+        let parsed = Url::parse(&unwrapped).ok()?;
+        return Some((parsed, Some(kind)));
+    }
+    Some((resolved, None))
+}
+
+fn collect_ranked_feed_candidates(
+    raw_html: &str,
+    base_url: &Url,
+    is_yt: bool,
+    is_yt_video: bool,
+    tags: &DiscoveryTags,
+) -> Vec<Url> {
+    let mut out: Vec<Url> = Vec::new();
+    let mut index_by_key: HashMap<String, usize> = HashMap::new();
+    let base_key = discovery_candidate_dedup_key(base_url);
+    let mut push_valid = |mut u: Url| {
+        u.set_fragment(None);
+        if u.as_str().eq_ignore_ascii_case(base_url.as_str())
+            || is_subscribe_on_android_host(u.host_str())
+            || validate_public_url(&u).is_err()
+        {
+            return;
+        }
+        let key = discovery_candidate_dedup_key(&u);
+        if key == base_key {
+            return;
+        }
+        if let Some(&existing_idx) = index_by_key.get(&key) {
+            if out[existing_idx].scheme() == "http"
+                && u.scheme() == "https"
+                && out[existing_idx].port().is_none()
+                && u.port().is_none()
+            {
+                out[existing_idx] = u;
+            }
+            return;
+        }
+        index_by_key.insert(key, out.len());
+        out.push(u);
+    };
+
+    if is_yt {
+        for u in order_youtube_discovery_candidates(raw_html, is_yt_video, tags) {
+            push_valid(u);
+        }
+    } else if looks_like_podcast_or_subscribe_page(base_url) {
+        let is_podcast_host = is_podcast_hosting_domain(base_url);
+        for u in &tags.podcast_alt_links {
+            push_valid(u.clone());
+        }
+        let mut deferred_podcast_anchors = Vec::new();
+        for cand in &tags.podcast_anchor_links {
+            if cand.from_subscription_wrapper
+                || same_site_host(&cand.url, base_url)
+                || is_podcast_host
+            {
+                push_valid(cand.url.clone());
+            } else {
+                deferred_podcast_anchors.push(cand.url.clone());
+            }
+        }
+        for u in &tags.alt_links {
+            push_valid(u.clone());
+        }
+        for u in deferred_podcast_anchors {
+            push_valid(u);
+        }
+        for u in &tags.anchor_links {
+            push_valid(u.clone());
+        }
+        for rel_path in FALLBACK_FEED_PATHS {
+            if let Ok(u) = base_url.join(rel_path) {
+                push_valid(u);
+            }
+        }
+        for u in &tags.comment_alt_links {
+            push_valid(u.clone());
+        }
+    } else {
+        for u in &tags.alt_links {
+            push_valid(u.clone());
+        }
+        for u in &tags.podcast_alt_links {
+            push_valid(u.clone());
+        }
+        for same_site in [true, false] {
+            for u in tags.anchor_links.iter().filter(|u| same_site_host(u, base_url) == same_site) {
+                push_valid(u.clone());
+            }
+            for cand in tags
+                .podcast_anchor_links
+                .iter()
+                .filter(|cand| same_site_host(&cand.url, base_url) == same_site)
+            {
+                push_valid(cand.url.clone());
+            }
+        }
+        for rel_path in FALLBACK_FEED_PATHS {
+            if let Ok(u) = base_url.join(rel_path) {
+                push_valid(u);
+            }
+        }
+        for u in &tags.comment_alt_links {
+            push_valid(u.clone());
+        }
+    }
+
+    out.truncate(8);
+    out
+}
+
 /// Discovers candidate feed URLs, page title, and optional `YouTube` channel metadata.
 ///
 /// Parses the HTML document in a single `html5ever` DOM pass to extract RSS/Atom/`YouTube` feed
@@ -92,37 +307,7 @@ pub fn discover_feed_metadata(raw_html: &str, base_url: &Url) -> DiscoveredFeedM
     let is_yt_video = is_yt && extract_youtube_video_id(base_url).is_some();
     let is_yt_playlist = is_yt && extract_youtube_playlist_id(base_url.as_str()).is_some();
     let tags = collect_discovery_tags(raw_html, Some(base_url));
-
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let mut push_valid = |u: Url| {
-        if !u.as_str().eq_ignore_ascii_case(base_url.as_str())
-            && validate_public_url(&u).is_ok()
-            && seen.insert(u.as_str().to_owned())
-        {
-            out.push(u);
-        }
-    };
-
-    if is_yt {
-        for u in order_youtube_discovery_candidates(raw_html, is_yt_video, &tags) {
-            push_valid(u);
-        }
-    } else {
-        for u in tags.alt_links.iter().cloned().chain(tags.anchor_links.iter().cloned()) {
-            push_valid(u);
-        }
-        for rel_path in FALLBACK_FEED_PATHS {
-            if let Ok(u) = base_url.join(rel_path) {
-                push_valid(u);
-            }
-        }
-        for u in tags.comment_alt_links.iter().cloned() {
-            push_valid(u);
-        }
-    }
-
-    out.truncate(8);
+    let out = collect_ranked_feed_candidates(raw_html, base_url, is_yt, is_yt_video, &tags);
 
     let youtube_channel_id = out
         .iter()
@@ -159,10 +344,17 @@ fn resolve_html_url(raw: &str, base: Option<&Url>) -> Option<Url> {
     resolve_url_against_base(raw, base)
 }
 
+pub(super) struct PodcastAnchorCandidate {
+    pub(super) url: Url,
+    pub(super) from_subscription_wrapper: bool,
+}
+
 #[derive(Default)]
 pub(super) struct DiscoveryTags {
+    pub(super) podcast_alt_links: Vec<Url>,
     pub(super) alt_links: Vec<Url>,
     pub(super) comment_alt_links: Vec<Url>,
+    pub(super) podcast_anchor_links: Vec<PodcastAnchorCandidate>,
     pub(super) anchor_links: Vec<Url>,
     pub(super) yt_rss_links: Vec<Url>,
     pub(super) yt_canonical_links: Vec<Url>,
@@ -296,9 +488,12 @@ fn handle_link_element(
     let Some(raw_href) = el.attr("href") else {
         return;
     };
-    let Some(resolved) = resolve_html_url(raw_href, base) else {
+    let Some((resolved, wrapper_kind)) = resolve_and_unwrap_candidate_href(raw_href, base) else {
         return;
     };
+    if is_subscribe_on_android_host(resolved.host_str()) {
+        return;
+    }
 
     let rel_raw = el.attr("rel").unwrap_or("");
     let mut has_alternate = false;
@@ -337,21 +532,19 @@ fn handle_link_element(
             out.yt_canonical_links.push(yt_url);
         }
     } else if has_alternate || has_feed {
-        let path_lower = resolved.path().to_ascii_lowercase();
-        let url_lower = resolved.as_str().to_ascii_lowercase();
         let title_lower = el.attr("title").unwrap_or("").to_ascii_lowercase();
         if is_youtube_feed_url(&resolved) {
             out.alt_links.push(resolved);
-        } else if is_feed_mime
+        } else if (is_feed_mime || wrapper_kind.is_some())
             && !mime_lower.contains("oembed")
             && !mime_lower.contains("opensearch")
         {
-            let is_comments = path_lower.contains("/comments/feed")
-                || path_lower.contains("/feeds/comments/")
-                || url_lower.contains("comments-rss")
-                || title_lower.contains("comments");
-            if is_comments {
+            if is_comments_feed_url(&resolved, Some(&title_lower)) {
                 out.comment_alt_links.push(resolved);
+            } else if wrapper_kind == Some(FeedSubscriptionSchemeKind::Podcast)
+                || is_podcast_feed_url(&resolved)
+            {
+                out.podcast_alt_links.push(resolved);
             } else {
                 out.alt_links.push(resolved);
             }
@@ -465,16 +658,20 @@ fn handle_anchor_element(el: &DomElement, base: Option<&Url>, out: &mut Discover
     let Some(raw_href) = el.attr("href") else {
         return;
     };
-    let Some(resolved) = resolve_html_url(raw_href, base) else {
+    let Some((resolved, wrapper_kind)) = resolve_and_unwrap_candidate_href(raw_href, base) else {
         return;
     };
-    let resolved_str = resolved.as_str();
-    let path = resolved.path().to_ascii_lowercase();
-    let looks_like_feed = is_direct_feed_url(resolved_str);
-    let is_comments = path.contains("/comments/feed")
-        || path.contains("/feeds/comments/")
-        || resolved_str.to_ascii_lowercase().contains("comments-rss");
-    if looks_like_feed && !is_comments {
+    if is_subscribe_on_android_host(resolved.host_str()) || is_comments_feed_url(&resolved, None) {
+        return;
+    }
+    if wrapper_kind == Some(FeedSubscriptionSchemeKind::Podcast) || is_podcast_feed_url(&resolved) {
+        out.podcast_anchor_links.push(PodcastAnchorCandidate {
+            url: resolved,
+            from_subscription_wrapper: wrapper_kind == Some(FeedSubscriptionSchemeKind::Podcast),
+        });
+    } else if wrapper_kind == Some(FeedSubscriptionSchemeKind::GenericFeed)
+        || is_direct_feed_url(resolved.as_str())
+    {
         out.anchor_links.push(resolved);
     }
 }
@@ -1051,5 +1248,168 @@ mod tests {
             &blog_base,
         );
         assert_eq!(html_meta.page_title.as_deref(), Some("Nature — News"));
+    }
+
+    #[test]
+    fn test_discover_podcast_subscribe_page_unwraps_dedups_and_ranks_ahead_of_wp_blog_feed() {
+        // Real-world Blubrry PowerPress / WordPress podcast subscribe page:
+        // generic `<link rel="alternate" href=".../feed/">` mentions "Podcast" in the site title,
+        // while subscribe buttons link subscribeonandroid.com, pcast://, http://, and /feed/podcast/.
+        let base =
+            Url::parse("https://oxfordacademic.blubrry.net/subscribe-to-the-vsi-podcast/").unwrap();
+        let html = r#"<!DOCTYPE html><html><head>
+            <title>Subscribe to the VSI Podcast</title>
+            <link rel="alternate" type="application/rss+xml"
+                  title="Very Short Introductions Podcast » Feed"
+                  href="https://oxfordacademic.blubrry.net/feed/">
+            <link rel="alternate" type="application/rss+xml"
+                  title="Very Short Introductions Podcast » Comments Feed"
+                  href="https://oxfordacademic.blubrry.net/comments/feed/">
+        </head><body>
+            <a href="http://oxfordacademic.blubrry.net/feed/podcast">HTTP RSS</a>
+            <a href="https://subscribeonandroid.com/oxfordacademic.blubrry.net/feed/podcast/">Subscribe on Android</a>
+            <a href="pcast://oxfordacademic.blubrry.net/feed/podcast/">Apple Podcasts</a>
+            <a href="https://oxfordacademic.blubrry.net/feed/podcast/">RSS</a>
+            <a href="https://subscribeonandroid.com/">Empty Wrapper</a>
+            <a href="https://subscribeonandroid.com/127.0.0.1/feed/podcast/">SSRF Wrapper</a>
+            <a href="pcast://user:pass@evil.example.com/feed.xml">Creds Wrapper</a>
+        </body></html>"#;
+
+        let meta = discover_feed_metadata(html, &base);
+        let urls: Vec<&str> = meta.candidates.iter().map(Url::as_str).collect();
+        assert_eq!(
+            urls.first().copied(),
+            Some("https://oxfordacademic.blubrry.net/feed/podcast/"),
+            "explicit podcast feed must rank #1 and upgrade HTTP duplicate to HTTPS: {urls:?}"
+        );
+        assert_eq!(
+            urls.iter().filter(|u| u.contains("/feed/podcast")).count(),
+            1,
+            "duplicate subscribe buttons must collapse to one candidate: {urls:?}"
+        );
+        assert!(urls.contains(&"https://oxfordacademic.blubrry.net/feed/"));
+        assert!(!urls.iter().any(|u| u.contains("subscribeonandroid.com")));
+        assert!(!urls.iter().any(|u| u.contains("127.0.0.1")));
+        assert!(!urls.iter().any(|u| u.contains("user:pass")));
+
+        // External podcast host behind WordPress subscribe page also outranks generic `/feed/`
+        let ext_base = Url::parse("https://myshow.example.com/subscribe/").unwrap();
+        let ext_html = r#"<!DOCTYPE html><html><head>
+            <link rel="alternate" type="application/rss+xml" title="My Show » Feed" href="/feed/">
+        </head><body>
+            <a href="//subscribeonandroid.com/feeds.simplecast.com/abc123">Android</a>
+            <a href="itpc://feeds.simplecast.com/abc123">Apple</a>
+            <a href="feed:https://myshow.example.com/blog/rss.xml">Blog Feed</a>
+        </body></html>"#;
+        let ext_meta = discover_feed_metadata(ext_html, &ext_base);
+        assert_eq!(
+            ext_meta.candidates.first().map(Url::as_str),
+            Some("https://feeds.simplecast.com/abc123")
+        );
+        assert!(
+            ext_meta
+                .candidates
+                .iter()
+                .any(|u| u.as_str() == "https://myshow.example.com/blog/rss.xml")
+        );
+
+        // Standard blog article mentioning a friend's third-party podcast feed MUST keep
+        // the blog's own `<link rel="alternate">` at #1!
+        let blog_post = Url::parse("https://blog.example.com/2026/05/my-notes/").unwrap();
+        let blog_html = r#"<!DOCTYPE html><html><head>
+            <title>Weekly Notes</title>
+            <link rel="alternate" type="application/atom+xml" title="My Blog" href="/atom.xml">
+        </head><body>
+            <p>Check out <a href="https://feeds.megaphone.fm/friends-show">this show</a>.</p>
+        </body></html>"#;
+        let blog_meta = discover_feed_metadata(blog_html, &blog_post);
+        assert_eq!(
+            blog_meta.candidates.first().map(Url::as_str),
+            Some("https://blog.example.com/atom.xml")
+        );
+    }
+
+    #[test]
+    fn test_blog_discovery_not_hijacked_by_body_or_footer_podcast_links() {
+        // 1. Blog post mentioning third-party pcast:// and subscribeonandroid.com links in body
+        let post_url = Url::parse("https://blog.example.com/posts/show-notes/").unwrap();
+        let post_with_wrappers = r#"<!DOCTYPE html><html><head>
+            <title>Show Notes</title>
+            <link rel="alternate" type="application/atom+xml" title="Blog" href="/atom.xml">
+        </head><body>
+            <a href="pcast://other.example.org/feed.xml">Apple</a>
+            <a href="https://subscribeonandroid.com/other.example.org/feed.xml">Android</a>
+        </body></html>"#;
+        assert_eq!(
+            discover_feed_metadata(post_with_wrappers, &post_url)
+                .candidates
+                .first()
+                .map(Url::as_str),
+            Some("https://blog.example.com/atom.xml")
+        );
+
+        // 2. Dated blog post titled "My Favorite Podcasts" linking a third-party podcast feed
+        let dated_url =
+            Url::parse("https://blog.example.com/2026/05/my-favorite-podcasts/").unwrap();
+        let favorite_podcasts_html = r#"<!DOCTYPE html><html><head>
+            <title>My Favorite Podcasts</title>
+            <link rel="alternate" type="application/rss+xml" title="Blog RSS" href="/rss.xml">
+        </head><body>
+            <a href="https://feeds.megaphone.fm/friends-show">Listen</a>
+        </body></html>"#;
+        assert_eq!(
+            discover_feed_metadata(favorite_podcasts_html, &dated_url)
+                .candidates
+                .first()
+                .map(Url::as_str),
+            Some("https://blog.example.com/rss.xml")
+        );
+
+        // 3. Blog homepage with primary `<link rel="alternate" href="/feed/">` and secondary
+        //    footer `<a href="/feed/podcast/">` + secondary `<link rel="alternate" href="/feed/podcast/">`
+        let blog_home = Url::parse("https://blog.example.com/").unwrap();
+        let blog_with_footer_pod = r#"<!DOCTYPE html><html><head>
+            <title>My Engineering Blog</title>
+            <link rel="alternate" type="application/rss+xml" title="Blog Feed" href="/feed/">
+            <link rel="alternate" type="application/rss+xml" title="Bonus Podcast" href="/feed/podcast/">
+        </head><body>
+            <footer><a href="/feed/podcast/">Podcast RSS</a></footer>
+        </body></html>"#;
+        let home_candidates = discover_feed_metadata(blog_with_footer_pod, &blog_home).candidates;
+        assert_eq!(
+            home_candidates.first().map(Url::as_str),
+            Some("https://blog.example.com/feed/")
+        );
+        assert!(
+            home_candidates.iter().any(|u| u.as_str() == "https://blog.example.com/feed/podcast/")
+        );
+
+        // 4. Minimal custom-domain podcast page with NO `<link rel="alternate">` still ranks
+        //    its podcast anchor #1.
+        let minimal_pod = Url::parse("https://mypod.example.com/").unwrap();
+        let minimal_html = r#"<!DOCTYPE html><html><head><title>My Pod</title></head>
+            <body><a href="/feed/podcast/">Subscribe RSS</a></body></html>"#;
+        assert_eq!(
+            discover_feed_metadata(minimal_html, &minimal_pod).candidates.first().map(Url::as_str),
+            Some("https://mypod.example.com/feed/podcast/")
+        );
+
+        // 5. Blog with NO `<link rel="alternate">` that links its own `<a href="/feed.xml">RSS</a>`
+        //    and mentions third-party podcasts in the article body must rank its own feed #1.
+        let no_alt_post = Url::parse("https://blog.example.com/posts/listening-list/").unwrap();
+        let no_alt_html = r#"<!DOCTYPE html><html><head><title>Listening List</title></head>
+            <body>
+                <article>
+                    <p>Check out <a href="https://feeds.megaphone.fm/friends-show">Megaphone</a>,
+                    <a href="pcast://other.example.org/feed.xml">Apple</a>, and
+                    <a href="https://subscribeonandroid.com/other.example.org/feed.xml">Android</a>.</p>
+                </article>
+                <footer><a href="/feed.xml">RSS</a></footer>
+            </body></html>"#;
+        let no_alt_candidates = discover_feed_metadata(no_alt_html, &no_alt_post).candidates;
+        assert_eq!(
+            no_alt_candidates.first().map(Url::as_str),
+            Some("https://blog.example.com/feed.xml")
+        );
     }
 }

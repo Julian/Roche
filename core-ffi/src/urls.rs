@@ -18,6 +18,7 @@ use roche_core::{
     feeds::{
         build_favicon_probe_candidates, is_svg_favicon_url, is_valid_favicon_response,
         resolve_and_validate_favicon_url, resolve_favicon_candidates, resolve_favicon_homepage_url,
+        unwrap_feed_subscription_url,
     },
     identity::{canonicalize_sync_url, canonicalize_url_match_key},
     media_urls::{
@@ -262,6 +263,12 @@ pub fn url_extract_youtube_video_id(raw_url: String) -> Option<String> {
 #[must_use]
 pub fn url_youtube_thumbnail(raw_url: String) -> Option<String> {
     youtube_thumbnail_url_str(&raw_url)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn url_unwrap_feed_subscription(raw_url: String) -> Option<String> {
+    unwrap_feed_subscription_url(&raw_url)
 }
 
 #[uniffi::export]
@@ -800,5 +807,47 @@ mod tests {
                 None,
             ]
         );
+    }
+
+    #[test]
+    fn ffi_subscription_unwrap_and_podcast_url_classification() {
+        assert_eq!(
+            url_unwrap_feed_subscription(s(
+                "https://subscribeonandroid.com/oxfordacademic.blubrry.net/feed/podcast/"
+            ))
+            .as_deref(),
+            Some("https://oxfordacademic.blubrry.net/feed/podcast/")
+        );
+        assert_eq!(
+            url_unwrap_feed_subscription(s("pcast://feeds.megaphone.fm/vergecast")).as_deref(),
+            Some("https://feeds.megaphone.fm/vergecast")
+        );
+        assert_eq!(
+            url_unwrap_feed_subscription(s("feed:http://blog.example.com/rss.xml")).as_deref(),
+            Some("http://blog.example.com/rss.xml")
+        );
+        assert_eq!(url_unwrap_feed_subscription(s("https://subscribeonandroid.com/")), None);
+        assert_eq!(url_unwrap_feed_subscription(s("https://example.com/feed.xml")), None);
+
+        // Unwrapped SSRF/credentialed targets stay rejected by syncable security checks
+        let unwrapped_local =
+            url_unwrap_feed_subscription(s("https://subscribeonandroid.com/127.0.0.1/feed.xml"))
+                .unwrap();
+        assert!(!url_is_syncable_public(unwrapped_local));
+        let unwrapped_creds =
+            url_unwrap_feed_subscription(s("pcast://user:pass@example.com/feed.xml")).unwrap();
+        assert!(!url_is_syncable_public(unwrapped_creds.clone()));
+        assert!(!url_is_syncable_item(unwrapped_creds));
+
+        assert!(url_is_direct_feed(s("https://oxfordacademic.blubrry.net/feed/podcast/")));
+        assert!(url_is_likely_feed(s(
+            "https://subscribeonandroid.com/oxfordacademic.blubrry.net/feed/podcast/"
+        )));
+        assert_eq!(
+            url_infer_feed_type(s("https://oxfordacademic.blubrry.net/feed/podcast/")),
+            "podcast"
+        );
+        assert_eq!(url_infer_feed_type(s("feed://blog.example.com/rss.xml")), "rss");
+        assert!(!url_is_likely_feed(s("https://example.com/podcast/episode-1")));
     }
 }

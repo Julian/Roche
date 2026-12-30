@@ -18,7 +18,10 @@ use super::{
 use crate::{
     db::{CreateFeedParams, Feed, UpdateFeedParams},
     domain::{FeedType, PodcastFeedSettingsPatch},
-    feeds::{FeedSource, is_placeholder_feed_title, is_url_placeholder_feed_title},
+    feeds::{
+        FeedSource, clean_non_placeholder_title, is_placeholder_feed_title,
+        is_url_placeholder_feed_title,
+    },
     ingest::{FeedIngester, PollOutcome, PollXmlCacheOptions},
     util::{media_urls::is_youtube_feed_url, url_guard::validate_public_url},
 };
@@ -27,7 +30,7 @@ pub const MAX_BACKFILL_PAGES_PER_CALL: usize = 50;
 
 #[derive(Debug, Default, Clone)]
 pub struct CreateFeedInput<'a> {
-    pub feed_type: FeedType,
+    pub feed_type: Option<FeedType>,
     pub title: Option<&'a str>,
     pub description: Option<&'a str>,
     pub include_shorts: Option<bool>,
@@ -176,20 +179,30 @@ impl FeedService<'_> {
             .transpose()
             .map_err(|e| AppError::bad_request(e.to_string()))?;
 
+        let allow_podcast_auto_detect = feed_type.is_none();
         let (initial_type, validated_url) = source
-            .into_feed_url(feed_type)
+            .resolve_feed_url(feed_type)
             .map_err(|e| map_source_url_error(&e, "Invalid feed URL", "Invalid feed URL"))?;
         validate_public_url(&validated_url)
             .map_err(|e| AppError::ssrf_blocked(format!("Invalid feed URL: {e}")))?;
 
-        let target = self.discover_feed_url_if_needed(initial_type, validated_url).await?;
+        let submitted_url = validated_url.clone();
+        let target = self
+            .discover_feed_url_if_needed(initial_type, validated_url, allow_podcast_auto_detect)
+            .await?;
 
-        let effective_title = title
-            .map(str::trim)
-            .filter(|t| {
-                !t.is_empty() && !is_url_placeholder_feed_title(t, target.feed_url.as_str())
-            })
-            .or(target.discovered_title.as_deref());
+        let clean_override =
+            clean_non_placeholder_title(title, target.feed_url.as_str(), submitted_url.as_str());
+        let override_is_placeholder = clean_override.as_deref().is_some_and(|ov| {
+            is_placeholder_feed_title(Some(ov), target.feed_url.as_str())
+                || is_placeholder_feed_title(Some(ov), submitted_url.as_str())
+        });
+        let (effective_title, has_explicit_title_override) =
+            match (clean_override.as_deref(), target.discovered_title.as_deref()) {
+                (Some(_), Some(disc)) if override_is_placeholder => (Some(disc), false),
+                (Some(ov), _) => (Some(ov), !override_is_placeholder),
+                (None, disc) => (disc, false),
+            };
         let feed = self
             .service
             .db
@@ -208,6 +221,8 @@ impl FeedService<'_> {
                     show_in_inbox,
                     thumbnail_url: target.icon_url.as_deref(),
                     podcast_settings: validated_podcast_settings.as_ref(),
+                    explicit_feed_type: feed_type,
+                    prefer_existing_title_on_reactivate: !has_explicit_title_override,
                 },
             )
             .await?;
@@ -302,8 +317,9 @@ impl FeedService<'_> {
                 }
                 let (final_url, disc_title, avatar) =
                     if effective_type == FeedType::Youtube && !is_youtube_feed_url(&parsed_url) {
-                        let target =
-                            self.discover_feed_url_if_needed(FeedType::Youtube, parsed_url).await?;
+                        let target = self
+                            .discover_feed_url_if_needed(FeedType::Youtube, parsed_url, false)
+                            .await?;
                         (target.feed_url, target.discovered_title, target.icon_url)
                     } else {
                         (parsed_url, None, None)

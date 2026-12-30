@@ -1516,7 +1516,10 @@ impl FeedIngester {
         let batch = parse_feed_xml(content, feed_url, feed_type)?;
         Ok(match batch.resolved_feed_type {
             FeedType::Rss | FeedType::Podcast => {
-                let is_podcast_feed = batch.resolved_feed_type == FeedType::Podcast;
+                // Respect the caller's feed_type when classifying items so an existing feed that
+                // the user explicitly created or toggled to RSS keeps narrated posts as articles,
+                // while still surfacing `batch.resolved_feed_type` for discovery auto-detection.
+                let is_podcast_feed = feed_type == FeedType::Podcast;
                 Self::map_rss_or_podcast_batch(batch, is_podcast_feed)
             }
             FeedType::Youtube => Self::map_youtube_batch(batch, feed_url, include_shorts),

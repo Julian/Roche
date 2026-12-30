@@ -1,4 +1,4 @@
-use std::io::Cursor;
+use std::{borrow::Cow, io::Cursor};
 
 use quick_xml::{
     Reader, Writer,
@@ -6,6 +6,10 @@ use quick_xml::{
 };
 use url::Url;
 
+use super::subscription_url::{
+    FeedSubscriptionSchemeKind, is_subscribe_on_android_host,
+    unwrap_feed_subscription_url_with_kind,
+};
 use crate::{
     domain::{FeedType, OpmlOutline},
     url_guard::{MAX_SYNC_URL_LEN, parse_public_url},
@@ -142,11 +146,9 @@ impl OpmlDocument {
                         }
                     }
 
-                    let requested_type =
-                        if explicit_podcast { FeedType::Podcast } else { FeedType::Rss };
                     if let Some((feed_type, normalized_url)) = xml_url
-                        .and_then(|u| parse_public_url(&u).ok())
-                        .and_then(|url| Self::normalize_outline_url(url, requested_type))
+                        .as_deref()
+                        .and_then(|u| Self::normalize_outline_url(u, explicit_podcast))
                     {
                         results.push(OpmlOutline {
                             feed_type,
@@ -180,7 +182,21 @@ impl OpmlDocument {
         export_opml_xml(&entries, "Roche Feeds")
     }
 
-    fn normalize_outline_url(url: Url, requested_type: FeedType) -> Option<(FeedType, Url)> {
+    fn normalize_outline_url(raw_url: &str, explicit_podcast: bool) -> Option<(FeedType, Url)> {
+        let (candidate, wrapper_kind) = match unwrap_feed_subscription_url_with_kind(raw_url) {
+            Some((unwrapped, kind)) => (Cow::Owned(unwrapped), Some(kind)),
+            None => (Cow::Borrowed(raw_url), None),
+        };
+        let url = parse_public_url(&candidate).ok()?;
+        if is_subscribe_on_android_host(url.host_str()) {
+            return None;
+        }
+        let requested_type =
+            if explicit_podcast || wrapper_kind == Some(FeedSubscriptionSchemeKind::Podcast) {
+                FeedType::Podcast
+            } else {
+                FeedType::Rss
+            };
         super::FeedSource::Url(url).into_feed_url(requested_type).ok()
     }
 }
@@ -357,5 +373,38 @@ mod tests {
         assert_eq!(entity_outlines.len(), 2);
         assert_eq!(entity_outlines[0].title.as_deref(), Some("Nature — Briefing"));
         assert_eq!(entity_outlines[1].title.as_deref(), Some("Café Notes"));
+    }
+
+    #[test]
+    fn test_opml_parser_unwraps_subscription_wrappers_and_rejects_bare_or_ssrf() {
+        let opml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <opml version="2.0">
+          <body>
+            <outline type="rss" title="VSI Pod" xmlUrl="https://subscribeonandroid.com/oxfordacademic.blubrry.net/feed/podcast/" />
+            <outline type="rss" title="Pcast Pod" xmlUrl="pcast://shows.example.com/feed.xml" />
+            <outline type="rss" title="Feed Scheme Blog" xmlUrl="feed://blog.example.com/rss.xml" />
+            <outline type="podcast" title="Explicit Feed Pod" xmlUrl="feed://audio.example.com/rss.xml" />
+            <outline type="rss" title="Pcast YouTube Handle" xmlUrl="pcast://www.youtube.com/@3Blue1Brown" />
+            <outline type="rss" title="Bare SoA" xmlUrl="https://subscribeonandroid.com/" />
+            <outline type="rss" title="SoA About" xmlUrl="https://subscribeonandroid.com/about/" />
+            <outline type="rss" title="SSRF SoA" xmlUrl="https://subscribeonandroid.com/127.0.0.1/feed.xml" />
+            <outline type="rss" title="SSRF Pcast" xmlUrl="pcast://127.0.0.1/feed.xml" />
+          </body>
+        </opml>"#;
+        let outlines = OpmlDocument::parse(opml);
+        assert_eq!(outlines.len(), 5);
+        assert_eq!(outlines[0].feed_type, FeedType::Podcast);
+        assert_eq!(
+            outlines[0].xml_url.as_str(),
+            "https://oxfordacademic.blubrry.net/feed/podcast/"
+        );
+        assert_eq!(outlines[1].feed_type, FeedType::Podcast);
+        assert_eq!(outlines[1].xml_url.as_str(), "https://shows.example.com/feed.xml");
+        assert_eq!(outlines[2].feed_type, FeedType::Rss);
+        assert_eq!(outlines[2].xml_url.as_str(), "https://blog.example.com/rss.xml");
+        assert_eq!(outlines[3].feed_type, FeedType::Podcast);
+        assert_eq!(outlines[3].xml_url.as_str(), "https://audio.example.com/rss.xml");
+        assert_eq!(outlines[4].feed_type, FeedType::Youtube);
+        assert_eq!(outlines[4].xml_url.as_str(), "https://www.youtube.com/@3Blue1Brown");
     }
 }

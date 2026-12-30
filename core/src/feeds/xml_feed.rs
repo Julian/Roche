@@ -106,6 +106,7 @@ pub(super) struct RawXmlEntry {
     pub(super) chapters: Vec<RawXmlChapter>,
     pub(super) podcastindex_chapter_url: Option<RawXmlUrl>,
     pub(super) transcripts: Vec<RawXmlTranscript>,
+    pub(super) has_itunes_episode_meta: bool,
     pub(super) arxiv_doi: Option<String>,
     pub(super) yt_video_id: Option<String>,
     pub(super) xml_base: Option<Rc<Url>>,
@@ -119,6 +120,18 @@ impl RawXmlEntry {
     const fn author_count(&self) -> usize {
         self.named_authors.len() + self.email_authors.len()
     }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)]
+pub(super) struct RawXmlPodcastSignals {
+    pub(super) has_itunes_category: bool,
+    pub(super) has_itunes_owner: bool,
+    pub(super) has_itunes_type: bool,
+    pub(super) has_itunes_explicit: bool,
+    pub(super) has_podcast_locked: bool,
+    pub(super) has_podcast_guid: bool,
+    pub(super) has_other_podcast_channel_tag: bool,
 }
 
 #[derive(Debug, Default)]
@@ -136,6 +149,7 @@ pub(super) struct RawXmlFeed {
     pub(super) channel_image: Option<RawXmlUrl>,
     pub(super) itunes_image: Option<RawXmlUrl>,
     pub(super) itunes_author: Option<String>,
+    pub(super) podcast_signals: RawXmlPodcastSignals,
     pub(super) entries: Vec<RawXmlEntry>,
 }
 
@@ -452,6 +466,12 @@ impl XmlFeedParserState {
         }
 
         if is_ignored_container(prefix, local) {
+            if self.current_entry.is_none()
+                && is_prefix_eq(prefix, "itunes")
+                && local.eq_ignore_ascii_case("owner")
+            {
+                self.feed.podcast_signals.has_itunes_owner = true;
+            }
             if !is_empty {
                 self.skip_depth = 1;
                 self.skip_root_tag = Some(raw_name.to_owned());
@@ -600,24 +620,7 @@ impl XmlFeedParserState {
             return;
         }
 
-        if is_prefix_eq(prefix, "itunes") {
-            if !self.handle_feed_itunes_open(raw_name, local, tag, is_empty) && !is_empty {
-                self.push_unknown_container(raw_name);
-            }
-            return;
-        }
-
-        if is_prefix_eq(prefix, "dc") && local.eq_ignore_ascii_case("language") {
-            if !is_empty && self.feed.language.is_empty() {
-                self.begin_capture(
-                    CaptureTarget::FeedLanguage,
-                    CaptureMode::PlainText,
-                    raw_name,
-                    None,
-                );
-            } else if !is_empty {
-                self.push_unknown_container(raw_name);
-            }
+        if self.handle_feed_extension_open(raw_name, prefix, local, tag, is_empty) {
             return;
         }
 
@@ -717,6 +720,58 @@ impl XmlFeedParserState {
         false
     }
 
+    fn handle_feed_extension_open(
+        &mut self,
+        raw_name: &str,
+        prefix: Option<&str>,
+        local: &str,
+        tag: &BytesStart<'_>,
+        is_empty: bool,
+    ) -> bool {
+        if is_prefix_eq(prefix, "itunes") {
+            if !self.handle_feed_itunes_open(raw_name, local, tag, is_empty) && !is_empty {
+                self.push_unknown_container(raw_name);
+            }
+            return true;
+        }
+        if is_prefix_eq(prefix, "podcast") {
+            self.record_feed_podcast_channel_tag(local);
+            if !is_empty {
+                self.push_unknown_container(raw_name);
+            }
+            return true;
+        }
+        if is_prefix_eq(prefix, "dc") && local.eq_ignore_ascii_case("language") {
+            if !is_empty && self.feed.language.is_empty() {
+                self.begin_capture(
+                    CaptureTarget::FeedLanguage,
+                    CaptureMode::PlainText,
+                    raw_name,
+                    None,
+                );
+            } else if !is_empty {
+                self.push_unknown_container(raw_name);
+            }
+            return true;
+        }
+        false
+    }
+
+    const fn record_feed_podcast_channel_tag(&mut self, local: &str) {
+        if local.eq_ignore_ascii_case("locked") {
+            self.feed.podcast_signals.has_podcast_locked = true;
+        } else if local.eq_ignore_ascii_case("guid") {
+            self.feed.podcast_signals.has_podcast_guid = true;
+        } else if local.eq_ignore_ascii_case("funding")
+            || local.eq_ignore_ascii_case("trailer")
+            || local.eq_ignore_ascii_case("liveitem")
+            || local.eq_ignore_ascii_case("podroll")
+            || local.eq_ignore_ascii_case("value")
+        {
+            self.feed.podcast_signals.has_other_podcast_channel_tag = true;
+        }
+    }
+
     fn handle_feed_itunes_open(
         &mut self,
         raw_name: &str,
@@ -731,6 +786,22 @@ impl XmlFeedParserState {
                 let base = self.effective_xml_base_for_tag(tag);
                 self.feed.itunes_image = Some(RawXmlUrl { raw: href, xml_base: base });
             }
+            return is_empty;
+        }
+        if local.eq_ignore_ascii_case("category") {
+            self.feed.podcast_signals.has_itunes_category = true;
+            return is_empty;
+        }
+        if local.eq_ignore_ascii_case("type") {
+            self.feed.podcast_signals.has_itunes_type = true;
+            return is_empty;
+        }
+        if local.eq_ignore_ascii_case("explicit") {
+            self.feed.podcast_signals.has_itunes_explicit = true;
+            return is_empty;
+        }
+        if local.eq_ignore_ascii_case("new-feed-url") {
+            self.feed.podcast_signals.has_other_podcast_channel_tag = true;
             return is_empty;
         }
         if is_empty {
@@ -1217,6 +1288,16 @@ impl XmlFeedParserState {
                 {
                     entry.itunes_image = Some(RawXmlUrl { raw: href, xml_base: base });
                 }
+            }
+            return is_empty;
+        }
+        if local.eq_ignore_ascii_case("episode")
+            || local.eq_ignore_ascii_case("season")
+            || local.eq_ignore_ascii_case("episodetype")
+            || local.eq_ignore_ascii_case("explicit")
+        {
+            if let Some(ref mut entry) = self.current_entry {
+                entry.has_itunes_episode_meta = true;
             }
             return is_empty;
         }

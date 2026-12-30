@@ -5,10 +5,10 @@ use url::Url;
 use super::FeedService;
 use crate::{
     domain::FeedType,
-    feeds::{discover_feed_metadata, is_url_placeholder_feed_title},
+    feeds::{discover_feed_metadata, is_url_placeholder_feed_title, parse_feed_xml},
     ingest::{
-        FeedFetcher, FeedIngester, MAX_YOUTUBE_DISCOVERY_HTML_BYTES,
-        discover_feed_icon_with_timeout, fetch_youtube_html, probe_favicon_candidates_with_timeout,
+        FeedFetcher, MAX_YOUTUBE_DISCOVERY_HTML_BYTES, discover_feed_icon_with_timeout,
+        fetch_youtube_html, probe_favicon_candidates_with_timeout,
     },
     service::AppError,
     util::media_urls::{
@@ -31,11 +31,52 @@ pub(super) struct DiscoveredFeedTarget {
     pub(super) icon_url: Option<String>,
 }
 
+const fn resolve_discovered_batch_type(
+    base_type: FeedType,
+    batch_resolved_type: FeedType,
+    allow_podcast_auto_detect: bool,
+) -> FeedType {
+    if matches!(batch_resolved_type, FeedType::Arxiv | FeedType::Youtube) {
+        batch_resolved_type
+    } else if matches!(base_type, FeedType::Podcast)
+        || (allow_podcast_auto_detect && matches!(batch_resolved_type, FeedType::Podcast))
+    {
+        FeedType::Podcast
+    } else {
+        base_type
+    }
+}
+
+fn build_discovered_batch_meta(
+    batch: roche_core::feeds::ParsedFeedBatch,
+    feed_url: &Url,
+    base_type: FeedType,
+    allow_podcast_auto_detect: bool,
+    fallback_site_url: Option<String>,
+) -> (FeedType, Option<String>, Option<String>, Option<String>) {
+    let resolved_type = resolve_discovered_batch_type(
+        base_type,
+        batch.resolved_feed_type,
+        allow_podcast_auto_detect,
+    );
+    let site_url = batch
+        .site_url
+        .map(String::from)
+        .or_else(|| (resolved_type == FeedType::Arxiv).then(|| "https://arxiv.org/".to_owned()))
+        .or(fallback_site_url);
+    let discovered_title = batch
+        .title
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty() && !is_url_placeholder_feed_title(t, feed_url.as_str()));
+    (resolved_type, site_url, discovered_title, batch.feed_thumbnail_url)
+}
+
 impl FeedService<'_> {
     pub(super) async fn discover_feed_url_if_needed(
         &self,
         initial_type: FeedType,
         validated_url: Url,
+        allow_podcast_auto_detect: bool,
     ) -> Result<DiscoveredFeedTarget, AppError> {
         let needs_youtube_discovery = (initial_type == FeedType::Youtube
             || is_youtube_host(validated_url.host_str()))
@@ -43,7 +84,7 @@ impl FeedService<'_> {
         let fallback_url = validated_url.clone();
         tokio::time::timeout(
             Duration::from_secs(15),
-            self.discover_feed_url_inner(initial_type, validated_url),
+            self.discover_feed_url_inner(initial_type, validated_url, allow_podcast_auto_detect),
         )
         .await
         .unwrap_or_else(|_| {
@@ -120,9 +161,11 @@ impl FeedService<'_> {
         )))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn probe_discovered_feed_candidates(
         &self,
         initial_type: FeedType,
+        allow_podcast_auto_detect: bool,
         page_url: &Url,
         candidates: Vec<Url>,
         discovered_title: Option<String>,
@@ -147,30 +190,32 @@ impl FeedService<'_> {
                 tokio::time::timeout(Duration::from_secs(6), self.service.fetcher.fetch_feed(&cand))
                     .await
             {
-                let cand_parse_type = match initial_type {
-                    FeedType::Podcast => FeedType::Podcast,
-                    _ => FeedType::Rss,
+                let cand_inferred_podcast = allow_podcast_auto_detect
+                    && roche_core::classify::infer_feed_type_str(cand.as_str())
+                        == FeedType::Podcast;
+                let cand_parse_type = if initial_type == FeedType::Podcast || cand_inferred_podcast
+                {
+                    FeedType::Podcast
+                } else {
+                    FeedType::Rss
                 };
                 let cand_clone = cand.clone();
                 let parsed = tokio::task::spawn_blocking(move || {
-                    FeedIngester::parse_feed_content_for_url(
-                        cand_parse_type,
-                        &cand_body,
-                        Some(&cand_clone),
-                        false,
-                    )
+                    parse_feed_xml(&cand_body, Some(&cand_clone), cand_parse_type)
                 })
                 .await
                 .ok()
                 .and_then(Result::ok);
                 if let Some(batch) = parsed {
-                    let site_url = batch
-                        .site_url
-                        .or_else(|| page_is_public_site.then(|| page_url.as_str().to_owned()));
-                    let batch_title = batch.title.map(|t| t.trim().to_owned()).filter(|t| {
-                        !t.is_empty() && !is_url_placeholder_feed_title(t, cand.as_str())
-                    });
-                    let icon_url = match batch.feed_thumbnail_url {
+                    let (resolved_type, site_url, batch_title, feed_thumb) =
+                        build_discovered_batch_meta(
+                            batch,
+                            &cand,
+                            cand_parse_type,
+                            allow_podcast_auto_detect,
+                            page_is_public_site.then(|| page_url.as_str().to_owned()),
+                        );
+                    let icon_url = match feed_thumb {
                         Some(icon) => Some(icon),
                         None => {
                             probe_favicon_candidates_with_timeout(
@@ -184,7 +229,7 @@ impl FeedService<'_> {
                         }
                     };
                     return Some(DiscoveredFeedTarget {
-                        feed_type: cand_parse_type,
+                        feed_type: resolved_type,
                         feed_url: cand,
                         site_url,
                         discovered_title: batch_title,
@@ -201,6 +246,7 @@ impl FeedService<'_> {
         &self,
         initial_type: FeedType,
         validated_url: Url,
+        allow_podcast_auto_detect: bool,
     ) -> Result<DiscoveredFeedTarget, AppError> {
         if is_youtube_feed_url(&validated_url) {
             let site_url = extract_youtube_channel_id(validated_url.as_str())
@@ -265,28 +311,26 @@ impl FeedService<'_> {
         {
             let url_clone = validated_url.clone();
             let (parsed_batch, raw_body) = tokio::task::spawn_blocking(move || {
-                let parsed = FeedIngester::parse_feed_content_for_url(
-                    probe_type,
-                    &raw_body,
-                    Some(&url_clone),
-                    false,
-                )
-                .ok();
+                let parsed = parse_feed_xml(&raw_body, Some(&url_clone), probe_type).ok();
                 (parsed, raw_body)
             })
             .await
             .map_or((None, None), |(parsed, body)| (parsed, Some(body)));
             if let Some(batch) = parsed_batch {
-                let site_url = batch.site_url;
-                let discovered_title = batch.title.map(|t| t.trim().to_owned()).filter(|t| {
-                    !t.is_empty() && !is_url_placeholder_feed_title(t, validated_url.as_str())
-                });
-                let icon_url = match batch.feed_thumbnail_url {
+                let (resolved_type, site_url, discovered_title, feed_thumb) =
+                    build_discovered_batch_meta(
+                        batch,
+                        &validated_url,
+                        initial_type,
+                        allow_podcast_auto_detect,
+                        None,
+                    );
+                let icon_url = match feed_thumb {
                     Some(icon) => Some(icon),
                     None => {
                         discover_feed_icon_with_timeout(
                             &self.service.fetcher,
-                            initial_type,
+                            resolved_type,
                             &validated_url,
                             site_url.as_deref(),
                             None,
@@ -297,7 +341,7 @@ impl FeedService<'_> {
                     }
                 };
                 return Ok(DiscoveredFeedTarget {
-                    feed_type: initial_type,
+                    feed_type: resolved_type,
                     feed_url: validated_url,
                     site_url,
                     discovered_title,
@@ -349,6 +393,7 @@ impl FeedService<'_> {
         if let Some(target) = self
             .probe_discovered_feed_candidates(
                 initial_type,
+                allow_podcast_auto_detect,
                 &validated_url,
                 discovered.candidates,
                 discovered.youtube_channel_title,

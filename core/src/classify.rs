@@ -2,6 +2,10 @@ use url::Url;
 
 use crate::{
     domain::{ContentType, FeedType},
+    feeds::subscription_url::{
+        FeedSubscriptionSchemeKind, unwrap_feed_subscription_url,
+        unwrap_feed_subscription_url_with_kind,
+    },
     media_urls::{
         arxiv_pdf_url, extract_youtube_playlist_id_lenient, extract_youtube_video_id,
         is_arxiv_host, is_direct_audio_path, is_direct_audio_url, is_direct_pdf_path,
@@ -10,7 +14,69 @@ use crate::{
     },
 };
 
-const FEED_PATH_SUFFIXES: [&str; 6] = [".xml", ".rss", ".atom", "/rss", "/feed", "/atom"];
+const FEED_PATH_SUFFIXES: [&str; 16] = [
+    ".xml",
+    ".rss",
+    ".atom",
+    "/rss",
+    "/feed",
+    "/atom",
+    "/feed/podcast",
+    "/feed/mp3",
+    "/feed/atom",
+    "/feed/rss",
+    "/feed/rss2",
+    "/feed/rdf",
+    "/podcast/rss",
+    "/podcast/feed",
+    "/podcasts/rss",
+    "/podcasts/feed",
+];
+const PODCAST_PATH_SUFFIXES: [&str; 8] = [
+    "/feed/podcast",
+    "/feed/mp3",
+    "/podcast/rss",
+    "/podcast/feed",
+    "/podcasts/rss",
+    "/podcasts/feed",
+    "/podcast.xml",
+    "/podcast.rss",
+];
+const KNOWN_PODCAST_FEED_HOSTS: [&str; 27] = [
+    "feeds.megaphone.fm",
+    "feeds.simplecast.com",
+    "feeds.transistor.fm",
+    "feeds.buzzsprout.com",
+    "rss.buzzsprout.com",
+    "feeds.libsyn.com",
+    "feeds.acast.com",
+    "rss.acast.com",
+    "feeds.captivate.fm",
+    "feeds.fireside.fm",
+    "feeds.redcircle.com",
+    "feeds.podbean.com",
+    "feed.podbean.com",
+    "feeds.spreaker.com",
+    "rss.art19.com",
+    "feeds.soundcloud.com",
+    "feeds.blubrry.com",
+    "feeds.castos.com",
+    "feeds.podigee.io",
+    "feeds.pacific-content.com",
+    "feeds.podtrac.com",
+    "feeds.audioboom.com",
+    "feeds.alitu.com",
+    "feeds.zencast.fm",
+    "feeds.pinecast.com",
+    "rss.whooshkaa.com",
+    "rss.castbox.fm",
+];
+const KNOWN_GENERIC_FEED_HOSTS: [&str; 4] =
+    ["feeds.feedburner.com", "feeds2.feedburner.com", "feedproxy.google.com", "feeds.npr.org"];
+pub(crate) const NON_FEED_WEB_EXTENSIONS: [&str; 21] = [
+    "html", "htm", "xhtml", "php", "asp", "aspx", "jsp", "css", "js", "json", "png", "jpg", "jpeg",
+    "gif", "webp", "avif", "svg", "ico", "pdf", "txt", "zip",
+];
 const DEFAULT_SAVED_HOST: &str = "Saved Link";
 
 fn parse_http_url(raw: &str) -> Option<Url> {
@@ -93,15 +159,128 @@ pub fn has_pdf_magic_header(bytes: &[u8], max_leading_offset: usize) -> bool {
     find_pdf_header_offset(bytes, max_leading_offset).is_some()
 }
 
+fn has_non_feed_web_extension(clean_path: &str) -> bool {
+    if is_direct_audio_path(clean_path) || is_direct_video_path(clean_path) {
+        return true;
+    }
+    let last_segment = clean_path.rsplit('/').next().unwrap_or("");
+    let Some((_, ext)) = last_segment.rsplit_once('.') else {
+        return false;
+    };
+    NON_FEED_WEB_EXTENSIONS.contains(&ext)
+}
+
+fn has_feed_query_param(url: &Url, podcast_only: bool) -> bool {
+    url.query_pairs().any(|(k, v)| {
+        if !k.eq_ignore_ascii_case("feed") {
+            return false;
+        }
+        let val = v.trim().to_ascii_lowercase();
+        if podcast_only {
+            val == "podcast"
+        } else {
+            matches!(val.as_str(), "rss" | "rss2" | "atom" | "rdf" | "podcast")
+        }
+    })
+}
+
+fn is_direct_feed_path(clean_path: &str) -> bool {
+    FEED_PATH_SUFFIXES.iter().any(|suffix| clean_path.ends_with(suffix))
+        || (clean_path.contains("/feed/podcast/") && !has_non_feed_web_extension(clean_path))
+        || (clean_path.starts_with("/feeds/") && !has_non_feed_web_extension(clean_path))
+}
+
 #[must_use]
-pub(crate) fn infer_feed_type(url: &Url) -> FeedType {
+pub(crate) fn is_podcast_feed_url(url: &Url) -> bool {
+    if is_youtube_any_host(url.host_str()) || is_arxiv_host(url.host_str()) {
+        return false;
+    }
+    let Some(raw_host) = url.host_str() else {
+        return false;
+    };
+    let host = raw_host.trim_end_matches('.').to_ascii_lowercase();
+    let clean_path = url.path().trim_end_matches('/').to_ascii_lowercase();
+    let has_clean_feed_path = !clean_path.is_empty()
+        && !clean_path.starts_with("/~")
+        && !has_non_feed_web_extension(&clean_path);
+    if KNOWN_PODCAST_FEED_HOSTS.contains(&host.as_str()) && has_clean_feed_path {
+        return true;
+    }
+    if host == "anchor.fm" && clean_path.starts_with("/s/") && clean_path.ends_with("/podcast/rss")
+    {
+        return true;
+    }
+    if (host == "omnycontent.com" || host.ends_with(".omnycontent.com"))
+        && std::path::Path::new(&clean_path)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("rss"))
+    {
+        return true;
+    }
+    if !has_non_feed_web_extension(&clean_path)
+        && (PODCAST_PATH_SUFFIXES.iter().any(|suffix| clean_path.ends_with(suffix))
+            || clean_path.contains("/feed/podcast/"))
+    {
+        return true;
+    }
+    has_feed_query_param(url, true)
+}
+
+fn is_direct_http_feed_url(url: &Url) -> bool {
+    if is_youtube_any_host(url.host_str()) {
+        return is_youtube_feed_url(url);
+    }
+    if is_arxiv_host(url.host_str()) {
+        return is_arxiv_feed_url(url);
+    }
+    if is_podcast_feed_url(url) {
+        return true;
+    }
+    let Some(raw_host) = url.host_str() else {
+        return false;
+    };
+    let host = raw_host.trim_end_matches('.').to_ascii_lowercase();
+    let clean_path = url.path().trim_end_matches('/').to_ascii_lowercase();
+    if KNOWN_GENERIC_FEED_HOSTS.contains(&host.as_str())
+        && !clean_path.is_empty()
+        && !clean_path.starts_with("/~")
+        && !has_non_feed_web_extension(&clean_path)
+    {
+        return true;
+    }
+    is_direct_feed_path(&clean_path) || has_feed_query_param(url, false)
+}
+
+fn infer_feed_type_unwrapped(url: &Url) -> FeedType {
     if is_arxiv_host(url.host_str()) {
         FeedType::Arxiv
     } else if is_youtube_any_host(url.host_str()) {
         FeedType::Youtube
+    } else if is_podcast_feed_url(url) {
+        FeedType::Podcast
     } else {
         FeedType::Rss
     }
+}
+
+fn infer_feed_type_from_unwrapped(raw_url: &str) -> Option<FeedType> {
+    let (unwrapped, kind) = unwrap_feed_subscription_url_with_kind(raw_url)?;
+    if let Ok(parsed) = Url::parse(&unwrapped) {
+        let inner = infer_feed_type_unwrapped(&parsed);
+        if inner != FeedType::Rss {
+            return Some(inner);
+        }
+    }
+    Some(if kind == FeedSubscriptionSchemeKind::Podcast {
+        FeedType::Podcast
+    } else {
+        FeedType::Rss
+    })
+}
+
+#[must_use]
+pub(crate) fn infer_feed_type(url: &Url) -> FeedType {
+    infer_feed_type_from_unwrapped(url.as_str()).unwrap_or_else(|| infer_feed_type_unwrapped(url))
 }
 
 /// Returns `true` when `raw_url` parses as an HTTP(S) URL hosted on an arXiv domain.
@@ -129,12 +308,16 @@ pub fn is_youtube_feed_url_str(raw_url: &str) -> bool {
     parse_http_url(raw_url).is_some_and(|u| is_youtube_feed_url(&u))
 }
 
-/// Infers the [`FeedType`] for a raw URL or `YouTube` handle/channel input string.
+/// Infers the [`FeedType`] for a raw URL, subscription wrapper URL, or `YouTube` handle/channel
+/// input string.
 #[must_use]
 pub fn infer_feed_type_str(raw_url: &str) -> FeedType {
+    if let Some(inferred) = infer_feed_type_from_unwrapped(raw_url) {
+        return inferred;
+    }
     parse_http_url(raw_url).map_or_else(
         || if is_youtube_channel_or_feed(raw_url) { FeedType::Youtube } else { FeedType::Rss },
-        |parsed| infer_feed_type(&parsed),
+        |parsed| infer_feed_type_unwrapped(&parsed),
     )
 }
 
@@ -177,19 +360,19 @@ pub fn infer_content_type_str(raw_url: &str) -> ContentType {
     )
 }
 
-/// Returns `true` when `raw_url` points directly to a `YouTube` Atom feed, an arXiv feed, or a
-/// path ending in `.xml`, `.rss`, `.atom`, `/rss`, `/feed`, or `/atom`.
+/// Returns `true` when `raw_url` is a feed/podcast subscription wrapper URL, a `YouTube` Atom
+/// feed, an arXiv feed, a known feed/podcast host URL, or a direct RSS/Atom/podcast feed path.
 #[must_use]
 pub fn is_direct_feed_url(raw_url: &str) -> bool {
     let trimmed = raw_url.trim();
+    if unwrap_feed_subscription_url(trimmed).is_some() {
+        return true;
+    }
     if let Some(parsed) = parse_http_url(trimmed) {
-        let clean_path = parsed.path().trim_end_matches('/').to_ascii_lowercase();
-        return is_youtube_feed_url(&parsed)
-            || is_arxiv_feed_url(&parsed)
-            || FEED_PATH_SUFFIXES.iter().any(|suffix| clean_path.ends_with(suffix));
+        return is_direct_http_feed_url(&parsed);
     }
     let clean_path = fallback_clean_path(trimmed);
-    FEED_PATH_SUFFIXES.iter().any(|suffix| clean_path.ends_with(suffix))
+    is_direct_feed_path(&clean_path)
 }
 
 /// Returns `true` when `raw_url` is either a `YouTube` channel/playlist/feed input or a direct
@@ -205,13 +388,15 @@ pub fn is_likely_feed_url(raw_url: &str) -> bool {
 #[must_use]
 pub fn extract_host_title(raw_url: &str) -> String {
     let trimmed = raw_url.trim();
-    if extract_youtube_playlist_id_lenient(trimmed).is_some() {
+    let unwrapped = unwrap_feed_subscription_url(trimmed);
+    let effective = unwrapped.as_deref().unwrap_or(trimmed);
+    if extract_youtube_playlist_id_lenient(effective).is_some() {
         return "YouTube Playlist".to_owned();
     }
-    if is_youtube_channel_or_feed(trimmed) {
+    if is_youtube_channel_or_feed(effective) {
         return "YouTube Channel".to_owned();
     }
-    crate::url_guard::extract_clean_domain_opt(trimmed)
+    crate::url_guard::extract_clean_domain_opt(effective)
         .unwrap_or_else(|| DEFAULT_SAVED_HOST.to_owned())
 }
 
@@ -284,5 +469,110 @@ mod tests {
         assert_eq!(infer_content_type_str("/clips/demo.webm#t=10"), ContentType::Video);
         assert!(is_direct_audio_url_str("/episodes/ep1.mp3?token=1"));
         assert!(is_direct_video_url_str("https://cdn.example.com/clip.webm"));
+    }
+
+    #[test]
+    fn test_podcast_and_subscription_feed_url_classification_and_negative_guards() {
+        // Subscription wrapper URLs
+        for (url, expected_type) in [
+            (
+                "https://subscribeonandroid.com/oxfordacademic.blubrry.net/feed/podcast/",
+                FeedType::Podcast,
+            ),
+            ("http://www.subscribeonandroid.com/example.com/show?format=rss", FeedType::Podcast),
+            ("pcast://oxfordacademic.blubrry.net/feed/podcast/", FeedType::Podcast),
+            ("itpc://example.com/show", FeedType::Podcast),
+            ("podcast://example.com/show", FeedType::Podcast),
+            ("podcasts://example.com/show", FeedType::Podcast),
+            ("feed://blog.example.com/rss.xml", FeedType::Rss),
+            ("feed:https://blog.example.com/atom.xml", FeedType::Rss),
+            ("feed:http://blog.example.com/rss", FeedType::Rss),
+            ("rss://blog.example.com/feed", FeedType::Rss),
+            ("feed://oxfordacademic.blubrry.net/feed/podcast/", FeedType::Podcast),
+        ] {
+            assert!(is_direct_feed_url(url), "expected direct feed for {url}");
+            assert!(is_likely_feed_url(url), "expected likely feed for {url}");
+            assert_eq!(infer_feed_type_str(url), expected_type, "feed type mismatch for {url}");
+        }
+
+        // Podcast & RSS path patterns + known hosts
+        for (url, expected_type) in [
+            ("https://oxfordacademic.blubrry.net/feed/podcast", FeedType::Podcast),
+            ("https://oxfordacademic.blubrry.net/feed/podcast/", FeedType::Podcast),
+            ("https://example.com/feed/podcast/my-show/", FeedType::Podcast),
+            ("https://example.com/feed/mp3", FeedType::Podcast),
+            ("https://example.com/feed/atom/", FeedType::Rss),
+            ("https://example.com/feed/rss", FeedType::Rss),
+            ("https://example.com/podcast/rss", FeedType::Podcast),
+            ("https://example.com/podcast/feed/", FeedType::Podcast),
+            ("https://example.com/feeds/all", FeedType::Rss),
+            ("https://blog.blogspot.com/feeds/posts/default", FeedType::Rss),
+            ("https://example.com/?feed=rss2", FeedType::Rss),
+            ("https://example.com/?feed=podcast", FeedType::Podcast),
+            ("https://feeds.megaphone.fm/vergecast", FeedType::Podcast),
+            ("https://feeds.simplecast.com/54nAGcIl", FeedType::Podcast),
+            ("https://feeds.transistor.fm/my-show", FeedType::Podcast),
+            ("https://feeds.buzzsprout.com/123456.rss", FeedType::Podcast),
+            ("https://rss.buzzsprout.com/123456.rss", FeedType::Podcast),
+            ("https://feeds.libsyn.com/123456/rss", FeedType::Podcast),
+            ("https://feeds.acast.com/public/shows/my-show", FeedType::Podcast),
+            ("https://feeds.captivate.fm/my-show/", FeedType::Podcast),
+            ("https://feeds.npr.org/510289/podcast.xml", FeedType::Podcast),
+            ("https://feeds.npr.org/1001/rss.xml", FeedType::Rss),
+            ("https://feeds.feedburner.com/daringfireball/main", FeedType::Rss),
+            ("https://rss.art19.com/the-daily", FeedType::Podcast),
+            ("https://anchor.fm/s/123456/podcast/rss", FeedType::Podcast),
+            ("https://omnycontent.com/d/playlist/abc/def/playlist.rss", FeedType::Podcast),
+        ] {
+            assert!(is_direct_feed_url(url), "expected direct feed for {url}");
+            assert!(is_likely_feed_url(url), "expected likely feed for {url}");
+            assert_eq!(infer_feed_type_str(url), expected_type, "feed type mismatch for {url}");
+        }
+
+        // Negative cases: ordinary web pages, media/asset files on feed hosts, FeedBurner/FeedProxy
+        // tracking paths, bare wrapper/host roots, and spoofed paths
+        for non_feed in [
+            "https://subscribeonandroid.com/",
+            "https://subscribeonandroid.com/about",
+            "https://example.com/podcast/episode-1",
+            "https://example.com/podcasts/best-shows",
+            "https://example.com/rss-reader-guide",
+            "https://example.com/feeds/",
+            "https://example.com/feeds/about.html",
+            "https://example.com/?feed=comments-rss2",
+            "https://feeds.megaphone.fm/",
+            "https://feeds.megaphone.fm/episode-1.mp3",
+            "https://feeds.megaphone.fm/episode-1.opus",
+            "https://feeds.megaphone.fm/clip.webm",
+            "https://feeds.podtrac.com/abc/ep1.mp3",
+            "https://feeds.libsyn.com/logo.png",
+            "https://feeds.libsyn.com/cover.avif",
+            "https://feeds.acast.com/about.html",
+            "https://feeds.feedburner.com/",
+            "https://feeds.feedburner.com/robots.txt",
+            "https://feeds.feedburner.com/~ff/daringfireball?a=123",
+            "https://feedproxy.google.com/~r/blog/~3/abc/post.html",
+            "https://feedburner.google.com/fb/a/mailverify?uri=example",
+            "https://example.com/feed/podcast/ep1.opus",
+            "https://example.com/feeds/clip.webm",
+            "https://example.com/feeds/notes.txt",
+            "https://anchor.fm/my-show",
+            "https://evil.example/arxiv.org/rss/cs.LG",
+        ] {
+            assert!(!is_direct_feed_url(non_feed), "unexpected direct feed for {non_feed}");
+            assert!(!is_likely_feed_url(non_feed), "unexpected likely feed for {non_feed}");
+            assert_eq!(infer_feed_type_str(non_feed), FeedType::Rss, "type for {non_feed}");
+        }
+
+        assert_eq!(
+            extract_host_title(
+                "https://subscribeonandroid.com/oxfordacademic.blubrry.net/feed/podcast/"
+            ),
+            "oxfordacademic.blubrry.net"
+        );
+        assert_eq!(
+            extract_host_title("pcast://oxfordacademic.blubrry.net/feed/podcast/"),
+            "oxfordacademic.blubrry.net"
+        );
     }
 }

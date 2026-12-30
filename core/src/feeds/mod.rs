@@ -7,6 +7,7 @@ mod opml;
 mod podcast;
 mod podcast_filter;
 mod rss;
+pub(crate) mod subscription_url;
 mod xml_feed;
 mod youtube;
 mod youtube_browse;
@@ -43,6 +44,7 @@ pub use podcast::{
     sanitize_entry_metadata_podcast_json_str,
 };
 pub use podcast_filter::matches_podcast_episode_filter;
+pub use subscription_url::{is_subscribe_on_android_host, unwrap_feed_subscription_url};
 use url::Url;
 pub use xml_feed::parse_duration_secs;
 pub use youtube_browse::{
@@ -58,6 +60,7 @@ pub use youtube_html::{
 };
 
 use crate::{
+    classify::infer_feed_type,
     domain::FeedType,
     identity::{canonicalize_sync_url, canonicalize_url_match_key},
     media_urls::{
@@ -67,14 +70,17 @@ use crate::{
     },
     url_guard::{parse_public_url, starts_with_http_scheme_ci},
 };
+use subscription_url::{FeedSubscriptionSchemeKind, unwrap_feed_subscription_url_with_kind};
 
 pub(crate) const MAX_PARSED_FEED_ENTRIES: usize = 1_000;
 
-/// Validated feed creation source: a full [`Url`], a 24-character `YouTube` channel ID (`UC...`),
-/// or a bare `YouTube` `@handle` (e.g. `@3Blue1Brown`).
+/// Validated feed creation source: a full [`Url`], a podcast-specific subscription wrapper [`Url`],
+/// a 24-character `YouTube` channel ID (`UC...`), or a bare `YouTube` `@handle` (e.g.
+/// `@3Blue1Brown`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FeedSource {
     Url(Url),
+    PodcastUrl(Url),
     YouTubeChannelId(String),
     YouTubeHandle(String),
 }
@@ -96,6 +102,13 @@ impl FeedSource {
         {
             return Ok(Self::YouTubeChannelId(channel_id));
         }
+        if let Some((unwrapped, kind)) = unwrap_feed_subscription_url_with_kind(trimmed) {
+            let url = parse_public_url(&unwrapped)?;
+            return Ok(match kind {
+                FeedSubscriptionSchemeKind::Podcast => Self::PodcastUrl(url),
+                FeedSubscriptionSchemeKind::GenericFeed => Self::Url(url),
+            });
+        }
         let normalized_url_str = if !trimmed.contains("://")
             && trimmed.contains('.')
             && !trimmed.chars().any(char::is_whitespace)
@@ -105,7 +118,25 @@ impl FeedSource {
             std::borrow::Cow::Borrowed(trimmed)
         };
         let url = parse_public_url(&normalized_url_str)?;
+        if is_subscribe_on_android_host(url.host_str()) {
+            anyhow::bail!("Invalid Subscribe on Android feed URL");
+        }
         Ok(Self::Url(url))
+    }
+
+    /// Resolves this source into `(FeedType, Url)` honoring an optional explicit `FeedType`
+    /// override. When `explicit_type` is `None`, auto-detects `YouTube`, arXiv, and podcast
+    /// sources (including unwrapped podcast subscription URLs and podcast feed URL patterns).
+    pub fn resolve_feed_url(self, explicit_type: Option<FeedType>) -> Result<(FeedType, Url)> {
+        if let Some(requested_type) = explicit_type {
+            return self.into_feed_url(requested_type);
+        }
+        let auto_type = match &self {
+            Self::PodcastUrl(_) => FeedType::Podcast,
+            Self::Url(url) if infer_feed_type(url) == FeedType::Podcast => FeedType::Podcast,
+            Self::YouTubeChannelId(_) | Self::YouTubeHandle(_) | Self::Url(_) => FeedType::Rss,
+        };
+        self.into_feed_url(auto_type)
     }
 
     pub fn into_feed_url(self, requested_type: FeedType) -> Result<(FeedType, Url)> {
@@ -127,7 +158,7 @@ impl FeedSource {
                     anyhow::bail!("Bare YouTube handle '{handle}' is only valid for youtube feeds")
                 }
             },
-            Self::Url(url) => {
+            Self::Url(url) | Self::PodcastUrl(url) => {
                 let is_yt_feed = is_youtube_feed_url(&url);
                 if matches!(requested_type, FeedType::Youtube | FeedType::Rss | FeedType::Podcast)
                     && !is_yt_feed
@@ -150,10 +181,7 @@ impl FeedSource {
                         Ok((FeedType::Arxiv, url))
                     }
                     FeedType::Rss | FeedType::Podcast => {
-                        if is_yt_feed {
-                            return Ok((FeedType::Youtube, url));
-                        }
-                        if requested_type == FeedType::Rss && is_youtube_host(url.host_str()) {
+                        if is_yt_feed || is_youtube_host(url.host_str()) {
                             return Ok((FeedType::Youtube, url));
                         }
                         if is_arxiv_host(url.host_str()) {
@@ -259,20 +287,47 @@ pub(super) fn parse_clock_duration_parts(raw: &str, allow_fractional: bool) -> O
     }
 }
 
-/// Returns `true` when `title` is a URL, channel ID, or generic fallback label for `feed_url`.
+/// Returns `true` when `trimmed` is a generic OS/browser share-sheet subject or untitled
+/// fallback label that never represents a genuine publication title.
+fn is_generic_placeholder_label(trimmed: &str) -> bool {
+    // Reject obvious long titles quickly without allocating.
+    if trimmed.len() > 32 {
+        return false;
+    }
+    let normalized = trimmed.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+    matches!(
+        normalized.as_str(),
+        "youtube channel"
+            | "youtube playlist"
+            | "subscribe on android"
+            | "share"
+            | "share link"
+            | "shared link"
+            | "share url"
+            | "shared url"
+            | "share page"
+            | "copy link"
+            | "copied link"
+            | "untitled"
+            | "untitled feed"
+    )
+}
+
+/// Returns `true` when `title` is a URL, channel ID, or generic fallback/share label for
+/// `feed_url`.
 ///
-/// Matches the raw feed URL, a matching `YouTube` channel/playlist URL or `UC...` channel ID,
-/// and `"YouTube Channel"` / `"YouTube Playlist"`. Unlike [`is_placeholder_feed_title`], this
-/// does **not** treat bare domain hostnames such as `lobste.rs` as invalid titles so real
-/// publications named after their domain are preserved across sync and OPML round-trips.
+/// Matches the raw or unwrapped feed URL, a matching `YouTube` channel/playlist URL or `UC...`
+/// channel ID, `"YouTube Channel"` / `"YouTube Playlist"`, and generic browser/OS share-sheet or
+/// untitled labels (`"Share link"`, `"Share"`, `"Copy link"`, `"Untitled"`, etc.). Unlike
+/// [`is_placeholder_feed_title`], this does **not** treat bare domain hostnames such as
+/// `lobste.rs` as invalid titles so real publications named after their domain are preserved
+/// across sync and OPML round-trips.
 #[must_use]
 pub fn is_url_placeholder_feed_title(title: &str, feed_url: &str) -> bool {
     let trimmed = title.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    if trimmed.eq_ignore_ascii_case("YouTube Channel")
-        || trimmed.eq_ignore_ascii_case("YouTube Playlist")
+    if trimmed.is_empty()
+        || is_generic_placeholder_label(trimmed)
+        || is_subscribe_on_android_host(Some(trimmed))
     {
         return true;
     }
@@ -280,29 +335,36 @@ pub fn is_url_placeholder_feed_title(title: &str, feed_url: &str) -> bool {
     if !clean_feed_url.is_empty() && trimmed.eq_ignore_ascii_case(clean_feed_url) {
         return true;
     }
-    let feed_yt_channel = extract_youtube_channel_id(clean_feed_url);
+    let unwrapped_feed_url = unwrap_feed_subscription_url(clean_feed_url);
+    let effective_feed_url = unwrapped_feed_url.as_deref().unwrap_or(clean_feed_url);
+    let feed_yt_channel = extract_youtube_channel_id(effective_feed_url);
     if is_valid_youtube_channel_id(trimmed) && feed_yt_channel.as_deref() == Some(trimmed) {
         return true;
     }
-    if starts_with_http_scheme_ci(trimmed) {
-        let canon_title = canonicalize_sync_url(trimmed);
-        let canon_feed = canonicalize_sync_url(clean_feed_url);
+    let unwrapped_title_url = unwrap_feed_subscription_url(trimmed);
+    let effective_title_url = unwrapped_title_url
+        .as_deref()
+        .or_else(|| starts_with_http_scheme_ci(trimmed).then_some(trimmed));
+    if let Some(title_url) = effective_title_url {
+        let canon_title = canonicalize_sync_url(title_url);
+        let canon_feed = canonicalize_sync_url(effective_feed_url);
         if !canon_title.is_empty()
             && canon_title.trim_end_matches('/') == canon_feed.trim_end_matches('/')
         {
             return true;
         }
         if let (Some(title_key), Some(feed_key)) =
-            (canonicalize_url_match_key(trimmed), canonicalize_url_match_key(clean_feed_url))
+            (canonicalize_url_match_key(title_url), canonicalize_url_match_key(effective_feed_url))
             && title_key == feed_key
         {
             return true;
         }
-        if feed_yt_channel.is_some() && extract_youtube_channel_id(trimmed) == feed_yt_channel {
+        if feed_yt_channel.is_some() && extract_youtube_channel_id(title_url) == feed_yt_channel {
             return true;
         }
-        let feed_yt_playlist = extract_youtube_playlist_id(clean_feed_url);
-        if feed_yt_playlist.is_some() && extract_youtube_playlist_id(trimmed) == feed_yt_playlist {
+        let feed_yt_playlist = extract_youtube_playlist_id(effective_feed_url);
+        if feed_yt_playlist.is_some() && extract_youtube_playlist_id(title_url) == feed_yt_playlist
+        {
             return true;
         }
     }
@@ -324,7 +386,9 @@ pub(crate) fn is_sync_placeholder_feed_title(title: Option<&str>, feed_url: &str
     if is_url_placeholder_feed_title(trimmed, feed_url) {
         return true;
     }
-    if let Ok(parsed) = Url::parse(feed_url.trim())
+    let unwrapped_feed = unwrap_feed_subscription_url(feed_url);
+    let effective_feed_url = unwrapped_feed.as_deref().unwrap_or(feed_url).trim();
+    if let Ok(parsed) = Url::parse(effective_feed_url)
         && matches!(parsed.scheme(), "http" | "https")
         && is_youtube_host(parsed.host_str())
     {
@@ -350,7 +414,9 @@ pub fn is_placeholder_feed_title(title: Option<&str>, feed_url: &str) -> bool {
         return true;
     };
     let trimmed = raw.trim();
-    if let Ok(parsed) = Url::parse(feed_url.trim())
+    let unwrapped_feed = unwrap_feed_subscription_url(feed_url);
+    let effective_feed_url = unwrapped_feed.as_deref().unwrap_or(feed_url).trim();
+    if let Ok(parsed) = Url::parse(effective_feed_url)
         && matches!(parsed.scheme(), "http" | "https")
         && let Some(host) = parsed.host_str()
     {
@@ -388,8 +454,9 @@ pub fn clean_non_placeholder_title(
 
 /// Picks the best feed title for a subscription.
 ///
-/// Prefers `clean_title_override`, upgrades a placeholder `existing_title` with a non-placeholder
-/// `fallback_title`, and otherwise preserves `existing_title`.
+/// Prefers a non-placeholder `clean_title_override`, upgrades a placeholder `existing_title` with a
+/// stronger `fallback_title` (never letting generic share/URL/hostname overrides clobber real
+/// titles), and otherwise preserves `existing_title`.
 #[must_use]
 pub fn resolve_subscribed_feed_title(
     existing_title: &str,
@@ -397,18 +464,19 @@ pub fn resolve_subscribed_feed_title(
     clean_title_override: Option<&str>,
     fallback_title: &str,
 ) -> String {
-    clean_title_override.map_or_else(
-        || {
-            if is_placeholder_feed_title(Some(existing_title), existing_url)
-                && !is_placeholder_feed_title(Some(fallback_title), existing_url)
-            {
-                fallback_title.to_owned()
-            } else {
-                existing_title.to_owned()
-            }
-        },
-        str::to_owned,
-    )
+    let valid_override = clean_title_override
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && !is_placeholder_feed_title(Some(t), existing_url));
+    if let Some(override_title) = valid_override {
+        return override_title.to_owned();
+    }
+    let clean_fallback = fallback_title.trim();
+    let should_upgrade = (is_placeholder_feed_title(Some(existing_title), existing_url)
+        && !is_placeholder_feed_title(Some(clean_fallback), existing_url))
+        || (is_url_placeholder_feed_title(existing_title, existing_url)
+            && !clean_fallback.is_empty()
+            && !is_url_placeholder_feed_title(clean_fallback, existing_url));
+    if should_upgrade { clean_fallback.to_owned() } else { existing_title.to_owned() }
 }
 
 /// Normalized item returned by [`parse_feed_xml`] across RSS, Atom, RDF, Podcast, arXiv, and
@@ -693,5 +761,173 @@ Abstract: We study attention.</description>
         assert_eq!(arxiv_batch.items[0].title, "Fast Attention");
         assert!(arxiv_batch.items[0].content_html.is_none());
         assert!(arxiv_batch.items[0].description.contains("We study attention."));
+    }
+
+    #[test]
+    fn test_feed_source_unwraps_subscription_wrappers_and_enforces_ssrf() {
+        let soa = FeedSource::parse(
+            "https://subscribeonandroid.com/oxfordacademic.blubrry.net/feed/podcast/",
+        )
+        .unwrap();
+        let (soa_type, soa_url) = soa.clone().resolve_feed_url(None).unwrap();
+        assert_eq!(soa_type, FeedType::Podcast);
+        assert_eq!(soa_url.as_str(), "https://oxfordacademic.blubrry.net/feed/podcast/");
+        // Explicit override respected
+        let (explicit_rss, _) = soa.resolve_feed_url(Some(FeedType::Rss)).unwrap();
+        assert_eq!(explicit_rss, FeedType::Rss);
+
+        let pcast = FeedSource::parse("pcast://pod.example.com/custom").unwrap();
+        let (pcast_type, pcast_url) = pcast.resolve_feed_url(None).unwrap();
+        assert_eq!(pcast_type, FeedType::Podcast);
+        assert_eq!(pcast_url.as_str(), "https://pod.example.com/custom");
+
+        let feed_scheme = FeedSource::parse("feed:http://blog.example.com/rss.xml").unwrap();
+        let (feed_type, feed_url) = feed_scheme.resolve_feed_url(None).unwrap();
+        assert_eq!(feed_type, FeedType::Rss);
+        assert_eq!(feed_url.as_str(), "http://blog.example.com/rss.xml");
+
+        // Podcast wrapper around a YouTube channel URL still resolves to FeedType::Youtube
+        let yt_wrapped = FeedSource::parse("pcast://www.youtube.com/@3Blue1Brown").unwrap();
+        let (yt_type, yt_url) = yt_wrapped.resolve_feed_url(None).unwrap();
+        assert_eq!(yt_type, FeedType::Youtube);
+        assert_eq!(yt_url.as_str(), "https://www.youtube.com/@3Blue1Brown");
+
+        // Bare subscribeonandroid.com and SSRF / credentialed targets MUST be rejected
+        for rejected in [
+            "https://subscribeonandroid.com/",
+            "https://subscribeonandroid.com/about",
+            "https://subscribeonandroid.com/127.0.0.1/feed.xml",
+            "https://subscribeonandroid.com/localhost/feed.xml",
+            "https://subscribeonandroid.com/user:pass@example.com/feed.xml",
+            "pcast://127.0.0.1/feed.xml",
+            "pcast://nas.tail123.ts.net/feed.xml",
+            "pcast://user:pass@example.com/feed.xml",
+            "feed:javascript:alert(1)",
+        ] {
+            assert!(FeedSource::parse(rejected).is_err(), "expected error for {rejected}");
+        }
+    }
+
+    #[test]
+    fn test_generic_share_placeholder_titles_and_resolve_subscribed_feed_title() {
+        let pod_url = "https://oxfordacademic.blubrry.net/feed/podcast/";
+        for generic in [
+            "Share",
+            "Share link",
+            "SHARE LINK",
+            "  Share   Link  ",
+            "Shared link",
+            "Share URL",
+            "Shared URL",
+            "Share page",
+            "Copy link",
+            "Copied link",
+            "Untitled",
+            "Untitled feed",
+            "Subscribe on Android",
+            "subscribeonandroid.com",
+            "www.subscribeonandroid.com",
+            "https://subscribeonandroid.com/oxfordacademic.blubrry.net/feed/podcast/",
+            "pcast://oxfordacademic.blubrry.net/feed/podcast/",
+        ] {
+            assert!(
+                is_url_placeholder_feed_title(generic, pod_url),
+                "expected URL/generic placeholder for {generic:?}"
+            );
+            assert!(
+                is_sync_placeholder_feed_title(Some(generic), pod_url),
+                "expected sync placeholder for {generic:?}"
+            );
+            assert!(
+                is_placeholder_feed_title(Some(generic), pod_url),
+                "expected placeholder for {generic:?}"
+            );
+            assert_eq!(clean_non_placeholder_title(Some(generic), pod_url, pod_url), None);
+        }
+        assert!(is_placeholder_feed_title(
+            Some("oxfordacademic.blubrry.net"),
+            "pcast://oxfordacademic.blubrry.net/feed/podcast/",
+        ));
+        assert!(is_sync_placeholder_feed_title(
+            Some("youtube.com"),
+            "feed://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw",
+        ));
+
+        // Real titles containing words like "Share" or "Untitled", plus domain-named feeds and
+        // non-URL "Saved Link", remain intact.
+        for real in
+            ["Very Short Introductions Podcast", "Share Your Story", "Untitled Goose Podcast"]
+        {
+            assert!(!is_url_placeholder_feed_title(real, pod_url));
+            assert!(!is_placeholder_feed_title(Some(real), pod_url));
+            assert_eq!(
+                clean_non_placeholder_title(Some(real), pod_url, pod_url).as_deref(),
+                Some(real)
+            );
+        }
+        assert!(!is_placeholder_feed_title(Some("Saved Link"), "not-a-valid-url"));
+        assert!(!is_url_placeholder_feed_title("lobste.rs", "https://lobste.rs/rss"));
+        assert!(!is_sync_placeholder_feed_title(Some("lobste.rs"), "https://lobste.rs/rss"));
+    }
+
+    #[test]
+    fn test_resolve_subscribed_feed_title_never_clobbers_with_placeholders() {
+        let pod_url = "https://oxfordacademic.blubrry.net/feed/podcast/";
+        // Placeholder overrides never clobber real or discovered titles
+        assert_eq!(
+            resolve_subscribed_feed_title(
+                "Very Short Introductions Podcast",
+                pod_url,
+                Some("Share link"),
+                "oxfordacademic.blubrry.net",
+            ),
+            "Very Short Introductions Podcast"
+        );
+        assert_eq!(
+            resolve_subscribed_feed_title(
+                "oxfordacademic.blubrry.net",
+                pod_url,
+                Some("Share link"),
+                "Very Short Introductions Podcast",
+            ),
+            "Very Short Introductions Podcast"
+        );
+        assert_eq!(
+            resolve_subscribed_feed_title(
+                "oxfordacademic.blubrry.net",
+                pod_url,
+                Some(pod_url),
+                "Very Short Introductions Podcast",
+            ),
+            "Very Short Introductions Podcast"
+        );
+        assert_eq!(
+            resolve_subscribed_feed_title(
+                "oxfordacademic.blubrry.net",
+                pod_url,
+                Some("oxfordacademic.blubrry.net"),
+                "Very Short Introductions Podcast",
+            ),
+            "Very Short Introductions Podcast"
+        );
+        assert_eq!(
+            resolve_subscribed_feed_title(
+                "Share link",
+                pod_url,
+                None,
+                "oxfordacademic.blubrry.net",
+            ),
+            "oxfordacademic.blubrry.net"
+        );
+        // Explicit real user rename still overrides existing title
+        assert_eq!(
+            resolve_subscribed_feed_title(
+                "Very Short Introductions Podcast",
+                pod_url,
+                Some("Oxford VSI"),
+                "Very Short Introductions Podcast",
+            ),
+            "Oxford VSI"
+        );
     }
 }

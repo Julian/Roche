@@ -9435,6 +9435,7 @@ async fn test_peer_sync_feed_site_url_and_favicon_roundtrip_legacy_preservation_
                 show_in_inbox: None,
                 thumbnail_url: Some("https://syncblog.example.com/favicon.ico"),
                 podcast_settings: None,
+                ..Default::default()
             },
         )
         .await
@@ -9617,6 +9618,7 @@ async fn test_peer_sync_feed_thumbnail_crdt_convergence_and_edited_hlc_clear_pro
                 show_in_inbox: None,
                 thumbnail_url: Some("https://crdtblog.example.com/old.ico"),
                 podcast_settings: None,
+                ..Default::default()
             },
         )
         .await

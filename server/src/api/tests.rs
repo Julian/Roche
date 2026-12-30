@@ -6101,3 +6101,121 @@ async fn test_safe_batch_dismiss_dry_run_age_cutoff_restore_and_large_payload() 
     )
     .await;
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_api_feeds_create_podcast_auto_detect_overrides_validation_and_ssrf_wrappers() {
+    #[derive(Clone)]
+    struct PodcastApiFetcher;
+    impl FeedFetcher for PodcastApiFetcher {
+        fn fetch_feed(
+            &self,
+            url: &Url,
+        ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+            let xml = format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+                <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+                  <channel>
+                    <title>API Podcast ({})</title>
+                    <link>https://pod.example.com/</link>
+                    <itunes:category text="Science"/>
+                    <itunes:explicit>false</itunes:explicit>
+                    <item>
+                      <title>Ep 1</title>
+                      <link>https://pod.example.com/1</link>
+                      <enclosure url="https://cdn.pod.example.com/1.mp3" length="1000" type="audio/mpeg"/>
+                      <itunes:duration>10:00</itunes:duration>
+                    </item>
+                  </channel>
+                </rss>"#,
+                url.path()
+            );
+            std::future::ready(Ok(xml))
+        }
+    }
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let token = create_device_token(db.auth(), "test-pod-api", 32).await.unwrap();
+    let auth = format!("Bearer {token}");
+    let app = ApiRoutes::router_with_fetcher(&db, PodcastApiFetcher);
+
+    let post_feed = |body: &str| {
+        let app = app.clone();
+        let auth = auth.clone();
+        let payload = body.to_owned();
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/feeds")
+                    .header(header::AUTHORIZATION, &auth)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+
+    // 1. Omitted `feed_type` auto-detects podcast and ignores generic "Share link" title
+    let res_omitted =
+        post_feed(r#"{"url":"https://pod.example.com/omitted.xml","title":"Share link"}"#).await;
+    assert_eq!(res_omitted.status(), StatusCode::CREATED);
+    let json_omitted: serde_json::Value =
+        serde_json::from_slice(&to_bytes(res_omitted.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(json_omitted["feed_type"], "podcast");
+    assert_eq!(json_omitted["title"], "API Podcast (/omitted.xml)");
+
+    // 2. Explicit `feed_type: null` also auto-detects podcast
+    let res_null =
+        post_feed(r#"{"url":"https://pod.example.com/null.xml","feed_type":null}"#).await;
+    assert_eq!(res_null.status(), StatusCode::CREATED);
+    let json_null: serde_json::Value =
+        serde_json::from_slice(&to_bytes(res_null.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(json_null["feed_type"], "podcast");
+
+    // 3. Explicit `feed_type: "rss"` stays rss even when XML is a podcast
+    let res_rss =
+        post_feed(r#"{"url":"https://pod.example.com/explicit-rss.xml","feed_type":"rss"}"#).await;
+    assert_eq!(res_rss.status(), StatusCode::CREATED);
+    let json_rss: serde_json::Value =
+        serde_json::from_slice(&to_bytes(res_rss.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(json_rss["feed_type"], "rss");
+
+    // 4. Explicit `feed_type: "podcast"` creates podcast
+    let res_pod =
+        post_feed(r#"{"url":"https://pod.example.com/explicit-pod.xml","feed_type":"podcast"}"#)
+            .await;
+    assert_eq!(res_pod.status(), StatusCode::CREATED);
+    let json_pod: serde_json::Value =
+        serde_json::from_slice(&to_bytes(res_pod.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(json_pod["feed_type"], "podcast");
+
+    // 5. Invalid `feed_type` returns 400 application/problem+json
+    let res_invalid =
+        post_feed(r#"{"url":"https://pod.example.com/bad.xml","feed_type":"invalid"}"#).await;
+    assert_eq!(res_invalid.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        res_invalid.headers().get(header::CONTENT_TYPE).unwrap(),
+        "application/problem+json"
+    );
+
+    // 6. SSRF targets inside subscription wrappers return 400 urn:roche:problem:ssrf-blocked
+    for blocked in [
+        r#"{"url":"https://subscribeonandroid.com/127.0.0.1/feed.xml"}"#,
+        r#"{"url":"pcast://127.0.0.1/feed.xml"}"#,
+    ] {
+        let res_ssrf = post_feed(blocked).await;
+        assert_eq!(res_ssrf.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            res_ssrf.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/problem+json"
+        );
+        let problem: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res_ssrf.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(problem["type"], "urn:roche:problem:ssrf-blocked");
+    }
+}
