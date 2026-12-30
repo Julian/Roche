@@ -1,11 +1,7 @@
-//! Tier 1 Rust benchmark case definitions, corpus generators, and calibration/timing runner.
+//! Tier 1 Rust benchmark case definitions, corpus generators, and Melpomene Worker Protocol v1
+//! registration.
 
-use std::{
-    collections::HashMap,
-    fmt::Write as _,
-    hint::black_box,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, fmt::Write as _, hint::black_box, rc::Rc, time::Instant};
 
 use anyhow::Result;
 use roche_core::{
@@ -19,16 +15,16 @@ use roche_core::{
     ranking::{extract_ep_components, solve_ep_component},
 };
 use serde_json::json;
+use tokio::runtime::Runtime;
 use url::Url;
 
 use super::{
     fixture::FixtureHandles,
-    protocol::{Fnv1a64, MelpomeneEnv, SuiteCaseResult, SuiteOutput, TimingFd, matches_filter},
+    mel_suite::{CaseOpts, InitCtx, RunOut, Suite, TimedOut},
 };
 use crate::db::{ContentType, Db, ItemFilter, ItemStatusFilter};
 
-const AUTO_CALIBRATE_TARGET_NS: u128 = 20_000_000; // 20 ms per case
-const MAX_CALIBRATED_ITERS: u64 = 10_000;
+const DEFAULT_TARGET_MS: u64 = 20;
 
 /// Metadata describing a registered Rust benchmark case.
 #[derive(Debug, Clone, Copy)]
@@ -58,6 +54,40 @@ pub enum CaseKind {
     CoreHtmlParse,
     CoreMathRuns,
     CoreDeArrowParse,
+}
+
+impl CaseKind {
+    #[must_use]
+    pub const fn uses_db(self) -> bool {
+        !matches!(self, Self::CoreHtmlParse | Self::CoreMathRuns | Self::CoreDeArrowParse)
+    }
+
+    #[must_use]
+    pub const fn is_sync(self) -> bool {
+        matches!(
+            self,
+            Self::CoreHtmlParse
+                | Self::CoreMathRuns
+                | Self::CoreDeArrowParse
+                | Self::RankingEpSolve
+        )
+    }
+
+    #[must_use]
+    pub const fn needs_cold_cache_invalidation(self) -> bool {
+        matches!(
+            self,
+            Self::InboxCountUnreadCold
+                | Self::FeedsListCold
+                | Self::TagsListCold
+                | Self::HomeConcurrentBootstrap
+        )
+    }
+
+    #[must_use]
+    pub const fn is_warm_cached_case(self) -> bool {
+        matches!(self, Self::InboxCountUnreadWarm | Self::FeedsListWarm | Self::TagsListWarm)
+    }
 }
 
 pub const ALL_CASES: [CaseMeta; 17] = [
@@ -96,12 +126,12 @@ pub const ALL_CASES: [CaseMeta; 17] = [
     CaseMeta { id: "core[dearrow_parse]", group: "core", kind: CaseKind::CoreDeArrowParse },
 ];
 
-struct CaseRunOutcome {
-    parity: String,
-    result_count: usize,
+pub struct CaseRunOutcome {
+    pub parity: String,
+    pub result_count: usize,
 }
 
-struct CoreBenchCorpus {
+pub struct CoreBenchCorpus {
     sample_html: String,
     sample_base_url: Url,
     math_lines: Vec<Vec<BenchSpan>>,
@@ -133,7 +163,7 @@ impl MathRunSpan for BenchSpan {
 }
 
 impl CoreBenchCorpus {
-    fn build() -> Result<Self> {
+    pub fn build() -> Result<Self> {
         let sample_html = build_sample_html();
         let sample_base_url = Url::parse("https://bench.invalid/articles/storage-locality")?;
         let math_lines = build_math_lines();
@@ -302,212 +332,311 @@ fn build_dearrow_corpus() -> (String, String, Vec<(String, String)>) {
     (serde_json::Value::Object(root).to_string(), chosen_prefix, dearrow_video_ids)
 }
 
-/// Options controlling a Rust benchmark suite execution.
-#[derive(Debug, Clone)]
-pub struct SuiteRunOptions {
-    pub filter: Option<String>,
-    pub explicit_iters: Option<u64>,
-    pub smoke: bool,
-    pub list_only: bool,
+/// Registers metadata for all cases without opening a database or building corpora (for `--list`).
+pub fn register_case_metas(suite: &mut Suite) {
+    for meta in ALL_CASES {
+        suite.case_meta(meta.id, base_case_opts(meta));
+    }
 }
 
-/// Lists registered benchmark cases matching `filter` without opening a database or running
-/// migrations.
-pub fn list_cases(filter: Option<&str>) -> Result<SuiteOutput> {
-    let matched: Vec<CaseMeta> = ALL_CASES
-        .into_iter()
-        .filter(|c| filter.is_none_or(|pat| matches_filter(pat, c.id)))
-        .collect();
-    if matched.is_empty() {
-        anyhow::bail!("No benchmark cases matched filter '{}'", filter.unwrap_or_default());
-    }
-    let cases = matched
-        .into_iter()
-        .map(|c| SuiteCaseResult::listed(c.id.to_owned(), c.group.to_owned()))
-        .collect();
-    Ok(SuiteOutput { cases })
-}
+/// Registers every selected Tier 1 Rust benchmark case onto `suite`.
+///
+/// Builds `CoreBenchCorpus` lazily (only when a `core[*]` case is selected), executes pure-CPU
+/// cases synchronously without Tokio `block_on` overhead, and constructs `RunOut` / `extra_info`
+/// JSON strictly once per round outside the timed iteration loop.
+pub fn register_cases(
+    init: &InitCtx,
+    suite: &mut Suite,
+    rt: &Rc<Runtime>,
+    db_handles: Option<&(Rc<Db>, Rc<FixtureHandles>)>,
+    scale_entries: usize,
+) -> Result<()> {
+    let needs_core = ALL_CASES.iter().any(|meta| !meta.kind.uses_db() && init.selected(meta.id));
+    let corpus = if needs_core { Some(Rc::new(CoreBenchCorpus::build()?)) } else { None };
 
-/// Runs the filtered Tier 1 Rust benchmark suite against `db`, honoring `env` and `opts`.
-pub async fn run_suite(
-    db: &Db,
-    handles: &FixtureHandles,
-    env: &MelpomeneEnv,
-    opts: &SuiteRunOptions,
-) -> Result<SuiteOutput> {
-    let effective_filter = env.filter.as_deref().or(opts.filter.as_deref());
-    let list_only = env.list_only || opts.list_only;
-    if list_only {
-        return list_cases(effective_filter);
-    }
-
-    let matched: Vec<CaseMeta> = ALL_CASES
-        .into_iter()
-        .filter(|c| effective_filter.is_none_or(|pat| matches_filter(pat, c.id)))
-        .collect();
-
-    if matched.is_empty() {
-        anyhow::bail!(
-            "No benchmark cases matched filter '{}'",
-            effective_filter.unwrap_or_default()
-        );
-    }
-
-    let corpus = CoreBenchCorpus::build()?;
-    let smoke = env.smoke_only || opts.smoke;
-    let mut planned: Vec<(CaseMeta, u64, String)> = Vec::with_capacity(matched.len());
-
-    // Warmup & calibration phase (strictly BEFORE emitting `READY\n` to `MEL_TIMING_FD`).
-    for meta in matched {
-        if smoke {
-            planned.push((meta, 1, String::new()));
+    for meta in ALL_CASES {
+        if !init.selected(meta.id) {
             continue;
         }
-        let warm = execute_case_once(db, handles, &corpus, meta.kind).await?;
-        let iters = if let Some(&locked) = env.calibration.get(meta.id) {
-            locked.max(1)
-        } else if let Some(explicit) = opts.explicit_iters {
-            explicit.max(1)
-        } else {
-            calibrate_case_iters(db, handles, &corpus, meta.kind).await?
+        let opts = base_case_opts(meta);
+        let rt_c = Rc::clone(rt);
+        let corpus_c = corpus.as_ref().map(Rc::clone);
+        let db_h = db_handles.map(|(db, h)| (Rc::clone(db), Rc::clone(h)));
+
+        let mut run_outcome = move || -> Result<CaseRunOutcome> {
+            let h_ref = db_h.as_ref().map(|(_, h)| h.as_ref());
+            if meta.kind.is_sync() {
+                execute_sync_case(h_ref, corpus_c.as_deref(), meta.kind)
+            } else {
+                let db_ref = db_h.as_ref().map(|(db, _)| db.as_ref());
+                let c_ref = corpus_c.as_deref();
+                rt_c.block_on(execute_db_case(db_ref, h_ref, c_ref, meta.kind))
+            }
         };
-        planned.push((meta, iters, warm.parity));
-    }
 
-    // Emit `READY\n` right before the measured window and `DONE\n` right after.
-    let mut timing_fd = TimingFd::new(env.timing_fd);
-    timing_fd.emit_ready();
-
-    let mut results = Vec::with_capacity(planned.len());
-    for (meta, iters, warm_parity) in planned {
-        let (total_ns, outcome) = measure_case(db, handles, &corpus, meta.kind, iters).await?;
-        if !warm_parity.is_empty() && outcome.parity != warm_parity {
-            anyhow::bail!(
-                "Non-deterministic parity in case '{}': warmup='{}' measured='{}'",
-                meta.id,
-                warm_parity,
-                outcome.parity
-            );
+        let h_meta = db_handles.map(|(_, h)| Rc::clone(h));
+        if meta.kind.needs_cold_cache_invalidation() {
+            let rt_inv = Rc::clone(rt);
+            let db_inv = db_handles
+                .map(|(db, _)| Rc::clone(db))
+                .ok_or_else(|| anyhow::anyhow!("Missing DB handle for case '{}'", meta.id))?;
+            suite.case_timed(meta.id, opts, move |ctx| {
+                let (total_ns, outcome) = time_outcome_each(
+                    ctx.iters,
+                    || rt_inv.block_on(invalidate_read_caches(&db_inv)),
+                    &mut run_outcome,
+                )?;
+                let run_out = outcome_to_run_out(
+                    &outcome,
+                    h_meta.as_deref(),
+                    scale_entries,
+                    meta.kind.uses_db(),
+                );
+                Ok::<TimedOut, anyhow::Error>(TimedOut::new(total_ns, run_out))
+            });
+        } else if meta.kind.is_warm_cached_case() {
+            suite.case_timed(meta.id, opts, move |ctx| {
+                // Prime the read cache before each timed round so cross-case ordering never leaks
+                // cold cache invalidation into warm-cached cases.
+                let _ = run_outcome()?;
+                let (total_ns, outcome) = time_outcome_loop(ctx.iters, &mut run_outcome)?;
+                let run_out = outcome_to_run_out(
+                    &outcome,
+                    h_meta.as_deref(),
+                    scale_entries,
+                    meta.kind.uses_db(),
+                );
+                Ok::<TimedOut, anyhow::Error>(TimedOut::new(total_ns, run_out))
+            });
+        } else {
+            suite.case_timed(meta.id, opts, move |ctx| {
+                let (total_ns, outcome) = time_outcome_loop(ctx.iters, &mut run_outcome)?;
+                let run_out = outcome_to_run_out(
+                    &outcome,
+                    h_meta.as_deref(),
+                    scale_entries,
+                    meta.kind.uses_db(),
+                );
+                Ok::<TimedOut, anyhow::Error>(TimedOut::new(total_ns, run_out))
+            });
         }
-        let extra_info = json!({
-            "scale": handles.scale_entries,
+    }
+    Ok(())
+}
+
+fn time_outcome_loop<F>(iters: u64, mut work: F) -> Result<(u64, CaseRunOutcome)>
+where
+    F: FnMut() -> Result<CaseRunOutcome>,
+{
+    let mut last: Option<CaseRunOutcome> = None;
+    let t0 = Instant::now();
+    for _ in 0..iters {
+        last = Some(black_box(work()?));
+    }
+    let total_ns = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    let outcome = last.ok_or_else(|| anyhow::anyhow!("benchmark case ran 0 iterations"))?;
+    Ok((total_ns, outcome))
+}
+
+fn time_outcome_each<Prep, Work>(
+    iters: u64,
+    mut prep: Prep,
+    mut work: Work,
+) -> Result<(u64, CaseRunOutcome)>
+where
+    Prep: FnMut() -> Result<()>,
+    Work: FnMut() -> Result<CaseRunOutcome>,
+{
+    let mut total_ns = 0_u64;
+    let mut last: Option<CaseRunOutcome> = None;
+    for _ in 0..iters {
+        prep()?;
+        let t0 = Instant::now();
+        let out = black_box(work()?);
+        total_ns =
+            total_ns.saturating_add(u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX));
+        last = Some(out);
+    }
+    let outcome = last.ok_or_else(|| anyhow::anyhow!("benchmark case ran 0 iterations"))?;
+    Ok((total_ns, outcome))
+}
+
+fn base_case_opts(meta: CaseMeta) -> CaseOpts {
+    CaseOpts {
+        group: Some(meta.group.to_owned()),
+        target_ms: Some(DEFAULT_TARGET_MS),
+        ..Default::default()
+    }
+}
+
+fn outcome_to_run_out(
+    outcome: &CaseRunOutcome,
+    handles: Option<&FixtureHandles>,
+    scale_entries: usize,
+    uses_db: bool,
+) -> RunOut {
+    let extra_info = if uses_db {
+        let (total_entries, feed_count) =
+            handles.map_or((0, 0), |h| (h.total_entries, h.feed_count));
+        json!({
+            "scale": scale_entries,
             "result_count": outcome.result_count,
-            "total_entries": handles.total_entries,
-            "feed_count": handles.feed_count,
-        });
-        results.push(SuiteCaseResult::active(
-            meta.id.to_owned(),
-            meta.group.to_owned(),
-            total_ns,
-            iters,
-            Some(outcome.parity),
-            Some(extra_info),
-        ));
-    }
-
-    timing_fd.emit_done();
-    Ok(SuiteOutput { cases: results })
+            "total_entries": total_entries,
+            "feed_count": feed_count,
+        })
+    } else {
+        json!({
+            "scale": scale_entries,
+            "result_count": outcome.result_count,
+        })
+    };
+    RunOut::parity(outcome.parity.clone()).with_extra_info_json(extra_info.to_string())
 }
 
-async fn calibrate_case_iters(
-    db: &Db,
-    handles: &FixtureHandles,
-    corpus: &CoreBenchCorpus,
-    kind: CaseKind,
-) -> Result<u64> {
-    let mut n = 1_u64;
-    for _ in 0..8 {
-        let (dt_ns, _) = measure_case(db, handles, corpus, kind, n).await?;
-        let dt = u128::from(dt_ns);
-        if dt >= AUTO_CALIBRATE_TARGET_NS || n >= MAX_CALIBRATED_ITERS {
-            break;
-        }
-        let next =
-            u128::from(n).saturating_mul(AUTO_CALIBRATE_TARGET_NS).checked_div(dt).map_or_else(
-                || n.saturating_mul(10),
-                |scaled| {
-                    u64::try_from(scaled).unwrap_or(MAX_CALIBRATED_ITERS).max(n.saturating_mul(2))
-                },
-            );
-        n = next.clamp(1, MAX_CALIBRATED_ITERS);
-    }
-    Ok(n)
-}
-
-const fn needs_cold_cache_invalidation(kind: CaseKind) -> bool {
-    matches!(
-        kind,
-        CaseKind::InboxCountUnreadCold
-            | CaseKind::FeedsListCold
-            | CaseKind::TagsListCold
-            | CaseKind::HomeConcurrentBootstrap
-    )
-}
-
-const fn is_warm_cached_case(kind: CaseKind) -> bool {
-    matches!(
-        kind,
-        CaseKind::InboxCountUnreadWarm | CaseKind::FeedsListWarm | CaseKind::TagsListWarm
-    )
-}
-
-async fn invalidate_read_caches(db: &Db) -> Result<()> {
+pub async fn invalidate_read_caches(db: &Db) -> Result<()> {
     let mut tx = db.begin_write().await?;
-    sqlx::query("UPDATE sync_clock SET read_cache_version = read_cache_version + 1 WHERE id = 1")
-        .execute(tx.conn())
-        .await?;
+    let res = sqlx::query(
+        "UPDATE sync_clock SET read_cache_version = read_cache_version + 1 WHERE id = 1",
+    )
+    .execute(tx.conn())
+    .await?;
+    anyhow::ensure!(
+        res.rows_affected() == 1,
+        "invalidate_read_caches expected sync_clock id=1 row to exist, affected {} rows",
+        res.rows_affected()
+    );
     tx.commit_without_fts_flush().await?;
     Ok(())
 }
 
-async fn measure_case(
-    db: &Db,
-    handles: &FixtureHandles,
-    corpus: &CoreBenchCorpus,
-    kind: CaseKind,
-    iters: u64,
-) -> Result<(u64, CaseRunOutcome)> {
-    let count = iters.max(1);
-    let mut total_elapsed = Duration::ZERO;
-    let mut last_outcome = None;
-
-    if needs_cold_cache_invalidation(kind) {
-        for _ in 0..count {
-            invalidate_read_caches(db).await?;
-            let t0 = Instant::now();
-            let outcome = execute_case_once(db, handles, corpus, kind).await?;
-            total_elapsed += t0.elapsed();
-            last_outcome = Some(black_box(outcome));
-        }
-    } else {
-        if is_warm_cached_case(kind) {
-            // Prime the read cache immediately before timing so filtered subsets like
-            // `--filter inbox[count_unread_cold],feeds[list_warm]` never suffer cold-cache leakage.
-            let _ = black_box(execute_case_once(db, handles, corpus, kind).await?);
-        }
-        let t0 = Instant::now();
-        for _ in 0..count {
-            let outcome = execute_case_once(db, handles, corpus, kind).await?;
-            last_outcome = Some(black_box(outcome));
-        }
-        total_elapsed = t0.elapsed();
-    }
-
-    let total_ns = u64::try_from(total_elapsed.as_nanos()).unwrap_or(u64::MAX);
-    let outcome = last_outcome
-        .ok_or_else(|| anyhow::anyhow!("Benchmark case ran 0 iterations unexpectedly"))?;
-    Ok((total_ns, outcome))
-}
-
-#[allow(clippy::too_many_lines)]
-async fn execute_case_once(
-    db: &Db,
-    handles: &FixtureHandles,
+pub async fn execute_case_once(
+    db: Option<&Db>,
+    handles: Option<&FixtureHandles>,
     corpus: &CoreBenchCorpus,
     kind: CaseKind,
 ) -> Result<CaseRunOutcome> {
+    if kind.is_sync() {
+        execute_sync_case(handles, Some(corpus), kind)
+    } else {
+        execute_db_case(db, handles, Some(corpus), kind).await
+    }
+}
+
+fn execute_sync_case(
+    handles: Option<&FixtureHandles>,
+    corpus: Option<&CoreBenchCorpus>,
+    kind: CaseKind,
+) -> Result<CaseRunOutcome> {
+    let require_corpus =
+        || corpus.ok_or_else(|| anyhow::anyhow!("Benchmark case requires CoreBenchCorpus"));
+    match kind {
+        CaseKind::RankingEpSolve => {
+            let handles =
+                handles.ok_or_else(|| anyhow::anyhow!("Benchmark case requires FixtureHandles"))?;
+            let comps =
+                extract_ep_components(&handles.ranking_item_ids, &handles.ranking_orderings);
+            let mut h = Fnv1a64::default();
+            let mut solved_items = 0usize;
+            for comp in &comps {
+                if let Some(scores) = solve_ep_component(comp) {
+                    solved_items += scores.len();
+                    for score in scores {
+                        #[allow(clippy::cast_possible_truncation)]
+                        let mean_q = (score.mean * 1_000_000.0).round() as i64;
+                        #[allow(clippy::cast_possible_truncation)]
+                        let var_q = (score.variance * 1_000_000.0).round() as i64;
+                        h.update_i64(mean_q);
+                        h.update_i64(var_q);
+                    }
+                }
+            }
+            Ok(CaseRunOutcome {
+                parity: format!("comps={}:items={}:{}", comps.len(), solved_items, h.finish_hex()),
+                result_count: solved_items,
+            })
+        }
+        CaseKind::CoreHtmlParse => {
+            let corpus = require_corpus()?;
+            let snap = HtmlSanitizer::extract_snapshot_with_base(
+                &corpus.sample_html,
+                Some(&corpus.sample_base_url),
+            );
+            let cleaned =
+                HtmlSanitizer::clean_with_base(&corpus.sample_html, Some(&corpus.sample_base_url));
+            let mut h = Fnv1a64::default();
+            if let Some(t) = &snap.title {
+                h.update_str(t);
+            }
+            hash_html_canonical(&mut h, &cleaned);
+            Ok(CaseRunOutcome {
+                parity: format!("len={}:{}", cleaned.len(), h.finish_hex()),
+                result_count: cleaned.len(),
+            })
+        }
+        CaseKind::CoreMathRuns => {
+            let corpus = require_corpus()?;
+            let mut h = Fnv1a64::default();
+            let mut total_chars = 0usize;
+            for line in &corpus.math_lines {
+                let consumed = consume_math_run(line, 0, 200.0, 10.0, MathRunConfig::XML_REFLOW);
+                let rendered = render_spans_as_latex(line, 200.0, 10.0, MathRunConfig::XML_REFLOW);
+                total_chars += consumed.expr.len() + rendered.len();
+                h.update_str(&consumed.expr);
+                h.update_str(&rendered);
+            }
+            Ok(CaseRunOutcome {
+                parity: format!("chars={total_chars}:{}", h.finish_hex()),
+                result_count: corpus.math_lines.len(),
+            })
+        }
+        CaseKind::CoreDeArrowParse => {
+            let corpus = require_corpus()?;
+            let parsed = parse_dearrow_branding_prefix_response(
+                &corpus.dearrow_json,
+                Some(&corpus.dearrow_prefix),
+            )
+            .ok_or_else(|| anyhow::anyhow!("Synthetic DeArrow corpus failed to parse"))?;
+            let mut h = Fnv1a64::default();
+            let mut overrides = 0usize;
+            for (vid, orig_title) in &corpus.dearrow_video_ids {
+                let pres = resolve_dearrow_presentation(
+                    vid,
+                    orig_title,
+                    None,
+                    true,
+                    parsed.get(vid),
+                    false,
+                );
+                if pres.has_override {
+                    overrides += 1;
+                }
+                h.update_str(&pres.display_title);
+                if let Some(u) = &pres.primary_thumbnail_url {
+                    h.update_str(u);
+                }
+            }
+            Ok(CaseRunOutcome {
+                parity: format!("parsed={}:ovr={overrides}:{}", parsed.len(), h.finish_hex()),
+                result_count: parsed.len(),
+            })
+        }
+        _ => anyhow::bail!("CaseKind {kind:?} is asynchronous and must run via execute_db_case"),
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+async fn execute_db_case(
+    db: Option<&Db>,
+    handles: Option<&FixtureHandles>,
+    _corpus: Option<&CoreBenchCorpus>,
+    kind: CaseKind,
+) -> Result<CaseRunOutcome> {
+    let require_db = || db.ok_or_else(|| anyhow::anyhow!("Benchmark case requires DB handle"));
+    let require_handles =
+        || handles.ok_or_else(|| anyhow::anyhow!("Benchmark case requires FixtureHandles"));
     match kind {
         CaseKind::InboxUnreadAll => {
+            let db = require_db()?;
             let page = db
                 .items()
                 .list_filtered_page(&ItemFilter {
@@ -520,6 +649,7 @@ async fn execute_case_once(
             Ok(hash_item_page(&page.items, page.has_more))
         }
         CaseKind::InboxUnreadArticles => {
+            let db = require_db()?;
             let page = db
                 .items()
                 .list_filtered_page(&ItemFilter {
@@ -533,6 +663,7 @@ async fn execute_case_once(
             Ok(hash_item_page(&page.items, page.has_more))
         }
         CaseKind::InboxArchivedAll => {
+            let db = require_db()?;
             let page = db
                 .items()
                 .list_filtered_page(&ItemFilter {
@@ -545,6 +676,8 @@ async fn execute_case_once(
             Ok(hash_item_page(&page.items, page.has_more))
         }
         CaseKind::InboxFeedScoped => {
+            let db = require_db()?;
+            let handles = require_handles()?;
             let page = db
                 .items()
                 .list_filtered_page(&ItemFilter {
@@ -558,6 +691,8 @@ async fn execute_case_once(
             Ok(hash_item_page(&page.items, page.has_more))
         }
         CaseKind::InboxTagScoped => {
+            let db = require_db()?;
+            let handles = require_handles()?;
             let page = db
                 .items()
                 .list_filtered_page(&ItemFilter {
@@ -570,6 +705,7 @@ async fn execute_case_once(
             Ok(hash_item_page(&page.items, page.has_more))
         }
         CaseKind::InboxCountUnreadCold | CaseKind::InboxCountUnreadWarm => {
+            let db = require_db()?;
             let n = db.items().count_unread().await?;
             Ok(CaseRunOutcome {
                 parity: format!("count={n}"),
@@ -577,6 +713,7 @@ async fn execute_case_once(
             })
         }
         CaseKind::InboxBatchDismissSummary => {
+            let db = require_db()?;
             let out = db
                 .items()
                 .archive_batch(
@@ -602,6 +739,7 @@ async fn execute_case_once(
             })
         }
         CaseKind::FeedsListCold | CaseKind::FeedsListWarm => {
+            let db = require_db()?;
             let feeds = db.feeds().list_shared().await?;
             let mut h = Fnv1a64::default();
             let mut total_unread = 0_i64;
@@ -618,6 +756,7 @@ async fn execute_case_once(
             })
         }
         CaseKind::TagsListCold | CaseKind::TagsListWarm => {
+            let db = require_db()?;
             let tags = db.tags().list_shared().await?;
             let mut h = Fnv1a64::default();
             let mut total_unread = 0_i64;
@@ -632,6 +771,7 @@ async fn execute_case_once(
             })
         }
         CaseKind::HomeConcurrentBootstrap => {
+            let db = require_db()?;
             let unread_filter = ItemFilter {
                 inbox_only: Some(true),
                 status: Some(ItemStatusFilter::Unread),
@@ -676,90 +816,11 @@ async fn execute_case_once(
                 result_count: unread_page.items.len() + in_progress_page.items.len(),
             })
         }
-        CaseKind::RankingEpSolve => {
-            let comps =
-                extract_ep_components(&handles.ranking_item_ids, &handles.ranking_orderings);
-            let mut h = Fnv1a64::default();
-            let mut solved_items = 0usize;
-            for comp in &comps {
-                if let Some(scores) = solve_ep_component(comp) {
-                    solved_items += scores.len();
-                    for score in scores {
-                        #[allow(clippy::cast_possible_truncation)]
-                        let mean_q = (score.mean * 1_000_000.0).round() as i64;
-                        #[allow(clippy::cast_possible_truncation)]
-                        let var_q = (score.variance * 1_000_000.0).round() as i64;
-                        h.update_i64(mean_q);
-                        h.update_i64(var_q);
-                    }
-                }
-            }
-            Ok(CaseRunOutcome {
-                parity: format!("comps={}:items={}:{}", comps.len(), solved_items, h.finish_hex()),
-                result_count: solved_items,
-            })
-        }
-        CaseKind::CoreHtmlParse => {
-            let snap = HtmlSanitizer::extract_snapshot_with_base(
-                &corpus.sample_html,
-                Some(&corpus.sample_base_url),
-            );
-            let cleaned =
-                HtmlSanitizer::clean_with_base(&corpus.sample_html, Some(&corpus.sample_base_url));
-            let mut h = Fnv1a64::default();
-            if let Some(t) = &snap.title {
-                h.update_str(t);
-            }
-            h.update_str(&cleaned);
-            Ok(CaseRunOutcome {
-                parity: format!("len={}:{}", cleaned.len(), h.finish_hex()),
-                result_count: cleaned.len(),
-            })
-        }
-        CaseKind::CoreMathRuns => {
-            let mut h = Fnv1a64::default();
-            let mut total_chars = 0usize;
-            for line in &corpus.math_lines {
-                let consumed = consume_math_run(line, 0, 200.0, 10.0, MathRunConfig::XML_REFLOW);
-                let rendered = render_spans_as_latex(line, 200.0, 10.0, MathRunConfig::XML_REFLOW);
-                total_chars += consumed.expr.len() + rendered.len();
-                h.update_str(&consumed.expr);
-                h.update_str(&rendered);
-            }
-            Ok(CaseRunOutcome {
-                parity: format!("chars={total_chars}:{}", h.finish_hex()),
-                result_count: corpus.math_lines.len(),
-            })
-        }
-        CaseKind::CoreDeArrowParse => {
-            let parsed = parse_dearrow_branding_prefix_response(
-                &corpus.dearrow_json,
-                Some(&corpus.dearrow_prefix),
-            )
-            .ok_or_else(|| anyhow::anyhow!("Synthetic DeArrow corpus failed to parse"))?;
-            let mut h = Fnv1a64::default();
-            let mut overrides = 0usize;
-            for (vid, orig_title) in &corpus.dearrow_video_ids {
-                let pres = resolve_dearrow_presentation(
-                    vid,
-                    orig_title,
-                    None,
-                    true,
-                    parsed.get(vid),
-                    false,
-                );
-                if pres.has_override {
-                    overrides += 1;
-                }
-                h.update_str(&pres.display_title);
-                if let Some(u) = &pres.primary_thumbnail_url {
-                    h.update_str(u);
-                }
-            }
-            Ok(CaseRunOutcome {
-                parity: format!("parsed={}:ovr={overrides}:{}", parsed.len(), h.finish_hex()),
-                result_count: parsed.len(),
-            })
+        CaseKind::RankingEpSolve
+        | CaseKind::CoreHtmlParse
+        | CaseKind::CoreMathRuns
+        | CaseKind::CoreDeArrowParse => {
+            anyhow::bail!("Synchronous CaseKind {kind:?} must run via execute_sync_case")
         }
     }
 }
@@ -773,5 +834,194 @@ fn hash_item_page(items: &[crate::db::Item], has_more: bool) -> CaseRunOutcome {
     CaseRunOutcome {
         parity: format!("n={}:more={}:{}", items.len(), u8::from(has_more), h.finish_hex()),
         result_count: items.len(),
+    }
+}
+
+/// Hashes sanitized HTML deterministically across processes even when `ammonia`/`html5ever`
+/// emits tag attributes in randomized `HashMap` iteration order.
+fn hash_html_canonical(h: &mut Fnv1a64, html: &str) {
+    let mut rest = html;
+    let mut attrs: Vec<&str> = Vec::new();
+    while let Some(lt) = rest.find('<') {
+        if lt > 0 {
+            h.update_bytes(b"T");
+            h.update_str(&rest[..lt]);
+        }
+        let after_lt = &rest[lt + 1..];
+        if let Some(comment_rest) = after_lt.strip_prefix("!--") {
+            if let Some(end_c) = comment_rest.find("-->") {
+                h.update_bytes(b"C");
+                h.update_str(&comment_rest[..end_c]);
+                rest = &comment_rest[end_c + 3..];
+                continue;
+            }
+            h.update_bytes(b"T");
+            h.update_str(&rest[lt..]);
+            return;
+        }
+        let Some(gt) = find_html_tag_end(after_lt) else {
+            h.update_bytes(b"T");
+            h.update_str(&rest[lt..]);
+            return;
+        };
+        let mut tag_body = after_lt[..gt].trim();
+        let self_closing = tag_body.ends_with('/');
+        if self_closing {
+            tag_body = tag_body[..tag_body.len() - 1].trim_end();
+        }
+        attrs.clear();
+        let tag_name = tag_body.find(char::is_whitespace).map_or(tag_body, |ws| {
+            let mut attr_rest = tag_body[ws..].trim_start();
+            while !attr_rest.is_empty() {
+                let end = next_html_attr_end(attr_rest);
+                attrs.push(attr_rest[..end].trim());
+                attr_rest = attr_rest[end..].trim_start();
+            }
+            attrs.sort_unstable();
+            &tag_body[..ws]
+        });
+        h.update_bytes(b"<");
+        h.update_str(tag_name);
+        for attr in &attrs {
+            h.update_bytes(b"A");
+            h.update_str(attr);
+        }
+        if self_closing {
+            h.update_bytes(b"/");
+        }
+        h.update_bytes(b">");
+        rest = &after_lt[gt + 1..];
+    }
+    if !rest.is_empty() {
+        h.update_bytes(b"T");
+        h.update_str(rest);
+    }
+}
+
+fn find_html_tag_end(s: &str) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    for (idx, ch) in s.char_indices() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if ch == '>' => return Some(idx),
+            Some(_) | None => {}
+        }
+    }
+    None
+}
+
+fn next_html_attr_end(s: &str) -> usize {
+    let mut quote: Option<char> = None;
+    for (idx, ch) in s.char_indices() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if ch.is_whitespace() => return idx,
+            Some(_) | None => {}
+        }
+    }
+    s.len()
+}
+
+/// Deterministic 64-bit FNV-1a hasher for compact cross-run parity digests.
+#[derive(Debug, Clone, Copy)]
+struct Fnv1a64(u64);
+
+impl Default for Fnv1a64 {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Fnv1a64 {
+    fn update_bytes(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 ^= u64::from(b);
+            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+
+    fn update_str(&mut self, s: &str) {
+        self.update_bytes(s.as_bytes());
+        self.update_bytes(&[0xff]);
+    }
+
+    fn update_u64(&mut self, v: u64) {
+        self.update_bytes(&v.to_le_bytes());
+    }
+
+    fn update_i64(&mut self, v: i64) {
+        self.update_bytes(&v.to_le_bytes());
+    }
+
+    #[must_use]
+    fn finish_hex(self) -> String {
+        format!("{:016x}", self.0)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::{CaseRunOutcome, Fnv1a64, hash_html_canonical, outcome_to_run_out};
+
+    fn canonical_digest(html: &str) -> String {
+        let mut h = Fnv1a64::default();
+        hash_html_canonical(&mut h, html);
+        h.finish_hex()
+    }
+
+    #[test]
+    fn hash_html_canonical_is_invariant_across_attribute_permutations_and_tricky_syntax() {
+        // Basic attribute reordering.
+        assert_eq!(
+            canonical_digest(r#"<a href="/x" rel="noopener noreferrer">hi</a>"#),
+            canonical_digest(r#"<a rel="noopener noreferrer" href="/x">hi</a>"#),
+        );
+        // `>` inside quoted attribute values must not prematurely close the tag.
+        assert_eq!(
+            canonical_digest(r#"<a title="a > b" href="/x">ok</a>"#),
+            canonical_digest(r#"<a href="/x" title="a > b">ok</a>"#),
+        );
+        assert_eq!(
+            canonical_digest("<a title='a > b' href='/x'>ok</a>"),
+            canonical_digest("<a href='/x' title='a > b'>ok</a>"),
+        );
+        // Compact and spaced self-closing tags stay invariant across attribute permutations.
+        assert_eq!(
+            canonical_digest(r#"<img src="a" alt="b"/>"#),
+            canonical_digest(r#"<img alt="b" src="a"/>"#),
+        );
+        assert_eq!(
+            canonical_digest(r#"<img src="a" alt="b"/>"#),
+            canonical_digest(r#"<img alt="b" src="a" />"#),
+        );
+        // Boolean attributes alongside valued attributes.
+        assert_eq!(
+            canonical_digest(r#"<input disabled type="text" readonly>"#),
+            canonical_digest(r#"<input readonly disabled type="text">"#),
+        );
+        // Comments preserve exact order (never sorted as attributes) and tolerate `>` inside.
+        assert_ne!(
+            canonical_digest("<!-- alpha > beta --><p>x</p>"),
+            canonical_digest("<!-- beta > alpha --><p>x</p>"),
+        );
+        // Domain separation prevents text vs tag collisions and malformed unclosed tags don't panic.
+        assert_ne!(canonical_digest("<p>ab</p>"), canonical_digest("pab"));
+        let _ = canonical_digest("<div class=\"unclosed");
+        let _ = canonical_digest("<!-- unclosed comment");
+    }
+
+    #[test]
+    fn outcome_to_run_out_emits_valid_extra_info_json() {
+        let outcome = CaseRunOutcome { parity: "n=3:abc".to_owned(), result_count: 3 };
+        let non_db = outcome_to_run_out(&outcome, None, 2_000, false);
+        assert_eq!(non_db.parity.as_deref(), Some("n=3:abc"));
+        let parsed: serde_json::Value =
+            serde_json::from_str(non_db.extra_info_json.as_deref().unwrap()).unwrap();
+        assert_eq!(parsed["scale"], 2_000);
+        assert_eq!(parsed["result_count"], 3);
+        assert!(parsed.get("total_entries").is_none());
     }
 }

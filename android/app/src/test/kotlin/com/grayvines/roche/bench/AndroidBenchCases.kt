@@ -29,17 +29,20 @@ import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.ranking.EpRankingEngine
 import java.io.File
+import java.nio.charset.StandardCharsets
 import java.time.Instant
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 
 internal val FIXED_BENCH_NOW: Instant = Instant.parse("2026-04-01T12:00:00Z")
 private const val CONTENTION_WRITES_PER_ITER = 5
@@ -47,9 +50,11 @@ private const val IN_PROGRESS_READER_LIMIT = 10
 private const val EXPLAIN_MAX_CHARS = 512
 private const val EXPLAIN_LEGACY_LINK_ID_COUNT = 150
 
-@Volatile internal var blackholeSink: Any? = null
-
-internal enum class AndroidCaseKind(val id: String, val group: String) {
+internal enum class AndroidCaseKind(
+    val id: String,
+    val group: String,
+    val usesDb: Boolean = true,
+) {
     INBOX_WINDOW_UNREAD_ALL_WARM("inbox[window_unread_all_warm]", "inbox"),
     INBOX_WINDOW_UNREAD_ALL_COLD("inbox[window_unread_all_cold]", "inbox"),
     INBOX_WINDOW_UNREAD_ARTICLES("inbox[window_unread_articles]", "inbox"),
@@ -70,13 +75,25 @@ internal enum class AndroidCaseKind(val id: String, val group: String) {
     HOME_IN_PROGRESS_READER("home[in_progress_reader]", "home"),
     FEEDS_STATS_LOAD("feeds[stats_load]", "feeds"),
     SEARCH_DIARY_NOTES_LIKE("search[diary_notes_like]", "search"),
-    RANKING_EP_SOLVE("ranking[ep_solve]", "ranking"),
+    RANKING_EP_SOLVE("ranking[ep_solve]", "ranking", usesDb = false),
 }
 
 internal data class CaseRunOutcome(
     val parity: String,
     val resultCount: Int,
-)
+) {
+    fun toRunOut(handles: AndroidFixtureHandles): MelSuite.RunOut =
+        MelSuite.RunOut(
+            parity = parity,
+            extraInfo =
+                mapOf(
+                    "scale" to handles.scaleEntries,
+                    "total_entries" to handles.totalEntries,
+                    "feed_count" to handles.feedCount,
+                    "result_count" to resultCount,
+                ),
+        )
+}
 
 internal data class BenchContext(
     val sourceDbFile: File,
@@ -85,59 +102,122 @@ internal data class BenchContext(
     val feedsById: Map<String, FeedRow>,
 )
 
-internal suspend fun measureColdInboxWindow(
-    sourceDbFile: File,
-    iters: Int,
-): Pair<Long, CaseRunOutcome> {
-    var totalNs = 0L
-    var last: CaseRunOutcome? = null
-    val query = InboxWindowQuery(filter = InboxFilter.UNREAD, formatFilter = InboxFormatFilter.ALL)
-    repeat(iters) {
-        val (coldDir, coldDbFile) =
-            copySqliteToScratchDir(sourceDbFile, "roche-android-bench-cold-")
-        val freshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        var freshDb: RocheDatabase? = null
+internal suspend fun closeBenchResources(
+    scope: CoroutineScope,
+    db: RocheDatabase?,
+    scratchDir: File,
+) {
+    withContext(NonCancellable) {
         try {
-            val opened = openBenchRocheDatabase(coldDbFile, freshScope)
-            freshDb = opened
-            val dao = opened.dao()
-            val t0 = System.nanoTime()
+            scope.coroutineContext[Job]?.cancelAndJoin()
+        } finally {
+            try {
+                db?.close()
+            } finally {
+                deleteScratchDirQuietly(scratchDir)
+            }
+        }
+    }
+}
+
+private class ColdInboxSession(
+    val dir: File,
+    val scope: CoroutineScope,
+    val db: RocheDatabase,
+) {
+    suspend fun close() {
+        closeBenchResources(scope, db, dir)
+    }
+}
+
+private suspend fun openColdInboxSession(sourceDbFile: File): ColdInboxSession {
+    val (coldDir, coldDbFile) = copySqliteToScratchDir(sourceDbFile, "roche-android-bench-cold-")
+    val freshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    var opened: RocheDatabase? = null
+    var ok = false
+    try {
+        val db = openBenchRocheDatabase(coldDbFile, freshScope)
+        opened = db
+        ok = true
+        return ColdInboxSession(coldDir, freshScope, db)
+    } finally {
+        if (!ok) {
+            closeBenchResources(freshScope, opened, coldDir)
+        }
+    }
+}
+
+internal suspend fun measureAndroidCase(
+    runCtx: MelSuite.RunCtx,
+    benchCtx: BenchContext,
+    kind: AndroidCaseKind,
+): MelSuite.TimedOut {
+    var last: CaseRunOutcome? = null
+    val t0 = System.nanoTime()
+    var i = 0
+    while (i < runCtx.iters) {
+        val outcome = executeCaseOnce(benchCtx, kind)
+        MelSuite.blackhole(outcome)
+        last = outcome
+        i += 1
+    }
+    val totalNs = (System.nanoTime() - t0).coerceAtLeast(0L)
+    return MelSuite.TimedOut(
+        totalNs = totalNs,
+        out = requireNotNull(last).toRunOut(benchCtx.handles),
+    )
+}
+
+internal suspend fun measureColdInboxWindow(
+    ctx: MelSuite.RunCtx,
+    sourceDbFile: File,
+    handles: AndroidFixtureHandles,
+): MelSuite.TimedOut {
+    val query = InboxWindowQuery(filter = InboxFilter.UNREAD, formatFilter = InboxFormatFilter.ALL)
+    var lastOutcome: CaseRunOutcome? = null
+    val timed =
+        ctx.measureEach(
+            setup = { openColdInboxSession(sourceDbFile) },
+            teardown = { it.close() },
+        ) { session ->
             val data =
                 loadInboxWindowData(
-                    dao = dao,
+                    dao = session.db.dao(),
                     query = query,
                     recentCache = RecentEntryCache(),
                     nowInstant = FIXED_BENCH_NOW,
                     includeBatchDismissSummary = false,
                 )
-            totalNs += (System.nanoTime() - t0).coerceAtLeast(0L)
             val outcome = hashWindowData(data)
-            blackholeSink = outcome
-            last = outcome
-        } finally {
-            freshScope.coroutineContext[Job]?.cancelAndJoin()
-            freshDb?.close()
-            deleteScratchDirQuietly(coldDir)
+            MelSuite.blackhole(outcome)
+            lastOutcome = outcome
+            MelSuite.RunOut()
         }
-    }
-    return totalNs to requireNotNull(last)
+    return MelSuite.TimedOut(
+        totalNs = timed.totalNs,
+        out = requireNotNull(lastOutcome).toRunOut(handles),
+    )
 }
 
 internal suspend fun measureContentionWindow(
+    ctx: MelSuite.RunCtx,
     db: RocheDatabase,
-    iters: Int,
-): Pair<Long, CaseRunOutcome> {
+    handles: AndroidFixtureHandles,
+): MelSuite.TimedOut {
     val query = InboxWindowQuery(filter = InboxFilter.UNREAD, formatFilter = InboxFormatFilter.ALL)
     val summaryScope = InboxBatchDismissScopeKey(filter = InboxFilter.UNREAD)
     var totalNs = 0L
-    var last: CaseRunOutcome? = null
-    repeat(iters) { iter ->
+    var lastOutcome: CaseRunOutcome? = null
+    repeat(ctx.iters) { iter ->
         val (dtNs, outcome) = runSingleContentionIteration(db, query, summaryScope, iter)
         totalNs += dtNs
-        blackholeSink = outcome
-        last = outcome
+        MelSuite.blackhole(outcome)
+        lastOutcome = outcome
     }
-    return totalNs to requireNotNull(last)
+    return MelSuite.TimedOut(
+        totalNs = totalNs,
+        out = requireNotNull(lastOutcome).toRunOut(handles),
+    )
 }
 
 private suspend fun runSingleContentionIteration(
@@ -177,7 +257,7 @@ private suspend fun runSingleContentionIteration(
     val dtNs = (System.nanoTime() - t0).coerceAtLeast(0L)
     val winOutcome = windowJob.await()
     val summary = summaryJob.await()
-    blackholeSink = summary
+    MelSuite.blackhole(summary)
     val combined =
         CaseRunOutcome(
             parity = "${winOutcome.parity}:d=${summary.dismissibleCount}",
@@ -243,13 +323,7 @@ private suspend fun executeWindowCaseOrNull(
             )
         return hashWindowData(data)
     }
-    return when (kind) {
-        AndroidCaseKind.INBOX_WINDOW_UNREAD_ALL_COLD ->
-            measureColdInboxWindow(ctx.sourceDbFile, 1).second
-        AndroidCaseKind.INBOX_CONTENTION_WINDOW_VS_SUMMARY_AND_WRITE ->
-            measureContentionWindow(ctx.db, 1).second
-        else -> null
-    }
+    return null
 }
 
 private suspend fun executeInboxDaoCaseOrNull(
@@ -430,18 +504,6 @@ private fun hashIdList(ids: List<String>): CaseRunOutcome {
     return CaseRunOutcome("n=${ids.size}:${h.finishHex()}", ids.size)
 }
 
-internal fun printExplainSummariesToStderr(
-    scratchDbFile: File,
-    handles: AndroidFixtureHandles,
-    matched: List<AndroidCaseKind>,
-) {
-    val summaries = collectExplainSummaries(scratchDbFile, handles)
-    for (kind in matched) {
-        val plan = summaries[kind] ?: continue
-        System.err.println("EXPLAIN ${kind.id}: $plan")
-    }
-}
-
 internal fun collectExplainSummaries(
     scratchDbFile: File,
     handles: AndroidFixtureHandles,
@@ -540,4 +602,33 @@ private fun explainCompact(conn: SQLiteConnection, sql: String): String {
     } else {
         joined.take(EXPLAIN_MAX_CHARS - 3) + "..."
     }
+}
+
+private class Fnv1a64 {
+    private var state: ULong = 0xcbf29ce484222325uL
+
+    fun updateBytes(bytes: ByteArray) {
+        for (b in bytes) {
+            state = (state xor b.toUByte().toULong()) * 0x0100000001b3uL
+        }
+    }
+
+    fun updateString(value: String) {
+        updateBytes(value.toByteArray(StandardCharsets.UTF_8))
+        state = (state xor 0xffuL) * 0x0100000001b3uL
+    }
+
+    fun updateLong(value: Long) {
+        var x = value.toULong()
+        repeat(8) {
+            state = (state xor (x and 0xffuL)) * 0x0100000001b3uL
+            x = x shr 8
+        }
+    }
+
+    fun updateInt(value: Int) {
+        updateLong(value.toLong())
+    }
+
+    fun finishHex(): String = state.toString(16).padStart(16, '0')
 }

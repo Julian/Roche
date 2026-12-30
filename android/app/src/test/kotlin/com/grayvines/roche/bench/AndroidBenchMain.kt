@@ -5,49 +5,55 @@ import java.io.File
 import kotlin.system.exitProcess
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 
 private const val DEFAULT_CACHE_DIR = ".cache/benchmarks"
-private const val AUTO_CALIBRATE_TARGET_NS = 25_000_000L
-private const val MAX_CALIBRATED_ITERS = 2_000
-private const val JIT_WARMUP_BUDGET_NS = 150_000_000L
-private const val JIT_MIN_WARMUP_CALLS = 3
+private const val DEFAULT_TARGET_MS = 25
+private const val COLD_WINDOW_ITERS = 3
+private const val COLD_WINDOW_WARMUP_ITERS = 1
+private const val JVM_JIT_MIN_ITERS = 2_000
+private const val JVM_JIT_LOOP_ITERS = 1_000
+private val VALUE_FLAGS = setOf("--fixture", "--scale", "--cache-dir", "--seed")
 
 internal data class AndroidBenchConfig(
     val fixture: File? = null,
     val scale: BenchScale = BenchScale.PROD,
     val cacheDir: File = File(DEFAULT_CACHE_DIR),
     val seed: Long = DEFAULT_BENCH_SEED,
-    val filter: String? = null,
-    val explicitIters: Int? = null,
-    val smoke: Boolean = false,
-    val listOnly: Boolean = false,
     val analyze: Boolean = false,
     val rebuild: Boolean = false,
-    val explain: Boolean = false,
 )
 
-private data class PlannedCase(
-    val kind: AndroidCaseKind,
-    val iters: Int,
-    val warmParity: String,
-)
+internal class AndroidBenchSession(
+    val scratchDir: File,
+    val roomScope: CoroutineScope,
+    val db: RocheDatabase,
+    val ctx: BenchContext,
+    val explainByKind: Map<AndroidCaseKind, String>,
+) {
+    suspend fun close() {
+        closeBenchResources(roomScope, db, scratchDir)
+    }
+}
 
+@Suppress("TooGenericExceptionCaught")
 fun main(args: Array<String>) {
-    val config = parseCliArgs(args)
-    val env = MelpomeneEnv.fromSystemEnv()
-    val output = runBlocking { runAndroidBench(config, env) }
-    emitOutput(output, env)
-    System.out.flush()
-    System.err.flush()
+    val exitCode =
+        try {
+            val config = parseCliArgs(args)
+            runBlocking { runAndroidBenchWorker(config) }
+            0
+        } catch (err: Throwable) {
+            val msg = err.message?.takeIf { it.isNotBlank() } ?: err::class.java.simpleName
+            System.err.println("roche-android-bench error: $msg")
+            1
+        } finally {
+            System.out.flush()
+            System.err.flush()
+        }
     // Explicitly exit so Room/Coroutines background daemon executors never delay JVM termination.
-    exitProcess(0)
+    exitProcess(exitCode)
 }
 
 internal fun parseCliArgs(args: Array<String>): AndroidBenchConfig {
@@ -70,17 +76,15 @@ private fun applyCliArg(
     val flagUpdated = applyBooleanFlag(cfg, flag)
     if (flagUpdated != null) return flagUpdated to 1
 
+    require(flag in VALUE_FLAGS) { "Unknown argument: $flag" }
     require(idx + 1 < args.size) { "$flag requires a value" }
     return applyValueFlag(cfg, flag, args[idx + 1]) to 2
 }
 
 private fun applyBooleanFlag(cfg: AndroidBenchConfig, flag: String): AndroidBenchConfig? =
     when (flag) {
-        "--smoke" -> cfg.copy(smoke = true)
-        "--list" -> cfg.copy(listOnly = true)
         "--analyze" -> cfg.copy(analyze = true)
         "--rebuild" -> cfg.copy(rebuild = true)
-        "--explain" -> cfg.copy(explain = true)
         else -> null
     }
 
@@ -94,36 +98,33 @@ private fun applyValueFlag(
         "--scale" -> cfg.copy(scale = BenchScale.parse(value))
         "--cache-dir" -> cfg.copy(cacheDir = File(value))
         "--seed" -> cfg.copy(seed = value.toLong())
-        "--filter" -> cfg.copy(filter = value)
-        "--iters" -> cfg.copy(explicitIters = parsePositiveIters(value))
         else -> throw IllegalArgumentException("Unknown argument: $flag")
     }
 
-private fun parsePositiveIters(raw: String): Int {
-    val parsed = raw.toIntOrNull()
-    require(parsed != null && parsed >= 1) { "--iters must be >= 1" }
-    return parsed
+internal suspend fun runAndroidBenchWorker(config: AndroidBenchConfig) {
+    var session: AndroidBenchSession? = null
+    val runtime =
+        MelSuite.RuntimeOpts(
+            jit = true,
+            jitMinIters = JVM_JIT_MIN_ITERS,
+            jitLoopIters = JVM_JIT_LOOP_ITERS,
+        )
+    try {
+        MelSuite.runMainSuspendWith(runtime = runtime) { init, suite ->
+            if (init.isList) {
+                registerAndroidCaseMetas(suite)
+            } else if (AndroidCaseKind.entries.any { init.selected(it.id) }) {
+                val opened = openAndroidBenchSession(config)
+                session = opened
+                registerAndroidCases(init, suite, opened)
+            }
+        }
+    } finally {
+        session?.close()
+    }
 }
 
-internal suspend fun runAndroidBench(
-    config: AndroidBenchConfig,
-    env: MelpomeneEnv,
-): SuiteOutput {
-    val effectiveFilter = env.filter ?: config.filter
-    val matched =
-        AndroidCaseKind.entries.filter { kind ->
-            effectiveFilter == null || matchesMelpomeneFilter(effectiveFilter, kind.id)
-        }
-    require(matched.isNotEmpty()) {
-        "No Android benchmark cases matched filter '${effectiveFilter.orEmpty()}'"
-    }
-    if (env.listOnly || config.listOnly) {
-        return SuiteOutput(
-            matched.map { kind ->
-                SuiteCaseResult(id = kind.id, group = kind.group, totalNs = 0L, iters = 1)
-            }
-        )
-    }
+internal suspend fun openAndroidBenchSession(config: AndroidBenchConfig): AndroidBenchSession {
     val sourceDbFile =
         config.fixture
             ?: ensureCachedAndroidFixture(
@@ -133,204 +134,104 @@ internal suspend fun runAndroidBench(
                 analyze = config.analyze,
                 rebuild = config.rebuild,
             )
-    return runBenchWithSourceDatabase(sourceDbFile, matched, config, env)
-}
-
-private suspend fun runBenchWithSourceDatabase(
-    sourceDbFile: File,
-    matched: List<AndroidCaseKind>,
-    config: AndroidBenchConfig,
-    env: MelpomeneEnv,
-): SuiteOutput {
     val (scratchDir, scratchDbFile) =
         copySqliteToScratchDir(sourceDbFile, "roche-android-bench-run-")
     val roomScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    var db: RocheDatabase? = null
+    var openedDb: RocheDatabase? = null
+    var completed = false
     try {
-        val opened = openBenchRocheDatabase(scratchDbFile, roomScope)
-        db = opened
+        val db = openBenchRocheDatabase(scratchDbFile, roomScope)
+        openedDb = db
         val handles =
             inspectAndroidFixtureHandles(
                 dbFile = scratchDbFile,
-                db = opened,
+                db = db,
                 scaleEntries = config.scale.entries,
                 analyzed = config.analyze,
             )
         val ctx =
             BenchContext(
                 sourceDbFile = sourceDbFile,
-                db = opened,
+                db = db,
                 handles = handles,
-                feedsById = opened.dao().getAllFeeds().associateBy { it.id },
+                feedsById = db.dao().getAllFeeds().associateBy { it.id },
             )
-        if (config.explain) {
-            printExplainSummariesToStderr(scratchDbFile, handles, matched)
-        }
-        val planned = planCases(ctx, matched, config, env)
-        return executeMeasuredCases(ctx, planned, env)
+        val explainByKind = collectExplainSummaries(scratchDbFile, handles)
+        completed = true
+        return AndroidBenchSession(
+            scratchDir = scratchDir,
+            roomScope = roomScope,
+            db = db,
+            ctx = ctx,
+            explainByKind = explainByKind,
+        )
     } finally {
-        roomScope.coroutineContext[Job]?.cancelAndJoin()
-        db?.close()
-        deleteScratchDirQuietly(scratchDir)
-    }
-}
-
-private suspend fun planCases(
-    ctx: BenchContext,
-    matched: List<AndroidCaseKind>,
-    config: AndroidBenchConfig,
-    env: MelpomeneEnv,
-): List<PlannedCase> {
-    val smoke = env.smokeOnly || config.smoke
-    return matched.map { kind ->
-        if (smoke) {
-            PlannedCase(kind = kind, iters = 1, warmParity = "")
-        } else {
-            val warmOutcome = warmupCase(ctx, kind)
-            val iters = resolveCaseIters(ctx, kind, config, env)
-            PlannedCase(kind = kind, iters = iters, warmParity = warmOutcome.parity)
+        if (!completed) {
+            closeBenchResources(roomScope, openedDb, scratchDir)
         }
     }
 }
 
-private suspend fun resolveCaseIters(
-    ctx: BenchContext,
-    kind: AndroidCaseKind,
-    config: AndroidBenchConfig,
-    env: MelpomeneEnv,
-): Int {
-    val locked = env.calibration[kind.id]
-    return when {
-        locked != null -> locked.coerceAtLeast(1)
-        config.explicitIters != null -> config.explicitIters.coerceAtLeast(1)
-        else -> calibrateCaseIters(ctx, kind)
+internal fun registerAndroidCaseMetas(suite: MelSuite) {
+    for (kind in AndroidCaseKind.entries) {
+        suite.caseMeta(kind.id, baseCaseOpts(kind, analyzed = null, explain = null))
     }
 }
 
-private suspend fun executeMeasuredCases(
-    ctx: BenchContext,
-    planned: List<PlannedCase>,
-    env: MelpomeneEnv,
-): SuiteOutput {
-    val results = ArrayList<SuiteCaseResult>(planned.size)
-    TimingFd(env.timingFd).use { timing ->
-        timing.emitReady()
-        for (plan in planned) {
-            val (totalNs, outcome) = measureCase(ctx, plan.kind, plan.iters)
-            if (plan.warmParity.isNotEmpty() && outcome.parity != plan.warmParity) {
-                error(
-                    "Non-deterministic parity in case '${plan.kind.id}': " +
-                        "warmup='${plan.warmParity}' measured='${outcome.parity}'"
-                )
-            }
-            val extra = buildExtraInfo(ctx.handles, outcome.resultCount)
-            results.add(
-                SuiteCaseResult(
-                    id = plan.kind.id,
-                    group = plan.kind.group,
-                    totalNs = totalNs,
-                    iters = plan.iters,
-                    parity = outcome.parity,
-                    extraInfo = extra,
-                )
+internal fun registerAndroidCases(
+    init: MelSuite.InitCtx,
+    suite: MelSuite,
+    session: AndroidBenchSession,
+) {
+    val ctx = session.ctx
+    for (kind in AndroidCaseKind.entries) {
+        if (!init.selected(kind.id)) continue
+        val opts =
+            baseCaseOpts(
+                kind,
+                analyzed = if (kind.usesDb) ctx.handles.analyzed else null,
+                explain = session.explainByKind[kind],
             )
+        when (kind) {
+            AndroidCaseKind.INBOX_WINDOW_UNREAD_ALL_COLD ->
+                suite.caseTimed(kind.id, opts) { runCtx ->
+                    measureColdInboxWindow(runCtx, ctx.sourceDbFile, ctx.handles)
+                }
+            AndroidCaseKind.INBOX_CONTENTION_WINDOW_VS_SUMMARY_AND_WRITE ->
+                suite.caseTimed(kind.id, opts) { runCtx ->
+                    measureContentionWindow(runCtx, ctx.db, ctx.handles)
+                }
+            else ->
+                suite.caseTimed(kind.id, opts) { runCtx -> measureAndroidCase(runCtx, ctx, kind) }
         }
-        timing.emitDone()
     }
-    return SuiteOutput(results)
 }
 
-private suspend fun warmupCase(
-    ctx: BenchContext,
+private fun baseCaseOpts(
     kind: AndroidCaseKind,
-): CaseRunOutcome {
-    val first = executeCaseOnce(ctx, kind)
-    if (kind == AndroidCaseKind.INBOX_WINDOW_UNREAD_ALL_COLD) {
-        return first
-    }
-    val startNs = System.nanoTime()
-    var calls = 1
-    while (calls < JIT_MIN_WARMUP_CALLS || System.nanoTime() - startNs < JIT_WARMUP_BUDGET_NS) {
-        val next = executeCaseOnce(ctx, kind)
-        check(next.parity == first.parity) {
-            "Warmup parity mismatch on ${kind.id}: ${first.parity} vs ${next.parity}"
-        }
-        calls += 1
-    }
-    return first
-}
-
-private suspend fun calibrateCaseIters(ctx: BenchContext, kind: AndroidCaseKind): Int {
-    if (kind == AndroidCaseKind.INBOX_WINDOW_UNREAD_ALL_COLD) {
-        return 3
-    }
-    var n = 1
-    repeat(7) {
-        val (dtNs, _) = measureCase(ctx, kind, n)
-        if (dtNs >= AUTO_CALIBRATE_TARGET_NS || n >= MAX_CALIBRATED_ITERS) {
-            return n
-        }
-        val next =
-            if (dtNs <= 0L) {
-                n * 8
-            } else {
-                val scaled =
-                    (n.toDouble() * AUTO_CALIBRATE_TARGET_NS.toDouble() / dtNs.toDouble()).toInt()
-                scaled.coerceAtLeast(n * 2)
+    analyzed: Boolean?,
+    explain: String?,
+): MelSuite.CaseOpts {
+    val diagnostics =
+        buildMap<String, Any?> {
+                analyzed?.let { put("analyzed", it) }
+                explain?.let { put("explain", it) }
             }
-        n = next.coerceIn(1, MAX_CALIBRATED_ITERS)
-    }
-    return n
-}
-
-private suspend fun measureCase(
-    ctx: BenchContext,
-    kind: AndroidCaseKind,
-    iters: Int,
-): Pair<Long, CaseRunOutcome> {
-    val count = iters.coerceAtLeast(1)
-    if (kind == AndroidCaseKind.INBOX_WINDOW_UNREAD_ALL_COLD) {
-        return measureColdInboxWindow(ctx.sourceDbFile, count)
-    }
-    if (kind == AndroidCaseKind.INBOX_CONTENTION_WINDOW_VS_SUMMARY_AND_WRITE) {
-        return measureContentionWindow(ctx.db, count)
-    }
-    var last: CaseRunOutcome? = null
-    val t0 = System.nanoTime()
-    repeat(count) {
-        val outcome = executeCaseOnce(ctx, kind)
-        blackholeSink = outcome
-        last = outcome
-    }
-    val elapsed = (System.nanoTime() - t0).coerceAtLeast(0L)
-    return elapsed to requireNotNull(last)
-}
-
-private fun buildExtraInfo(
-    handles: AndroidFixtureHandles,
-    resultCount: Int,
-): JsonObject = buildJsonObject {
-    put("scale", handles.scaleEntries)
-    put("analyzed", handles.analyzed)
-    put("total_entries", handles.totalEntries)
-    put("feed_count", handles.feedCount)
-    put("result_count", resultCount)
-}
-
-private fun emitOutput(output: SuiteOutput, env: MelpomeneEnv) {
-    val outFile = env.suiteOut
-    if (outFile != null) {
-        writeSuiteJsonAtomic(outFile, output)
-        // Strictly deterministic stdout for Melpomene stdout parity checks.
-        println("cases=${output.cases.size}")
-    } else if (env.isMelManaged) {
-        for (item in output.cases) {
-            println("${item.id}=${item.parity ?: "ok"}")
-        }
-        System.err.print(formatHumanTable(output))
+            .takeIf { it.isNotEmpty() }
+    return if (kind == AndroidCaseKind.INBOX_WINDOW_UNREAD_ALL_COLD) {
+        MelSuite.CaseOpts(
+            group = kind.group,
+            cold = true,
+            iters = COLD_WINDOW_ITERS,
+            warmupIters = COLD_WINDOW_WARMUP_ITERS,
+            rounds = 1,
+            diagnostics = diagnostics,
+        )
     } else {
-        print(formatHumanTable(output))
-        println()
-        println(output.toJsonString())
+        MelSuite.CaseOpts(
+            group = kind.group,
+            targetMs = DEFAULT_TARGET_MS,
+            diagnostics = diagnostics,
+        )
     }
 }

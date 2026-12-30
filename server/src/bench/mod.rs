@@ -1,9 +1,10 @@
-//! Melpomene-compatible Rust benchmark suite (`roche-bench`) and deterministic Tier 0 fixture
-//! generator for Roche Server & `roche-core`.
+//! Melpomene Worker Protocol v1 Rust benchmark suite (`roche-bench`) and deterministic Tier 0
+//! fixture generator for Roche Server & `roche-core`.
 
 use std::{
     fs,
     path::{Path, PathBuf},
+    rc::Rc,
     time::Duration,
 };
 
@@ -14,18 +15,18 @@ use crate::db::Db;
 
 pub mod cases;
 pub mod fixture;
-pub mod protocol;
+pub mod mel_suite;
 
-use cases::{SuiteRunOptions, list_cases, run_suite};
+use cases::{register_case_metas, register_cases};
 use fixture::{
     BenchScale, DEFAULT_SEED, ensure_cached_fixture, generate_fixture_at, inspect_fixture_handles,
 };
-use protocol::{MelpomeneEnv, SuiteOutput, format_human_table, write_suite_json_atomic};
+use tokio::runtime::Runtime;
 
 const DEFAULT_CACHE_DIR: &str = ".cache/benchmarks";
 
 #[derive(Debug, Parser)]
-#[command(name = "roche-bench", about = "Melpomene-compatible benchmark suite for Roche Server")]
+#[command(name = "roche-bench", about = "Melpomene benchmark suite for Roche Server")]
 struct BenchCli {
     #[command(subcommand)]
     command: BenchCommand,
@@ -34,6 +35,7 @@ struct BenchCli {
 #[derive(Debug, Subcommand)]
 enum BenchCommand {
     /// Generate a deterministic production-scale synthetic Server SQLite fixture database.
+    #[command(args_override_self = true)]
     Generate {
         /// Target scale: small (2k), medium (25k), prod (110k), xl (250k), or integer >= 100.
         #[arg(long, default_value = "prod")]
@@ -48,7 +50,8 @@ enum BenchCommand {
         #[arg(long)]
         rebuild: bool,
     },
-    /// Run the Tier 1 Rust benchmark suite (honors `MEL_SUITE_*` and `MEL_TIMING_FD`).
+    /// Run the Tier 1 Rust benchmark suite over Melpomene Worker Protocol v1 (JSONL stdin/stdout).
+    #[command(args_override_self = true)]
     Run {
         /// Optional path to an existing SQLite database fixture (overrides `--cache-dir`).
         #[arg(long)]
@@ -65,27 +68,22 @@ enum BenchCommand {
         /// Force rebuild of the cached fixture before benchmarking.
         #[arg(long)]
         rebuild: bool,
-        /// Optional case filter (`comma` OR, `+` AND, `!` NOT; overridden by `MEL_SUITE_FILTER`).
-        #[arg(long)]
-        filter: Option<String>,
-        /// Explicit iteration count per case (overridden by `MEL_SUITE_CALIBRATION` / `--smoke`).
-        #[arg(long)]
-        iters: Option<u64>,
-        /// Run each matched case once (`iters = 1`) and verify parity.
-        #[arg(long)]
-        smoke: bool,
-        /// List matched cases without running benchmark bodies.
-        #[arg(long)]
-        list: bool,
     },
 }
 
 /// CLI entrypoint for the `roche-bench` binary.
-pub async fn main() -> Result<()> {
+pub fn main() -> Result<()> {
     let cli = BenchCli::parse();
+    let rt = Rc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .context("Failed to build Tokio runtime for roche-bench")?,
+    );
+
     match cli.command {
         BenchCommand::Generate { scale, out, seed, rebuild } => {
-            let handles = generate_fixture_at(&out, scale, seed, rebuild).await?;
+            let handles = rt.block_on(generate_fixture_at(&out, scale, seed, rebuild))?;
             println!(
                 "Generated server fixture {} (scale={}, entries={}, feeds={}, tags={}, logs={}, rebroadcasts={}, simulcasts={}, comparisons={})",
                 out.display(),
@@ -98,51 +96,73 @@ pub async fn main() -> Result<()> {
                 handles.simulcast_count,
                 handles.comparison_count,
             );
+            Ok(())
         }
-        BenchCommand::Run {
-            fixture,
-            scale,
-            cache_dir,
-            seed,
-            rebuild,
-            filter,
-            iters,
-            smoke,
-            list,
-        } => {
-            let env = MelpomeneEnv::from_env()?;
-            let list_only = env.list_only || list;
-            let opts = SuiteRunOptions { filter, explicit_iters: iters, smoke, list_only };
-
-            let output = if list_only {
-                let effective_filter = env.filter.as_deref().or(opts.filter.as_deref());
-                list_cases(effective_filter)?
-            } else {
-                let source_db_path = match fixture {
-                    Some(path) => path,
-                    None => ensure_cached_fixture(&cache_dir, scale, seed, rebuild).await?,
-                };
-                run_against_immutable_fixture(&source_db_path, scale.entries(), &env, &opts).await?
-            };
-
-            if let Some(out_path) = &env.suite_out {
-                write_suite_json_atomic(out_path, &output)?;
-                // Keep stdout strictly deterministic for Melpomene stdout parity checks.
-                println!("cases={}", output.cases.len());
-            } else if env.is_mel_managed() {
-                // Steady-state single-command mode (e.g. `mel diagnose --scale`):
-                // emit strictly deterministic parity to stdout and human timings to stderr.
-                for c in &output.cases {
-                    println!("{}={}", c.id, c.parity.as_deref().unwrap_or("ok"));
+        BenchCommand::Run { fixture, scale, cache_dir, seed, rebuild } => {
+            let mut db_session: Option<DbSession> = None;
+            let worker_res = mel_suite::run_with(|init, suite| -> Result<()> {
+                if init.is_list() {
+                    register_case_metas(suite);
+                    return Ok(());
                 }
-                eprint!("{}", format_human_table(&output));
-            } else {
-                print!("{}", format_human_table(&output));
-                println!("\n{}", serde_json::to_string_pretty(&output)?);
+                let needs_db = cases::ALL_CASES
+                    .iter()
+                    .any(|meta| meta.kind.uses_db() && init.selected(meta.id));
+                let db_handles = if needs_db {
+                    let source_db_path = match &fixture {
+                        Some(path) => path.clone(),
+                        None => {
+                            rt.block_on(ensure_cached_fixture(&cache_dir, scale, seed, rebuild))?
+                        }
+                    };
+                    let (guard, scratch_db_path) = copy_sqlite_to_scratch(&source_db_path)?;
+                    let db = Rc::new(rt.block_on(Db::connect(&scratch_db_path))?);
+                    // Register RAII ownership before `inspect_fixture_handles` so any subsequent
+                    // error or panic unwind always closes `Db` strictly before removing the temp dir.
+                    db_session = Some(DbSession {
+                        db: Some(Rc::clone(&db)),
+                        _guard: guard,
+                        rt: Rc::clone(&rt),
+                    });
+                    let handles = Rc::new(
+                        rt.block_on(inspect_fixture_handles(&scratch_db_path, scale.entries()))?,
+                    );
+                    Some((db, handles))
+                } else {
+                    None
+                };
+                register_cases(init, suite, &rt, db_handles.as_ref(), scale.entries())
+            });
+
+            drop(db_session);
+            worker_res.map_err(|err| anyhow::anyhow!("{err}"))
+        }
+    }
+}
+
+/// RAII owner ensuring `Db::close()` executes on `rt` strictly before `TempDirGuard` removes the
+/// scratch directory (on normal exit, error return, and panic unwind).
+struct DbSession {
+    db: Option<Rc<Db>>,
+    _guard: TempDirGuard,
+    rt: Rc<Runtime>,
+}
+
+impl Drop for DbSession {
+    fn drop(&mut self) {
+        if let Some(db_rc) = self.db.take() {
+            match Rc::try_unwrap(db_rc) {
+                Ok(db) => self.rt.block_on(db.close()),
+                Err(shared) => {
+                    let refs = Rc::strong_count(&shared);
+                    debug_assert_eq!(refs, 1, "stray Rc<Db> references ({refs}) during drop");
+                    eprintln!(
+                        "roche-bench warning: DbSession dropped with {refs} live Rc<Db> references"
+                    );
+                }
             }
         }
     }
-    Ok(())
 }
 
 /// RAII guard that recursively deletes a per-run benchmark scratch directory on both normal exit
@@ -238,42 +258,61 @@ fn copy_sqlite_to_scratch(source_db: &Path) -> Result<(TempDirGuard, PathBuf)> {
     Ok((guard, scratch_db))
 }
 
-async fn close_db_before_scratch_cleanup(db: Db) {
-    db.close().await;
-}
-
-async fn run_against_immutable_fixture(
-    source_db_path: &Path,
-    scale_entries: usize,
-    env: &MelpomeneEnv,
-    opts: &SuiteRunOptions,
-) -> Result<SuiteOutput> {
-    let (scratch_guard, scratch_db_path) = copy_sqlite_to_scratch(source_db_path)?;
-    let db = Db::connect(&scratch_db_path).await?;
-    let suite_res = async {
-        let handles = inspect_fixture_handles(&scratch_db_path, scale_entries).await?;
-        run_suite(&db, &handles, env, opts).await
-    }
-    .await;
-    close_db_before_scratch_cleanup(db).await;
-    drop(scratch_guard);
-    suite_res
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use std::collections::HashSet;
+    use std::{collections::HashSet, path::PathBuf, rc::Rc};
 
+    use clap::Parser as _;
     use tempfile::TempDir;
 
     use super::{
-        cases::{ALL_CASES, SuiteRunOptions, list_cases},
+        BenchCli, BenchCommand,
+        cases::{
+            ALL_CASES, CoreBenchCorpus, execute_case_once, invalidate_read_caches,
+            register_case_metas, register_cases,
+        },
         copy_sqlite_to_scratch,
         fixture::{BenchScale, DEFAULT_SEED, ensure_cached_fixture, inspect_fixture_handles},
-        protocol::{MelpomeneEnv, matches_filter, parse_calibration_json, write_suite_json_atomic},
-        run_against_immutable_fixture,
+        mel_suite::{InitCtx, InitMode, Suite, matches_filter},
     };
+    use crate::db::Db;
+
+    #[test]
+    fn cli_parser_allows_last_wins_override_for_scale_and_cache_dir() {
+        let cli = BenchCli::try_parse_from([
+            "roche-bench",
+            "run",
+            "--scale",
+            "110000",
+            "--cache-dir",
+            "/tmp/first",
+            "--scale",
+            "small",
+            "--cache-dir",
+            "/tmp/second",
+        ])
+        .unwrap();
+        match cli.command {
+            BenchCommand::Run { scale, cache_dir, .. } => {
+                assert_eq!(scale, BenchScale::SMALL);
+                assert_eq!(cache_dir, PathBuf::from("/tmp/second"));
+            }
+            BenchCommand::Generate { .. } => panic!("expected Run subcommand"),
+        }
+    }
+
+    #[test]
+    fn lazy_list_and_core_filter_registration_skip_database() {
+        let mut meta_suite = Suite::new();
+        register_case_metas(&mut meta_suite);
+
+        let rt = Rc::new(tokio::runtime::Builder::new_current_thread().build().unwrap());
+        let init =
+            InitCtx { mode: InitMode::Bench, filter: Some("core".to_owned()), jit: false, seed: 1 };
+        let mut core_suite = Suite::new();
+        register_cases(&init, &mut core_suite, &rt, None, BenchScale::SMALL.entries()).unwrap();
+    }
 
     #[test]
     fn melpomene_filter_supports_or_and_not_case_insensitively() {
@@ -288,16 +327,6 @@ mod tests {
     }
 
     #[test]
-    fn calibration_parser_validates_positive_integers() {
-        let parsed =
-            parse_calibration_json(r#"{"inbox[unread_all]": 15, "core[html_parse]": 40}"#).unwrap();
-        assert_eq!(parsed.get("inbox[unread_all]"), Some(&15));
-        assert_eq!(parsed.get("core[html_parse]"), Some(&40));
-        assert!(parse_calibration_json(r#"{"inbox[unread_all]": 0}"#).is_err());
-        assert!(parse_calibration_json("[]").is_err());
-    }
-
-    #[test]
     fn scale_parser_accepts_named_and_numeric_values() {
         assert_eq!("small".parse::<BenchScale>().unwrap(), BenchScale::SMALL);
         assert_eq!("medium".parse::<BenchScale>().unwrap(), BenchScale::MEDIUM);
@@ -308,20 +337,8 @@ mod tests {
         assert!("invalid".parse::<BenchScale>().is_err());
     }
 
-    #[test]
-    fn list_cases_filters_without_opening_database() {
-        let all = list_cases(None).unwrap();
-        assert_eq!(all.cases.len(), ALL_CASES.len());
-
-        let filtered = list_cases(Some("inbox+articles")).unwrap();
-        assert_eq!(filtered.cases.len(), 1);
-        assert_eq!(filtered.cases[0].id, "inbox[unread_articles]");
-
-        assert!(list_cases(Some("nonexistent_bench_case")).is_err());
-    }
-
     #[tokio::test]
-    async fn small_fixture_generation_and_smoke_suite_are_deterministic_and_immutable() {
+    async fn small_fixture_generation_and_cases_are_deterministic_and_immutable() {
         let tmp = TempDir::new().unwrap();
         let cache_dir = tmp.path().join("cache");
         let db_path = ensure_cached_fixture(&cache_dir, BenchScale::SMALL, DEFAULT_SEED, false)
@@ -337,60 +354,59 @@ mod tests {
 
         let before_bytes = std::fs::read(&db_path).unwrap();
 
-        let handles = inspect_fixture_handles(&db_path, BenchScale::SMALL.entries()).await.unwrap();
-        assert!(handles.total_entries >= 2_000);
-        assert!(handles.feed_count >= 20);
-        assert_eq!(handles.tag_count, 7);
-        assert!(handles.consumption_log_count >= 2_000);
-        assert!(handles.rebroadcast_count > 0);
-        assert!(handles.simulcast_count > 0);
-        assert!(handles.comparison_count >= 25);
+        let (guard1, scratch1) = copy_sqlite_to_scratch(&db_path).unwrap();
+        let db1 = Db::connect(&scratch1).await.unwrap();
+        let handles1 =
+            inspect_fixture_handles(&scratch1, BenchScale::SMALL.entries()).await.unwrap();
+        assert!(handles1.total_entries >= 2_000);
+        assert!(handles1.feed_count >= 20);
+        assert_eq!(handles1.tag_count, 7);
+        assert!(handles1.consumption_log_count >= 2_000);
+        assert!(handles1.rebroadcast_count > 0);
+        assert!(handles1.simulcast_count > 0);
+        assert!(handles1.comparison_count >= 25);
 
-        let env = MelpomeneEnv::default();
-        let opts =
-            SuiteRunOptions { filter: None, explicit_iters: None, smoke: true, list_only: false };
-        let run1 =
-            run_against_immutable_fixture(&db_path, BenchScale::SMALL.entries(), &env, &opts)
-                .await
-                .unwrap();
-        let run2 =
-            run_against_immutable_fixture(&db_path, BenchScale::SMALL.entries(), &env, &opts)
-                .await
-                .unwrap();
-
-        assert_eq!(run1.cases.len(), ALL_CASES.len());
+        let corpus = CoreBenchCorpus::build().unwrap();
+        let mut run1 = Vec::with_capacity(ALL_CASES.len());
         let mut ids = HashSet::new();
-        for (c1, c2) in run1.cases.iter().zip(run2.cases.iter()) {
-            assert!(ids.insert(c1.id.as_str()), "duplicate id {}", c1.id);
-            assert_eq!(c1.iters, Some(1));
-            assert!(c1.total_ns.is_some());
-            assert!(c1.parity.as_ref().is_some_and(|p| !p.is_empty()));
-            assert_eq!(c1.parity, c2.parity, "parity drift on {}", c1.id);
-            assert_eq!(c1.extra_info, c2.extra_info, "extra_info drift on {}", c1.id);
+        for meta in ALL_CASES {
+            assert!(ids.insert(meta.id), "duplicate id {}", meta.id);
+            if meta.kind.needs_cold_cache_invalidation() {
+                invalidate_read_caches(&db1).await.unwrap();
+            }
+            let out =
+                execute_case_once(Some(&db1), Some(&handles1), &corpus, meta.kind).await.unwrap();
+            assert!(!out.parity.is_empty(), "empty parity on {}", meta.id);
+            run1.push((meta.id, out));
         }
+        db1.close().await;
+        drop(guard1);
+
+        let (guard2, scratch2) = copy_sqlite_to_scratch(&db_path).unwrap();
+        let db2 = Db::connect(&scratch2).await.unwrap();
+        let handles2 =
+            inspect_fixture_handles(&scratch2, BenchScale::SMALL.entries()).await.unwrap();
+        for (meta, (_, first)) in ALL_CASES.iter().zip(&run1) {
+            if meta.kind.needs_cold_cache_invalidation() {
+                invalidate_read_caches(&db2).await.unwrap();
+            }
+            let second =
+                execute_case_once(Some(&db2), Some(&handles2), &corpus, meta.kind).await.unwrap();
+            assert_eq!(first.parity, second.parity, "parity drift on {}", meta.id);
+            assert_eq!(
+                first.result_count, second.result_count,
+                "result_count drift on {}",
+                meta.id
+            );
+        }
+        db2.close().await;
+        drop(guard2);
 
         // Cached fixture DB must remain byte-for-byte immutable with zero -wal/-shm sidecars.
         let after_bytes = std::fs::read(&db_path).unwrap();
         assert_eq!(before_bytes, after_bytes, "cached fixture DB was mutated during benchmark run");
         assert!(!super::append_sqlite_suffix(&db_path, "-wal").exists());
         assert!(!super::append_sqlite_suffix(&db_path, "-shm").exists());
-
-        // Filtered warm case after a cold cache-invalidating case must stay deterministic.
-        let filtered_opts = SuiteRunOptions {
-            filter: Some("inbox[count_unread_cold],feeds[list_warm]".to_owned()),
-            explicit_iters: Some(2),
-            smoke: false,
-            list_only: false,
-        };
-        let filtered_run = run_against_immutable_fixture(
-            &db_path,
-            BenchScale::SMALL.entries(),
-            &env,
-            &filtered_opts,
-        )
-        .await
-        .unwrap();
-        assert_eq!(filtered_run.cases.len(), 2);
 
         // Scratch guard cleans up its directory on drop.
         let scratch_dir_path = {
@@ -399,12 +415,5 @@ mod tests {
             guard.path().to_path_buf()
         };
         assert!(!scratch_dir_path.exists(), "TempDirGuard did not clean up scratch dir on drop");
-
-        let suite_out = tmp.path().join("mel_suite_out.json");
-        write_suite_json_atomic(&suite_out, &run1).unwrap();
-        let parsed: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&suite_out).unwrap()).unwrap();
-        let arr = parsed.get("cases").and_then(serde_json::Value::as_array).unwrap();
-        assert_eq!(arr.len(), ALL_CASES.len());
     }
 }

@@ -7,7 +7,6 @@ import org.gradle.api.file.FileCollection
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.tasks.Classpath
 import org.gradle.api.tasks.InputFiles
-import org.gradle.api.tasks.JavaExec
 import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
@@ -258,26 +257,9 @@ val writeHostBenchClasspath =
         outputs.upToDateWhen { false }
     }
 
-val runHostBench =
-    tasks.register<JavaExec>("runHostBench") {
-        group = "benchmark"
-        description =
-            "Runs the Android Host JVM Melpomene benchmark suite " +
-                "(pass args via -ProcheBenchArgs=\"--scale small --smoke\")."
-        mainClass.set("com.grayvines.roche.bench.AndroidBenchMainKt")
-        maxHeapSize = "1g"
-        jvmArgumentProviders.add(JnaLibraryPathProvider(hostFfiLib.get()))
-        workingDir = rootProject.projectDir.parentFile
-        val rawArgs = providers.gradleProperty("rocheBenchArgs").orNull.orEmpty().trim()
-        if (rawArgs.isNotEmpty()) {
-            args(rawArgs.split(Regex("\\s+")))
-        }
-    }
-
 afterEvaluate {
     val unitTestClasspath = tasks.named<Test>("testDebugUnitTest").get().classpath
     writeHostBenchClasspath.configure { runtimeClasspath.from(unitTestClasspath) }
-    runHostBench.configure { classpath(unitTestClasspath) }
 }
 
 dependencies {

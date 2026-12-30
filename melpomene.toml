@@ -3,8 +3,10 @@
 #
 # Quick start:
 #   Rust suite diagnose:  mel diagnose --bench rust_suite
+#   Rust suite smoke:     mel diagnose --bench rust_suite --smoke
 #   Rust suite compare:   mel compare --bench rust_suite
-#   Rust scaling:         mel diagnose --bench rust_scale --scale
+#   Rust scaling (all):   mel diagnose --bench rust_suite --scale
+#   Rust scaling (inbox): mel diagnose --bench rust_suite --scale -k inbox
 
 build_cmd = "cargo build --release --locked --bin roche-bench"
 share_caches = true
@@ -30,12 +32,7 @@ blocks = 32
 
 [[benchmarks]]
 id = "rust_suite"
-command = "./target/release/roche-bench run --scale prod --cache-dir {repo_root}/.cache/benchmarks"
-suite = true
-timeout_seconds = 600
-
-[[benchmarks]]
-id = "rust_scale"
-command = "./target/release/roche-bench run --scale {input} --cache-dir {repo_root}/.cache/benchmarks --filter inbox[unread_all] --iters 50"
+command = "./target/release/roche-bench run --scale {input} --cache-dir {repo_root}/.cache/benchmarks"
 scales = ["5000", "25000", "110000"]
+suite = true
 timeout_seconds = 600
