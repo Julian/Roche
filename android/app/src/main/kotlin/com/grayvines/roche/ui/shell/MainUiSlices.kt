@@ -216,6 +216,8 @@ data class ModalUiState(
     val tags: List<TagItem> = emptyList(),
     val feeds: List<FeedItem> = emptyList(),
     val feedBatchDismissSummary: InboxBatchDismissSummary? = null,
+    val viewingFeedId: String? = null,
+    val refreshingFeedIds: Set<String> = emptySet(),
     val subscribedFeedIds: Set<String> = feeds.mapTo(HashSet()) { it.id },
     val boards: List<BoardSummary> = emptyList(),
     val boardItemsByBoardId: Map<String, List<BoardItemView>> = emptyMap(),
@@ -253,6 +255,12 @@ data class ModalUiState(
 
     val contextSheetFeed: FeedItem?
         get() = activeModal.feedContextId?.let { id -> feeds.firstOrNull { it.id == id } }
+
+    val isViewingContextFeed: Boolean
+        get() = viewingFeedId != null && viewingFeedId == activeModal.feedContextId
+
+    val isContextFeedRefreshing: Boolean
+        get() = activeModal.feedContextId?.let { it in refreshingFeedIds } == true
 
     val editBoardSheetBoard: BoardSummary?
         get() = activeModal.editBoardId?.let { id -> boards.firstOrNull { it.id == id } }

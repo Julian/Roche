@@ -74,7 +74,7 @@ internal fun MainOverlaySheets(
         onOpenExternalUrl,
     )
     LinkEntrySheetSlot(state, onAction)
-    FeedContextSheetSlot(state, onAction, onOpenExternalUrl)
+    FeedContextSheetSlot(state, onAction, onShareLink, onOpenExternalUrl)
     FeedLinksSheetSlot(state, onAction)
     AddUrlOrFeedSheetSlot(state, onAction)
     PlayerOverlaySheetSlots(state, castState, smartTubeState, onAction)
@@ -166,8 +166,10 @@ private fun LinkEntrySheetSlot(
 private fun FeedContextSheetSlot(
     state: ModalUiState,
     onAction: (MainAction) -> Unit,
+    onShareLink: (title: String, url: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
+    val feedModal = state.activeModal.feedContext ?: return
     val contextFeed = state.contextSheetFeed ?: return
     val cursor =
         state.feedBackfillCursors.cursorForFeed(
@@ -181,9 +183,15 @@ private fun FeedContextSheetSlot(
         batchDismissSummary = state.feedBatchDismissSummary,
         availableTags = state.tags.map { it.name },
         defaultVolumeBoost = state.settings.defaultVolumeBoost,
+        isViewingFeed = state.isViewingContextFeed,
+        isRefreshing = state.isContextFeedRefreshing,
         isBackfilling = state.backfillingFeedId == contextFeed.id,
         hasMoreBackfill = hasMoreBackfill,
         isBackfillEnabled = state.backfillingFeedId == null && hasMoreBackfill,
+        feedback = feedModal.feedback,
+        draftSettlement = feedModal.draftSettlement,
+        onDismissFeedback = { onAction(MainAction.ClearFeedContextFeedback) },
+        onShareLink = onShareLink,
         onAction = onAction,
         onOpenExternalUrl = onOpenExternalUrl,
     )

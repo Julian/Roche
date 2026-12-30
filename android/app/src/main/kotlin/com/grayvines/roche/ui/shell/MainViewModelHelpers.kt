@@ -45,6 +45,58 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+internal fun applyFeedStatusFeedbackToTransientState(
+    current: TransientUiState,
+    feedId: String,
+    message: String,
+    isError: Boolean = false,
+    draftSettlement: Pair<FeedDraftField, FeedDraftSettlementKind>? = null,
+): TransientUiState {
+    val openFeedModal = current.activeModal as? ActiveModalSheet.FeedContext
+    val nextSeq = current.messageSequence + 1
+    return if (openFeedModal != null && openFeedModal.feedId == feedId) {
+        current.copy(
+            activeModal =
+                openFeedModal.copy(
+                    feedback =
+                        FeedSheetFeedback(
+                            message = message,
+                            isError = isError,
+                            sequence = nextSeq,
+                        ),
+                    draftSettlement =
+                        draftSettlement?.let { (field, kind) ->
+                            FeedDraftSettlement(field = field, kind = kind, sequence = nextSeq)
+                        } ?: openFeedModal.draftSettlement,
+                ),
+            messageSequence = nextSeq,
+        )
+    } else {
+        current.copy(
+            undoEvent = null,
+            statusBanner = message,
+            messageSequence = nextSeq,
+        )
+    }
+}
+
+internal fun MainViewModel.showFeedStatusFeedback(
+    feedId: String,
+    message: String,
+    isError: Boolean = false,
+    draftSettlement: Pair<FeedDraftField, FeedDraftSettlementKind>? = null,
+) {
+    updateTransient { current ->
+        applyFeedStatusFeedbackToTransientState(
+            current = current,
+            feedId = feedId,
+            message = message,
+            isError = isError,
+            draftSettlement = draftSettlement,
+        )
+    }
+}
+
 internal fun MainViewModel.showStatusMessageReturningSeq(message: String): Long {
     var seq = 0L
     updateTransient { current ->

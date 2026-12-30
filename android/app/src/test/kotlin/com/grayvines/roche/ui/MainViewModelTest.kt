@@ -601,14 +601,19 @@ class MainViewModelTest {
             viewModel.dispatch(
                 MainAction.UpdateFeedUrl("f-polish", "https://updated-polish.example.com/feed.xml")
             )
+            viewModel.shellState.first { state ->
+                val banner = state.statusBanner
+                banner != null &&
+                    banner.startsWith("Updated feed URL") &&
+                    banner != "Updated feed URL — refreshing…"
+            }
             val urlUpdated =
                 viewModel.feedsState.first { state ->
                     state.feeds.any {
                         it.id == "f-polish" &&
                             it.url == "https://updated-polish.example.com/feed.xml"
-                    }
+                    } && state.refreshingFeedIds.isEmpty()
                 }
-            viewModel.shellState.first { it.statusBanner == "Updated feed URL" }
             assertEquals(
                 "https://updated-polish.example.com/feed.xml",
                 urlUpdated.feeds.first { it.id == "f-polish" }.url,

@@ -163,6 +163,15 @@ private fun reduceClearAddSheetError(state: TransientUiState): TransientUiState 
     }
 }
 
+private fun reduceClearFeedContextFeedback(state: TransientUiState): TransientUiState {
+    val current = state.activeModal as? ActiveModalSheet.FeedContext
+    return if (current != null && current.feedback != null) {
+        state.copy(activeModal = current.copy(feedback = null))
+    } else {
+        state
+    }
+}
+
 private fun reduceCoreOverlayModalAction(
     state: TransientUiState,
     action: MainAction.OverlayUi,
@@ -174,6 +183,7 @@ private fun reduceCoreOverlayModalAction(
             state.copy(activeModal = state.activeModal.clearEntryContext())
         is MainAction.OpenFeedContextSheet ->
             state.copy(activeModal = ActiveModalSheet.FeedContext(action.feedId))
+        MainAction.ClearFeedContextFeedback -> reduceClearFeedContextFeedback(state)
         MainAction.CloseFeedContextSheet ->
             state.copy(activeModal = state.activeModal.clearFeedContext())
         is MainAction.OpenAddSheet ->

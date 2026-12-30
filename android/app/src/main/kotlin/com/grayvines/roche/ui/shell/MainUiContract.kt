@@ -262,6 +262,8 @@ sealed interface MainAction {
 
     data class OpenFeedContextSheet(val feedId: String) : OverlayUi
 
+    data object ClearFeedContextFeedback : OverlayUi
+
     data object CloseFeedContextSheet : OverlayUi
 
     data class OpenFeedLinksSheet(val preselectedFeedId: String? = null) : OverlayUi

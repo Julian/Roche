@@ -538,7 +538,7 @@ internal class MainInboxReaderDelegate(
             } else {
                 "Disabled auto-download for this podcast"
             }
-        host.showStatusMessage(msg)
+        host.showFeedStatusFeedback(feedId = feedId, message = msg)
     }
 
     private suspend fun performSetFeedPlaybackSpeed(feedId: String, speed: Float?) {

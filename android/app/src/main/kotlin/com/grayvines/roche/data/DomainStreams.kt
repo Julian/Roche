@@ -251,6 +251,7 @@ internal constructor(
     internal val inboxBatchDismissSummaryLoadCount = AtomicInteger(0)
     internal val boardsProjectionLoadCount = AtomicInteger(0)
     internal val catalogOverviewLoadCount = AtomicInteger(0)
+    internal val feedContextModalLoadCount = AtomicInteger(0)
 
     private val throttledStampFlow: Flow<RepositoryStampRow> =
         buildSharedThrottledStampFlow(
@@ -675,7 +676,10 @@ internal constructor(
             .map { it.toFeedsStamp() }
             .distinctUntilChanged()
             .conflate()
-            .map { loadFeedContextModalDataFromDao(dao, feedId, feedStatsCache) }
+            .map {
+                feedContextModalLoadCount.incrementAndGet()
+                loadFeedContextModalDataFromDao(dao, feedId, feedStatsCache)
+            }
             .flowOn(dispatchers.default)
 
     internal fun areActiveArchiveSlicesHydratedAt(required: ArchiveRevisionStamp): Boolean {

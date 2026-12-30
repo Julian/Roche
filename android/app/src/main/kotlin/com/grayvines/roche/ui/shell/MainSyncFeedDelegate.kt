@@ -37,12 +37,72 @@ private class TrackedForegroundSync(val job: Job) {
     @Volatile var cancelledByUser: Boolean = false
 }
 
+private class TrackedFeedRefresh(val token: Long, val job: Job?)
+
+internal class AcquiredFeedRefresh(val token: Long, val previousJob: Job?)
+
+internal class FeedRefreshTracker(private val host: MainViewModel) {
+    private val lock = Any()
+    private val activeByFeedId = HashMap<String, TrackedFeedRefresh>()
+    private var nextToken = 0L
+
+    internal fun acquire(
+        feedId: String,
+        supersedeExisting: Boolean,
+        job: Job?,
+    ): AcquiredFeedRefresh? {
+        val acquired =
+            synchronized(lock) {
+                val existing = activeByFeedId[feedId]
+                if (existing != null && !supersedeExisting) return null
+                val token = ++nextToken
+                activeByFeedId[feedId] = TrackedFeedRefresh(token = token, job = job)
+                AcquiredFeedRefresh(token = token, previousJob = existing?.job)
+            }
+        syncRefreshingFlag(feedId)
+        return acquired
+    }
+
+    internal fun isCurrent(feedId: String, token: Long): Boolean =
+        synchronized(lock) { activeByFeedId[feedId]?.token == token }
+
+    internal fun release(feedId: String, token: Long) {
+        synchronized(lock) {
+            if (activeByFeedId[feedId]?.token == token) {
+                activeByFeedId.remove(feedId)
+            }
+        }
+        syncRefreshingFlag(feedId)
+    }
+
+    internal fun cancel(feedId: String) {
+        val active = synchronized(lock) { activeByFeedId.remove(feedId) }
+        syncRefreshingFlag(feedId)
+        active?.job?.cancel()
+    }
+
+    private fun syncRefreshingFlag(feedId: String) {
+        host.updateTransient { current ->
+            val isRefreshing = synchronized(lock) { feedId in activeByFeedId }
+            val flagged = feedId in current.refreshingFeedIds
+            when {
+                isRefreshing && !flagged ->
+                    current.copy(refreshingFeedIds = current.refreshingFeedIds + feedId)
+                !isRefreshing && flagged ->
+                    current.copy(refreshingFeedIds = current.refreshingFeedIds - feedId)
+                else -> current
+            }
+        }
+    }
+}
+
 internal class MainSyncFeedDelegate(
     private val host: MainViewModel,
     private val settingsFeature: SettingsFeatureModel,
     private val antennaPodImport: AntennaPodImportCoordinator,
 ) {
     private val backfillGenerations = ConcurrentHashMap<String, Long>()
+    private val feedRefreshTracker = FeedRefreshTracker(host)
     private val foregroundSyncLock = Any()
     private var activeForegroundSync: TrackedForegroundSync? = null
 
@@ -86,12 +146,14 @@ internal class MainSyncFeedDelegate(
             is MainAction.RefreshFeed -> performRefreshFeed(action.feedId)
             is MainAction.BackfillYoutubeFeed ->
                 performBackfillYoutubeFeed(action.feedId, silent = action.silent)
-            is MainAction.RenameFeed -> performRenameFeed(action.feedId, action.newTitle)
+            is MainAction.RenameFeed -> performRenameFeed(host, action.feedId, action.newTitle)
             is MainAction.UpdateFeedUrl -> performUpdateFeedUrl(action.feedId, action.newUrl)
             is MainAction.FeedSettingsAction -> executeFeedSettingsAction(action)
-            is MainAction.ApplyTagToFeed -> performApplyTagToFeed(action.feedId, action.tagName)
+            is MainAction.ApplyTagToFeed ->
+                performApplyTagToFeed(host, action.feedId, action.tagName)
             is MainAction.ArchiveFeedUnread -> performArchiveFeedUnread(action)
-            is MainAction.ToggleFeedArchive -> performToggleFeedArchive(action.feedId)
+            is MainAction.ToggleFeedArchive ->
+                performToggleFeedArchive(host, action.feedId, feedRefreshTracker::cancel)
             is MainAction.DeleteFeed -> performDeleteFeed(action.feedId)
         }
     }
@@ -154,43 +216,60 @@ internal class MainSyncFeedDelegate(
         }
     }
 
-    private fun tryAcquireFeedRefreshLock(feedId: String): Boolean {
-        var acquired = false
-        host.updateTransient { current ->
-            if (feedId in current.refreshingFeedIds) {
-                acquired = false
-                current
-            } else {
-                acquired = true
-                current.copy(refreshingFeedIds = current.refreshingFeedIds + feedId)
+    private suspend fun performRefreshFeed(
+        feedId: String,
+        supersedeExisting: Boolean = false,
+        onStarted: (() -> Unit)? = null,
+        postUrlUpdate: Boolean = false,
+    ) {
+        val currentJob = coroutineContext[Job]
+        val acquired = feedRefreshTracker.acquire(feedId, supersedeExisting, currentJob) ?: return
+        try {
+            if (acquired.previousJob != null && acquired.previousJob !== currentJob) {
+                acquired.previousJob.cancel()
+                acquired.previousJob.join()
             }
+            val shouldRun =
+                feedRefreshTracker.isCurrent(feedId, acquired.token) &&
+                    (!postUrlUpdate || host.repository.feeds.isFeedActive(feedId))
+            if (shouldRun) {
+                onStarted?.invoke()
+                executeTrackedFeedRefresh(feedId, acquired.token, postUrlUpdate)
+            }
+        } finally {
+            feedRefreshTracker.release(feedId, acquired.token)
         }
-        return acquired
     }
 
-    private suspend fun performRefreshFeed(feedId: String) {
-        if (!tryAcquireFeedRefreshLock(feedId)) return
-        try {
-            host.repository.feeds
-                .refreshFeed(feedId)
-                .onSuccess { title ->
+    private suspend fun executeTrackedFeedRefresh(
+        feedId: String,
+        token: Long,
+        postUrlUpdate: Boolean,
+    ) {
+        host.repository.feeds
+            .refreshFeed(feedId)
+            .onSuccess { title ->
+                if (feedRefreshTracker.isCurrent(feedId, token)) {
                     val cleanTitle = stripInlineMathDelimiters(title).take(SNACKBAR_TITLE_LIMIT)
-                    host.showStatusMessage("Refreshed \"$cleanTitle\"")
+                    val message =
+                        if (postUrlUpdate) {
+                            "$STATUS_UPDATED_FEED_URL · Refreshed \"$cleanTitle\""
+                        } else {
+                            "Refreshed \"$cleanTitle\""
+                        }
+                    host.showFeedStatusFeedback(feedId = feedId, message = message)
                 }
-                .onFailure { error ->
-                    when (error) {
-                        is FeedRefreshSkippedException -> Unit
-                        is FeedPausedException ->
-                            host.showStatusMessage(PAUSED_FEED_REFRESH_MESSAGE)
-                        else ->
-                            host.showStatusMessage(
-                                "Refresh failed (${formatErrorDetail(error, "unreachable")})"
-                            )
-                    }
+            }
+            .onFailure { error ->
+                if (feedRefreshTracker.isCurrent(feedId, token)) {
+                    reportFeedRefreshFailure(
+                        host = host,
+                        feedId = feedId,
+                        error = error,
+                        postUrlUpdate = postUrlUpdate,
+                    )
                 }
-        } finally {
-            host.updateTransient { it.copy(refreshingFeedIds = it.refreshingFeedIds - feedId) }
-        }
+            }
     }
 
     private suspend fun performBackfillYoutubeFeed(feedId: String, silent: Boolean = false) {
@@ -203,23 +282,31 @@ internal class MainSyncFeedDelegate(
         }
         if (!canStartYoutubeBackfill(current.backfillingFeedId, existingCursor, silent)) {
             if (!silent && existingCursor?.hasMore == false) {
-                host.showStatusMessage("All available videos loaded")
+                host.showFeedStatusFeedback(feedId, "All available videos loaded")
             }
             return
         }
         val startGeneration = currentBackfillGen(feedId)
         val isStillValid = { currentBackfillGen(feedId) == startGeneration }
+        beginYoutubeBackfillState(host, feedId, rawCursor != null && existingCursor == null)
+        runYoutubeBackfillRequest(
+            feedId = feedId,
+            existingCursor = existingCursor,
+            liveIdentity = liveIdentity,
+            silent = silent,
+            isStillValid = isStillValid,
+        )
+    }
+
+    private suspend fun runYoutubeBackfillRequest(
+        feedId: String,
+        existingCursor: YoutubeBackfillCursor?,
+        liveIdentity: Pair<String, Boolean>,
+        silent: Boolean,
+        isStillValid: () -> Boolean,
+    ) {
         val requestCursor = existingCursor?.takeIf {
             !it.continuation.isNullOrBlank() && !it.apiKey.isNullOrBlank()
-        }
-        host.updateTransient { state ->
-            val cleanedCursors =
-                if (rawCursor != null && existingCursor == null) {
-                    state.feedBackfillCursors - feedId
-                } else {
-                    state.feedBackfillCursors
-                }
-            state.copy(backfillingFeedId = feedId, feedBackfillCursors = cleanedCursors)
         }
         try {
             runSuspendCatching {
@@ -241,7 +328,7 @@ internal class MainSyncFeedDelegate(
                         host = host,
                         feedId = feedId,
                         existingCursor = failedBaseCursor,
-                        detail = formatErrorDetail(error, "unreachable"),
+                        detail = formatErrorDetail(error, FALLBACK_UNREACHABLE),
                         isStillValid = isStillValid,
                         feedUrl = liveIdentity.first,
                         includeShorts = liveIdentity.second,
@@ -254,46 +341,48 @@ internal class MainSyncFeedDelegate(
         }
     }
 
-    private suspend fun performRenameFeed(feedId: String, newTitle: String) {
-        val updatedTitle = host.repository.feeds.renameFeed(feedId = feedId, newTitle = newTitle)
-        if (updatedTitle != null) {
-            val cleanTitle = stripInlineMathDelimiters(updatedTitle).take(SNACKBAR_TITLE_LIMIT)
-            host.showStatusMessage("Renamed feed to \"$cleanTitle\"")
-        }
-    }
-
     private suspend fun performUpdateFeedUrl(feedId: String, newUrl: String) {
         host.repository.feeds
             .updateFeedUrl(feedId = feedId, rawNewUrl = newUrl)
-            .onSuccess { (_, changed) ->
-                if (changed) {
-                    invalidateBackfillFeed(feedId)
-                    host.updateTransient { state ->
-                        state.copy(feedBackfillCursors = state.feedBackfillCursors - feedId)
-                    }
-                }
-                val message = if (changed) "Updated feed URL" else "Feed URL is unchanged"
-                host.showStatusMessage(message)
-            }
+            .onSuccess { (_, changed) -> handleFeedUrlUpdateSuccess(feedId, changed) }
             .onFailure { error ->
-                host.showStatusMessage(
-                    "Feed URL update failed (${formatErrorDetail(error, "invalid URL")})"
+                host.showFeedStatusFeedback(
+                    feedId = feedId,
+                    message = "Feed URL update failed (${formatErrorDetail(error, "invalid URL")})",
+                    isError = true,
+                    draftSettlement = FeedDraftField.URL to FeedDraftSettlementKind.FAILED,
                 )
             }
     }
 
-    private suspend fun performApplyTagToFeed(feedId: String, tagName: String) {
-        val count = host.repository.feeds.applyTagToFeedItems(feedId = feedId, tagName = tagName)
-        val cleanTag = normalizeTagName(tagName)
-        if (cleanTag.isNotBlank()) {
-            val msg =
-                if (count > 0) {
-                    "Tagged $count ${entryCountNoun(count)} with #$cleanTag"
-                } else {
-                    "All active feed entries already have #$cleanTag"
-                }
-            host.showStatusMessage(msg)
+    private suspend fun handleFeedUrlUpdateSuccess(feedId: String, changed: Boolean) {
+        if (!changed) {
+            host.showFeedStatusFeedback(
+                feedId = feedId,
+                message = "Feed URL is unchanged",
+                draftSettlement = FeedDraftField.URL to FeedDraftSettlementKind.UNCHANGED,
+            )
+            return
         }
+        invalidateBackfillFeed(feedId)
+        host.updateTransient { state ->
+            state.copy(feedBackfillCursors = state.feedBackfillCursors - feedId)
+        }
+        if (!host.repository.feeds.isFeedActive(feedId)) {
+            host.showFeedStatusFeedback(feedId = feedId, message = STATUS_UPDATED_FEED_URL)
+            return
+        }
+        performRefreshFeed(
+            feedId = feedId,
+            supersedeExisting = true,
+            onStarted = {
+                host.showFeedStatusFeedback(
+                    feedId = feedId,
+                    message = "$STATUS_UPDATED_FEED_URL — refreshing…",
+                )
+            },
+            postUrlUpdate = true,
+        )
     }
 
     internal suspend fun performArchiveFeedUnread(
@@ -312,7 +401,12 @@ internal class MainSyncFeedDelegate(
                     expectedMaxCount = action.expectedMaxCount,
                 )
             if (outcome.abortedNewItemsArrived) {
-                host.showStatusMessage(BATCH_DISMISS_NEW_ITEMS_ARRIVED_MESSAGE)
+                host.clearStatusBannerIfMatching(STATUS_DISMISSING, startedSeq)
+                host.showFeedStatusFeedback(
+                    feedId = action.feedId,
+                    message = BATCH_DISMISS_NEW_ITEMS_ARRIVED_MESSAGE,
+                    isError = true,
+                )
             } else if (outcome.snapshots.isNotEmpty()) {
                 finishArchiveFeedUnread(outcome.snapshots, action.olderThanDays)
             } else {
@@ -320,7 +414,12 @@ internal class MainSyncFeedDelegate(
             }
         }
             .onFailure { err ->
-                host.showStatusMessage("Could not dismiss (${formatErrorDetail(err, "error")})")
+                host.clearStatusBannerIfMatching(STATUS_DISMISSING, startedSeq)
+                host.showFeedStatusFeedback(
+                    feedId = action.feedId,
+                    message = "Could not dismiss (${formatErrorDetail(err, "error")})",
+                    isError = true,
+                )
             }
     }
 
@@ -356,25 +455,15 @@ internal class MainSyncFeedDelegate(
         )
     }
 
-    private suspend fun performToggleFeedArchive(feedId: String) {
-        host.repository.feeds
-            .toggleFeedArchive(feedId)
-            .onSuccess { (title, isArchived) ->
-                val verb = if (isArchived) "Paused feed" else "Resumed feed"
-                host.showStatusMessage("$verb \"${title.take(SNACKBAR_TITLE_LIMIT)}\"")
-            }
-            .onFailure { error ->
-                host.showStatusMessage("Feed update failed (${formatErrorDetail(error, "error")})")
-            }
-    }
-
     private suspend fun performDeleteFeed(feedId: String) {
         invalidateBackfillFeed(feedId)
+        feedRefreshTracker.cancel(feedId)
         val feedEntryIds = host.repository.inbox.loadLiveEntryIdsForFeed(feedId).toSet()
         host.repository.feeds
             .deleteFeed(feedId)
             .onSuccess { title ->
                 invalidateBackfillFeed(feedId)
+                feedRefreshTracker.cancel(feedId)
                 if (feedEntryIds.isNotEmpty()) {
                     host.cleanupRemovedEntries(
                         removedIds = feedEntryIds,
@@ -570,7 +659,7 @@ internal class MainSyncFeedDelegate(
             }
             .onFailure { error ->
                 if (errorPolicy == SyncErrorPolicy.SHOW_BANNER) {
-                    val detail = formatErrorDetail(error, "unreachable")
+                    val detail = formatErrorDetail(error, FALLBACK_UNREACHABLE)
                     val banner =
                         if (
                             error is ProblemDetailsException &&
@@ -587,6 +676,113 @@ internal class MainSyncFeedDelegate(
     }
 }
 
+internal fun beginYoutubeBackfillState(
+    host: MainViewModel,
+    feedId: String,
+    dropStaleCursor: Boolean,
+) {
+    host.updateTransient { state ->
+        val cleanedCursors =
+            if (dropStaleCursor) {
+                state.feedBackfillCursors - feedId
+            } else {
+                state.feedBackfillCursors
+            }
+        state.copy(backfillingFeedId = feedId, feedBackfillCursors = cleanedCursors)
+    }
+}
+
+internal fun reportFeedRefreshFailure(
+    host: MainViewModel,
+    feedId: String,
+    error: Throwable,
+    postUrlUpdate: Boolean,
+) {
+    if (error is FeedRefreshSkippedException) return
+    if (error is FeedPausedException) {
+        if (!postUrlUpdate) {
+            host.showFeedStatusFeedback(
+                feedId = feedId,
+                message = PAUSED_FEED_REFRESH_MESSAGE,
+                isError = true,
+            )
+        }
+        return
+    }
+    val detail = formatErrorDetail(error, FALLBACK_UNREACHABLE)
+    val message =
+        if (postUrlUpdate) {
+            "$STATUS_UPDATED_FEED_URL, but refresh failed ($detail)"
+        } else {
+            "Refresh failed ($detail)"
+        }
+    host.showFeedStatusFeedback(feedId = feedId, message = message, isError = true)
+}
+
+internal suspend fun performRenameFeed(host: MainViewModel, feedId: String, newTitle: String) {
+    val outcome = host.repository.feeds.renameFeedWithOutcome(feedId = feedId, newTitle = newTitle)
+    if (outcome == null) {
+        host.showFeedStatusFeedback(
+            feedId = feedId,
+            message = "Feed rename failed",
+            isError = true,
+            draftSettlement = FeedDraftField.TITLE to FeedDraftSettlementKind.FAILED,
+        )
+        return
+    }
+    val (updatedTitle, changed) = outcome
+    val cleanTitle = stripInlineMathDelimiters(updatedTitle).take(SNACKBAR_TITLE_LIMIT)
+    if (changed) {
+        host.showFeedStatusFeedback(feedId = feedId, message = "Renamed feed to \"$cleanTitle\"")
+    } else {
+        host.showFeedStatusFeedback(
+            feedId = feedId,
+            message = "Feed title is unchanged",
+            draftSettlement = FeedDraftField.TITLE to FeedDraftSettlementKind.UNCHANGED,
+        )
+    }
+}
+
+internal suspend fun performApplyTagToFeed(host: MainViewModel, feedId: String, tagName: String) {
+    val count = host.repository.feeds.applyTagToFeedItems(feedId = feedId, tagName = tagName)
+    val cleanTag = normalizeTagName(tagName)
+    if (cleanTag.isNotBlank()) {
+        val msg =
+            if (count > 0) {
+                "Tagged $count ${entryCountNoun(count)} with #$cleanTag"
+            } else {
+                "All active feed entries already have #$cleanTag"
+            }
+        host.showFeedStatusFeedback(feedId = feedId, message = msg)
+    }
+}
+
+internal suspend fun performToggleFeedArchive(
+    host: MainViewModel,
+    feedId: String,
+    onPaused: (String) -> Unit,
+) {
+    host.repository.feeds
+        .toggleFeedArchive(feedId)
+        .onSuccess { (title, isArchived) ->
+            if (isArchived) {
+                onPaused(feedId)
+            }
+            val verb = if (isArchived) "Paused feed" else "Resumed feed"
+            host.showFeedStatusFeedback(
+                feedId = feedId,
+                message = "$verb \"${title.take(SNACKBAR_TITLE_LIMIT)}\"",
+            )
+        }
+        .onFailure { error ->
+            host.showFeedStatusFeedback(
+                feedId = feedId,
+                message = "Feed update failed (${formatErrorDetail(error, "error")})",
+                isError = true,
+            )
+        }
+}
+
 internal suspend fun performSetFeedType(
     host: MainViewModel,
     feedId: String,
@@ -596,10 +792,14 @@ internal suspend fun performSetFeedType(
         .setFeedType(feedId = feedId, targetType = feedType)
         .onSuccess { updated ->
             val label = if (updated == FeedType.PODCAST) "Podcast" else "RSS / Newsletter"
-            host.showStatusMessage("Updated feed type to $label")
+            host.showFeedStatusFeedback(feedId = feedId, message = "Updated feed type to $label")
         }
         .onFailure { error ->
-            host.showStatusMessage("Feed type update failed (${formatErrorDetail(error, "error")})")
+            host.showFeedStatusFeedback(
+                feedId = feedId,
+                message = "Feed type update failed (${formatErrorDetail(error, "error")})",
+                isError = true,
+            )
         }
 }
 
@@ -617,9 +817,9 @@ internal suspend fun performSetFeedIncludeShorts(
                 state.copy(feedBackfillCursors = state.feedBackfillCursors - feedId)
             }
             val msg = if (enabled) "Including YouTube Shorts" else "Hiding YouTube Shorts"
-            host.showStatusMessage(msg)
+            host.showFeedStatusFeedback(feedId = feedId, message = msg)
         }
-        .onFailure { error -> showFeedUpdateFailure(host, error) }
+        .onFailure { error -> showFeedUpdateFailure(host, feedId, error) }
 }
 
 internal suspend fun performSetFeedFetchFullContent(
@@ -636,9 +836,9 @@ internal suspend fun performSetFeedFetchFullContent(
                 } else {
                     "Using feed content for this feed"
                 }
-            host.showStatusMessage(msg)
+            host.showFeedStatusFeedback(feedId = feedId, message = msg)
         }
-        .onFailure { error -> showFeedUpdateFailure(host, error) }
+        .onFailure { error -> showFeedUpdateFailure(host, feedId, error) }
 }
 
 internal suspend fun performSetFeedShowInInbox(
@@ -650,9 +850,9 @@ internal suspend fun performSetFeedShowInInbox(
         .setFeedShowInInbox(feedId = feedId, showInInbox = showInInbox)
         .onSuccess { enabled ->
             val msg = if (enabled) "Showing feed in Inbox" else "Hidden from Inbox"
-            host.showStatusMessage(msg)
+            host.showFeedStatusFeedback(feedId = feedId, message = msg)
         }
-        .onFailure { error -> showFeedUpdateFailure(host, error) }
+        .onFailure { error -> showFeedUpdateFailure(host, feedId, error) }
 }
 
 internal suspend fun performUpdatePodcastSettings(
@@ -666,14 +866,18 @@ internal suspend fun performUpdatePodcastSettings(
         .onSuccess { updated ->
             host.syncActiveFeedPlayback(feedId = feedId, settings = updated)
             if (!statusMessage.isNullOrBlank()) {
-                host.showStatusMessage(statusMessage)
+                host.showFeedStatusFeedback(feedId = feedId, message = statusMessage)
             }
         }
-        .onFailure { error -> showFeedUpdateFailure(host, error) }
+        .onFailure { error -> showFeedUpdateFailure(host, feedId, error) }
 }
 
-private fun showFeedUpdateFailure(host: MainViewModel, error: Throwable) {
-    host.showStatusMessage("Feed update failed (${formatErrorDetail(error, "error")})")
+private fun showFeedUpdateFailure(host: MainViewModel, feedId: String, error: Throwable) {
+    host.showFeedStatusFeedback(
+        feedId = feedId,
+        message = "Feed update failed (${formatErrorDetail(error, "error")})",
+        isError = true,
+    )
 }
 
 internal fun formatErrorDetail(error: Throwable, fallback: String): String =
@@ -685,6 +889,8 @@ internal fun formatErrorDetail(error: Throwable, fallback: String): String =
 
 internal const val SYNC_STOPPED_MESSAGE = "Sync stopped — synced items kept"
 internal const val SYNC_UP_TO_DATE_MESSAGE = "Synced · Up to date"
+private const val STATUS_UPDATED_FEED_URL = "Updated feed URL"
+private const val FALLBACK_UNREACHABLE = "unreachable"
 private const val LABEL_FEED = "feed"
 private const val LABEL_FEEDS = "feeds"
 private const val LABEL_ENTRY = "entry"
@@ -756,14 +962,23 @@ private fun applyBackfillSuccessState(
     feedId: String,
     updatedCursor: YoutubeBackfillCursor,
     banner: String?,
-): TransientUiState =
-    state.copy(
-        backfillingFeedId = null,
-        feedBackfillCursors = state.feedBackfillCursors + (feedId to updatedCursor),
-        undoEvent = if (banner != null) null else state.undoEvent,
-        statusBanner = banner ?: state.statusBanner,
-        messageSequence = if (banner != null) state.messageSequence + 1 else state.messageSequence,
-    )
+): TransientUiState {
+    val base =
+        state.copy(
+            backfillingFeedId = null,
+            feedBackfillCursors = state.feedBackfillCursors + (feedId to updatedCursor),
+        )
+    return if (banner != null) {
+        applyFeedStatusFeedbackToTransientState(
+            current = base,
+            feedId = feedId,
+            message = banner,
+            isError = false,
+        )
+    } else {
+        base
+    }
+}
 
 private fun clearStaleBackfillingFeed(state: TransientUiState, feedId: String): TransientUiState =
     state.copy(
@@ -796,12 +1011,16 @@ internal fun applyBackfillFailure(
             )
     host.updateTransient { state ->
         if (isStillValid()) {
-            state.copy(
-                backfillingFeedId = null,
-                feedBackfillCursors = state.feedBackfillCursors + (feedId to failedCursor),
-                undoEvent = null,
-                statusBanner = "Could not load older videos ($detail)",
-                messageSequence = state.messageSequence + 1,
+            val base =
+                state.copy(
+                    backfillingFeedId = null,
+                    feedBackfillCursors = state.feedBackfillCursors + (feedId to failedCursor),
+                )
+            applyFeedStatusFeedbackToTransientState(
+                current = base,
+                feedId = feedId,
+                message = "Could not load older videos ($detail)",
+                isError = true,
             )
         } else {
             clearStaleBackfillingFeed(state, feedId)

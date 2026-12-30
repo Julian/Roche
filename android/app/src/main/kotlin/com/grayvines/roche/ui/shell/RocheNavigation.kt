@@ -62,6 +62,9 @@ internal val List<RocheNavKey>.scopedInboxKey: RocheNavKey.ScopedInbox?
 internal val List<RocheNavKey>.selectedFeedId: String?
     get() = scopedInboxKey?.feedId
 
+internal val List<RocheNavKey>.topScopedFeedId: String?
+    get() = (lastOrNull() as? RocheNavKey.ScopedInbox)?.feedId
+
 internal val List<RocheNavKey>.selectedTag: String?
     get() = scopedInboxKey?.tag
 

@@ -53,6 +53,8 @@ private data class ModalDataPayload(
     val tags: List<TagItem> = emptyList(),
     val feeds: List<FeedItem> = emptyList(),
     val feedBatchDismissSummary: InboxBatchDismissSummary? = null,
+    val viewingFeedId: String? = null,
+    val refreshingFeedIds: Set<String> = emptySet(),
     val subscribedFeedIds: Set<String> = emptySet(),
     val boards: List<BoardSummary> = emptyList(),
     val boardItems: Map<String, List<BoardItemView>> = emptyMap(),
@@ -166,9 +168,27 @@ internal class ShellModalController(
                 if (modal == null) {
                     ModalUiState()
                 } else {
+                    val initialFeedContextId = modal.feedContextId
+                    val initialRefreshingFeeds =
+                        if (
+                            initialFeedContextId != null &&
+                                initialFeedContextId in env.transientState.value.refreshingFeedIds
+                        ) {
+                            setOf(initialFeedContextId)
+                        } else {
+                            emptySet()
+                        }
                     assembleState(
                         modalAndPayload =
-                            modal to ModalDataPayload(activeTab = env.navBackStack.value.activeTab),
+                            modal to
+                                ModalDataPayload(
+                                    activeTab = env.navBackStack.value.activeTab,
+                                    viewingFeedId =
+                                        initialFeedContextId?.let {
+                                            env.navBackStack.value.topScopedFeedId
+                                        },
+                                    refreshingFeedIds = initialRefreshingFeeds,
+                                ),
                         rawSettings = env.currentRawSettings(),
                         signals =
                             ModalSignals(
@@ -338,15 +358,24 @@ internal class ShellModalController(
                 }
                 .distinctUntilChanged(),
             env.transientState
-                .map { it.backfillingFeedId to it.feedBackfillCursors }
+                .map {
+                    FeedContextTransientSlice(
+                        backfillingFeedId = it.backfillingFeedId,
+                        cursors = it.feedBackfillCursors,
+                        isRefreshing = feedId in it.refreshingFeedIds,
+                    )
+                }
                 .distinctUntilChanged(),
-        ) { data, (backfillingId, cursors) ->
+            env.navBackStack.map { it.topScopedFeedId }.distinctUntilChanged(),
+        ) { data, transient, viewingFeedId ->
             ModalDataPayload(
                 feeds = listOfNotNull(data.feed),
                 tags = data.tags,
                 feedBatchDismissSummary = data.batchDismissSummary,
-                backfillingFeedId = backfillingId,
-                feedBackfillCursors = cursors,
+                viewingFeedId = viewingFeedId,
+                refreshingFeedIds = if (transient.isRefreshing) setOf(feedId) else emptySet(),
+                backfillingFeedId = transient.backfillingFeedId,
+                feedBackfillCursors = transient.cursors,
             )
         }
 
@@ -524,6 +553,8 @@ internal class ShellModalController(
             tags = payload.tags,
             feeds = payload.feeds,
             feedBatchDismissSummary = payload.feedBatchDismissSummary,
+            viewingFeedId = payload.viewingFeedId,
+            refreshingFeedIds = payload.refreshingFeedIds,
             subscribedFeedIds =
                 payload.subscribedFeedIds.ifEmpty { payload.feeds.mapTo(HashSet()) { it.id } },
             boards = payload.boards,
@@ -561,8 +592,15 @@ internal fun normalizeModalForQueryKey(modal: ActiveModalSheet?): ActiveModalShe
     when (modal) {
         is ActiveModalSheet.LinkEntry -> modal.copy(hasUpdates = false)
         is ActiveModalSheet.AddUrlOrFeed -> modal.copy(isSubmitting = false, errorMessage = null)
+        is ActiveModalSheet.FeedContext -> modal.copy(feedback = null, draftSettlement = null)
         else -> modal
     }
+
+private data class FeedContextTransientSlice(
+    val backfillingFeedId: String?,
+    val cursors: Map<String, YoutubeBackfillCursor>,
+    val isRefreshing: Boolean,
+)
 
 private data class CatalogModalBundle(
     val editing: CatalogEntryItem?,

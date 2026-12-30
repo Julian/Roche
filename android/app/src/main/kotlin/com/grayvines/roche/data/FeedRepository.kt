@@ -263,7 +263,10 @@ internal constructor(
             }
         }
 
-    internal suspend fun renameFeed(feedId: String, newTitle: String): String? =
+    internal suspend fun renameFeedWithOutcome(
+        feedId: String,
+        newTitle: String,
+    ): Pair<String, Boolean>? =
         withContext(dispatchers.default) {
             val cleanTitle = newTitle.trim()
             if (cleanTitle.isBlank()) {
@@ -276,10 +279,16 @@ internal constructor(
                         if (changed) {
                             mutationNotifier.notifyLocalMutation()
                         }
-                        cleanTitle
+                        cleanTitle to changed
                     }
             }
         }
+
+    internal suspend fun renameFeed(feedId: String, newTitle: String): String? =
+        renameFeedWithOutcome(feedId = feedId, newTitle = newTitle)?.first
+
+    internal suspend fun isFeedActive(feedId: String): Boolean =
+        withContext(dispatchers.default) { dao.getFeedById(feedId)?.isActive == true }
 
     internal suspend fun updateFeedUrl(
         feedId: String,

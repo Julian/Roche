@@ -19,6 +19,28 @@ enum class LinkEntrySheetMode {
     REBROADCAST,
 }
 
+data class FeedSheetFeedback(
+    val message: String,
+    val isError: Boolean = false,
+    val sequence: Long = 0L,
+)
+
+enum class FeedDraftField {
+    TITLE,
+    URL,
+}
+
+enum class FeedDraftSettlementKind {
+    UNCHANGED,
+    FAILED,
+}
+
+data class FeedDraftSettlement(
+    val field: FeedDraftField,
+    val kind: FeedDraftSettlementKind,
+    val sequence: Long,
+)
+
 sealed interface ActiveModalSheet {
     data class EntryContext(val entryId: String) : ActiveModalSheet
 
@@ -29,7 +51,11 @@ sealed interface ActiveModalSheet {
         val hasUpdates: Boolean = false,
     ) : ActiveModalSheet
 
-    data class FeedContext(val feedId: String) : ActiveModalSheet
+    data class FeedContext(
+        val feedId: String,
+        val feedback: FeedSheetFeedback? = null,
+        val draftSettlement: FeedDraftSettlement? = null,
+    ) : ActiveModalSheet
 
     data class FeedLinks(
         val preselectedFeedId: String? = null,
@@ -113,8 +139,11 @@ internal val ActiveModalSheet?.entryContextId: String?
 internal val ActiveModalSheet?.linkEntry: ActiveModalSheet.LinkEntry?
     get() = this as? ActiveModalSheet.LinkEntry
 
+internal val ActiveModalSheet?.feedContext: ActiveModalSheet.FeedContext?
+    get() = this as? ActiveModalSheet.FeedContext
+
 internal val ActiveModalSheet?.feedContextId: String?
-    get() = (this as? ActiveModalSheet.FeedContext)?.feedId
+    get() = feedContext?.feedId
 
 internal val ActiveModalSheet?.feedLinks: ActiveModalSheet.FeedLinks?
     get() = this as? ActiveModalSheet.FeedLinks

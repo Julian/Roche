@@ -1076,13 +1076,14 @@ internal fun resolveInboxHeaderActionSlots(
     hasScopedFeedSettings: Boolean,
     unarchivedCount: Int,
     keepOverflowMounted: Boolean = false,
+    isFeedScoped: Boolean = hasScopedFeedSettings,
 ): List<InboxHeaderActionSlot> = buildList {
     if (hasTags) {
         add(InboxHeaderActionSlot.TAG_FILTER)
     }
     if (hasScopedFeedSettings) {
         add(InboxHeaderActionSlot.FEED_SETTINGS)
-    } else if (unarchivedCount > 0 || keepOverflowMounted) {
+    } else if (!isFeedScoped && (unarchivedCount > 0 || keepOverflowMounted)) {
         add(InboxHeaderActionSlot.OVERFLOW_MENU)
     }
 }
@@ -1114,6 +1115,7 @@ private fun InboxHeaderActions(
             unarchivedCount = dismissSummary.dismissibleCount,
             keepOverflowMounted =
                 overflowMenuExpanded || isBatchDismissSummaryPending && hasOverflowCandidates,
+            isFeedScoped = selectedFeedId != null,
         )
     slots.forEach { slot ->
         when (slot) {
