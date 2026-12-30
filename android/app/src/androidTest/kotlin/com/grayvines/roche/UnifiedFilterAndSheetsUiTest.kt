@@ -74,34 +74,40 @@ class UnifiedFilterAndSheetsUiTest {
             }
         }
 
-        // Blank subscribe sheet has submit disabled and podcast toggle visible; passes ATF
+        // Blank subscribe sheet has submit disabled and 3-option feed type selector visible;
+        // passes ATF
         composeRule.onNodeWithTag("add_sheet_submit_btn").assertIsNotEnabled()
-        composeRule.onNodeWithTag("add_feed_podcast_toggle").assertIsDisplayed()
+        composeRule.onNodeWithTag("add_feed_type_selector").assertIsDisplayed()
+        composeRule.onNodeWithTag("add_feed_type_auto").assertIsDisplayed()
+        composeRule.onNodeWithTag("add_feed_type_rss").assertIsDisplayed()
+        composeRule.onNodeWithTag("add_feed_type_podcast").assertIsDisplayed()
         composeRule.onRoot().tryPerformAccessibilityChecks()
 
-        // Switching to Queue on a blank form and cancelling dismisses cleanly without dirty dialog
+        // Switching to Queue on a blank form and back to Subscribe Feed works cleanly
         composeRule.onNodeWithTag("add_mode_want_to_read").performClick()
         composeRule.onNodeWithTag("add_mode_subscribe_feed").performClick()
 
-        // YouTube video URL hides podcast toggle and announces YouTube detection
+        // YouTube video URL hides feed type selector and announces YouTube detection
         composeRule
             .onNodeWithTag("add_sheet_url_input")
             .performTextReplacement("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
         composeRule.onNodeWithTag("add_feed_youtube_detected").assertIsDisplayed()
-        composeRule.onNodeWithTag("add_feed_podcast_toggle").assertDoesNotExist()
+        composeRule.onNodeWithTag("add_feed_type_selector").assertDoesNotExist()
 
-        // arXiv feed hides podcast toggle and announces arXiv detection
+        // arXiv feed hides feed type selector and announces arXiv detection
         composeRule
             .onNodeWithTag("add_sheet_url_input")
             .performTextReplacement("https://rss.arxiv.org/rss/cs.AI")
         composeRule.onNodeWithTag("add_feed_arxiv_detected").assertIsDisplayed()
-        composeRule.onNodeWithTag("add_feed_podcast_toggle").assertDoesNotExist()
+        composeRule.onNodeWithTag("add_feed_type_selector").assertDoesNotExist()
 
-        // Regular feed URL restores podcast toggle and submits FeedType.PODCAST when toggled ON
+        // Podcast URL restores feed type selector, announces auto-detection, and honors explicit
+        // Podcast selection
         composeRule
             .onNodeWithTag("add_sheet_url_input")
             .performTextReplacement("https://example.com/podcast.xml")
-        composeRule.onNodeWithTag("add_feed_podcast_toggle").performScrollTo().performClick()
+        composeRule.onNodeWithTag("add_feed_podcast_detected").assertIsDisplayed()
+        composeRule.onNodeWithTag("add_feed_type_podcast").performScrollTo().performClick()
         composeRule.onNodeWithTag("add_sheet_submit_btn").assertIsEnabled().performClick()
         assertEquals("https://example.com/podcast.xml", savedUrl)
         assertEquals(FeedType.PODCAST, savedType)

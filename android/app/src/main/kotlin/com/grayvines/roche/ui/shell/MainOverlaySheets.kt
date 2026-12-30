@@ -253,8 +253,17 @@ private fun AddUrlOrFeedSheetSlot(
         initialUrl = addModal.prefilledUrl,
         initialTitle = addModal.prefilledTitle,
         defaultMode = defaultMode,
+        initialHintedFeedType = addModal.hintedFeedType,
+        sheetInstanceId = addModal.instanceId,
+        isSubmitting = addModal.isSubmitting,
+        errorMessage = addModal.errorMessage,
+        onClearError = { onAction(MainAction.ClearAddSheetError) },
         onDismiss = { onAction(MainAction.CloseAddSheet) },
         onSave = { url, title, tags, mode, feedType, showInInbox ->
+            val effectiveHint =
+                addModal.hintedFeedType?.takeIf {
+                    url.trim() == addModal.prefilledUrl.trim() && feedType == null
+                }
             onAction(
                 MainAction.SaveUrlOrFeed(
                     url = url,
@@ -263,6 +272,7 @@ private fun AddUrlOrFeedSheetSlot(
                     mode = mode,
                     feedType = feedType,
                     showInInbox = showInInbox,
+                    hintedFeedType = effectiveHint,
                 )
             )
         },

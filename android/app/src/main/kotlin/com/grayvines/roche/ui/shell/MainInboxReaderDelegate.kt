@@ -1,8 +1,8 @@
 package com.grayvines.roche.ui.shell
 
 import com.grayvines.roche.core.WANT_TO_READ_TITLE
-import com.grayvines.roche.core.extractCleanDomain
-import com.grayvines.roche.core.isLikelyFeedUrl
+import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.ArchiveRevisionStamp
@@ -11,9 +11,10 @@ import com.grayvines.roche.data.BATCH_DISMISS_NEW_ITEMS_ARRIVED_MESSAGE
 import com.grayvines.roche.data.BatchDismissOutcome
 import com.grayvines.roche.data.SaveUrlResult
 import com.grayvines.roche.data.computeRequiredArchiveStamp
+import com.grayvines.roche.data.feeds.isLikelyAddFeedInput
 import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
+import com.grayvines.roche.data.formatFeedSubscribeSuccessMessage
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
-import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.ui.boards.BoardsFeatureModel
@@ -22,6 +23,8 @@ import com.grayvines.roche.ui.queue.QueueFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureModel
 import com.grayvines.roche.ui.reader.isPdfLikeEntry
 import com.grayvines.roche.ui.search.SearchFeatureModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.StateFlow
 
 internal class MainInboxReaderDelegate(
@@ -43,12 +46,18 @@ internal class MainInboxReaderDelegate(
             readOverlayMap = { it.optimisticArchives },
             updateOverlayMap = { current, next -> current.copy(optimisticArchives = next) },
         )
+    private var addSheetSubmissionJob: Job? = null
 
     internal val archiveSettlementTick: StateFlow<Long>
         get() = archiveCoordinator.finishTick
 
     internal val starSettlementTick: StateFlow<Long>
         get() = starCoordinator.finishTick
+
+    internal fun cancelAddSheetSubmission() {
+        addSheetSubmissionJob?.cancel()
+        addSheetSubmissionJob = null
+    }
 
     internal fun prepareOptimisticToggleArchive(entry: InboxEntry): suspend () -> Unit =
         prepareOptimisticToggleArchiveOp(host, archiveCoordinator, entry)
@@ -186,15 +195,7 @@ internal class MainInboxReaderDelegate(
                     tagName = action.tagName,
                 )
             is MainAction.UpdateReadProgress -> updateReadProgress(action.entryId, action.progress)
-            is MainAction.SaveUrlOrFeed ->
-                performSaveUrl(
-                    url = action.url,
-                    titleOverride = action.titleOverride,
-                    tagCsv = action.tagCsv,
-                    explicitMode = action.mode,
-                    feedType = action.feedType,
-                    showInInbox = action.showInInbox,
-                )
+            is MainAction.SaveUrlOrFeed -> performSaveUrl(action)
             is MainAction.ToggleArchive,
             is MainAction.DeleteEntry,
             is MainAction.ArchiveVisibleEntries,
@@ -497,99 +498,36 @@ internal class MainInboxReaderDelegate(
             }
     }
 
-    private suspend fun performSaveUrl(
-        url: String,
-        titleOverride: String?,
-        tagCsv: String,
-        explicitMode: AddSheetMode?,
-        feedType: FeedType? = null,
-        showInInbox: Boolean? = null,
-    ) {
-        val rawTrimmed = url.trim()
+    private suspend fun performSaveUrl(action: MainAction.SaveUrlOrFeed) {
+        val rawTrimmed = action.url.trim()
         if (rawTrimmed.isEmpty()) return
-        val resolvedMode =
-            explicitMode
-                ?: if (isLikelyFeedUrl(normalizeUserSubmittedUrl(rawTrimmed))) {
-                    AddSheetMode.SUBSCRIBE_FEED
-                } else {
-                    AddSheetMode.WANT_TO_READ
-                }
-        val cleanUrl =
-            normalizeUserSubmittedUrl(
-                rawInput = rawTrimmed,
-                rewriteYoutubeFeedUrls = resolvedMode == AddSheetMode.SUBSCRIBE_FEED,
-            )
-        if (cleanUrl.isBlank()) return
-        if (resolvedMode != AddSheetMode.SUBSCRIBE_FEED) {
-            searchFeature.closeSearch()
-            host.navController.closeSearch()
-            readerFeature.closeReader()
-            host.navController.closeAllReaders()
-        }
-        host.updateTransient {
-            it.copy(
-                activeModal = it.activeModal.clearAddSheet(),
-                undoEvent = null,
+        val activeModal = host.currentTransientState().activeModal.addUrlOrFeed
+        if (activeModal?.isSubmitting == true) return
+        val modalInstanceId = activeModal?.instanceId
+        val currentJob = currentCoroutineContext()[Job]
+        if (modalInstanceId != null) {
+            addSheetSubmissionJob = currentJob
+            updateAddSheetSubmissionState(
+                host = host,
+                expectedInstanceId = modalInstanceId,
+                isSubmitting = true,
+                errorMessage = null,
             )
         }
-        if (resolvedMode == AddSheetMode.SUBSCRIBE_FEED) {
-            performSubscribeFeedAction(cleanUrl, titleOverride, feedType, showInInbox)
-        } else {
-            val created =
-                host.repository.feeds.addUrlToWantToRead(
-                    inputUrl = cleanUrl,
-                    titleOverride = titleOverride,
-                    tagCsv = tagCsv,
-                )
-            val queueLabel = created.queueTitle ?: WANT_TO_READ_TITLE
-            val cleanTitle = stripInlineMathDelimiters(created.title).take(SNACKBAR_TITLE_LIMIT)
-            host.showStatusMessage("Added to $queueLabel · \"$cleanTitle\"")
-        }
-    }
-
-    private suspend fun performSubscribeFeedAction(
-        url: String,
-        titleOverride: String?,
-        feedType: FeedType? = null,
-        showInInbox: Boolean? = null,
-    ) {
-        val hostLabel = extractCleanDomain(url).ifBlank { url }.take(SNACKBAR_TITLE_LIMIT)
-        val kindLabel =
-            when (feedType) {
-                FeedType.PODCAST -> "podcast"
-                FeedType.YOUTUBE -> "YouTube"
-                else -> "RSS"
-            }
-        host.showStatusMessage("Finding $kindLabel feed for $hostLabel…")
-        if (host.repository.feeds.hasBackgroundScope) {
-            host.repository.feeds.subscribeFeedInBackground(
-                inputUrl = url,
-                titleOverride = titleOverride,
-                feedType = feedType,
-                showInInbox = showInInbox,
-                onComplete = ::handleSubscribeFeedResult,
+        try {
+            executeAddSheetSaveUrl(
+                host = host,
+                searchFeature = searchFeature,
+                readerFeature = readerFeature,
+                action = action,
+                rawTrimmed = rawTrimmed,
+                modalInstanceId = modalInstanceId,
             )
-        } else {
-            val result =
-                host.repository.feeds.discoverAndSubscribeFeed(
-                    inputUrl = url,
-                    titleOverride = titleOverride,
-                    feedType = feedType,
-                    showInInbox = showInInbox,
-                )
-            handleSubscribeFeedResult(result)
+        } finally {
+            if (addSheetSubmissionJob === currentJob) {
+                addSheetSubmissionJob = null
+            }
         }
-    }
-
-    private fun handleSubscribeFeedResult(result: Result<SaveUrlResult>) {
-        result
-            .onSuccess { saved ->
-                val cleanTitle = stripInlineMathDelimiters(saved.title).take(SNACKBAR_TITLE_LIMIT)
-                host.showStatusMessage("Subscribed \"$cleanTitle\"")
-            }
-            .onFailure { err ->
-                host.showStatusMessage(err.message ?: "Could not subscribe to feed")
-            }
     }
 
     private suspend fun performSetFeedAutoDownload(feedId: String, enabled: Boolean) {
@@ -610,6 +548,171 @@ internal class MainInboxReaderDelegate(
         val activeEntry = currentEntryId?.let { id -> host.repository.inbox.loadInboxEntry(id) }
         if (activeEntry?.feedId == feedId && clamped != null) {
             host.playerController.setPlaybackSpeed(clamped)
+        }
+    }
+}
+
+internal suspend fun executeAddSheetSaveUrl(
+    host: MainViewModel,
+    searchFeature: SearchFeatureModel,
+    readerFeature: ReaderFeatureModel,
+    action: MainAction.SaveUrlOrFeed,
+    rawTrimmed: String,
+    modalInstanceId: Long?,
+) {
+    val resolvedMode =
+        action.mode
+            ?: if (isLikelyAddFeedInput(rawTrimmed)) {
+                AddSheetMode.SUBSCRIBE_FEED
+            } else {
+                AddSheetMode.WANT_TO_READ
+            }
+    if (resolvedMode == AddSheetMode.SUBSCRIBE_FEED) {
+        val result =
+            host.repository.feeds.discoverAndSubscribeFeed(
+                inputUrl = rawTrimmed,
+                titleOverride = action.titleOverride,
+                feedType = action.feedType,
+                showInInbox = action.showInInbox,
+                hintedFeedType = action.hintedFeedType,
+            )
+        handleAddSheetSubscribeFeedResult(host, modalInstanceId, result)
+    } else {
+        executeAddSheetQueueSave(
+            host = host,
+            searchFeature = searchFeature,
+            readerFeature = readerFeature,
+            expectedInstanceId = modalInstanceId,
+            rawUrl = rawTrimmed,
+            titleOverride = action.titleOverride,
+            tagCsv = action.tagCsv,
+        )
+    }
+}
+
+private suspend fun executeAddSheetQueueSave(
+    host: MainViewModel,
+    searchFeature: SearchFeatureModel,
+    readerFeature: ReaderFeatureModel,
+    expectedInstanceId: Long?,
+    rawUrl: String,
+    titleOverride: String?,
+    tagCsv: String,
+) {
+    runSuspendCatching {
+        val cleanUrl = normalizeUserSubmittedUrl(rawInput = rawUrl, rewriteYoutubeFeedUrls = false)
+        require(cleanUrl.isNotBlank() && (isLocalPdfUrl(cleanUrl) || isSyncableItemUrl(cleanUrl))) {
+            "Enter a valid http:// or https:// URL"
+        }
+        host.repository.feeds.addUrlToWantToRead(
+            inputUrl = cleanUrl,
+            titleOverride = titleOverride,
+            tagCsv = tagCsv,
+        )
+    }
+        .onSuccess { created ->
+            if (isAddSheetStillCurrent(host, expectedInstanceId)) {
+                searchFeature.closeSearch()
+                host.navController.closeSearch()
+                readerFeature.closeReader()
+                host.navController.closeAllReaders()
+                clearMatchingAddSheet(host, expectedInstanceId)
+                val queueLabel = created.queueTitle ?: WANT_TO_READ_TITLE
+                val cleanTitle = stripInlineMathDelimiters(created.title).take(SNACKBAR_TITLE_LIMIT)
+                host.showStatusMessage("Added to $queueLabel · \"$cleanTitle\"")
+            }
+        }
+        .onFailure { err ->
+            reportAddSheetFailure(host, expectedInstanceId, err.message ?: "Could not save URL")
+        }
+}
+
+private fun handleAddSheetSubscribeFeedResult(
+    host: MainViewModel,
+    expectedInstanceId: Long?,
+    result: Result<SaveUrlResult>,
+) {
+    result
+        .onSuccess { saved ->
+            if (isAddSheetStillCurrent(host, expectedInstanceId)) {
+                val stack = host.navController.current()
+                val insideReader =
+                    stack.selectedReaderEntryId != null || stack.selectedBoardReader != null
+                val targetFeedId = saved.feedId?.takeIf { it.isNotBlank() }
+                clearMatchingAddSheet(host, expectedInstanceId)
+                if (!insideReader && targetFeedId != null) {
+                    host.dispatch(MainAction.FilterByFeed(targetFeedId))
+                }
+                host.showStatusMessage(
+                    formatFeedSubscribeSuccessMessage(
+                        title = saved.title,
+                        outcome = saved.subscribeOutcome,
+                        maxTitleLength = SNACKBAR_TITLE_LIMIT,
+                    )
+                )
+            }
+        }
+        .onFailure { err ->
+            reportAddSheetFailure(
+                host = host,
+                expectedInstanceId = expectedInstanceId,
+                message = err.message ?: "Could not subscribe to feed",
+            )
+        }
+}
+
+private fun isAddSheetStillCurrent(host: MainViewModel, expectedInstanceId: Long?): Boolean =
+    expectedInstanceId == null ||
+        host.currentTransientState().activeModal.addUrlOrFeed?.instanceId == expectedInstanceId
+
+private fun clearMatchingAddSheet(host: MainViewModel, expectedInstanceId: Long?) {
+    host.updateTransient { current ->
+        val addModal = current.activeModal.addUrlOrFeed
+        val nextModal =
+            if (
+                addModal != null &&
+                    (expectedInstanceId == null || addModal.instanceId == expectedInstanceId)
+            ) {
+                null
+            } else {
+                current.activeModal
+            }
+        current.copy(activeModal = nextModal, undoEvent = null)
+    }
+}
+
+internal fun updateAddSheetSubmissionState(
+    host: MainViewModel,
+    expectedInstanceId: Long?,
+    isSubmitting: Boolean,
+    errorMessage: String?,
+) {
+    if (expectedInstanceId == null) return
+    host.updateActiveModal { modal ->
+        val addModal = modal as? ActiveModalSheet.AddUrlOrFeed
+        if (addModal != null && addModal.instanceId == expectedInstanceId) {
+            addModal.copy(isSubmitting = isSubmitting, errorMessage = errorMessage)
+        } else {
+            modal
+        }
+    }
+}
+
+private fun reportAddSheetFailure(
+    host: MainViewModel,
+    expectedInstanceId: Long?,
+    message: String,
+) {
+    if (expectedInstanceId == null) {
+        host.showStatusMessage(message)
+        return
+    }
+    host.updateActiveModal { modal ->
+        val addModal = modal as? ActiveModalSheet.AddUrlOrFeed
+        if (addModal != null && addModal.instanceId == expectedInstanceId) {
+            addModal.copy(isSubmitting = false, errorMessage = message)
+        } else {
+            modal
         }
     }
 }

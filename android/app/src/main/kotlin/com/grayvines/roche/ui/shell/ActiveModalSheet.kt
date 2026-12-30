@@ -2,6 +2,7 @@ package com.grayvines.roche.ui.shell
 
 import com.grayvines.roche.data.feeds.AntennaPodImportReport
 import com.grayvines.roche.model.EntryKind
+import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.playback.PlayerDrawerTab
 import com.grayvines.roche.playback.cast.CastRemoteMediaState
 import com.grayvines.roche.playback.smarttube.SmartTubePlaybackState
@@ -39,6 +40,10 @@ sealed interface ActiveModalSheet {
         val prefilledUrl: String = "",
         val prefilledTitle: String = "",
         val preferSubscribeFeed: Boolean = false,
+        val hintedFeedType: FeedType? = null,
+        val isSubmitting: Boolean = false,
+        val errorMessage: String? = null,
+        val instanceId: Long = 0L,
     ) : ActiveModalSheet
 
     data object AddBoard : ActiveModalSheet

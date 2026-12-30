@@ -167,7 +167,8 @@ internal class ShellModalController(
                     ModalUiState()
                 } else {
                     assembleState(
-                        modalAndPayload = modal to ModalDataPayload(),
+                        modalAndPayload =
+                            modal to ModalDataPayload(activeTab = env.navBackStack.value.activeTab),
                         rawSettings = env.currentRawSettings(),
                         signals =
                             ModalSignals(
@@ -557,7 +558,11 @@ internal class ShellModalController(
 }
 
 internal fun normalizeModalForQueryKey(modal: ActiveModalSheet?): ActiveModalSheet? =
-    if (modal is ActiveModalSheet.LinkEntry) modal.copy(hasUpdates = false) else modal
+    when (modal) {
+        is ActiveModalSheet.LinkEntry -> modal.copy(hasUpdates = false)
+        is ActiveModalSheet.AddUrlOrFeed -> modal.copy(isSubmitting = false, errorMessage = null)
+        else -> modal
+    }
 
 private data class CatalogModalBundle(
     val editing: CatalogEntryItem?,

@@ -28,6 +28,7 @@ import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.feeds.MAX_ANTENNAPOD_DB_BYTES
 import com.grayvines.roche.data.sync.PeerSyncScheduler
+import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ThemeMode
@@ -206,27 +207,39 @@ class MainActivity : ComponentActivity() {
             currentIntent.action = Intent.ACTION_MAIN
             viewModel.dispatch(MainAction.OpenFullscreenPlayer)
         }
-        val prefillUrl = currentIntent.getStringExtra(EXTRA_SHARE_PREFILL_URL)?.trim().orEmpty()
-        if (prefillUrl.isNotEmpty()) {
-            val prefillTitle =
-                currentIntent.getStringExtra(EXTRA_SHARE_PREFILL_TITLE)?.trim().orEmpty()
-            val errorMsg = currentIntent.getStringExtra(EXTRA_SHARE_ERROR_MESSAGE)?.trim().orEmpty()
-            val preferFeed = currentIntent.getBooleanExtra(EXTRA_SHARE_PREFILL_IS_FEED, false)
-            currentIntent.removeExtra(EXTRA_SHARE_PREFILL_URL)
-            currentIntent.removeExtra(EXTRA_SHARE_PREFILL_TITLE)
-            currentIntent.removeExtra(EXTRA_SHARE_ERROR_MESSAGE)
-            currentIntent.removeExtra(EXTRA_SHARE_PREFILL_IS_FEED)
-            viewModel.dispatch(
-                MainAction.OpenAddSheet(
-                    prefilledUrl = prefillUrl,
-                    prefilledTitle = prefillTitle,
-                    preferSubscribeFeed = preferFeed,
-                )
-            )
-            if (errorMsg.isNotEmpty()) {
-                viewModel.showStatusMessage(errorMsg)
-            }
+        val openFeedCommand = consumeOpenFeedIntentExtra(currentIntent)
+        if (openFeedCommand != null) {
+            viewModel.dispatch(MainAction.FilterByFeed(openFeedCommand.feedId))
+            openFeedCommand.statusMessage?.let(viewModel::showStatusMessage)
+        } else {
+            consumeSharePrefillAction(currentIntent)?.let(viewModel::dispatch)
         }
+    }
+
+    private fun consumeSharePrefillAction(currentIntent: Intent): MainAction.OpenAddSheet? {
+        val prefillUrl = currentIntent.getStringExtra(EXTRA_SHARE_PREFILL_URL)?.trim().orEmpty()
+        if (prefillUrl.isEmpty()) return null
+        val prefillTitle = currentIntent.getStringExtra(EXTRA_SHARE_PREFILL_TITLE)?.trim().orEmpty()
+        val errorMsg = currentIntent.getStringExtra(EXTRA_SHARE_ERROR_MESSAGE)?.trim().orEmpty()
+        val preferFeed = currentIntent.getBooleanExtra(EXTRA_SHARE_PREFILL_IS_FEED, false)
+        val hintedFeedType =
+            currentIntent
+                .getStringExtra(EXTRA_SHARE_PREFILL_HINTED_FEED_TYPE)
+                ?.trim()
+                ?.takeIf { it.equals(FeedType.PODCAST.wireValue, ignoreCase = true) }
+                ?.let { FeedType.PODCAST }
+        currentIntent.removeExtra(EXTRA_SHARE_PREFILL_URL)
+        currentIntent.removeExtra(EXTRA_SHARE_PREFILL_TITLE)
+        currentIntent.removeExtra(EXTRA_SHARE_ERROR_MESSAGE)
+        currentIntent.removeExtra(EXTRA_SHARE_PREFILL_IS_FEED)
+        currentIntent.removeExtra(EXTRA_SHARE_PREFILL_HINTED_FEED_TYPE)
+        return MainAction.OpenAddSheet(
+            prefilledUrl = prefillUrl,
+            prefilledTitle = prefillTitle,
+            preferSubscribeFeed = preferFeed,
+            hintedFeedType = hintedFeedType,
+            initialErrorMessage = errorMsg.ifEmpty { null },
+        )
     }
 
     private fun shareTextLink(title: String, url: String) {
@@ -354,6 +367,9 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        internal const val EXTRA_OPEN_FEED_ID = "com.grayvines.roche.EXTRA_OPEN_FEED_ID"
+        internal const val EXTRA_OPEN_FEED_STATUS_MESSAGE =
+            "com.grayvines.roche.EXTRA_OPEN_FEED_STATUS_MESSAGE"
         internal const val EXTRA_SHARE_PREFILL_URL = "com.grayvines.roche.EXTRA_SHARE_PREFILL_URL"
         internal const val EXTRA_SHARE_PREFILL_TITLE =
             "com.grayvines.roche.EXTRA_SHARE_PREFILL_TITLE"
@@ -361,6 +377,8 @@ class MainActivity : ComponentActivity() {
             "com.grayvines.roche.EXTRA_SHARE_ERROR_MESSAGE"
         internal const val EXTRA_SHARE_PREFILL_IS_FEED =
             "com.grayvines.roche.EXTRA_SHARE_PREFILL_IS_FEED"
+        internal const val EXTRA_SHARE_PREFILL_HINTED_FEED_TYPE =
+            "com.grayvines.roche.EXTRA_SHARE_PREFILL_HINTED_FEED_TYPE"
         private const val ANTENNAPOD_STAGING_DIR = "antennapod-import"
         private val ALLOWED_EXTERNAL_SCHEMES = setOf("http", "https", "mailto")
         private val OPML_MIME_TYPES = arrayOf("text/xml", "application/xml", "text/x-opml", "*/*")
@@ -376,6 +394,32 @@ class MainActivity : ComponentActivity() {
 
 private const val BYTES_PER_MIB = 1024L * 1024L
 private const val STALE_TEMP_MAX_AGE_MS = 60L * 60L * 1_000L
+
+internal data class OpenFeedIntentCommand(
+    val feedId: String,
+    val statusMessage: String?,
+)
+
+internal fun consumeOpenFeedIntentExtras(
+    readExtra: (String) -> String?,
+    removeExtra: (String) -> Unit,
+): OpenFeedIntentCommand? {
+    val feedId = readExtra(MainActivity.EXTRA_OPEN_FEED_ID)?.trim().orEmpty()
+    if (feedId.isEmpty()) return null
+    val statusMessage =
+        readExtra(MainActivity.EXTRA_OPEN_FEED_STATUS_MESSAGE)?.trim()?.takeIf { it.isNotEmpty() }
+    removeExtra(MainActivity.EXTRA_OPEN_FEED_ID)
+    removeExtra(MainActivity.EXTRA_OPEN_FEED_STATUS_MESSAGE)
+    return OpenFeedIntentCommand(feedId = feedId, statusMessage = statusMessage)
+}
+
+internal fun consumeOpenFeedIntentExtra(intent: Intent?): OpenFeedIntentCommand? {
+    val current = intent ?: return null
+    return consumeOpenFeedIntentExtras(
+        readExtra = current::getStringExtra,
+        removeExtra = current::removeExtra,
+    )
+}
 
 internal fun sweepStaleAntennaPodTempFiles(dir: File) {
     val cutoff = System.currentTimeMillis() - STALE_TEMP_MAX_AGE_MS

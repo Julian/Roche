@@ -16,9 +16,9 @@ use roche_core::{
         strip_youtube_playlist_prefix, validate_branded_https_url_for_scheme,
     },
     feeds::{
-        build_favicon_probe_candidates, is_svg_favicon_url, is_valid_favicon_response,
-        resolve_and_validate_favicon_url, resolve_favicon_candidates, resolve_favicon_homepage_url,
-        unwrap_feed_subscription_url,
+        build_favicon_probe_candidates, is_subscribe_on_android_host, is_svg_favicon_url,
+        is_valid_favicon_response, resolve_and_validate_favicon_url, resolve_favicon_candidates,
+        resolve_favicon_homepage_url, unwrap_feed_subscription_url,
     },
     identity::{canonicalize_sync_url, canonicalize_url_match_key},
     media_urls::{
@@ -269,6 +269,15 @@ pub fn url_youtube_thumbnail(raw_url: String) -> Option<String> {
 #[must_use]
 pub fn url_unwrap_feed_subscription(raw_url: String) -> Option<String> {
     unwrap_feed_subscription_url(&raw_url)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn url_is_subscribe_on_android(raw_url: String) -> bool {
+    let Ok(parsed) = Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "http" | "https") && is_subscribe_on_android_host(parsed.host_str())
 }
 
 #[uniffi::export]
@@ -828,6 +837,11 @@ mod tests {
         );
         assert_eq!(url_unwrap_feed_subscription(s("https://subscribeonandroid.com/")), None);
         assert_eq!(url_unwrap_feed_subscription(s("https://example.com/feed.xml")), None);
+        assert!(url_is_subscribe_on_android(s("https://subscribeonandroid.com/")));
+        assert!(url_is_subscribe_on_android(s("http://www.subscribeonandroid.com./about")));
+        assert!(!url_is_subscribe_on_android(s("https://subscribeonandroid.com../about")));
+        assert!(!url_is_subscribe_on_android(s("ftp://subscribeonandroid.com/about")));
+        assert!(!url_is_subscribe_on_android(s("https://example.com/feed.xml")));
 
         // Unwrapped SSRF/credentialed targets stay rejected by syncable security checks
         let unwrapped_local =

@@ -9,6 +9,7 @@ import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.feeds.AntennaPodImportReport
+import com.grayvines.roche.data.feeds.DEFAULT_FEED_DISCOVERY_TIMEOUT_MS
 import com.grayvines.roche.data.feeds.DEFAULT_YT_BACKFILL_MAX_PAGES
 import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.feeds.SharedPdfCacheStore
@@ -530,6 +531,8 @@ internal constructor(
         titleOverride: String? = null,
         feedType: FeedType? = null,
         showInInbox: Boolean? = null,
+        hintedFeedType: FeedType? = null,
+        discoveryTimeoutMs: Long? = DEFAULT_FEED_DISCOVERY_TIMEOUT_MS,
     ): Result<SaveUrlResult> = syncManager.withSyncIndicator {
         withContext(dispatchers.default) {
             runSuspendCatching {
@@ -539,35 +542,38 @@ internal constructor(
                         "Enter a YouTube @handle, channel, playlist, video, or youtube.com feed URL"
                     }
                 }
-                val explicitWireType =
-                    when (feedType) {
-                        FeedType.PODCAST -> FeedType.PODCAST.wireValue
-                        FeedType.YOUTUBE -> FeedType.YOUTUBE.wireValue
-                        else -> null
-                    }
                 val discovered =
                     discoverFeedFromUrl(
                             publicWebFetcher = publicWebFetcher,
                             rawInputUrl = inputUrl,
-                            requestedFeedType = explicitWireType,
+                            explicitFeedType = feedType,
+                            hintedFeedType = hintedFeedType,
+                            timeoutMs = discoveryTimeoutMs,
                         )
                         .getOrThrow()
-                val subscribedTitle =
+                val subscribed =
                     subscribeFeedLocally(
                         database = database,
                         publicWebFetcher = publicWebFetcher,
                         settings = settings,
                         url = discovered.feedUrl,
+                        submittedUrl = inputUrl,
                         titleOverride = titleOverride?.trim()?.takeIf { it.isNotBlank() },
                         prefetchedBatch = discovered.prefetchedBatch,
                         discoveredSiteTitle = discovered.siteTitle,
                         discoveredSiteUrl = discovered.siteUrl,
                         discoveredThumbnailUrl = discovered.thumbnailUrl,
-                        requestedFeedType = feedType,
+                        explicitFeedType = feedType,
+                        resolvedFeedType = discovered.resolvedFeedType,
                         showInInbox = showInInbox,
                     )
                 mutationNotifier.notifyLocalMutation()
-                SaveUrlResult(title = subscribedTitle, kind = SavedResourceKind.FEED)
+                SaveUrlResult(
+                    title = subscribed.title,
+                    kind = SavedResourceKind.FEED,
+                    feedId = subscribed.feedId,
+                    subscribeOutcome = subscribed.outcome,
+                )
             }
         }
     }

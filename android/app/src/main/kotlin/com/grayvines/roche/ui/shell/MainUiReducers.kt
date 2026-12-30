@@ -136,6 +136,15 @@ private fun reduceRetryLoadFeedLinks(state: TransientUiState): TransientUiState 
     }
 }
 
+private fun reduceClearAddSheetError(state: TransientUiState): TransientUiState {
+    val current = state.activeModal as? ActiveModalSheet.AddUrlOrFeed
+    return if (current != null && current.errorMessage != null) {
+        state.copy(activeModal = current.copy(errorMessage = null))
+    } else {
+        state
+    }
+}
+
 private fun reduceCoreOverlayModalAction(
     state: TransientUiState,
     action: MainAction.OverlayUi,
@@ -156,9 +165,22 @@ private fun reduceCoreOverlayModalAction(
                         prefilledUrl = action.prefilledUrl,
                         prefilledTitle = action.prefilledTitle,
                         preferSubscribeFeed = action.preferSubscribeFeed,
-                    )
+                        hintedFeedType = action.hintedFeedType,
+                        errorMessage = action.initialErrorMessage,
+                        instanceId = state.nextAddSheetInstanceId,
+                    ),
+                nextAddSheetInstanceId = state.nextAddSheetInstanceId + 1L,
             )
+        MainAction.ClearAddSheetError -> reduceClearAddSheetError(state)
         MainAction.CloseAddSheet -> state.copy(activeModal = state.activeModal.clearAddSheet())
+        else -> reduceCastOverlayModalAction(state, action)
+    }
+
+private fun reduceCastOverlayModalAction(
+    state: TransientUiState,
+    action: MainAction.OverlayUi,
+): TransientUiState =
+    when (action) {
         MainAction.OpenCastPicker -> state.copy(activeModal = ActiveModalSheet.CastPicker)
         MainAction.CloseCastPicker -> state.copy(activeModal = state.activeModal.clearCastPicker())
         MainAction.OpenSmartTubeRemote -> state.copy(activeModal = ActiveModalSheet.SmartTubeRemote)

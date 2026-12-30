@@ -10,6 +10,7 @@ import com.grayvines.roche.core.extractHostTitle
 import com.grayvines.roche.core.feedNaturalKey
 import com.grayvines.roche.core.inferFeedTypeWireValue
 import com.grayvines.roche.core.isBareYoutubeHandle
+import com.grayvines.roche.core.isPlaceholderFeedTitle
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isYoutubeChannelOrFeed
 import com.grayvines.roche.core.isYoutubeFeedUrl
@@ -43,6 +44,32 @@ import com.grayvines.roche.model.FeedType
 import java.util.UUID
 import kotlinx.coroutines.flow.first
 
+internal data class SubscribedFeedResult(
+    val feedId: String,
+    val title: String,
+    val outcome: FeedSubscribeOutcome,
+)
+
+private data class PreparedFeedSubscription(
+    val feedId: String,
+    val title: String,
+    val entityToPoll: FeedRow?,
+    val outcome: FeedSubscribeOutcome,
+)
+
+private data class FeedSubscriptionSpec(
+    val canonicalUrl: String,
+    val explicitTitleOverride: String?,
+    val fallbackTitle: String,
+    val nodeId: String,
+    val hasPrefetchedBatch: Boolean,
+    val explicitFeedType: FeedType?,
+    val resolvedFeedType: FeedType?,
+    val discoveredSiteUrl: String?,
+    val discoveredThumbnailUrl: String?,
+    val showInInbox: Boolean?,
+)
+
 private data class EditedFeedUrlTarget(
     val url: String,
     val thumbnailUrl: String? = null,
@@ -75,7 +102,7 @@ private suspend fun resolveEditedFeedUrlInput(
         discoverFeedFromUrl(
                 publicWebFetcher = publicWebFetcher,
                 rawInputUrl = trimmed,
-                requestedFeedType = FeedType.YOUTUBE.wireValue,
+                explicitFeedType = FeedType.YOUTUBE,
             )
             .getOrThrow()
     return EditedFeedUrlTarget(
@@ -168,54 +195,90 @@ internal suspend fun subscribeFeedLocally(
     settings: SettingsRepository,
     url: String,
     titleOverride: String?,
+    submittedUrl: String = url,
     prefetchedBatch: ParsedFeedBatch? = null,
     discoveredSiteTitle: String? = null,
     discoveredSiteUrl: String? = null,
     discoveredThumbnailUrl: String? = null,
-    requestedFeedType: FeedType? = null,
+    explicitFeedType: FeedType? = null,
+    resolvedFeedType: FeedType? = null,
     showInInbox: Boolean? = null,
-): String {
+): SubscribedFeedResult {
     val dao = database.dao()
     val canonicalUrl = canonicalizeFeedUrl(url)
-    val cleanTitleOverride = cleanNonPlaceholderTitle(titleOverride, url, canonicalUrl)
-    val fallbackTitle =
-        cleanTitleOverride
-            ?: cleanNonPlaceholderTitle(prefetchedBatch?.title, canonicalUrl)
-            ?: cleanNonPlaceholderTitle(discoveredSiteTitle, canonicalUrl)
-            ?: extractHostTitle(url)
+    val (explicitTitleOverride, fallbackTitle) =
+        resolveFeedSubscriptionTitles(
+            titleOverride = titleOverride,
+            prefetchedTitle = prefetchedBatch?.title,
+            discoveredSiteTitle = discoveredSiteTitle,
+            canonicalUrl = canonicalUrl,
+            submittedUrl = submittedUrl,
+        )
     val currentSettings = settings.settings.first()
     val nodeId = currentSettings.peerId.ifBlank { DEFAULT_LOCAL_HLC_NODE }
     val prepared =
         upsertOrUnarchiveFeedLocked(
             database = database,
-            rawUrl = url,
-            canonicalUrl = canonicalUrl,
-            cleanTitleOverride = cleanTitleOverride,
-            fallbackTitle = fallbackTitle,
-            nodeId = nodeId,
-            hasPrefetchedBatch = prefetchedBatch != null,
-            requestedFeedType = requestedFeedType,
-            discoveredSiteUrl = discoveredSiteUrl,
-            discoveredThumbnailUrl = discoveredThumbnailUrl,
-            showInInbox = showInInbox,
+            spec =
+                FeedSubscriptionSpec(
+                    canonicalUrl = canonicalUrl,
+                    explicitTitleOverride = explicitTitleOverride,
+                    fallbackTitle = fallbackTitle,
+                    nodeId = nodeId,
+                    hasPrefetchedBatch = prefetchedBatch != null,
+                    explicitFeedType = explicitFeedType,
+                    resolvedFeedType = resolvedFeedType,
+                    discoveredSiteUrl = discoveredSiteUrl,
+                    discoveredThumbnailUrl = discoveredThumbnailUrl,
+                    showInInbox = showInInbox,
+                ),
         )
-    val subscribedEntity = prepared.first ?: return prepared.second
-    LocalFeedPoller.pollFeed(
-            dao = dao,
-            publicWebFetcher = publicWebFetcher,
-            feed = subscribedEntity,
-            localPeerId = currentSettings.peerId,
-            prefetchedBatch = prefetchedBatch,
-            writeLock = database.writeLock,
-        )
-        .onFailure { err ->
-            RocheLog.warn(
-                FEED_LOG_TAG,
-                "Initial poll failed for subscribed feed $canonicalUrl",
-                err,
+    prepared.entityToPoll?.let { subscribedEntity ->
+        LocalFeedPoller.pollFeed(
+                dao = dao,
+                publicWebFetcher = publicWebFetcher,
+                feed = subscribedEntity,
+                localPeerId = currentSettings.peerId,
+                prefetchedBatch = prefetchedBatch,
+                writeLock = database.writeLock,
             )
-        }
-    return dao.getFeedById(subscribedEntity.id)?.title ?: subscribedEntity.title
+            .onFailure { err ->
+                RocheLog.warn(
+                    FEED_LOG_TAG,
+                    "Initial poll failed for subscribed feed $canonicalUrl",
+                    err,
+                )
+            }
+    }
+    return SubscribedFeedResult(
+        feedId = prepared.feedId,
+        title = dao.getFeedById(prepared.feedId)?.title ?: prepared.title,
+        outcome = prepared.outcome,
+    )
+}
+
+private fun resolveFeedSubscriptionTitles(
+    titleOverride: String?,
+    prefetchedTitle: String?,
+    discoveredSiteTitle: String?,
+    canonicalUrl: String,
+    submittedUrl: String,
+): Pair<String?, String> {
+    val rawCleanOverride = cleanNonPlaceholderTitle(titleOverride, canonicalUrl, submittedUrl)
+    val overrideIsPlaceholder =
+        rawCleanOverride != null &&
+            (isPlaceholderFeedTitle(rawCleanOverride, canonicalUrl) ||
+                isPlaceholderFeedTitle(rawCleanOverride, submittedUrl))
+    val explicitTitleOverride = rawCleanOverride?.takeUnless { overrideIsPlaceholder }
+    val discoveredTitle =
+        cleanNonPlaceholderTitle(prefetchedTitle, canonicalUrl, submittedUrl)
+            ?: cleanNonPlaceholderTitle(discoveredSiteTitle, canonicalUrl, submittedUrl)
+    val fallbackTitle =
+        explicitTitleOverride
+            ?: discoveredTitle
+            ?: rawCleanOverride
+            ?: extractHostTitle(canonicalUrl)
+    return explicitTitleOverride to fallbackTitle
 }
 
 private suspend fun recordDeletedFeedTombstones(
@@ -247,60 +310,65 @@ private suspend fun recordDeletedFeedTombstones(
 
 private suspend fun upsertOrUnarchiveFeedLocked(
     database: RocheDatabase,
-    rawUrl: String,
-    canonicalUrl: String,
-    cleanTitleOverride: String?,
-    fallbackTitle: String,
-    nodeId: String,
-    hasPrefetchedBatch: Boolean,
-    requestedFeedType: FeedType? = null,
-    discoveredSiteUrl: String? = null,
-    discoveredThumbnailUrl: String? = null,
-    showInInbox: Boolean? = null,
-): Pair<FeedRow?, String> = database.inWriteTx {
+    spec: FeedSubscriptionSpec,
+): PreparedFeedSubscription = database.inWriteTx {
     val dao = database.dao()
-    val isPublic = isSyncablePublicUrl(canonicalUrl)
-    val resolvedNewType = resolveNewFeedTypeWire(rawUrl, requestedFeedType)
-    val (existingLocal, newFeedId) = resolveFeedSubscriptionTarget(dao, canonicalUrl)
+    val (existingLocal, newFeedId) = resolveFeedSubscriptionTarget(dao, spec.canonicalUrl)
     if (existingLocal != null && !existingLocal.isActive) {
-        reactivateArchivedFeedLocked(
+        reactivateArchivedFeedLocked(dao = dao, existingLocal = existingLocal, spec = spec)
+    } else {
+        upsertActiveSubscriptionLocked(
             dao = dao,
             existingLocal = existingLocal,
-            cleanTitleOverride = cleanTitleOverride,
-            fallbackTitle = fallbackTitle,
-            requestedFeedType = requestedFeedType,
-            nodeId = nodeId,
-            hasPrefetchedBatch = hasPrefetchedBatch,
-            discoveredSiteUrl = discoveredSiteUrl,
-            discoveredThumbnailUrl = discoveredThumbnailUrl,
-            showInInbox = showInInbox,
+            newFeedId = newFeedId,
+            spec = spec,
         )
-    } else {
-        val entity =
-            buildActiveSubscriptionFeedRow(
-                dao = dao,
-                existingLocal = existingLocal,
-                newFeedId = newFeedId,
-                canonicalUrl = canonicalUrl,
-                fallbackTitle = fallbackTitle,
-                cleanTitleOverride = cleanTitleOverride,
-                resolvedNewType = resolvedNewType,
-                requestedFeedType = requestedFeedType,
-                isPublic = isPublic,
-                nodeId = nodeId,
-                discoveredSiteUrl = discoveredSiteUrl,
-                discoveredThumbnailUrl = discoveredThumbnailUrl,
-                showInInbox = showInInbox,
-            )
-        val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+    }
+}
+
+private suspend fun upsertActiveSubscriptionLocked(
+    dao: RocheDao,
+    existingLocal: FeedRow?,
+    newFeedId: String,
+    spec: FeedSubscriptionSpec,
+): PreparedFeedSubscription {
+    val isPublic = isSyncablePublicUrl(spec.canonicalUrl)
+    val resolvedNewType =
+        resolveNewFeedTypeWire(
+            canonicalUrl = spec.canonicalUrl,
+            explicitFeedType = spec.explicitFeedType,
+            resolvedFeedType = spec.resolvedFeedType,
+        )
+    val entity =
+        buildActiveSubscriptionFeedRow(
+            dao = dao,
+            existingLocal = existingLocal,
+            newFeedId = newFeedId,
+            resolvedNewType = resolvedNewType,
+            isPublic = isPublic,
+            spec = spec,
+        )
+    if (existingLocal == null || entity != existingLocal) {
+        val hlc = PersistedHlcClock.tickInTx(dao, spec.nodeId)
         dao.upsertFeed(
             feed = entity,
             markDirty = isPublic,
             hlcOverride = hlc,
-            nodeId = nodeId,
+            nodeId = spec.nodeId,
         )
-        entity to entity.title
     }
+    val outcome =
+        if (existingLocal == null) {
+            FeedSubscribeOutcome.SUBSCRIBED
+        } else {
+            FeedSubscribeOutcome.ALREADY_SUBSCRIBED
+        }
+    return PreparedFeedSubscription(
+        feedId = entity.id,
+        title = entity.title,
+        entityToPoll = if (existingLocal == null || spec.hasPrefetchedBatch) entity else null,
+        outcome = outcome,
+    )
 }
 
 private suspend fun resolveFeedSubscriptionTarget(
@@ -329,132 +397,159 @@ private suspend fun buildActiveSubscriptionFeedRow(
     dao: RocheDao,
     existingLocal: FeedRow?,
     newFeedId: String,
-    canonicalUrl: String,
-    fallbackTitle: String,
-    cleanTitleOverride: String?,
     resolvedNewType: String,
-    requestedFeedType: FeedType?,
     isPublic: Boolean,
-    nodeId: String,
-    discoveredSiteUrl: String? = null,
-    discoveredThumbnailUrl: String? = null,
-    showInInbox: Boolean? = null,
+    spec: FeedSubscriptionSpec,
 ): FeedRow {
-    val cleanSiteUrl = discoveredSiteUrl?.trim()?.takeIf(::isSyncablePublicUrl)
+    val cleanSiteUrl = spec.discoveredSiteUrl?.trim()?.takeIf(::isSyncablePublicUrl)
     if (existingLocal == null) {
         return FeedRow(
             id = newFeedId,
-            title = fallbackTitle,
-            url = canonicalUrl,
+            title = spec.fallbackTitle,
+            url = spec.canonicalUrl,
             siteUrl = cleanSiteUrl,
             feedType = resolvedNewType,
             lastPolled = null,
-            showInInbox = showInInbox ?: true,
-            thumbnailUrl = discoveredThumbnailUrl,
+            showInInbox = spec.showInInbox ?: true,
+            thumbnailUrl = spec.discoveredThumbnailUrl,
         )
     }
     val nextFeedType =
         applyFeedTypeIfToggleable(
             dao = dao,
             existingLocal = existingLocal,
-            requestedFeedType = requestedFeedType?.takeIf { it == FeedType.PODCAST },
+            requestedFeedType = spec.explicitFeedType?.takeIf { it == FeedType.PODCAST },
             markDirty = isPublic,
-            nodeId = nodeId,
+            nodeId = spec.nodeId,
         )
     val resolvedTitle =
         resolveSubscribedFeedTitle(
             existingTitle = existingLocal.title,
             existingUrl = existingLocal.url,
-            cleanTitleOverride = cleanTitleOverride,
-            fallbackTitle = fallbackTitle,
+            cleanTitleOverride = spec.explicitTitleOverride,
+            fallbackTitle = spec.fallbackTitle,
         )
     return existingLocal.copy(
         title = resolvedTitle,
         siteUrl = existingLocal.siteUrl?.takeIf { it.isNotBlank() } ?: cleanSiteUrl,
         feedType = nextFeedType,
         isActive = true,
-        showInInbox = showInInbox ?: existingLocal.showInInbox,
-        thumbnailUrl = existingLocal.thumbnailUrl ?: discoveredThumbnailUrl,
+        showInInbox = spec.showInInbox ?: existingLocal.showInInbox,
+        thumbnailUrl = existingLocal.thumbnailUrl ?: spec.discoveredThumbnailUrl,
     )
 }
 
-private fun resolveNewFeedTypeWire(rawUrl: String, requestedFeedType: FeedType?): String {
-    val inferredType = inferFeedTypeWireValue(rawUrl)
-    return if (requestedFeedType == FeedType.PODCAST && inferredType == "rss") {
-        FeedType.PODCAST.wireValue
-    } else {
-        inferredType
+private fun resolveNewFeedTypeWire(
+    canonicalUrl: String,
+    explicitFeedType: FeedType?,
+    resolvedFeedType: FeedType?,
+): String {
+    val inferredType = inferFeedTypeWireValue(canonicalUrl)
+    if (inferredType == FeedType.YOUTUBE.wireValue || inferredType == FeedType.ARXIV.wireValue) {
+        return inferredType
+    }
+    return when {
+        explicitFeedType == FeedType.PODCAST -> FeedType.PODCAST.wireValue
+        explicitFeedType == FeedType.RSS -> FeedType.RSS.wireValue
+        resolvedFeedType == FeedType.PODCAST || inferredType == FeedType.PODCAST.wireValue ->
+            FeedType.PODCAST.wireValue
+        else -> inferredType
     }
 }
 
 private suspend fun reactivateArchivedFeedLocked(
     dao: RocheDao,
     existingLocal: FeedRow,
-    cleanTitleOverride: String?,
-    fallbackTitle: String,
-    requestedFeedType: FeedType?,
-    nodeId: String,
-    hasPrefetchedBatch: Boolean,
-    discoveredSiteUrl: String? = null,
-    discoveredThumbnailUrl: String? = null,
-    showInInbox: Boolean? = null,
-): Pair<FeedRow?, String> {
+    spec: FeedSubscriptionSpec,
+): PreparedFeedSubscription {
     val syncable = isSyncablePublicUrl(existingLocal.url)
     dao.updateFeedActiveGraph(
         feedId = existingLocal.id,
         isActive = true,
         markDirty = syncable,
-        nodeId = nodeId,
+        nodeId = spec.nodeId,
     )
     val nextShowInInbox =
-        applyReactivatedShowInInboxInTx(dao, existingLocal, showInInbox, syncable, nodeId)
+        applyReactivatedShowInInboxInTx(dao, existingLocal, spec.showInInbox, syncable, spec.nodeId)
+    val nextTitle = applyReactivatedTitleInTx(dao, existingLocal, spec, syncable)
+    val nextFeedType =
+        applyFeedTypeIfToggleable(
+            dao = dao,
+            existingLocal = existingLocal,
+            requestedFeedType = spec.explicitFeedType,
+            markDirty = syncable,
+            nodeId = spec.nodeId,
+        )
+    val (filledSiteUrl, filledThumb) =
+        backfillReactivatedFeedSiteAndThumbInTx(
+            dao = dao,
+            existingLocal = existingLocal,
+            discoveredSiteUrl = spec.discoveredSiteUrl,
+            discoveredThumbnailUrl = spec.discoveredThumbnailUrl,
+            syncable = syncable,
+            nodeId = spec.nodeId,
+        )
+    val entityToPoll =
+        if (spec.hasPrefetchedBatch) {
+            buildReactivatedPollRow(
+                existingLocal = existingLocal,
+                nextTitle = nextTitle,
+                nextFeedType = nextFeedType,
+                nextShowInInbox = nextShowInInbox,
+                filledSiteUrl = filledSiteUrl,
+                filledThumb = filledThumb,
+            )
+        } else {
+            null
+        }
+    return PreparedFeedSubscription(
+        feedId = existingLocal.id,
+        title = nextTitle,
+        entityToPoll = entityToPoll,
+        outcome = FeedSubscribeOutcome.RESUMED,
+    )
+}
+
+private suspend fun applyReactivatedTitleInTx(
+    dao: RocheDao,
+    existingLocal: FeedRow,
+    spec: FeedSubscriptionSpec,
+    syncable: Boolean,
+): String {
     val nextTitle =
         resolveSubscribedFeedTitle(
             existingTitle = existingLocal.title,
             existingUrl = existingLocal.url,
-            cleanTitleOverride = cleanTitleOverride,
-            fallbackTitle = fallbackTitle,
+            cleanTitleOverride = spec.explicitTitleOverride,
+            fallbackTitle = spec.fallbackTitle,
         )
     if (nextTitle != existingLocal.title) {
         dao.updateFeedTitleGraph(
             feedId = existingLocal.id,
             cleanTitle = nextTitle,
             markDirty = syncable,
-            nodeId = nodeId,
+            nodeId = spec.nodeId,
         )
     }
-    val nextFeedType =
-        applyFeedTypeIfToggleable(
-            dao = dao,
-            existingLocal = existingLocal,
-            requestedFeedType = requestedFeedType,
-            markDirty = syncable,
-            nodeId = nodeId,
-        )
-    val (filledSiteUrl, filledThumb) =
-        backfillReactivatedFeedSiteAndThumbInTx(
-            dao = dao,
-            existingLocal = existingLocal,
-            discoveredSiteUrl = discoveredSiteUrl,
-            discoveredThumbnailUrl = discoveredThumbnailUrl,
-            syncable = syncable,
-            nodeId = nodeId,
-        )
-    val entityToPoll =
-        if (hasPrefetchedBatch) {
-            existingLocal.copy(
-                title = nextTitle,
-                siteUrl = existingLocal.siteUrl ?: filledSiteUrl,
-                feedType = nextFeedType,
-                isActive = true,
-                showInInbox = nextShowInInbox,
-                thumbnailUrl = existingLocal.thumbnailUrl ?: filledThumb,
-            )
-        } else {
-            null
-        }
-    return entityToPoll to nextTitle
+    return nextTitle
 }
+
+private fun buildReactivatedPollRow(
+    existingLocal: FeedRow,
+    nextTitle: String,
+    nextFeedType: String,
+    nextShowInInbox: Boolean,
+    filledSiteUrl: String?,
+    filledThumb: String?,
+): FeedRow =
+    existingLocal.copy(
+        title = nextTitle,
+        siteUrl = existingLocal.siteUrl ?: filledSiteUrl,
+        feedType = nextFeedType,
+        isActive = true,
+        showInInbox = nextShowInInbox,
+        thumbnailUrl = existingLocal.thumbnailUrl ?: filledThumb,
+    )
 
 private suspend fun applyReactivatedShowInInboxInTx(
     dao: RocheDao,

@@ -135,6 +135,104 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- Direct ACTION_VIEW handler for podcast & RSS/Atom subscription links -->
+        <activity-alias
+            android:name=".ViewSubscribeFeedAlias"
+            android:targetActivity=".ShareReceiveActivity"
+            android:label="Roche — Subscribe Feed"
+            android:exported="true">
+            <!-- Subscribe on Android links (e.g. Blubrry / PowerPress podcast pages) -->
+            <intent-filter android:autoVerify="false">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="subscribeonandroid.com" />
+                <data android:host="www.subscribeonandroid.com" />
+                <data android:pathPattern="/.*\\..*/.*" />
+            </intent-filter>
+
+            <!-- Custom podcast & feed URI schemes -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="pcast" />
+                <data android:scheme="itpc" />
+                <data android:scheme="feed" />
+                <data android:scheme="podcast" />
+                <data android:scheme="podcasts" />
+                <data android:scheme="rss" />
+            </intent-filter>
+
+            <!-- HTTP(S) feed XML MIME types -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:mimeType="application/rss+xml" />
+                <data android:mimeType="application/atom+xml" />
+                <data android:mimeType="application/xml" />
+                <data android:mimeType="text/xml" />
+            </intent-filter>
+
+            <!-- Direct HTTP(S) feed paths & suffixes on any host -->
+            <intent-filter android:autoVerify="false">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="*" />
+                <data android:pathSuffix=".rss" />
+                <data android:pathSuffix=".xml" />
+                <data android:pathSuffix=".atom" />
+                <data android:path="/feed" />
+                <data android:path="/feed/" />
+                <data android:path="/feed/podcast" />
+                <data android:pathPrefix="/feed/podcast/" />
+                <data android:path="/feed/rss" />
+                <data android:path="/feed/rss/" />
+                <data android:path="/feed/atom" />
+                <data android:path="/feed/atom/" />
+                <data android:path="/feed/mp3" />
+                <data android:path="/feed/mp3/" />
+                <data android:path="/rss" />
+                <data android:path="/rss/" />
+                <data android:path="/atom" />
+                <data android:path="/atom/" />
+                <data android:path="/podcast/feed" />
+                <data android:path="/podcast/feed/" />
+                <data android:path="/podcast/rss" />
+                <data android:path="/podcast/rss/" />
+            </intent-filter>
+
+            <!-- Dedicated podcast & RSS feed hosts -->
+            <intent-filter android:autoVerify="false">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="feeds.megaphone.fm" />
+                <data android:host="feeds.simplecast.com" />
+                <data android:host="feeds.transistor.fm" />
+                <data android:host="feeds.buzzsprout.com" />
+                <data android:host="rss.buzzsprout.com" />
+                <data android:host="feeds.libsyn.com" />
+                <data android:host="feeds.acast.com" />
+                <data android:host="feeds.captivate.fm" />
+                <data android:host="feeds.npr.org" />
+                <data android:host="rss.art19.com" />
+                <data android:host="feeds.blubrry.com" />
+                <data android:host="feeds.feedburner.com" />
+                <data android:pathPrefix="/" />
+            </intent-filter>
+        </activity-alias>
+
         <meta-data
             android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
             android:value="com.grayvines.roche.playback.cast.RocheCastOptionsProvider" />

@@ -28,7 +28,7 @@ import com.grayvines.roche.ui.home.buildInProgressMetaSuffix
 import com.grayvines.roche.ui.inbox.buildInboxEntryMetaText
 import com.grayvines.roche.ui.inbox.detectAutoSubscribeFeedType
 import com.grayvines.roche.ui.inbox.resolveAddSheetModeForUrl
-import com.grayvines.roche.ui.inbox.resolveEffectiveAddFeedType
+import com.grayvines.roche.ui.inbox.resolveSubmittedAddFeedType
 import com.grayvines.roche.ui.queue.buildWantMetaLine
 import com.grayvines.roche.ui.reader.resolveReaderEndCardModel
 import com.grayvines.roche.ui.shell.AddSheetMode
@@ -267,7 +267,7 @@ class YoutubeQueueAndUiRoutingTest {
     }
 
     @Test
-    fun `AddUrlOrFeedBottomSheet detects YouTube, arXiv, and respects Treat as Podcast`() {
+    fun `AddUrlOrFeedBottomSheet detects YouTube, arXiv, and respects FeedType selector`() {
         // Channel handle switches mode to SUBSCRIBE_FEED and detects YouTube
         assertEquals(
             AddSheetMode.SUBSCRIBE_FEED,
@@ -281,7 +281,7 @@ class YoutubeQueueAndUiRoutingTest {
         assertEquals(FeedType.YOUTUBE, detectAutoSubscribeFeedType("@Veritasium"))
         assertEquals(
             FeedType.YOUTUBE,
-            resolveEffectiveAddFeedType("@Veritasium", treatAsPodcast = true),
+            resolveSubmittedAddFeedType("@Veritasium", feedTypeOverride = FeedType.PODCAST),
         )
 
         // YouTube watch URL stays in Queue when queuing, but detects YouTube if subscribing
@@ -296,34 +296,41 @@ class YoutubeQueueAndUiRoutingTest {
         )
         assertEquals(
             FeedType.YOUTUBE,
-            resolveEffectiveAddFeedType(
+            resolveSubmittedAddFeedType(
                 "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-                treatAsPodcast = true,
+                feedTypeOverride = FeedType.PODCAST,
             ),
         )
 
-        // arXiv feed detects ARXIV even if Treat as Podcast was toggled
+        // arXiv feed detects ARXIV even if Podcast was selected
         assertEquals(
             FeedType.ARXIV,
-            resolveEffectiveAddFeedType(
+            resolveSubmittedAddFeedType(
                 "https://rss.arxiv.org/rss/cs.AI",
-                treatAsPodcast = true,
+                feedTypeOverride = FeedType.PODCAST,
             ),
         )
 
-        // Regular blog/RSS URL respects Treat as Podcast toggle
+        // Regular blog/RSS URL stays Auto (null) by default and honors explicit RSS/Podcast choice
+        assertEquals(
+            null,
+            resolveSubmittedAddFeedType(
+                "https://blog.example.com/feed.xml",
+                feedTypeOverride = null,
+            ),
+        )
         assertEquals(
             FeedType.RSS,
-            resolveEffectiveAddFeedType(
+            resolveSubmittedAddFeedType(
                 "https://blog.example.com/feed.xml",
-                treatAsPodcast = false,
+                feedTypeOverride = FeedType.RSS,
             ),
         )
         assertEquals(
             FeedType.PODCAST,
-            resolveEffectiveAddFeedType(
+            resolveSubmittedAddFeedType(
                 "https://blog.example.com/feed.xml",
-                treatAsPodcast = true,
+                feedTypeOverride = FeedType.PODCAST,
             ),
         )
 

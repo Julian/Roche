@@ -26,9 +26,11 @@ import com.grayvines.roche.core.isBareYoutubeHandle
 import com.grayvines.roche.core.isDirectFeedUrl
 import com.grayvines.roche.core.isEmpty
 import com.grayvines.roche.core.isHttpOrHttpsUrl
+import com.grayvines.roche.core.isLikelyFeedUrl
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isPlaceholderEntryTitle
 import com.grayvines.roche.core.isPlaceholderFeedTitle
+import com.grayvines.roche.core.isSubscribeOnAndroidUrl
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isValidArxivId
@@ -39,6 +41,7 @@ import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.core.normalizeDoi
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.selectRasterHttpsFaviconUrl
+import com.grayvines.roche.core.unwrapFeedSubscriptionUrl
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.DocumentEnrichmentPatch
 import com.grayvines.roche.data.local.MAX_SQLITE_HTML_CHARS
@@ -55,6 +58,7 @@ import java.io.File
 import java.net.URI
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.roche_core.ArticleFetchError as CoreArticleFetchError
 import uniffi.roche_core.DiscoveredFeedMetadata
 import uniffi.roche_core_ffi.feedDiscoverMetadata
@@ -66,6 +70,7 @@ internal data class DiscoveredFeedResult(
     val siteUrl: String? = null,
     val prefetchedBatch: ParsedFeedBatch? = null,
     val thumbnailUrl: String? = null,
+    val resolvedFeedType: FeedType = FeedType.RSS,
 )
 
 internal data class ExtractedWebPageSnapshot(
@@ -82,12 +87,23 @@ internal data class ExtractedWebPageSnapshot(
     val duration: String? = null,
 )
 
+internal const val DEFAULT_FEED_DISCOVERY_TIMEOUT_MS = 15_000L
+
+internal fun isLikelyAddFeedInput(rawUrl: String): Boolean {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty()) return false
+    return isLikelyFeedUrl(trimmed) || isLikelyFeedUrl(normalizeUserSubmittedUrl(trimmed))
+}
+
 internal fun normalizeUserSubmittedUrl(
     rawInput: String,
     rewriteYoutubeFeedUrls: Boolean = true,
 ): String {
     val trimmed = rawInput.trim()
     if (trimmed.isEmpty()) return trimmed
+    unwrapFeedSubscriptionUrl(trimmed)?.let {
+        return it
+    }
     return when {
         isYoutubeChannelId(trimmed) ->
             if (rewriteYoutubeFeedUrls) {
@@ -109,6 +125,7 @@ internal fun validateEditedFeedUrl(rawInput: String, currentFeedType: FeedType):
     require(trimmed.isNotEmpty()) { "Feed URL cannot be empty" }
     val preCanonical = canonicalizeFeedUrl(normalizeUserSubmittedUrl(trimmed))
     val normalized = canonicalizeSyncUrl(preCanonical)
+    require(!isSubscribeOnAndroidUrl(normalized)) { INVALID_SUBSCRIBE_ON_ANDROID_ERROR }
     require(normalized.none(Char::isWhitespace) && isSyncablePublicUrl(normalized)) {
         "Enter a valid public http:// or https:// feed URL"
     }
@@ -152,45 +169,124 @@ private fun validateEditedFeedUrlForType(
 internal suspend fun discoverFeedFromUrl(
     publicWebFetcher: PublicWebFetcher,
     rawInputUrl: String,
-    requestedFeedType: String? = null,
+    explicitFeedType: FeedType? = null,
+    hintedFeedType: FeedType? = null,
+    timeoutMs: Long? = DEFAULT_FEED_DISCOVERY_TIMEOUT_MS,
 ): Result<DiscoveredFeedResult> =
     withContext(Dispatchers.Default) {
         runSuspendCatching {
-            val normalizedUrl = canonicalizeFeedUrl(normalizeUserSubmittedUrl(rawInputUrl))
+            val trimmed = rawInputUrl.trim()
+            val inputHintFeedType =
+                inferFeedTypeWireValue(trimmed).takeUnless { it == FeedType.RSS.wireValue }
+                    ?: hintedFeedType?.wireValue
+            val normalizedUrl = canonicalizeFeedUrl(normalizeUserSubmittedUrl(trimmed))
             check(normalizedUrl.isNotBlank()) { "Enter a valid site or feed URL" }
+            require(!isSubscribeOnAndroidUrl(normalizedUrl)) { INVALID_SUBSCRIBE_ON_ANDROID_ERROR }
             require(isSyncablePublicUrl(normalizedUrl)) {
                 "Enter a valid public http:// or https:// site or feed URL"
             }
-            probeSiteForRssFeed(publicWebFetcher, normalizedUrl, requestedFeedType)
+            if (timeoutMs != null) {
+                withTimeoutOrNull(timeoutMs) {
+                    probeSiteForRssFeed(
+                        publicWebFetcher = publicWebFetcher,
+                        siteUrl = normalizedUrl,
+                        explicitFeedType = explicitFeedType,
+                        inputHintFeedType = inputHintFeedType,
+                    )
+                } ?: error("Timed out finding feed")
+            } else {
+                probeSiteForRssFeed(
+                    publicWebFetcher = publicWebFetcher,
+                    siteUrl = normalizedUrl,
+                    explicitFeedType = explicitFeedType,
+                    inputHintFeedType = inputHintFeedType,
+                )
+            }
         }
     }
 
 private suspend fun probeSiteForRssFeed(
     publicWebFetcher: PublicWebFetcher,
     siteUrl: String,
-    requestedFeedType: String? = null,
+    explicitFeedType: FeedType? = null,
+    inputHintFeedType: String? = null,
 ): DiscoveredFeedResult {
+    val allowPodcastAutoDetect = explicitFeedType == null
+    val explicitWire = explicitFeedType?.wireValue
     val isYoutubeHtmlPage = isYoutubeUrl(siteUrl) && !isYoutubeFeedUrl(siteUrl)
     val effectiveSiteUrl = if (isYoutubeHtmlPage) canonicalizeYoutubeWebUrl(siteUrl) else siteUrl
+    val directBaseType = resolveDiscoveryFeedType(effectiveSiteUrl, explicitWire, inputHintFeedType)
     val pageBody =
         fetchDiscoveryPageBody(publicWebFetcher, effectiveSiteUrl, isYoutubeHtmlPage)
-            ?: return DiscoveredFeedResult(feedUrl = effectiveSiteUrl, siteTitle = null)
+            ?: return DiscoveredFeedResult(
+                feedUrl = effectiveSiteUrl,
+                siteTitle = null,
+                resolvedFeedType = FeedType.fromWireValue(directBaseType),
+            )
     val directFeed =
-        parseDirectFeedCandidate(pageBody, effectiveSiteUrl, isYoutubeHtmlPage, requestedFeedType)
+        parseDirectFeedCandidate(
+            pageBody = pageBody,
+            siteUrl = effectiveSiteUrl,
+            isYoutubeHtmlPage = isYoutubeHtmlPage,
+            baseFeedType = directBaseType,
+            allowPodcastAutoDetect = allowPodcastAutoDetect,
+        )
     if (directFeed != null) {
-        return buildDirectFeedDiscoveryResult(directFeed, effectiveSiteUrl)
+        val resolvedType =
+            FeedType.fromWireValue(
+                resolveDiscoveredBatchFeedType(
+                    baseFeedType = directBaseType,
+                    batchResolvedFeedType = directFeed.resolvedFeedType ?: directBaseType,
+                    allowPodcastAutoDetect = allowPodcastAutoDetect,
+                )
+            )
+        return buildDirectFeedDiscoveryResult(directFeed, effectiveSiteUrl, resolvedType)
     }
 
     val meta = feedDiscoverMetadata(rawHtml = pageBody, baseUrl = effectiveSiteUrl)
+    return probeDiscoveredHtmlCandidates(
+        publicWebFetcher = publicWebFetcher,
+        effectiveSiteUrl = effectiveSiteUrl,
+        isYoutubeHtmlPage = isYoutubeHtmlPage,
+        meta = meta,
+        explicitWire = explicitWire,
+        inputHintFeedType = inputHintFeedType,
+        allowPodcastAutoDetect = allowPodcastAutoDetect,
+    )
+}
+
+private suspend fun probeDiscoveredHtmlCandidates(
+    publicWebFetcher: PublicWebFetcher,
+    effectiveSiteUrl: String,
+    isYoutubeHtmlPage: Boolean,
+    meta: DiscoveredFeedMetadata,
+    explicitWire: String?,
+    inputHintFeedType: String?,
+    allowPodcastAutoDetect: Boolean,
+): DiscoveredFeedResult {
     val pageTitle = if (isYoutubeHtmlPage) meta.youtubeChannelTitle else meta.pageTitle
     for (candidateUrl in meta.candidates.take(MAX_DISCOVERY_PROBES)) {
-        val probed = probeCandidateFeedUrl(publicWebFetcher, candidateUrl, requestedFeedType)
+        val candBaseType = resolveDiscoveryFeedType(candidateUrl, explicitWire, inputHintFeedType)
+        val probed =
+            probeCandidateFeedUrl(
+                publicWebFetcher = publicWebFetcher,
+                candidateUrl = candidateUrl,
+                baseFeedType = candBaseType,
+                allowPodcastAutoDetect = allowPodcastAutoDetect,
+            )
         if (probed != null) {
             val cleanProbedTitle =
                 probed.title?.trim()?.takeIf {
                     it.isNotEmpty() && !isPlaceholderFeedTitle(it, candidateUrl)
                 }
-            val resolvedType = resolveDiscoveryFeedType(candidateUrl, requestedFeedType)
+            val resolvedType =
+                FeedType.fromWireValue(
+                    resolveDiscoveredBatchFeedType(
+                        baseFeedType = candBaseType,
+                        batchResolvedFeedType = probed.resolvedFeedType ?: candBaseType,
+                        allowPodcastAutoDetect = allowPodcastAutoDetect,
+                    )
+                )
             val discoveredSiteUrl =
                 probed.siteUrl?.trim()?.takeIf(::isSyncablePublicUrl)
                     ?: effectiveSiteUrl.takeIf { !isYoutubeHtmlPage && isSyncablePublicUrl(it) }
@@ -198,7 +294,7 @@ private suspend fun probeSiteForRssFeed(
                 resolveDiscoveredHtmlFeedThumbnail(
                     publicWebFetcher = publicWebFetcher,
                     isYoutubeHtmlPage = isYoutubeHtmlPage,
-                    isPodcastFeed = resolvedType.equals(FEED_TYPE_PODCAST, ignoreCase = true),
+                    isPodcastFeed = resolvedType == FeedType.PODCAST,
                     meta = meta,
                     probedFeedThumbnailUrl = probed.feedThumbnailUrl,
                     baseUrl = discoveredSiteUrl ?: effectiveSiteUrl,
@@ -209,6 +305,7 @@ private suspend fun probeSiteForRssFeed(
                 siteUrl = discoveredSiteUrl,
                 prefetchedBatch = probed,
                 thumbnailUrl = discoveredThumb,
+                resolvedFeedType = resolvedType,
             )
         }
     }
@@ -218,6 +315,7 @@ private suspend fun probeSiteForRssFeed(
 private fun buildDirectFeedDiscoveryResult(
     directFeed: ParsedFeedBatch,
     effectiveSiteUrl: String,
+    resolvedFeedType: FeedType,
 ): DiscoveredFeedResult {
     val directSiteUrl =
         directFeed.siteUrl?.trim()?.takeIf(::isSyncablePublicUrl)
@@ -233,6 +331,7 @@ private fun buildDirectFeedDiscoveryResult(
         siteUrl = directSiteUrl,
         prefetchedBatch = directFeed,
         thumbnailUrl = directThumb,
+        resolvedFeedType = resolvedFeedType,
     )
 }
 
@@ -289,14 +388,16 @@ private fun parseDirectFeedCandidate(
     pageBody: String,
     siteUrl: String,
     isYoutubeHtmlPage: Boolean,
-    requestedFeedType: String?,
+    baseFeedType: String,
+    allowPodcastAutoDetect: Boolean,
 ): ParsedFeedBatch? {
     if (isYoutubeHtmlPage) return null
     return runCatching {
         LocalFeedPoller.parseFeedXml(
             xml = pageBody,
             feedUrl = siteUrl,
-            feedType = resolveDiscoveryFeedType(siteUrl, requestedFeedType),
+            feedType = baseFeedType,
+            allowPodcastAutoDetect = allowPodcastAutoDetect,
         )
     }
         .getOrNull()
@@ -305,24 +406,37 @@ private fun parseDirectFeedCandidate(
 private suspend fun probeCandidateFeedUrl(
     publicWebFetcher: PublicWebFetcher,
     candidateUrl: String,
-    requestedFeedType: String?,
+    baseFeedType: String,
+    allowPodcastAutoDetect: Boolean,
 ): ParsedFeedBatch? =
     publicWebFetcher.fetchFeedXml(candidateUrl).getOrNull()?.let { xml ->
         runCatching {
             LocalFeedPoller.parseFeedXml(
                 xml = xml,
                 feedUrl = candidateUrl,
-                feedType = resolveDiscoveryFeedType(candidateUrl, requestedFeedType),
+                feedType = baseFeedType,
+                allowPodcastAutoDetect = allowPodcastAutoDetect,
             )
         }
             .getOrNull()
     }
 
-internal fun resolveDiscoveryFeedType(url: String, requestedFeedType: String?): String {
+internal fun resolveDiscoveryFeedType(
+    url: String,
+    requestedFeedType: String?,
+    inputHintFeedType: String? = null,
+): String {
     val inferred = inferFeedTypeWireValue(url)
+    if (inferred == FeedType.YOUTUBE.wireValue || inferred == FeedType.ARXIV.wireValue) {
+        return inferred
+    }
     return when {
-        inferred != FeedType.RSS.wireValue -> inferred
         requestedFeedType.equals(FeedType.PODCAST.wireValue, ignoreCase = true) ->
+            FeedType.PODCAST.wireValue
+        requestedFeedType.equals(FeedType.RSS.wireValue, ignoreCase = true) ->
+            FeedType.RSS.wireValue
+        inferred == FeedType.PODCAST.wireValue ||
+            inputHintFeedType.equals(FeedType.PODCAST.wireValue, ignoreCase = true) ->
             FeedType.PODCAST.wireValue
         else -> inferred
     }
@@ -766,4 +880,5 @@ internal fun extractWebPageSnapshot(
 }
 
 private const val MAX_DISCOVERY_PROBES = 6
+private const val INVALID_SUBSCRIBE_ON_ANDROID_ERROR = "Invalid Subscribe on Android feed URL"
 private val WHITESPACE_SPLIT_REGEX = Regex("""\s+""")

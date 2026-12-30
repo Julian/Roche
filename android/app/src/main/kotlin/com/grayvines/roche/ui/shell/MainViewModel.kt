@@ -427,6 +427,7 @@ internal constructor(
 
     override fun onCleared() {
         antennaPodImport.cleanupStagedFile()
+        inboxReaderDelegate.cancelAddSheetSubmission()
         searchFeature.cancelSearch()
         drawLauncherFeature.cancelPendingResolve()
         feedScopeFilterJob?.cancel()
@@ -506,24 +507,17 @@ internal constructor(
             navController = navController,
             activeAudioEntryId = playerController.state.value.currentEntryId,
         )
-        if (
-            prevModal is ActiveModalSheet.AntennaPodImport &&
-                transientState.value.activeModal !is ActiveModalSheet.AntennaPodImport
-        ) {
-            antennaPodImport.cleanupStagedFile()
-        }
+        handleReplacedModalCleanup(
+            prevModal = prevModal,
+            nextModal = transientState.value.activeModal,
+            onCleanupAntennaPod = antennaPodImport::cleanupStagedFile,
+            onCancelAddSheet = inboxReaderDelegate::cancelAddSheetSubmission,
+        )
         handleUiSideEffects(action)
     }
 
     private fun applyFeatureUiTransitions(action: MainAction.Ui) {
-        when (action) {
-            MainAction.LoadMoreInbox -> inboxController.loadMore()
-            is MainAction.SelectFilter,
-            is MainAction.SelectInboxFormatFilter,
-            is MainAction.FilterByFeed,
-            is MainAction.FilterByTag -> inboxController.resetPagination()
-            else -> Unit
-        }
+        applyInboxPaginationAndRankTransition(action, inboxController, rankSessionFeature)
         dispatchFeatureUiTransition(
             action = action,
             boardsFeature = boardsFeature,
@@ -813,6 +807,44 @@ internal suspend fun openCanonicalReaderEditionForHost(host: MainViewModel, entr
         }
     host.readerFeature.hydrateEntryIfNeeded(targetId)
     host.repository.inbox.setReadState(targetId, true)
+}
+
+internal fun applyInboxPaginationAndRankTransition(
+    action: MainAction.Ui,
+    inboxController: InboxDestinationController,
+    rankSessionFeature: RankSessionFeatureModel,
+) {
+    if (action is MainAction.FilterByFeed && action.feedId != null) {
+        rankSessionFeature.closeSession()
+    }
+    when (action) {
+        MainAction.LoadMoreInbox -> inboxController.loadMore()
+        is MainAction.SelectFilter,
+        is MainAction.SelectInboxFormatFilter,
+        is MainAction.FilterByFeed,
+        is MainAction.FilterByTag -> inboxController.resetPagination()
+        else -> Unit
+    }
+}
+
+internal fun handleReplacedModalCleanup(
+    prevModal: ActiveModalSheet?,
+    nextModal: ActiveModalSheet?,
+    onCleanupAntennaPod: () -> Unit,
+    onCancelAddSheet: () -> Unit,
+) {
+    if (
+        prevModal is ActiveModalSheet.AntennaPodImport &&
+            nextModal !is ActiveModalSheet.AntennaPodImport
+    ) {
+        onCleanupAntennaPod()
+    }
+    if (
+        prevModal is ActiveModalSheet.AddUrlOrFeed &&
+            nextModal.addUrlOrFeed?.instanceId != prevModal.instanceId
+    ) {
+        onCancelAddSheet()
+    }
 }
 
 internal fun canLaunchAudioFullscreenDirectly(entry: InboxEntry?): Boolean {

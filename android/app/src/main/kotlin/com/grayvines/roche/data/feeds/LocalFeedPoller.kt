@@ -95,6 +95,9 @@ internal data class ParsedFeedBatch(
     val siteUrl: String?,
     val items: List<ParsedFeedCandidateItem>,
     val feedThumbnailUrl: String? = null,
+    val resolvedFeedType: String? = null,
+    val rawFfiItems: List<ParsedFeedItem>? = null,
+    val episodeFallbackThumbnailUrl: String? = null,
 )
 
 internal fun canonicalizeFeedUrl(rawUrl: String): String {
@@ -149,7 +152,7 @@ internal object LocalFeedPoller {
         val syncableFeed = isSyncablePublicUrl(feed.url)
         val effectiveNodeId = localPeerId.ifBlank { DEFAULT_LOCAL_HLC_NODE }
         val batch =
-            prefetchedBatch
+            prefetchedBatch?.let { retargetBatchItemsForFeedType(it, feed.feedType) }
                 ?: fetchAndParseFeedBatch(
                         dao = dao,
                         publicWebFetcher = publicWebFetcher,
@@ -642,6 +645,7 @@ internal object LocalFeedPoller {
         xml: String,
         feedUrl: String,
         feedType: String = inferFeedTypeWireValue(feedUrl),
+        allowPodcastAutoDetect: Boolean = false,
     ): ParsedFeedBatch {
         val cleanXml = stripLeadingBom(xml).trim()
         require(cleanXml.isNotEmpty()) { "Feed XML is empty" }
@@ -659,12 +663,20 @@ internal object LocalFeedPoller {
                     }
                 throw IllegalArgumentException(reason.ifBlank { "Invalid feed XML" }, err)
             }
+        val batchResolvedWireType = ffiBatch.resolvedFeedType.toWireValue()
+        val effectiveFeedType =
+            resolveDiscoveredBatchFeedType(
+                baseFeedType = feedType,
+                batchResolvedFeedType = batchResolvedWireType,
+                allowPodcastAutoDetect = allowPodcastAutoDetect,
+            )
+        val episodeArtwork = ffiBatch.episodeFallbackThumbnailUrl ?: ffiBatch.feedThumbnailUrl
         val items =
             ffiBatch.items.mapNotNull { item ->
                 mapFfiFeedItem(
                     item = item,
-                    feedType = feedType,
-                    channelArtworkUrl = ffiBatch.feedThumbnailUrl,
+                    feedType = effectiveFeedType,
+                    channelArtworkUrl = episodeArtwork,
                 )
             }
         return ParsedFeedBatch(
@@ -674,6 +686,9 @@ internal object LocalFeedPoller {
             siteUrl = ffiBatch.siteUrl,
             items = items,
             feedThumbnailUrl = ffiBatch.feedThumbnailUrl,
+            resolvedFeedType = effectiveFeedType,
+            rawFfiItems = ffiBatch.items,
+            episodeFallbackThumbnailUrl = episodeArtwork,
         )
     }
 }
@@ -752,6 +767,63 @@ internal fun parseCoreFeedType(raw: String): CoreFeedType =
         FEED_TYPE_ARXIV -> CoreFeedType.ARXIV
         else -> CoreFeedType.RSS
     }
+
+internal fun CoreFeedType.toWireValue(): String =
+    when (this) {
+        CoreFeedType.PODCAST -> FEED_TYPE_PODCAST
+        CoreFeedType.YOUTUBE -> FEED_TYPE_YOUTUBE
+        CoreFeedType.ARXIV -> FEED_TYPE_ARXIV
+        CoreFeedType.RSS -> FEED_TYPE_RSS
+    }
+
+internal fun resolveDiscoveredBatchFeedType(
+    baseFeedType: String,
+    batchResolvedFeedType: String,
+    allowPodcastAutoDetect: Boolean,
+): String =
+    when {
+        batchResolvedFeedType.equals(FEED_TYPE_ARXIV, ignoreCase = true) ||
+            batchResolvedFeedType.equals(FEED_TYPE_YOUTUBE, ignoreCase = true) ->
+            batchResolvedFeedType
+        baseFeedType.equals(FEED_TYPE_PODCAST, ignoreCase = true) ||
+            allowPodcastAutoDetect &&
+                batchResolvedFeedType.equals(FEED_TYPE_PODCAST, ignoreCase = true) ->
+            FEED_TYPE_PODCAST
+        else -> baseFeedType
+    }
+
+internal fun retargetBatchItemsForFeedType(
+    batch: ParsedFeedBatch,
+    targetFeedType: String,
+): ParsedFeedBatch {
+    val batchType = batch.resolvedFeedType ?: return batch
+    if (batchType.equals(targetFeedType, ignoreCase = true)) return batch
+    val rawItems = batch.rawFfiItems
+    val remapped =
+        if (rawItems != null) {
+            val artwork = batch.episodeFallbackThumbnailUrl ?: batch.feedThumbnailUrl
+            rawItems.mapNotNull { item ->
+                mapFfiFeedItem(
+                    item = item,
+                    feedType = targetFeedType,
+                    channelArtworkUrl = artwork,
+                )
+            }
+        } else {
+            batch.items.map { item ->
+                item.copy(
+                    contentType =
+                        resolveCandidateMediaType(
+                            feedType = targetFeedType,
+                            resolvedUrl = item.url,
+                            audioUrl = item.audioUrl,
+                            videoUrl = item.videoUrl,
+                        )
+                )
+            }
+        }
+    return batch.copy(items = remapped, resolvedFeedType = targetFeedType)
+}
 
 private fun buildPodcastMetadataPatch(
     item: ParsedFeedItem,
@@ -872,6 +944,7 @@ private const val MAX_YT_DURATION_ENRICH_PER_POLL = 15
 private const val CONTENT_TYPE_AUDIO = "audio"
 private const val CONTENT_TYPE_PAPER = "paper"
 private const val CONTENT_TYPE_VIDEO = "video"
+private const val FEED_TYPE_RSS = "rss"
 internal const val FEED_TYPE_ARXIV = "arxiv"
 internal const val FEED_TYPE_PODCAST = "podcast"
 internal const val FEED_TYPE_YOUTUBE = "youtube"

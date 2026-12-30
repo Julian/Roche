@@ -258,7 +258,11 @@ sealed interface MainAction {
         val prefilledUrl: String = "",
         val prefilledTitle: String = "",
         val preferSubscribeFeed: Boolean = false,
+        val hintedFeedType: FeedType? = null,
+        val initialErrorMessage: String? = null,
     ) : OverlayUi
+
+    data object ClearAddSheetError : OverlayUi
 
     data object CloseAddSheet : OverlayUi
 
@@ -400,6 +404,7 @@ sealed interface MainAction {
         val mode: AddSheetMode? = null,
         val feedType: FeedType? = null,
         val showInInbox: Boolean? = null,
+        val hintedFeedType: FeedType? = null,
     ) : EntryMutation
 
     data class QueueReaderLink(
@@ -947,6 +952,7 @@ internal data class TransientUiState(
     val isSyncing: Boolean = false,
     val selectedCatalogCollectionId: String? = null,
     val activeModal: ActiveModalSheet? = null,
+    val nextAddSheetInstanceId: Long = 1L,
     val localNetworkTier: NetworkTier = NetworkTier.WIFI,
     val undoEvent: UndoActionEvent? = null,
     val statusBanner: String? = null,

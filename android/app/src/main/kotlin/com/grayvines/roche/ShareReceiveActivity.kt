@@ -1,5 +1,6 @@
 package com.grayvines.roche
 
+import android.app.Activity
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
@@ -14,19 +15,23 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -35,10 +40,12 @@ import com.grayvines.roche.core.WANT_TO_READ_TITLE
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.hasPdfMagicHeader
 import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isPlaceholderFeedTitle
 import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.CatalogShareSaveOutcome
+import com.grayvines.roche.data.formatFeedSubscribeSuccessMessage
 import com.grayvines.roche.data.saveCatalogShareRequest
 import com.grayvines.roche.data.sync.PeerSyncScheduler
 import com.grayvines.roche.model.HeadlineFont
@@ -49,6 +56,8 @@ import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheTheme
 import java.io.InputStream
 import java.io.PushbackInputStream
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -56,15 +65,45 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
-private enum class ShareTarget {
+internal enum class ShareTarget {
     WANT_TO_READ,
     CATALOG_QUEUE,
     SUBSCRIBE_FEED,
 }
+
+internal fun resolveShareTarget(action: String?, componentClass: String): ShareTarget =
+    when {
+        action == Intent.ACTION_VIEW -> ShareTarget.SUBSCRIBE_FEED
+        componentClass.endsWith(
+            ShareReceiveActivity.CATALOG_QUEUE_ALIAS_SUFFIX,
+            ignoreCase = true,
+        ) -> ShareTarget.CATALOG_QUEUE
+        componentClass.endsWith(
+            ShareReceiveActivity.SUBSCRIBE_FEED_ALIAS_SUFFIX,
+            ignoreCase = true,
+        ) ||
+            componentClass.endsWith(
+                ShareReceiveActivity.VIEW_SUBSCRIBE_FEED_ALIAS_SUFFIX,
+                ignoreCase = true,
+            ) -> ShareTarget.SUBSCRIBE_FEED
+        else -> ShareTarget.WANT_TO_READ
+    }
+
+internal fun resolveMissingSharePayloadMessage(
+    action: String?,
+    dataUri: String?,
+    isSubscribeFeedTarget: Boolean,
+): String =
+    when {
+        action == Intent.ACTION_VIEW || isSubscribeFeedTarget && !dataUri.isNullOrBlank() ->
+            "Invalid or unsupported feed URL"
+        isSubscribeFeedTarget -> "No valid public feed URL found"
+        else -> "No shareable URL or PDF found"
+    }
 
 internal data class ShareCatalogSheetUiState(
     val isBusy: Boolean = false,
@@ -108,15 +147,110 @@ internal class ShareCatalogActivityViewModel : ViewModel() {
     }
 }
 
+internal sealed interface ShareConfirmOutcome {
+    data object Finished : ShareConfirmOutcome
+
+    data class OpenFeed(
+        val feedId: String,
+        val statusMessage: String,
+    ) : ShareConfirmOutcome
+
+    data class OpenRecovery(
+        val payload: SharedContentPayload,
+        val errorMessage: String,
+        val preferSubscribeFeed: Boolean,
+    ) : ShareConfirmOutcome
+}
+
+internal data class ShareConfirmUiState(
+    val isBusy: Boolean = false,
+    val outcome: ShareConfirmOutcome? = null,
+)
+
+internal class ShareConfirmActivityViewModel : ViewModel() {
+    private val mutableUiState = MutableStateFlow(ShareConfirmUiState())
+    val uiState: StateFlow<ShareConfirmUiState> = mutableUiState.asStateFlow()
+    private var isCleared: Boolean = false
+
+    fun confirm(
+        appContext: Context,
+        graph: AppGraph,
+        payload: SharedContentPayload,
+        isSubscribeFeedTarget: Boolean,
+    ) {
+        submit(
+            scope = graph.appScope,
+            workerDispatcher = Dispatchers.IO,
+            execute = {
+                if (isSubscribeFeedTarget) {
+                    executeConfirmedFeedSubscribe(appContext, graph, payload)
+                } else {
+                    executeConfirmedPdfSave(appContext, graph, payload)
+                }
+            },
+            onClearedOutcome = { outcome -> emitClearedFallbackToast(appContext, outcome) },
+        )
+    }
+
+    internal fun submit(
+        scope: CoroutineScope,
+        workerDispatcher: CoroutineDispatcher,
+        execute: suspend () -> ShareConfirmOutcome,
+        onClearedOutcome: (ShareConfirmOutcome) -> Unit,
+    ) {
+        val current = mutableUiState.value
+        if (current.isBusy || current.outcome != null) return
+        mutableUiState.value = ShareConfirmUiState(isBusy = true)
+        scope.launch(workerDispatcher) {
+            val outcome = execute()
+            withContext(Dispatchers.Main) {
+                if (isCleared) {
+                    onClearedOutcome(outcome)
+                } else {
+                    mutableUiState.value = ShareConfirmUiState(isBusy = false, outcome = outcome)
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        isCleared = true
+    }
+}
+
+internal fun emitClearedFallbackToast(
+    appContext: Context,
+    outcome: ShareConfirmOutcome,
+) {
+    when (outcome) {
+        is ShareConfirmOutcome.OpenFeed ->
+            Toast.makeText(appContext, outcome.statusMessage, Toast.LENGTH_SHORT).show()
+        is ShareConfirmOutcome.OpenRecovery ->
+            Toast.makeText(appContext, outcome.errorMessage, Toast.LENGTH_LONG).show()
+        ShareConfirmOutcome.Finished -> Unit
+    }
+}
+
 class ShareReceiveActivity : ComponentActivity() {
     private val catalogShareViewModel: ShareCatalogActivityViewModel by viewModels()
+    private val confirmShareViewModel: ShareConfirmActivityViewModel by viewModels()
+    private var hasStartedOnce: Boolean = false
+
+    override fun onStart() {
+        super.onStart()
+        hasStartedOnce = true
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val appContext = applicationContext
         val graph = (application as RocheApp).graph
         val incomingIntent = intent
-        val target = resolveShareTarget(incomingIntent?.component?.className.orEmpty())
+        val target =
+            resolveShareTarget(
+                action = incomingIntent?.action,
+                componentClass = incomingIntent?.component?.className.orEmpty(),
+            )
         if (target == ShareTarget.CATALOG_QUEUE) {
             handleCatalogQueueShare(appContext, graph, incomingIntent)
         } else {
@@ -130,15 +264,6 @@ class ShareReceiveActivity : ComponentActivity() {
         }
     }
 
-    private fun resolveShareTarget(componentClass: String): ShareTarget =
-        when {
-            componentClass.endsWith(CATALOG_QUEUE_ALIAS_SUFFIX, ignoreCase = true) ->
-                ShareTarget.CATALOG_QUEUE
-            componentClass.endsWith(SUBSCRIBE_FEED_ALIAS_SUFFIX, ignoreCase = true) ->
-                ShareTarget.SUBSCRIBE_FEED
-            else -> ShareTarget.WANT_TO_READ
-        }
-
     private fun handleStandardShare(
         appContext: Context,
         graph: AppGraph,
@@ -146,9 +271,21 @@ class ShareReceiveActivity : ComponentActivity() {
         isSubscribeFeedTarget: Boolean,
         isRecreated: Boolean,
     ) {
-        val payload = extractSharedContentFromIntent(incomingIntent, ::queryStreamDisplayName)
+        val payload =
+            extractSharedContentFromIntent(
+                intent = incomingIntent,
+                displayNameResolver = ::queryStreamDisplayName,
+                requirePublicFeedUrl = isSubscribeFeedTarget,
+            )
         if (payload == null) {
-            Toast.makeText(appContext, "No shareable URL or PDF found", Toast.LENGTH_SHORT).show()
+            val message =
+                resolveMissingSharePayloadMessage(
+                    action = incomingIntent?.action,
+                    dataUri = incomingIntent?.dataString ?: incomingIntent?.data?.toString(),
+                    isSubscribeFeedTarget = isSubscribeFeedTarget,
+                )
+            val duration = if (isSubscribeFeedTarget) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+            Toast.makeText(appContext, message, duration).show()
             finishQuietly()
             return
         }
@@ -218,31 +355,63 @@ class ShareReceiveActivity : ComponentActivity() {
         payload: SharedContentPayload,
         isSubscribeFeedTarget: Boolean,
     ) {
+        lifecycleScope.launch {
+            val outcome = confirmShareViewModel.uiState.mapNotNull { it.outcome }.first()
+            if (!hasStartedOnce) {
+                lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
+            }
+            deliverShareConfirmOutcome(appContext, outcome)
+            finishQuietly()
+        }
         setThemedContent(graph) {
-            var isBusy by remember { mutableStateOf(false) }
-            ShareConfirmationDialog(
-                payload = payload,
-                isSubscribeFeedTarget = isSubscribeFeedTarget,
-                isBusy = isBusy,
-                onDismiss = {
-                    if (!isBusy) {
-                        finishQuietly()
-                    }
-                },
-                onConfirm = {
-                    if (!isBusy) {
-                        isBusy = true
-                        lifecycleScope.launch {
-                            if (isSubscribeFeedTarget) {
-                                executeConfirmedFeedSubscribe(appContext, graph, payload)
-                            } else {
-                                executeConfirmedPdfSave(appContext, graph, payload)
-                            }
+            val uiState by confirmShareViewModel.uiState.collectAsStateWithLifecycle()
+            if (uiState.outcome == null) {
+                ShareConfirmationDialog(
+                    payload = payload,
+                    isSubscribeFeedTarget = isSubscribeFeedTarget,
+                    isBusy = uiState.isBusy,
+                    onDismiss = {
+                        if (!uiState.isBusy) {
                             finishQuietly()
                         }
-                    }
-                },
-            )
+                    },
+                    onConfirm = {
+                        confirmShareViewModel.confirm(
+                            appContext = appContext,
+                            graph = graph,
+                            payload = payload,
+                            isSubscribeFeedTarget = isSubscribeFeedTarget,
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    private fun deliverShareConfirmOutcome(
+        appContext: Context,
+        outcome: ShareConfirmOutcome,
+    ) {
+        val isForegrounded = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        when (outcome) {
+            ShareConfirmOutcome.Finished -> Unit
+            is ShareConfirmOutcome.OpenFeed ->
+                launchSubscribedFeedFromActivity(
+                    activity = this,
+                    appContext = appContext,
+                    isForegrounded = isForegrounded,
+                    feedId = outcome.feedId,
+                    statusMessage = outcome.statusMessage,
+                )
+            is ShareConfirmOutcome.OpenRecovery ->
+                launchRecoveryFromActivity(
+                    activity = this,
+                    appContext = appContext,
+                    isForegrounded = isForegrounded,
+                    payload = outcome.payload,
+                    errorMessage = outcome.errorMessage,
+                    preferSubscribeFeed = outcome.preferSubscribeFeed,
+                )
         }
     }
 
@@ -259,82 +428,6 @@ class ShareReceiveActivity : ComponentActivity() {
             val (themeMode, headlineFont) = themeConfig
             RocheTheme(themeMode = themeMode, headlineFont = headlineFont, content = content)
         }
-    }
-
-    private suspend fun executeConfirmedPdfSave(
-        appContext: Context,
-        graph: AppGraph,
-        payload: SharedContentPayload,
-    ) {
-        val result =
-            withContext(Dispatchers.IO) {
-                val pdfStream = openPdfStreamIfPresent(appContext, payload.pdfStreamUri)
-                if (
-                    payload.pdfStreamUri != null && pdfStream == null && isLocalPdfUrl(payload.url)
-                ) {
-                    Result.failure(IllegalStateException("Could not open shared PDF"))
-                } else {
-                    runSuspendCatching {
-                        graph.repository.feeds.addUrlToWantToRead(
-                            inputUrl = payload.url,
-                            titleOverride = payload.title,
-                            forcedContentType = payload.forcedContentType,
-                            pdfInputStream = pdfStream,
-                            awaitPdfCacheCopy = true,
-                        )
-                    }
-                        .onFailure { runCatchingIgnoring { pdfStream?.close() } }
-                }
-            }
-        result
-            .onSuccess { saved ->
-                showShareToast(
-                    appContext,
-                    formatWantToReadSuccessToast(saved.title, saved.queueTitle),
-                )
-                enqueueSyncIfConfigured(appContext, graph)
-            }
-            .onFailure { err ->
-                val msg = err.message ?: "Could not save shared PDF"
-                if (isLocalPdfUrl(payload.url)) {
-                    showShareToast(appContext, msg)
-                } else {
-                    launchRecoveryInMainActivity(appContext, payload, msg)
-                }
-            }
-    }
-
-    private suspend fun executeConfirmedFeedSubscribe(
-        appContext: Context,
-        graph: AppGraph,
-        payload: SharedContentPayload,
-    ) {
-        val result =
-            withContext(Dispatchers.IO) {
-                withTimeoutOrNull(SHARE_DISCOVERY_TIMEOUT_MS) {
-                    graph.repository.feeds.discoverAndSubscribeFeed(
-                        inputUrl = payload.url,
-                        titleOverride = payload.title,
-                    )
-                } ?: Result.failure(IllegalStateException("Timed out finding RSS feed"))
-            }
-        result
-            .onSuccess { saved ->
-                enqueueSyncIfConfigured(appContext, graph)
-                showShareToast(
-                    appContext,
-                    "Subscribed to \"${clipShareToastTitle(saved.title)}\"",
-                )
-            }
-            .onFailure { err ->
-                val msg = err.message ?: "Could not subscribe to feed"
-                launchRecoveryInMainActivity(
-                    appContext = appContext,
-                    payload = payload,
-                    errorMessage = msg,
-                    preferSubscribeFeed = true,
-                )
-            }
     }
 
     private fun queryStreamDisplayName(uri: Uri): String? {
@@ -362,10 +455,89 @@ class ShareReceiveActivity : ComponentActivity() {
     }
 
     companion object {
-        private const val SHARE_DISCOVERY_TIMEOUT_MS = 15_000L
         internal const val SUBSCRIBE_FEED_ALIAS_SUFFIX = ".ShareSubscribeFeedAlias"
+        internal const val VIEW_SUBSCRIBE_FEED_ALIAS_SUFFIX = ".ViewSubscribeFeedAlias"
         internal const val CATALOG_QUEUE_ALIAS_SUFFIX = ".ShareCatalogQueueAlias"
     }
+}
+
+internal suspend fun executeConfirmedPdfSave(
+    appContext: Context,
+    graph: AppGraph,
+    payload: SharedContentPayload,
+): ShareConfirmOutcome {
+    val pdfStream = openPdfStreamIfPresent(appContext, payload.pdfStreamUri)
+    val result =
+        if (payload.pdfStreamUri != null && pdfStream == null && isLocalPdfUrl(payload.url)) {
+            Result.failure(IllegalStateException("Could not open shared PDF"))
+        } else {
+            runSuspendCatching {
+                graph.repository.feeds.addUrlToWantToRead(
+                    inputUrl = payload.url,
+                    titleOverride = payload.title,
+                    forcedContentType = payload.forcedContentType,
+                    pdfInputStream = pdfStream,
+                    awaitPdfCacheCopy = true,
+                )
+            }
+                .onFailure { runCatchingIgnoring { pdfStream?.close() } }
+        }
+    return result.fold(
+        onSuccess = { saved ->
+            showShareToast(
+                appContext,
+                formatWantToReadSuccessToast(saved.title, saved.queueTitle),
+            )
+            enqueueSyncIfConfigured(appContext, graph)
+            ShareConfirmOutcome.Finished
+        },
+        onFailure = { err ->
+            val msg = err.message ?: "Could not save shared PDF"
+            if (isLocalPdfUrl(payload.url)) {
+                showShareToast(appContext, msg)
+                ShareConfirmOutcome.Finished
+            } else {
+                ShareConfirmOutcome.OpenRecovery(
+                    payload = payload,
+                    errorMessage = msg,
+                    preferSubscribeFeed = false,
+                )
+            }
+        },
+    )
+}
+
+internal suspend fun executeConfirmedFeedSubscribe(
+    appContext: Context,
+    graph: AppGraph,
+    payload: SharedContentPayload,
+): ShareConfirmOutcome {
+    val result =
+        graph.repository.feeds.discoverAndSubscribeFeed(
+            inputUrl = payload.url,
+            titleOverride = null,
+            hintedFeedType = payload.hintedFeedType,
+        )
+    return result.fold(
+        onSuccess = { saved ->
+            enqueueSyncIfConfigured(appContext, graph)
+            val message = formatFeedSubscribeSuccessMessage(saved.title, saved.subscribeOutcome)
+            val feedId = saved.feedId?.takeIf { it.isNotBlank() }
+            if (feedId != null) {
+                ShareConfirmOutcome.OpenFeed(feedId = feedId, statusMessage = message)
+            } else {
+                showShareToast(appContext, message)
+                ShareConfirmOutcome.Finished
+            }
+        },
+        onFailure = { err ->
+            ShareConfirmOutcome.OpenRecovery(
+                payload = payload.copy(title = null),
+                errorMessage = err.message ?: "Could not subscribe to feed",
+                preferSubscribeFeed = true,
+            )
+        },
+    )
 }
 
 @Composable
@@ -378,59 +550,113 @@ internal fun ShareConfirmationDialog(
 ) {
     val colors = LocalRocheColors.current
     val title = if (isSubscribeFeedTarget) "Subscribe to Feed?" else "Save Shared PDF?"
-    val confirmLabel =
-        when {
-            isBusy && isSubscribeFeedTarget -> "Finding feed…"
-            isBusy -> "Saving…"
-            isSubscribeFeedTarget -> "Subscribe"
-            else -> "Save PDF"
-        }
-    val cleanPayloadTitle =
-        remember(payload.title) {
-            payload.title?.let(::stripInlineMathDelimiters)?.takeIf { it.isNotBlank() }
+    val confirmLabel = resolveShareConfirmButtonLabel(isBusy, isSubscribeFeedTarget)
+    val visiblePayloadTitle =
+        remember(payload.title, payload.url, isSubscribeFeedTarget) {
+            resolveVisibleSharePayloadTitle(payload, isSubscribeFeedTarget)
         }
     val detailTarget =
-        if (isLocalPdfUrl(payload.url)) {
-            cleanPayloadTitle ?: "Shared PDF document"
-        } else {
-            payload.url
+        remember(payload.url, visiblePayloadTitle) {
+            resolveShareDetailTarget(payload.url, visiblePayloadTitle)
         }
     RocheAlertDialog(
         title = title,
         onDismissRequest = onDismiss,
         containerColor = colors.surface,
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (!payload.title.isNullOrBlank() && !isLocalPdfUrl(payload.url)) {
-                    Text(
-                        text = remember(payload.title) { formatInlineMathAnnotated(payload.title) },
-                        color = colors.textPrimary,
-                        fontSize = 14.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Text(
-                    text = detailTarget,
-                    color = colors.textMuted,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.5.sp,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            ShareConfirmationBody(
+                visiblePayloadTitle = visiblePayloadTitle,
+                detailTarget = detailTarget,
+                isLocalPdf = isLocalPdfUrl(payload.url),
+                busyStatusLabel = confirmLabel.takeIf { isBusy },
+            )
         },
         confirmButton = {
             TextButton(onClick = onConfirm, enabled = !isBusy) {
-                Text(confirmLabel, color = colors.accentBlue)
+                Text(confirmLabel, color = if (isBusy) colors.textMuted else colors.accentBlue)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !isBusy) {
-                Text("Cancel", color = colors.textSecondary)
+                Text("Cancel", color = if (isBusy) colors.textMuted else colors.textSecondary)
             }
         },
     )
+}
+
+private fun resolveShareConfirmButtonLabel(
+    isBusy: Boolean,
+    isSubscribeFeedTarget: Boolean,
+): String =
+    when {
+        isBusy && isSubscribeFeedTarget -> "Finding feed…"
+        isBusy -> "Saving…"
+        isSubscribeFeedTarget -> "Subscribe"
+        else -> "Save PDF"
+    }
+
+private fun resolveVisibleSharePayloadTitle(
+    payload: SharedContentPayload,
+    isSubscribeFeedTarget: Boolean,
+): String? =
+    payload.title?.trim()?.takeIf { candidate ->
+        candidate.isNotEmpty() &&
+            (!isSubscribeFeedTarget || !isPlaceholderFeedTitle(candidate, payload.url))
+    }
+
+private fun resolveShareDetailTarget(url: String, visiblePayloadTitle: String?): String {
+    if (!isLocalPdfUrl(url)) return url
+    return visiblePayloadTitle?.let(::stripInlineMathDelimiters)?.takeIf { it.isNotBlank() }
+        ?: "Shared PDF document"
+}
+
+@Composable
+private fun ShareConfirmationBody(
+    visiblePayloadTitle: String?,
+    detailTarget: String,
+    isLocalPdf: Boolean,
+    busyStatusLabel: String?,
+) {
+    val colors = LocalRocheColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (visiblePayloadTitle != null && !isLocalPdf) {
+            Text(
+                text =
+                    remember(visiblePayloadTitle) {
+                        formatInlineMathAnnotated(visiblePayloadTitle)
+                    },
+                color = colors.textPrimary,
+                fontSize = 14.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = detailTarget,
+            color = colors.textMuted,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.5.sp,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (busyStatusLabel != null) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = colors.accentBlue,
+                )
+                Text(
+                    text = busyStatusLabel,
+                    color = colors.textSecondary,
+                    fontSize = 12.5.sp,
+                )
+            }
+        }
+    }
 }
 
 internal suspend fun executeCatalogQueueShareSave(
@@ -507,6 +733,72 @@ internal fun formatWantToReadSuccessToast(
     return if (clipped.isEmpty()) "Added to $label" else "Saved \"$clipped\" to $label"
 }
 
+private const val MAIN_ACTIVITY_LAUNCH_FLAGS =
+    Intent.FLAG_ACTIVITY_NEW_TASK or
+        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+        Intent.FLAG_ACTIVITY_SINGLE_TOP
+
+internal fun buildOpenFeedMainIntent(
+    context: Context,
+    feedId: String,
+    statusMessage: String,
+): Intent =
+    Intent(context, MainActivity::class.java).apply {
+        addFlags(MAIN_ACTIVITY_LAUNCH_FLAGS)
+        putExtra(MainActivity.EXTRA_OPEN_FEED_ID, feedId)
+        putExtra(MainActivity.EXTRA_OPEN_FEED_STATUS_MESSAGE, statusMessage)
+    }
+
+internal fun buildRecoveryMainIntent(
+    context: Context,
+    payload: SharedContentPayload,
+    errorMessage: String,
+    preferSubscribeFeed: Boolean,
+): Intent =
+    Intent(context, MainActivity::class.java).apply {
+        addFlags(MAIN_ACTIVITY_LAUNCH_FLAGS)
+        putExtra(MainActivity.EXTRA_SHARE_PREFILL_URL, payload.url)
+        putExtra(MainActivity.EXTRA_SHARE_PREFILL_TITLE, payload.title.orEmpty())
+        putExtra(MainActivity.EXTRA_SHARE_ERROR_MESSAGE, errorMessage)
+        putExtra(MainActivity.EXTRA_SHARE_PREFILL_IS_FEED, preferSubscribeFeed)
+        payload.hintedFeedType?.wireValue?.let { hinted ->
+            putExtra(MainActivity.EXTRA_SHARE_PREFILL_HINTED_FEED_TYPE, hinted)
+        }
+    }
+
+internal fun launchSubscribedFeedFromActivity(
+    activity: Activity,
+    appContext: Context,
+    isForegrounded: Boolean,
+    feedId: String,
+    statusMessage: String,
+) {
+    if (!isForegrounded) {
+        Toast.makeText(appContext, statusMessage, Toast.LENGTH_SHORT).show()
+        return
+    }
+    val launchIntent = buildOpenFeedMainIntent(activity, feedId, statusMessage)
+    runCatching { activity.startActivity(launchIntent) }
+        .onFailure { Toast.makeText(appContext, statusMessage, Toast.LENGTH_SHORT).show() }
+}
+
+internal fun launchRecoveryFromActivity(
+    activity: Activity,
+    appContext: Context,
+    isForegrounded: Boolean,
+    payload: SharedContentPayload,
+    errorMessage: String,
+    preferSubscribeFeed: Boolean,
+) {
+    if (!isForegrounded) {
+        Toast.makeText(appContext, errorMessage, Toast.LENGTH_LONG).show()
+        return
+    }
+    val launchIntent = buildRecoveryMainIntent(activity, payload, errorMessage, preferSubscribeFeed)
+    runCatching { activity.startActivity(launchIntent) }
+        .onFailure { Toast.makeText(appContext, errorMessage, Toast.LENGTH_LONG).show() }
+}
+
 internal suspend fun launchRecoveryInMainActivity(
     appContext: Context,
     payload: SharedContentPayload,
@@ -515,13 +807,7 @@ internal suspend fun launchRecoveryInMainActivity(
 ) {
     withContext(Dispatchers.Main) {
         val launchIntent =
-            Intent(appContext, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                putExtra(MainActivity.EXTRA_SHARE_PREFILL_URL, payload.url)
-                putExtra(MainActivity.EXTRA_SHARE_PREFILL_TITLE, payload.title.orEmpty())
-                putExtra(MainActivity.EXTRA_SHARE_ERROR_MESSAGE, errorMessage)
-                putExtra(MainActivity.EXTRA_SHARE_PREFILL_IS_FEED, preferSubscribeFeed)
-            }
+            buildRecoveryMainIntent(appContext, payload, errorMessage, preferSubscribeFeed)
         runCatching { appContext.startActivity(launchIntent) }
             .onFailure { Toast.makeText(appContext, errorMessage, Toast.LENGTH_LONG).show() }
     }
@@ -538,10 +824,12 @@ internal suspend fun enqueueSyncIfConfigured(
     }
 }
 
-internal suspend fun showShareToast(appContext: Context, message: String) {
-    withContext(Dispatchers.Main) {
-        Toast.makeText(appContext, message, Toast.LENGTH_SHORT).show()
-    }
+internal suspend fun showShareToast(
+    appContext: Context,
+    message: String,
+    duration: Int = Toast.LENGTH_SHORT,
+) {
+    withContext(Dispatchers.Main) { Toast.makeText(appContext, message, duration).show() }
 }
 
 internal fun openPdfStreamIfPresent(appContext: Context, rawUri: String?): InputStream? {

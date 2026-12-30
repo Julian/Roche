@@ -15,10 +15,12 @@ import uniffi.roche_core_ffi.urlIsDirectAudio
 import uniffi.roche_core_ffi.urlIsDirectFeed
 import uniffi.roche_core_ffi.urlIsDirectVideo
 import uniffi.roche_core_ffi.urlIsLikelyFeed
+import uniffi.roche_core_ffi.urlIsSubscribeOnAndroid
 import uniffi.roche_core_ffi.urlIsYoutube
 import uniffi.roche_core_ffi.urlIsYoutubeChannelId
 import uniffi.roche_core_ffi.urlIsYoutubeChannelOrFeed
 import uniffi.roche_core_ffi.urlIsYoutubeFeed
+import uniffi.roche_core_ffi.urlUnwrapFeedSubscription
 
 internal const val DEFAULT_SAVED_HOST = "Saved Link"
 private const val YOUTUBE_FEED_URL_PREFIX = "https://www.youtube.com/feeds/videos.xml?channel_id="
@@ -93,6 +95,10 @@ internal fun extractYoutubeVideoId(url: String): String? = urlExtractYoutubeVide
 internal fun isDirectFeedUrl(url: String): Boolean = urlIsDirectFeed(url)
 
 internal fun isLikelyFeedUrl(url: String): Boolean = urlIsLikelyFeed(url)
+
+internal fun unwrapFeedSubscriptionUrl(rawUrl: String): String? = urlUnwrapFeedSubscription(rawUrl)
+
+internal fun isSubscribeOnAndroidUrl(rawUrl: String): Boolean = urlIsSubscribeOnAndroid(rawUrl)
 
 internal fun inferFeedTypeWireValue(url: String): String = urlInferFeedType(url)
 

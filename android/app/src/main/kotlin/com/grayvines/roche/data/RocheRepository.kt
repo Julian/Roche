@@ -1,6 +1,8 @@
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.RocheDispatchers
+import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.core.truncatePlainTextByCodePoints
 import com.grayvines.roche.data.boards.BoardAdapterRegistry
 import com.grayvines.roche.data.catalog.CatalogSearchEntryMatch
 import com.grayvines.roche.data.catalog.CatalogSeeder
@@ -33,6 +35,31 @@ enum class SavedResourceKind {
     FEED,
 }
 
+enum class FeedSubscribeOutcome {
+    SUBSCRIBED,
+    ALREADY_SUBSCRIBED,
+    RESUMED,
+}
+
+private const val DEFAULT_FEED_SUBSCRIBE_TITLE_MAX = 48
+
+internal fun formatFeedSubscribeSuccessMessage(
+    title: String,
+    outcome: FeedSubscribeOutcome?,
+    maxTitleLength: Int = DEFAULT_FEED_SUBSCRIBE_TITLE_MAX,
+): String {
+    val clipped =
+        truncatePlainTextByCodePoints(stripInlineMathDelimiters(title).trim(), maxTitleLength)
+    return when (outcome) {
+        FeedSubscribeOutcome.RESUMED ->
+            if (clipped.isEmpty()) "Resumed feed" else "Resumed \"$clipped\""
+        FeedSubscribeOutcome.ALREADY_SUBSCRIBED ->
+            if (clipped.isEmpty()) "Already subscribed" else "Already subscribed to \"$clipped\""
+        FeedSubscribeOutcome.SUBSCRIBED,
+        null -> if (clipped.isEmpty()) "Subscribed to feed" else "Subscribed to \"$clipped\""
+    }
+}
+
 data class SaveUrlResult(
     val title: String,
     val kind: SavedResourceKind,
@@ -40,6 +67,8 @@ data class SaveUrlResult(
     val entryId: String? = null,
     val wasNewlyInserted: Boolean = false,
     val queueCollectionId: String? = null,
+    val feedId: String? = null,
+    val subscribeOutcome: FeedSubscribeOutcome? = null,
 ) {
     val isFeed: Boolean
         get() = kind == SavedResourceKind.FEED

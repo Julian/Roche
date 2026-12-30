@@ -3,7 +3,14 @@ package com.grayvines.roche
 import android.content.Intent
 import android.net.Uri
 import com.grayvines.roche.core.LOCAL_PDF_SCHEME
+import com.grayvines.roche.core.cleanNonPlaceholderTitle
+import com.grayvines.roche.core.inferFeedTypeWireValue
+import com.grayvines.roche.core.isSubscribeOnAndroidUrl
+import com.grayvines.roche.core.isSyncableItemUrl
+import com.grayvines.roche.core.isSyncablePublicUrl
+import com.grayvines.roche.core.unwrapFeedSubscriptionUrl
 import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.FeedType
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.Locale
@@ -14,11 +21,14 @@ data class SharedContentPayload(
     val title: String? = null,
     val forcedContentType: ContentType? = null,
     val pdfStreamUri: String? = null,
+    val hintedFeedType: FeedType? = null,
 )
 
-internal data class MatchedHttpUrl(
+internal data class MatchedShareUrl(
     val url: String,
+    val rawUrl: String,
     val startIndex: Int,
+    val hintedFeedType: FeedType? = null,
 )
 
 fun extractSharedContent(
@@ -34,43 +44,92 @@ fun extractSharedContent(
     dataUri: String? = null,
     streamUri: String? = null,
     streamDisplayName: String? = null,
+    requirePublicFeedUrl: Boolean = false,
 ): SharedContentPayload? {
+    if (action == Intent.ACTION_VIEW) {
+        return extractViewFeedContent(
+            dataUri = dataUri,
+            extraSubject = extraSubject,
+            extraTitle = extraTitle,
+        )
+    }
     if (!isSupportedShareMime(action, mimeType)) return null
     val isPdfMime = normalizeShareMimeType(mimeType) == PDF_MIME_TYPE
-    val httpCandidate =
-        findHttpMatchAcrossSources(
+    val shareUrlMatch =
+        findShareUrlAcrossSources(
             extraText = extraText,
             extraHtmlText = extraHtmlText,
             clipText = clipText,
             clipUri = clipUri,
             originatingUri = originatingUri,
             dataUri = dataUri,
+            requirePublicFeedUrl = requirePublicFeedUrl,
         )
-    if (httpCandidate != null) {
-        val (matchedUrl, inlinePrefixTitle) = httpCandidate
-        val rawTitle =
-            listOf(
-                    extraSubject,
-                    extraTitle,
-                    inlinePrefixTitle,
-                    stripPdfExtension(streamDisplayName),
-                )
-                .firstOrNull { !it.isNullOrBlank() }
-                ?.trim()
-        val forcedType = if (isPdfMime) ContentType.PDF else null
-        return SharedContentPayload(
-            url = matchedUrl,
-            title = sanitizeCandidateTitle(rawTitle, matchedUrl),
-            forcedContentType = forcedType,
-            pdfStreamUri = streamUri?.takeIf { isPdfMime && it.isNotBlank() },
-        )
+    return when {
+        shareUrlMatch != null ->
+            buildShareUrlPayload(
+                matched = shareUrlMatch.first,
+                inlinePrefixTitle = shareUrlMatch.second,
+                isPdfMime = isPdfMime,
+                extraSubject = extraSubject,
+                extraTitle = extraTitle,
+                streamUri = streamUri,
+                streamDisplayName = streamDisplayName,
+            )
+        isPdfMime && !streamUri.isNullOrBlank() ->
+            buildPdfStreamPayload(
+                streamUri = streamUri,
+                streamDisplayName = streamDisplayName,
+                extraSubject = extraSubject,
+                extraTitle = extraTitle,
+            )
+        else -> null
     }
-    if (!isPdfMime || streamUri.isNullOrBlank()) return null
-    return buildPdfStreamPayload(
-        streamUri = streamUri,
-        streamDisplayName = streamDisplayName,
-        extraSubject = extraSubject,
-        extraTitle = extraTitle,
+}
+
+private fun buildShareUrlPayload(
+    matched: MatchedShareUrl,
+    inlinePrefixTitle: String?,
+    isPdfMime: Boolean,
+    extraSubject: String?,
+    extraTitle: String?,
+    streamUri: String?,
+    streamDisplayName: String?,
+): SharedContentPayload {
+    val cleanTitle =
+        listOf(
+                extraSubject,
+                extraTitle,
+                inlinePrefixTitle,
+                stripPdfExtension(streamDisplayName),
+            )
+            .firstNotNullOfOrNull { candidate ->
+                sanitizeCandidateTitle(candidate, matched.url, matched.rawUrl)
+            }
+    return SharedContentPayload(
+        url = matched.url,
+        title = cleanTitle,
+        forcedContentType = if (isPdfMime) ContentType.PDF else null,
+        pdfStreamUri = streamUri?.takeIf { isPdfMime && it.isNotBlank() },
+        hintedFeedType = matched.hintedFeedType,
+    )
+}
+
+private fun extractViewFeedContent(
+    dataUri: String?,
+    extraSubject: String?,
+    extraTitle: String?,
+): SharedContentPayload? {
+    val rawData = dataUri?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val resolvedUrl = resolveValidatedShareUrl(rawData, requirePublicFeedUrl = true) ?: return null
+    val cleanTitle =
+        listOf(extraSubject, extraTitle).firstNotNullOfOrNull { candidate ->
+            sanitizeCandidateTitle(candidate, resolvedUrl, rawData)
+        }
+    return SharedContentPayload(
+        url = resolvedUrl,
+        title = cleanTitle,
+        hintedFeedType = resolveHintedFeedType(rawData),
     )
 }
 
@@ -92,6 +151,7 @@ internal data class RawShareIntentData(
 internal fun readRawShareIntentData(
     intent: Intent?,
     displayNameResolver: (Uri) -> String? = { null },
+    requirePublicFeedUrl: Boolean = false,
 ): RawShareIntentData? {
     val current = intent ?: return null
     val clipItems =
@@ -100,7 +160,7 @@ internal fun readRawShareIntentData(
     val bestClipText =
         clipItems
             .mapNotNull { it.text?.toString()?.takeIf(String::isNotBlank) }
-            .firstOrNull { findFirstHttpUrl(it) != null }
+            .firstOrNull { findFirstShareUrl(it, requirePublicFeedUrl) != null }
             ?: clipItems.firstNotNullOfOrNull { it.text?.toString()?.takeIf(String::isNotBlank) }
     val streamUriObj = readParcelableUriExtra(current, Intent.EXTRA_STREAM) ?: firstClipUri
     val originatingUriObj = readParcelableUriExtra(current, Intent.EXTRA_ORIGINATING_URI)
@@ -114,7 +174,7 @@ internal fun readRawShareIntentData(
         clipText = bestClipText,
         clipUri = firstClipUri?.toString(),
         originatingUri = originatingUriObj?.toString(),
-        dataUri = current.dataString,
+        dataUri = current.dataString ?: current.data?.toString(),
         streamUri = streamUriObj?.toString(),
         streamDisplayName = streamUriObj?.let(displayNameResolver),
     )
@@ -123,8 +183,14 @@ internal fun readRawShareIntentData(
 fun extractSharedContentFromIntent(
     intent: Intent?,
     displayNameResolver: (Uri) -> String? = { null },
+    requirePublicFeedUrl: Boolean = false,
 ): SharedContentPayload? {
-    val raw = readRawShareIntentData(intent, displayNameResolver) ?: return null
+    val raw =
+        readRawShareIntentData(
+            intent = intent,
+            displayNameResolver = displayNameResolver,
+            requirePublicFeedUrl = requirePublicFeedUrl,
+        ) ?: return null
     return extractSharedContent(
         action = raw.action,
         mimeType = raw.mimeType,
@@ -138,37 +204,52 @@ fun extractSharedContentFromIntent(
         dataUri = raw.dataUri,
         streamUri = raw.streamUri,
         streamDisplayName = raw.streamDisplayName,
+        requirePublicFeedUrl = requirePublicFeedUrl,
     )
 }
 
 internal fun readParcelableUriExtra(intent: Intent, key: String): Uri? =
     intent.getParcelableExtra(key, Uri::class.java)
 
-private fun findHttpMatchAcrossSources(
+private fun findShareUrlAcrossSources(
     extraText: String?,
     extraHtmlText: String?,
     clipText: String?,
     clipUri: String?,
     originatingUri: String?,
     dataUri: String?,
-): Pair<String, String?>? {
+    requirePublicFeedUrl: Boolean,
+): Pair<MatchedShareUrl, String?>? {
     val textMatch =
         listOf(extraText to true, clipText to true, extraHtmlText to false).firstNotNullOfOrNull {
             (source, allowPrefix) ->
             source
                 ?.takeIf { it.isNotBlank() }
-                ?.let(::findFirstHttpUrl)
+                ?.let { findFirstShareUrl(it, requirePublicFeedUrl) }
                 ?.let { match ->
                     val prefix =
                         if (allowPrefix) extractPrefixTitle(source, match.startIndex) else null
-                    match.url to prefix
+                    match to prefix
                 }
         }
     return textMatch
         ?: listOf(originatingUri, clipUri, dataUri)
-            .mapNotNull { candidate -> candidate?.let(::cleanUrlToken)?.takeIf(::isValidHttpUrl) }
+            .mapNotNull { candidate -> matchValidatedShareUri(candidate, requirePublicFeedUrl) }
             .firstOrNull()
-            ?.let { it to null }
+}
+
+private fun matchValidatedShareUri(
+    candidate: String?,
+    requirePublicFeedUrl: Boolean,
+): Pair<MatchedShareUrl, String?>? {
+    val raw = candidate?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val resolved = resolveValidatedShareUrl(raw, requirePublicFeedUrl) ?: return null
+    return MatchedShareUrl(
+        url = resolved,
+        rawUrl = cleanUrlToken(raw),
+        startIndex = 0,
+        hintedFeedType = resolveHintedFeedType(raw),
+    ) to null
 }
 
 private fun buildPdfStreamPayload(
@@ -227,21 +308,63 @@ private fun stripPdfExtension(raw: String?): String? {
     }
 }
 
-private fun findFirstHttpUrl(extraText: String): MatchedHttpUrl? =
-    HTTP_URL_CANDIDATE_REGEX.findAll(extraText)
+private fun findFirstShareUrl(
+    extraText: String,
+    requirePublicFeedUrl: Boolean = false,
+): MatchedShareUrl? =
+    SHARE_URL_CANDIDATE_REGEX.findAll(extraText)
         .mapNotNull { candidate ->
-            if (isInsideDisallowedSchemeToken(extraText, candidate.range.first)) {
+            val matchStart = candidate.range.first
+            if (
+                isInsidePrecedingSchemeChar(extraText, matchStart) ||
+                    isInsideDisallowedSchemeToken(extraText, matchStart)
+            ) {
                 null
             } else {
                 val cleaned = cleanUrlToken(candidate.value)
-                if (isValidHttpUrl(cleaned)) {
-                    MatchedHttpUrl(url = cleaned, startIndex = candidate.range.first)
-                } else {
-                    null
+                resolveValidatedShareUrl(cleaned, requirePublicFeedUrl)?.let { resolved ->
+                    MatchedShareUrl(
+                        url = resolved,
+                        rawUrl = cleaned,
+                        startIndex = matchStart,
+                        hintedFeedType = resolveHintedFeedType(cleaned),
+                    )
                 }
             }
         }
         .firstOrNull()
+
+private fun isInsidePrecedingSchemeChar(extraText: String, matchStart: Int): Boolean =
+    matchStart > 0 && isUriSchemeChar(extraText[matchStart - 1])
+
+private fun isUriSchemeChar(ch: Char): Boolean =
+    ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '+' || ch == '-' || ch == '.'
+
+private fun resolveHintedFeedType(rawToken: String): FeedType? {
+    val cleaned = cleanUrlToken(rawToken)
+    if (unwrapFeedSubscriptionUrl(cleaned) == null) return null
+    return if (inferFeedTypeWireValue(cleaned) == FeedType.PODCAST.wireValue) {
+        FeedType.PODCAST
+    } else {
+        null
+    }
+}
+
+internal fun resolveValidatedShareUrl(
+    rawToken: String,
+    requirePublicFeedUrl: Boolean,
+): String? {
+    val cleaned = cleanUrlToken(rawToken)
+    if (cleaned.isEmpty()) return null
+    val unwrapped = unwrapFeedSubscriptionUrl(cleaned)
+    return when {
+        unwrapped != null -> unwrapped.takeIf(::isSyncablePublicUrl)
+        requirePublicFeedUrl && isSubscribeOnAndroidUrl(cleaned) -> null
+        !isValidHttpUrl(cleaned) -> null
+        requirePublicFeedUrl -> cleaned.takeIf(::isSyncablePublicUrl)
+        else -> cleaned.takeIf(::isSyncableItemUrl)
+    }
+}
 
 private fun isInsideDisallowedSchemeToken(extraText: String, matchStart: Int): Boolean {
     if (matchStart <= 0) return false
@@ -314,12 +437,20 @@ private fun extractPrefixTitle(extraText: String, urlStartIndex: Int): String? {
     return unwrapped.takeIf { candidate -> candidate.any { it.isLetterOrDigit() } }
 }
 
-private fun sanitizeCandidateTitle(candidate: String?, extractedUrl: String): String? {
+private fun sanitizeCandidateTitle(
+    candidate: String?,
+    extractedUrl: String,
+    rawMatchedUrl: String = extractedUrl,
+): String? {
     val normalized = candidate?.trim()?.takeIf { it.isNotBlank() } ?: return null
+    val cleanedToken = cleanUrlToken(normalized)
     val isDuplicateOrRawUrl =
         normalized.equals(extractedUrl, ignoreCase = true) ||
-            isValidHttpUrl(cleanUrlToken(normalized))
-    return if (isDuplicateOrRawUrl) null else normalized
+            normalized.equals(rawMatchedUrl, ignoreCase = true) ||
+            isValidHttpUrl(cleanedToken) ||
+            unwrapFeedSubscriptionUrl(cleanedToken) != null
+    if (isDuplicateOrRawUrl) return null
+    return cleanNonPlaceholderTitle(normalized, extractedUrl, rawMatchedUrl)
 }
 
 private const val TEXT_MIME_PREFIX = "text/"
@@ -343,7 +474,11 @@ internal val DISALLOWED_SHARE_URI_SCHEMES =
         "localpdf:",
         "view-source:",
     )
-private val HTTP_URL_CANDIDATE_REGEX = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
+private val SHARE_URL_CANDIDATE_REGEX =
+    Regex(
+        """(?:feed|pcast|itpc|podcasts?|rss):https?://[^\s"'<>]+|(?:https?|pcast|itpc|feed|podcasts?|rss)://[^\s"'<>]+""",
+        RegexOption.IGNORE_CASE,
+    )
 private val ARXIV_PDF_FILENAME_REGEX =
     Regex("""(?:arxiv[_:\s-]*)?(\d{4}\.\d{4,5}(?:v\d+)?)(?:\.pdf)?\b""", RegexOption.IGNORE_CASE)
 private val NON_SLUG_CHARS_REGEX = Regex("""[^a-z0-9]+""")

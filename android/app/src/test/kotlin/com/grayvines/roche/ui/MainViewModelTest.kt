@@ -69,6 +69,7 @@ import com.grayvines.roche.ui.shell.MainViewModel
 import com.grayvines.roche.ui.shell.addUrlOrFeed
 import com.grayvines.roche.ui.shell.entryContextId
 import com.grayvines.roche.ui.shell.feedContextId
+import com.grayvines.roche.ui.shell.selectedFeedId
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
@@ -2385,7 +2386,7 @@ class MainViewModelTest {
     }
 
     @Test
-    fun `SaveUrlOrFeed closes add sheet immediately while slow network runs and separates Want to Read from Feed Inbox`() =
+    fun `SaveUrlOrFeed keeps add sheet busy during feed discovery navigates on success and separates Want to Read from Feed Inbox`() =
         runTest {
             val networkGate = CompletableDeferred<Unit>()
             val slowTransport = HttpTransport { request ->
@@ -2476,8 +2477,8 @@ class MainViewModelTest {
                     }
                 )
 
-                // Subscribe Feed mode also dismisses sheet immediately while RSS autodiscovery is
-                // gated
+                // Subscribe Feed mode keeps sheet open in inline busy state while RSS
+                // autodiscovery is gated, then closes and navigates directly to the feed!
                 slowVm.dispatch(MainAction.OpenAddSheet(prefilledUrl = "https://blog.example.com"))
                 assertNotNull(
                     slowVm.modalState
@@ -2493,13 +2494,21 @@ class MainViewModelTest {
                         mode = AddSheetMode.SUBSCRIBE_FEED,
                     )
                 )
-                // While discovery is running in the background, isSyncing is true and sheet is
-                // closed!
                 val whileDiscovering =
-                    slowVm.modalState.first { it.activeModal.addUrlOrFeed == null }
-                assertNull(whileDiscovering.activeModal.addUrlOrFeed)
+                    slowVm.modalState.first { it.activeModal.addUrlOrFeed?.isSubmitting == true }
+                assertTrue(whileDiscovering.activeModal.addUrlOrFeed?.isSubmitting == true)
 
                 networkGate.complete(Unit)
+                val closedAfterSubscribe =
+                    slowVm.modalState.first { it.activeModal.addUrlOrFeed == null }
+                assertNull(closedAfterSubscribe.activeModal.addUrlOrFeed)
+                val subscribedFeedId =
+                    database
+                        .dao()
+                        .getAllFeeds()
+                        .single { it.url == "https://blog.example.com/feed.xml" }
+                        .id
+                assertEquals(subscribedFeedId, slowVm.navBackStack.value.selectedFeedId)
                 val subscribedState =
                     slowVm.inboxState.first { state ->
                         state.visibleEntries.any { it.url == "https://blog.example.com/p1" }

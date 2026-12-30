@@ -50,7 +50,6 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -271,7 +270,7 @@ class RocheNavigationTest {
                     tagCsv = "",
                 )
             )
-            advanceUntilIdle()
+            vm.shellState.first { it.statusBanner != null }
             assertFalse(vm.navBackStack.value.isSearchOpen)
             assertNull(vm.navBackStack.value.selectedReaderEntryId)
 
