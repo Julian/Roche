@@ -15,21 +15,23 @@ export type NavSection =
   | 'diary'
   | null;
 
-export type RouteMatch =
-  | { name: 'login'; query: URLSearchParams }
-  | { name: 'home'; query: URLSearchParams }
-  | { name: 'search'; query: URLSearchParams }
-  | { name: 'feeds'; query: URLSearchParams }
-  | { name: 'reader'; id: string; query: URLSearchParams }
-  | { name: 'boards'; boardId: string | null; query: URLSearchParams }
-  | { name: 'board_reader'; boardId: string; externalId: string; query: URLSearchParams }
-  | { name: 'lists'; query: URLSearchParams }
-  | { name: 'list_detail'; slug: string; query: URLSearchParams }
-  | { name: 'entry_detail'; id: string; query: URLSearchParams }
-  | { name: 'diary'; query: URLSearchParams }
-  | { name: 'queue'; query: URLSearchParams }
-  | { name: 'rank'; slug: string; query: URLSearchParams }
-  | { name: 'not_found'; path: string; query: URLSearchParams };
+export type PathRouteMatch =
+  | { name: 'login' }
+  | { name: 'home' }
+  | { name: 'search' }
+  | { name: 'feeds' }
+  | { name: 'reader'; id: string }
+  | { name: 'boards'; boardId: string | null }
+  | { name: 'board_reader'; boardId: string; externalId: string }
+  | { name: 'lists' }
+  | { name: 'list_detail'; slug: string }
+  | { name: 'entry_detail'; id: string }
+  | { name: 'diary' }
+  | { name: 'queue' }
+  | { name: 'rank'; slug: string }
+  | { name: 'not_found'; path: string };
+
+export type RouteMatch = PathRouteMatch & { query: URLSearchParams };
 
 export function canonicalizePath(pathname: string): string {
   const clean = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
@@ -39,47 +41,49 @@ export function canonicalizePath(pathname: string): string {
   return pathname;
 }
 
-export function matchRoute(pathname: string, search: string): RouteMatch {
-  const query = new URLSearchParams(search);
+export function matchPath(pathname: string): PathRouteMatch {
   const clean = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
 
-  if (clean === '/' || clean === '' || clean === '/inbox') return { name: 'home', query };
-  if (clean === '/login') return { name: 'login', query };
-  if (clean === '/search') return { name: 'search', query };
-  if (clean === '/starred') return { name: 'list_detail', slug: 'starred', query };
-  if (clean === '/feeds') return { name: 'feeds', query };
-  if (clean === '/boards') return { name: 'boards', boardId: null, query };
-  if (clean === '/lists') return { name: 'lists', query };
-  if (clean === '/diary') return { name: 'diary', query };
-  if (clean === '/queue') return { name: 'queue', query };
-  if (clean === '/rank') return { name: 'lists', query };
+  if (clean === '/' || clean === '' || clean === '/inbox') return { name: 'home' };
+  if (clean === '/login') return { name: 'login' };
+  if (clean === '/search') return { name: 'search' };
+  if (clean === '/starred') return { name: 'list_detail', slug: 'starred' };
+  if (clean === '/feeds') return { name: 'feeds' };
+  if (clean === '/boards') return { name: 'boards', boardId: null };
+  if (clean === '/lists') return { name: 'lists' };
+  if (clean === '/diary') return { name: 'diary' };
+  if (clean === '/queue') return { name: 'queue' };
+  if (clean === '/rank') return { name: 'lists' };
 
   const parts = clean.split('/').filter(Boolean);
   if (parts[0] === 'reader' && parts.length === 2 && parts[1]) {
-    return { name: 'reader', id: safeDecodeSegment(parts[1]), query };
+    return { name: 'reader', id: safeDecodeSegment(parts[1]) };
   }
   if (parts[0] === 'boards' && parts.length === 2 && parts[1]) {
-    return { name: 'boards', boardId: safeDecodeSegment(parts[1]), query };
+    return { name: 'boards', boardId: safeDecodeSegment(parts[1]) };
   }
   if (parts[0] === 'boards' && parts.length === 4 && parts[1] && parts[2] === 'read' && parts[3]) {
     return {
       name: 'board_reader',
       boardId: safeDecodeSegment(parts[1]),
       externalId: safeDecodeSegment(parts[3]),
-      query,
     };
   }
   if (parts[0] === 'lists' && parts.length === 2 && parts[1]) {
-    return { name: 'list_detail', slug: safeDecodeSegment(parts[1]), query };
+    return { name: 'list_detail', slug: safeDecodeSegment(parts[1]) };
   }
   if (parts[0] === 'entries' && parts.length === 2 && parts[1]) {
-    return { name: 'entry_detail', id: safeDecodeSegment(parts[1]), query };
+    return { name: 'entry_detail', id: safeDecodeSegment(parts[1]) };
   }
   if (parts[0] === 'rank' && parts.length === 2 && parts[1]) {
-    return { name: 'rank', slug: safeDecodeSegment(parts[1]), query };
+    return { name: 'rank', slug: safeDecodeSegment(parts[1]) };
   }
 
-  return { name: 'not_found', path: clean, query };
+  return { name: 'not_found', path: clean };
+}
+
+export function matchRoute(pathname: string, search: string): RouteMatch {
+  return { ...matchPath(pathname), query: new URLSearchParams(search) };
 }
 
 function navSectionForReturnTo(
@@ -309,7 +313,20 @@ class RouterStore {
   pathname = $state(typeof window !== 'undefined' ? window.location.pathname : '/');
   search = $state(typeof window !== 'undefined' ? window.location.search : '');
   navVersion = $state(0);
-  route = $derived(matchRoute(this.pathname, this.search));
+  #lastPathKey: string | null = null;
+  #lastPathMatch: PathRouteMatch | null = null;
+  /** Path-only route match (`pathname` without `search`), stable across `replaceSearch()` calls. */
+  pathRoute = $derived.by((): PathRouteMatch => {
+    const currentPath = this.pathname;
+    if (this.#lastPathKey === currentPath && this.#lastPathMatch !== null) {
+      return this.#lastPathMatch;
+    }
+    const next = matchPath(currentPath);
+    this.#lastPathKey = currentPath;
+    this.#lastPathMatch = next;
+    return next;
+  });
+  route = $derived<RouteMatch>({ ...this.pathRoute, query: new URLSearchParams(this.search) });
   activeNav = $derived(activeNavForRoute(this.route));
   fullPath = $derived(`${this.pathname}${this.search}`);
   #initialized = false;

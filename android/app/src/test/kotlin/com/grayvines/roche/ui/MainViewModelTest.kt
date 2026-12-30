@@ -212,8 +212,10 @@ class MainViewModelTest {
             )
 
             viewModel.shellState.first { it.statusBanner != null }
-            assertNull(viewModel.modalState.value.activeModal.addUrlOrFeed)
-            assertNull(viewModel.readerState.value.selectedReaderEntryId)
+            val clearedModal = viewModel.modalState.first { it.activeModal.addUrlOrFeed == null }
+            val clearedReader = viewModel.readerState.first { it.selectedReaderEntryId == null }
+            assertNull(clearedModal.activeModal.addUrlOrFeed)
+            assertNull(clearedReader.selectedReaderEntryId)
 
             val savedEntry =
                 repository

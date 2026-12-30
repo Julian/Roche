@@ -1,5 +1,7 @@
 package com.grayvines.roche
 
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -319,11 +321,13 @@ class UnsavedChangesGuardSheetsUiTest {
         var showCastPage by mutableStateOf(false)
         var keyboard: SoftwareKeyboardController? = null
         var focusManager: FocusManager? = null
+        var backDispatcher: OnBackPressedDispatcher? = null
 
         composeRule.setContent {
             RocheTheme {
                 keyboard = LocalSoftwareKeyboardController.current
                 focusManager = LocalFocusManager.current
+                backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
                 if (!showCastPage) {
                     SettingsServerPage(
                         state =
@@ -360,7 +364,8 @@ class UnsavedChangesGuardSheetsUiTest {
             focusManager?.clearFocus()
         }
         composeRule.waitForIdle()
-        composeRule.pressSystemBackForUnsavedGuard(expectGuardDialog = true)
+        composeRule.runOnUiThread { requireNotNull(backDispatcher).onBackPressed() }
+        composeRule.waitForIdle()
         composeRule.confirmDiscardChanges()
         assertTrue(serverBackCount == 1)
 

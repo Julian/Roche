@@ -153,7 +153,7 @@
   <main id="roche-main" tabindex="-1">
     <p class="empty">Loading Roche…</p>
   </main>
-{:else if router.route.name === 'login' || (!auth.authenticated && !auth.sessionExpiredBanner)}
+{:else if router.pathRoute.name === 'login' || (!auth.authenticated && !auth.sessionExpiredBanner)}
   <LoginPage />
 {:else}
   <a class="skip-link" href="#roche-main">Skip to content</a>
@@ -168,44 +168,44 @@
       </div>
     {/if}
 
-    {#if router.route.name === 'home'}
+    {#if router.pathRoute.name === 'home'}
       <HomePage />
-    {:else if router.route.name === 'search'}
+    {:else if router.pathRoute.name === 'search'}
       <AsyncRoute route="search" />
-    {:else if router.route.name === 'feeds'}
+    {:else if router.pathRoute.name === 'feeds'}
       <AsyncRoute route="feeds" />
-    {:else if router.route.name === 'reader'}
-      {#key router.route.id}
-        <AsyncRoute route="reader" props={{ id: router.route.id }} />
+    {:else if router.pathRoute.name === 'reader'}
+      {#key router.pathRoute.id}
+        <AsyncRoute route="reader" props={{ id: router.pathRoute.id }} />
       {/key}
-    {:else if router.route.name === 'boards'}
-      {#key router.route.boardId ?? ''}
-        <AsyncRoute route="boards" props={{ boardId: router.route.boardId }} />
+    {:else if router.pathRoute.name === 'boards'}
+      {#key router.pathRoute.boardId ?? ''}
+        <AsyncRoute route="boards" props={{ boardId: router.pathRoute.boardId }} />
       {/key}
-    {:else if router.route.name === 'board_reader'}
-      {#key `${router.route.boardId}:${router.route.externalId}`}
+    {:else if router.pathRoute.name === 'board_reader'}
+      {#key `${router.pathRoute.boardId}:${router.pathRoute.externalId}`}
         <AsyncRoute
           route="board_reader"
-          props={{ boardId: router.route.boardId, externalId: router.route.externalId }}
+          props={{ boardId: router.pathRoute.boardId, externalId: router.pathRoute.externalId }}
         />
       {/key}
-    {:else if router.route.name === 'lists'}
+    {:else if router.pathRoute.name === 'lists'}
       <AsyncRoute route="lists" />
-    {:else if router.route.name === 'list_detail'}
-      {#key router.route.slug}
-        <AsyncRoute route="list_detail" props={{ slug: router.route.slug }} />
+    {:else if router.pathRoute.name === 'list_detail'}
+      {#key router.pathRoute.slug}
+        <AsyncRoute route="list_detail" props={{ slug: router.pathRoute.slug }} />
       {/key}
-    {:else if router.route.name === 'entry_detail'}
-      {#key router.route.id}
-        <AsyncRoute route="entry_detail" props={{ id: router.route.id }} />
+    {:else if router.pathRoute.name === 'entry_detail'}
+      {#key router.pathRoute.id}
+        <AsyncRoute route="entry_detail" props={{ id: router.pathRoute.id }} />
       {/key}
-    {:else if router.route.name === 'diary'}
+    {:else if router.pathRoute.name === 'diary'}
       <AsyncRoute route="diary" />
-    {:else if router.route.name === 'queue'}
+    {:else if router.pathRoute.name === 'queue'}
       <AsyncRoute route="queue" />
-    {:else if router.route.name === 'rank'}
-      {#key router.route.slug}
-        <AsyncRoute route="rank" props={{ slug: router.route.slug }} />
+    {:else if router.pathRoute.name === 'rank'}
+      {#key router.pathRoute.slug}
+        <AsyncRoute route="rank" props={{ slug: router.pathRoute.slug }} />
       {/key}
     {:else}
       <section>

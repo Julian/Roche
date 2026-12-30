@@ -133,12 +133,14 @@ describe('matchRoute & activeNavForRoute', () => {
     try {
       router.pathname = '/rank/math-papers';
       router.search = '?skip=1';
+      const pathRouteBefore = router.pathRoute;
       const params = new URLSearchParams(router.search);
       params.set('covered', 'aaaa1111.bbbb2222');
       params.set('excluded', 'cccc3333');
       router.replaceSearch(params);
 
       expect(router.navVersion).toBe(prevNav);
+      expect(router.pathRoute).toBe(pathRouteBefore);
       expect(router.search).toBe('?skip=1&covered=aaaa1111.bbbb2222&excluded=cccc3333');
       expect(router.fullPath).toBe(
         '/rank/math-papers?skip=1&covered=aaaa1111.bbbb2222&excluded=cccc3333',

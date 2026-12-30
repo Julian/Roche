@@ -24,6 +24,7 @@ internal fun ComposeTestRule.pressSystemBackForUnsavedGuard(expectGuardDialog: B
     val instrumentation = InstrumentationRegistry.getInstrumentation()
     val maxAttempts = if (expectGuardDialog) 3 else 1
     repeat(maxAttempts) {
+        instrumentation.waitForIdleSync()
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         waitForIdle()
         if (!expectGuardDialog) return

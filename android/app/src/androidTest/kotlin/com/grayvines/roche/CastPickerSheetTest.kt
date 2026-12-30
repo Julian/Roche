@@ -237,7 +237,9 @@ class CastPickerSheetTest {
         }
 
         // Connected TV shows externally playing media right in the picker
-        composeRule.onNodeWithTag("smarttube_now_playing_label").assertIsDisplayed()
+        composeRule
+            .onNodeWithTag("smarttube_now_playing_label", useUnmergedTree = true)
+            .assertIsDisplayed()
 
         // Busy Chromecast shows "In use · YouTube" and requires confirmation before selecting
         composeRule.onNodeWithText("In use · YouTube").performScrollTo().assertIsDisplayed()
@@ -308,7 +310,7 @@ class CastPickerSheetTest {
 
         composeRule.onNodeWithText("External News").assertIsDisplayed()
         composeRule
-            .onNodeWithText("Office Speaker · Paused · Morning Show · 1:00 / 5:00")
+            .onNodeWithText("Office Speaker · Paused · Morning Show · 01:00 / 05:00")
             .assertIsDisplayed()
         composeRule.onNodeWithTag("chromecast_mini_play_pause_btn").performClick()
         composeRule.onNodeWithTag("chromecast_mini_detach_btn").performClick()

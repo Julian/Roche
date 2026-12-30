@@ -99,6 +99,9 @@ class SavedNavigationBundleTest {
 
         val decoded = decodeFromSavedState(SavedNavigationUiState.serializer(), legacyBundle)
         assertEquals(FeedsFilterState(), decoded.feedsFilter)
-        assertEquals(listOf(RocheNavKey.Tab(AppTab.FEEDS)), decoded.resolveInitialBackStack())
+        assertEquals(
+            listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Tab(AppTab.FEEDS)),
+            decoded.resolveInitialBackStack(),
+        )
     }
 }

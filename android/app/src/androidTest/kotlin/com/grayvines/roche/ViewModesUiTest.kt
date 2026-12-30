@@ -718,11 +718,11 @@ class ViewModesUiTest {
         }
 
         // + Add menu exposes both Save URL and Add Work.
-        composeRule.onNodeWithTag("want_add_btn").performClick()
+        composeRule.onNodeWithTag("want_add_menu_btn").performClick()
         composeRule.onNodeWithTag("want_add_save_url_item").assertExists().performClick()
         assertTrue(actions.last() is MainAction.OpenAddSheet)
 
-        composeRule.onNodeWithTag("want_add_btn").performClick()
+        composeRule.onNodeWithTag("want_add_menu_btn").performClick()
         composeRule.onNodeWithTag("want_add_work_item").assertExists().performClick()
         val addWorkAction = actions.last() as MainAction.OpenQuickLogSheet
         assertTrue(addWorkAction.defaultToWant)

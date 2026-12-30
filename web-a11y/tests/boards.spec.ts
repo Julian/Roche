@@ -218,20 +218,32 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     await assertNoHorizontalOverflow(page, '/boards (populated)');
     await assertAccessible(page, '/boards (populated light)');
 
-    // Boards List <-> Grid (Labels ON & OFF) switches cleanly with zero overflow & WCAG AA
+    // Boards List <-> Grid (Labels ON & OFF) switches cleanly with zero overflow, no refetch, & WCAG AA
     const boardViewSwitch = page.locator('[aria-label="Board view mode"]');
     await expect(boardViewSwitch).toHaveAttribute('data-view-mode', 'list');
-    await boardViewSwitch.locator('[data-view-option="grid"]').click();
-    await expect(page.locator('[data-boards-view="grid"][data-grid-labels="on"]')).toBeVisible();
-    await assertNoHorizontalOverflow(page, '/boards (labeled grid, light)');
-    await assertAccessible(page, '/boards (labeled grid, light)');
-    await page.locator('[data-grid-labels-toggle]').click();
-    await expect(page.locator('[data-boards-view="grid"][data-grid-labels="off"]')).toBeVisible();
-    await assertNoHorizontalOverflow(page, '/boards (unlabeled wall, light)');
-    await assertAccessible(page, '/boards (unlabeled wall, light)');
-    await page.locator('[data-grid-labels-toggle]').click();
-    await boardViewSwitch.locator('[data-view-option="list"]').click();
-    await expect(page.locator('#roche-board-list .board-row')).toHaveCount(30);
+    let boardReloadRequests = 0;
+    const onBoardReloadRequest = (req: { method: () => string; url: () => string }) => {
+      if (req.method() === 'GET' && req.url().includes('/api/v1/boards')) {
+        boardReloadRequests += 1;
+      }
+    };
+    page.on('request', onBoardReloadRequest);
+    try {
+      await boardViewSwitch.locator('[data-view-option="grid"]').click();
+      await expect(page.locator('[data-boards-view="grid"][data-grid-labels="on"]')).toBeVisible();
+      await assertNoHorizontalOverflow(page, '/boards (labeled grid, light)');
+      await assertAccessible(page, '/boards (labeled grid, light)');
+      await page.locator('[data-grid-labels-toggle]').click();
+      await expect(page.locator('[data-boards-view="grid"][data-grid-labels="off"]')).toBeVisible();
+      await assertNoHorizontalOverflow(page, '/boards (unlabeled wall, light)');
+      await assertAccessible(page, '/boards (unlabeled wall, light)');
+      await page.locator('[data-grid-labels-toggle]').click();
+      await boardViewSwitch.locator('[data-view-option="list"]').click();
+      await expect(page.locator('#roche-board-list .board-row')).toHaveCount(30);
+    } finally {
+      page.off('request', onBoardReloadRequest);
+    }
+    expect(boardReloadRequests, 'Switching Board List <-> Grid must not re-fetch /api/v1/boards').toBe(0);
 
     await page.locator('.board-settings-trigger').click();
     await expect(page.locator('.board-settings-panel')).toBeVisible();
