@@ -5,7 +5,7 @@
 
   interface Props {
     idPrefix: string;
-    feedType: FeedType;
+    feedType: FeedType | 'auto';
     includeShorts: boolean;
     fetchFullContent: boolean;
     showInInbox: boolean;

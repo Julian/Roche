@@ -263,6 +263,11 @@ internal data class FeedAffinityStamp(
             rebroadcastLinksStamp >= other.rebroadcastLinksStamp
 }
 
+internal data class CachedFeedStatsEntry(
+    val stamp: FeedStatsStamp,
+    val statsById: Map<String, FeedStatsRow>,
+)
+
 /**
  * Stamp-keyed in-memory cache of per-feed stats (`unreadCount`, `consumedCount`, `entryCount`,
  * `latestEntryAt`) shared across Feeds, Search, and deferred Inbox Feed Affinity hydration so
@@ -276,17 +281,29 @@ internal class FeedStatsCache {
     fun get(stamp: FeedStatsStamp): Map<String, FeedStatsRow>? =
         synchronized(lock) { if (activeStamp == stamp) statsById else null }
 
-    fun getAtLeast(minStamp: FeedStatsStamp): Map<String, FeedStatsRow>? =
+    fun getEntryAtLeast(minStamp: FeedStatsStamp): CachedFeedStatsEntry? =
         synchronized(lock) {
             val current = activeStamp ?: return null
-            if (current.isAtLeast(minStamp)) statsById else null
+            val stats = statsById ?: return null
+            if (current.isAtLeast(minStamp)) CachedFeedStatsEntry(current, stats) else null
+        }
+
+    fun getAtLeast(minStamp: FeedStatsStamp): Map<String, FeedStatsRow>? =
+        getEntryAtLeast(minStamp)?.statsById
+
+    fun getEntryForAffinity(minStamp: FeedAffinityStamp): CachedFeedStatsEntry? =
+        synchronized(lock) {
+            val current = activeStamp ?: return null
+            val stats = statsById ?: return null
+            if (current.toFeedAffinityStamp().isAtLeast(minStamp)) {
+                CachedFeedStatsEntry(current, stats)
+            } else {
+                null
+            }
         }
 
     fun getForAffinity(minStamp: FeedAffinityStamp): Map<String, FeedStatsRow>? =
-        synchronized(lock) {
-            val current = activeStamp ?: return null
-            if (current.toFeedAffinityStamp().isAtLeast(minStamp)) statsById else null
-        }
+        getEntryForAffinity(minStamp)?.statsById
 
     fun put(stamp: FeedStatsStamp, stats: Map<String, FeedStatsRow>) {
         synchronized(lock) {

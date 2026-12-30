@@ -7,6 +7,7 @@ import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.isLoopbackHost
 import com.grayvines.roche.core.isTailscaleCgnatIpv4
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.FeedSortOrder
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.model.ViewModeOverride
@@ -35,6 +36,7 @@ data class Settings(
     val deArrowEnabled: Boolean = false,
     val rankClusterSize: Int = DEFAULT_RANK_CLUSTER_SIZE,
     val viewModeOverrides: Map<String, ViewModeOverride> = emptyMap(),
+    val feedSortOrder: FeedSortOrder = FeedSortOrder.MOST_CONSUMED,
     val hasUndecryptableToken: Boolean = false,
 ) {
     override fun toString(): String {
@@ -50,6 +52,7 @@ data class Settings(
             "deArrowEnabled=$deArrowEnabled, " +
             "rankClusterSize=$rankClusterSize, " +
             "viewModeOverrides=${viewModeOverrides.size}, " +
+            "feedSortOrder=$feedSortOrder, " +
             "hasUndecryptableToken=$hasUndecryptableToken)"
     }
 

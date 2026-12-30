@@ -11,15 +11,21 @@ import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.feeds.AntennaPodImportReport
 import com.grayvines.roche.data.feeds.DEFAULT_FEED_DISCOVERY_TIMEOUT_MS
 import com.grayvines.roche.data.feeds.DEFAULT_YT_BACKFILL_MAX_PAGES
+import com.grayvines.roche.data.feeds.FeedPollAbortReason
+import com.grayvines.roche.data.feeds.FeedPollAbortedException
 import com.grayvines.roche.data.feeds.LocalFeedPoller
 import com.grayvines.roche.data.feeds.SharedPdfCacheStore
 import com.grayvines.roche.data.feeds.YoutubeBackfillCoordinator
 import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
 import com.grayvines.roche.data.feeds.YoutubeBackfillResult
+import com.grayvines.roche.data.feeds.canonicalizeFeedUrl
 import com.grayvines.roche.data.feeds.commitAntennaPodBackupWithOutcome
 import com.grayvines.roche.data.feeds.discoverFeedFromUrl
 import com.grayvines.roche.data.feeds.previewAntennaPodBackup
+import com.grayvines.roche.data.feeds.resolveFeedPollAbortReason
+import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.ItemTagRow
+import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.TagRow
 import com.grayvines.roche.data.local.insertItemTag
@@ -33,6 +39,7 @@ import com.grayvines.roche.data.local.updateFeedTypeGraph
 import com.grayvines.roche.data.local.upsertTag
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.RocheServerApi
+import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.media.OfflineCacheManager
@@ -49,6 +56,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal const val FEED_LOG_TAG = "FeedRepository"
+internal const val PAUSED_FEED_REFRESH_MESSAGE = "Resume this feed to refresh it"
+
+internal class FeedPausedException(val feedTitle: String) :
+    IllegalStateException(PAUSED_FEED_REFRESH_MESSAGE)
+
+internal class FeedRefreshSkippedException(val reason: FeedPollAbortReason) :
+    IllegalStateException("Feed refresh skipped ($reason)")
 
 internal data class FeedPlaybackTarget(
     val feedId: String,
@@ -353,37 +367,38 @@ internal constructor(
             }
         }
 
-    suspend fun refreshFeed(feedId: String): Result<String> = syncManager.withSyncIndicator {
+    suspend fun refreshFeed(feedId: String): Result<String> =
         withContext(dispatchers.default) {
             runSuspendCatching {
                 catalog.ensureSystemSeeded()
-                val currentSettings = settings.settings.first()
                 val localFeed = dao.getFeedById(feedId) ?: missingFeedError(feedId)
-                val existingTitle = localFeed.title
-                val localPoll =
-                    LocalFeedPoller.pollFeed(
-                        dao = dao,
-                        publicWebFetcher = publicWebFetcher,
-                        feed = localFeed,
-                        localPeerId = currentSettings.peerId,
-                        writeLock = database.writeLock,
-                    )
-                if (localPoll.isSuccess) {
-                    mutationNotifier.notifyLocalMutation()
-                } else if (syncManager.canAttemptServerAutoRequest(currentSettings)) {
-                    val syncOutcome = syncManager.syncWithServer()
-                    if (syncOutcome.isFailure) {
-                        localPoll.exceptionOrNull()?.let { throw it }
-                    }
-                } else {
-                    localPoll.exceptionOrNull()?.let { throw it }
+                if (!localFeed.isActive) {
+                    throw FeedPausedException(localFeed.title)
                 }
-                triggerAutoDownloadNewEpisodes()
-                dao.getFeedById(localFeed.id)?.title?.ifBlank { existingTitle.ifBlank { feedId } }
-                    ?: existingTitle.ifBlank { feedId }
+                val initialFetchUrl = canonicalizeFeedUrl(localFeed.url)
+                syncManager.withSyncIndicator {
+                    val currentSettings = settings.settings.first()
+                    val localPoll =
+                        LocalFeedPoller.pollFeed(
+                            dao = dao,
+                            publicWebFetcher = publicWebFetcher,
+                            feed = localFeed,
+                            localPeerId = currentSettings.peerId,
+                            writeLock = database.writeLock,
+                        )
+                    resolveRefreshFeedOutcome(
+                        dao = dao,
+                        syncManager = syncManager,
+                        mutationNotifier = mutationNotifier,
+                        localFeed = localFeed,
+                        initialFetchUrl = initialFetchUrl,
+                        currentSettings = currentSettings,
+                        localPoll = localPoll,
+                        triggerAutoDownload = ::triggerAutoDownloadNewEpisodes,
+                    )
+                }
             }
         }
-    }
 
     suspend fun backfillYoutubeFeed(
         feedId: String,
@@ -625,7 +640,7 @@ internal constructor(
 }
 
 internal suspend fun renameFeedInTx(
-    dao: com.grayvines.roche.data.local.RocheDao,
+    dao: RocheDao,
     feedId: String,
     cleanTitle: String,
     nodeId: String,
@@ -645,7 +660,7 @@ internal suspend fun renameFeedInTx(
     }
 
 internal suspend fun applyTagToFeedItemsInTx(
-    dao: com.grayvines.roche.data.local.RocheDao,
+    dao: RocheDao,
     feedId: String,
     normalizedTag: String,
     nodeId: String,
@@ -669,4 +684,69 @@ internal suspend fun applyTagToFeedItemsInTx(
         }
     }
     return count
+}
+
+private suspend fun resolveRefreshFeedOutcome(
+    dao: RocheDao,
+    syncManager: SyncManager,
+    mutationNotifier: LocalMutationNotifier,
+    localFeed: FeedRow,
+    initialFetchUrl: String,
+    currentSettings: Settings,
+    localPoll: Result<Int>,
+    triggerAutoDownload: suspend () -> Unit,
+): String {
+    val localError = localPoll.exceptionOrNull()
+    if (localError is FeedPollAbortedException) {
+        rethrowAbortedRefresh(localError)
+    }
+    val resolvedFeed =
+        if (localPoll.isSuccess) {
+            mutationNotifier.notifyLocalMutation()
+            requireUnchangedActiveFeed(dao, localFeed.id, initialFetchUrl)
+        } else {
+            val pollFailure = localError ?: IllegalStateException("Feed refresh failed")
+            if (!syncManager.canAttemptServerAutoRequest(currentSettings)) {
+                throw pollFailure
+            }
+            val beforeEntryIds =
+                dao.getCollectionMemberships(localFeed.id).mapTo(HashSet()) { it.entryId }
+            val syncOutcome = syncManager.syncPeerStateOnly()
+            val refreshed = requireUnchangedActiveFeed(dao, localFeed.id, initialFetchUrl)
+            val receivedNewItems =
+                dao.getCollectionMemberships(localFeed.id).any { it.entryId !in beforeEntryIds }
+            val serverRescued =
+                syncOutcome.isSuccess && (refreshed.lastError.isNullOrBlank() || receivedNewItems)
+            if (!serverRescued) {
+                throw pollFailure
+            }
+            refreshed
+        }
+    triggerAutoDownload()
+    return resolvedFeed.title.ifBlank { localFeed.title.ifBlank { localFeed.id } }
+}
+
+private fun rethrowAbortedRefresh(error: FeedPollAbortedException): Nothing =
+    when (error.reason) {
+        FeedPollAbortReason.PAUSED -> throw FeedPausedException(error.feedTitle)
+        FeedPollAbortReason.DELETED,
+        FeedPollAbortReason.URL_CHANGED -> throw FeedRefreshSkippedException(error.reason)
+    }
+
+private suspend fun requireUnchangedActiveFeed(
+    dao: RocheDao,
+    feedId: String,
+    initialFetchUrl: String,
+): FeedRow {
+    val fresh = dao.getFeedById(feedId)
+    val abortReason = resolveFeedPollAbortReason(fresh, initialFetchUrl)
+    if (abortReason != null || fresh == null) {
+        rethrowAbortedRefresh(
+            FeedPollAbortedException(
+                reason = abortReason ?: FeedPollAbortReason.DELETED,
+                feedTitle = fresh?.title.orEmpty(),
+            )
+        )
+    }
+    return fresh
 }

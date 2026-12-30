@@ -13,6 +13,11 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 
+private data class FeedsTransientFlags(
+    val filterState: FeedsFilterState,
+    val refreshingFeedIds: Set<String>,
+)
+
 /**
  * Destination-scoped state holder for Feeds. Observes strictly `feed_sources` + indexed unread
  * counts (~100 rows), completely decoupled from entries, boards, catalog overview, and EP.
@@ -26,17 +31,21 @@ internal class FeedsDestinationController(private val env: DestinationUiEnv) {
                     .distinctUntilChanged(),
                 env.redactedSettingsForUi,
                 env.navBackStack.map { it.selectedTag }.distinctUntilChanged(),
-                env.transientState.map { it.refreshingFeedIds }.distinctUntilChanged(),
+                env.transientState
+                    .map { FeedsTransientFlags(it.feedsFilter, it.refreshingFeedIds) }
+                    .distinctUntilChanged(),
                 env.inboxFeedsFeature.isManualRefreshing,
                 ::assembleState,
             )
             .distinctUntilChanged()
             .stateInDestination(env) {
+                val transient = env.transientState.value
                 assembleState(
                     data = env.domainStreams.latestFeeds,
                     settings = env.currentRedactedSettings(),
                     selectedTag = env.navBackStack.value.selectedTag,
-                    refreshingFeedIds = env.transientState.value.refreshingFeedIds,
+                    transientFlags =
+                        FeedsTransientFlags(transient.feedsFilter, transient.refreshingFeedIds),
                     isManualRefreshing = env.inboxFeedsFeature.isManualRefreshing.value,
                 )
             }
@@ -45,14 +54,15 @@ internal class FeedsDestinationController(private val env: DestinationUiEnv) {
         data: FeedsDomainData?,
         settings: Settings,
         selectedTag: String?,
-        refreshingFeedIds: Set<String>,
+        transientFlags: FeedsTransientFlags,
         isManualRefreshing: Boolean,
     ): FeedsUiState {
         if (data == null) {
             return FeedsUiState(
                 isInitialLoading = true,
                 selectedTag = selectedTag,
-                refreshingFeedIds = refreshingFeedIds,
+                filterState = transientFlags.filterState,
+                refreshingFeedIds = transientFlags.refreshingFeedIds,
                 isManualRefreshing = isManualRefreshing,
                 settings = settings,
             )
@@ -65,7 +75,8 @@ internal class FeedsDestinationController(private val env: DestinationUiEnv) {
             archivedFeeds = proj.archivedFeeds,
             tags = data.tags,
             selectedTag = selectedTag,
-            refreshingFeedIds = refreshingFeedIds,
+            filterState = transientFlags.filterState,
+            refreshingFeedIds = transientFlags.refreshingFeedIds,
             isManualRefreshing = isManualRefreshing,
             settings = settings,
         )

@@ -400,8 +400,12 @@ internal suspend fun loadFeedContextModalDataFromDao(
             InboxBatchDismissSummary()
         }
     val feedStats = feedRow?.let {
-        feedStatsCache?.getAtLeast(dao.getRepositoryStamp().toFeedStatsStamp())?.get(feedId)
-            ?: dao.getFeedStatsByIds(listOf(feedId)).firstOrNull()
+        val cached = feedStatsCache?.getAtLeast(dao.getRepositoryStamp().toFeedStatsStamp())
+        if (cached != null) {
+            cached[feedId]
+        } else {
+            dao.getFeedStatsByIds(listOf(feedId)).firstOrNull()
+        }
     }
     val feed =
         feedRow?.toDomainFeedItem(

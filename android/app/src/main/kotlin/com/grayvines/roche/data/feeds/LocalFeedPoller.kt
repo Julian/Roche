@@ -100,6 +100,28 @@ internal data class ParsedFeedBatch(
     val episodeFallbackThumbnailUrl: String? = null,
 )
 
+internal enum class FeedPollAbortReason {
+    DELETED,
+    PAUSED,
+    URL_CHANGED,
+}
+
+internal class FeedPollAbortedException(
+    val reason: FeedPollAbortReason,
+    val feedTitle: String = "",
+) : IllegalStateException("Feed poll aborted ($reason)")
+
+internal fun resolveFeedPollAbortReason(
+    freshFeed: FeedRow?,
+    fetchUrl: String,
+): FeedPollAbortReason? =
+    when {
+        freshFeed == null -> FeedPollAbortReason.DELETED
+        !freshFeed.isActive -> FeedPollAbortReason.PAUSED
+        canonicalizeFeedUrl(freshFeed.url) != fetchUrl -> FeedPollAbortReason.URL_CHANGED
+        else -> null
+    }
+
 internal fun canonicalizeFeedUrl(rawUrl: String): String {
     val trimmed = rawUrl.trim()
     val channelId = extractYoutubeFeedChannelId(trimmed)
@@ -174,12 +196,16 @@ internal object LocalFeedPoller {
                 dao = dao,
                 writeLock = writeLock,
                 feed = feed,
+                fetchUrl = fetchUrl,
                 batch = batch,
                 nowIso = nowIso,
                 localPeerId = localPeerId,
                 syncableFeed = syncableFeed,
                 nodeId = effectiveNodeId,
             )
+        upsertResult.abortReason?.let { reason ->
+            return Result.failure(FeedPollAbortedException(reason, feed.title))
+        }
         val effectiveFeed = upsertResult.effectiveFeed ?: feed
         runPostPollEnrichments(
             dao = dao,
@@ -267,33 +293,45 @@ internal object LocalFeedPoller {
     ): Result<ParsedFeedBatch> {
         val xml =
             publicWebFetcher.fetchFeedXml(fetchUrl).getOrElse { error ->
-                recordPollFailure(
-                    dao = dao,
-                    feed = feed,
-                    localPeerId = localPeerId,
-                    completedIso = formatUtcMillisIso(resolveNow()),
-                    errorMessage = sanitizeFeedFetchError(error),
-                    syncableFeed = syncableFeed,
-                    nodeId = nodeId,
-                    writeLock = writeLock,
+                val abortReason =
+                    recordPollFailure(
+                        dao = dao,
+                        feed = feed,
+                        fetchUrl = fetchUrl,
+                        localPeerId = localPeerId,
+                        completedIso = formatUtcMillisIso(resolveNow()),
+                        errorMessage = sanitizeFeedFetchError(error),
+                        syncableFeed = syncableFeed,
+                        nodeId = nodeId,
+                        writeLock = writeLock,
+                    )
+                return Result.failure(
+                    abortReason?.let { FeedPollAbortedException(it, feed.title) } ?: error
                 )
-                return Result.failure(error)
             }
         return runSuspendCatching {
-            parseFeedXml(xml = xml, feedUrl = fetchUrl, feedType = feed.feedType)
-        }
-            .onFailure { error ->
-                recordPollFailure(
-                    dao = dao,
-                    feed = feed,
-                    localPeerId = localPeerId,
-                    completedIso = formatUtcMillisIso(resolveNow()),
-                    errorMessage = sanitizeFeedParseError(error),
-                    syncableFeed = syncableFeed,
-                    nodeId = nodeId,
-                    writeLock = writeLock,
-                )
+                parseFeedXml(xml = xml, feedUrl = fetchUrl, feedType = feed.feedType)
             }
+            .fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { error ->
+                    val abortReason =
+                        recordPollFailure(
+                            dao = dao,
+                            feed = feed,
+                            fetchUrl = fetchUrl,
+                            localPeerId = localPeerId,
+                            completedIso = formatUtcMillisIso(resolveNow()),
+                            errorMessage = sanitizeFeedParseError(error),
+                            syncableFeed = syncableFeed,
+                            nodeId = nodeId,
+                            writeLock = writeLock,
+                        )
+                    Result.failure(
+                        abortReason?.let { FeedPollAbortedException(it, feed.title) } ?: error
+                    )
+                },
+            )
     }
 
     private suspend fun enrichFullArticlesIfNeeded(
@@ -388,6 +426,7 @@ internal object LocalFeedPoller {
         dao: RocheDao,
         writeLock: DbWriteLock,
         feed: FeedRow,
+        fetchUrl: String,
         batch: ParsedFeedBatch,
         nowIso: String,
         localPeerId: String,
@@ -396,76 +435,43 @@ internal object LocalFeedPoller {
     ): PolledUpsertResult =
         writeLock.withBackgroundWriteTx(dao) {
             val freshFeed = dao.getFeedById(feed.id)
-            if (freshFeed == null) {
-                PolledUpsertResult(newCount = 0, insertedVideoItems = emptyList())
+            val abortReason = resolveFeedPollAbortReason(freshFeed, fetchUrl)
+            if (abortReason != null || freshFeed == null) {
+                PolledUpsertResult(
+                    newCount = 0,
+                    insertedVideoItems = emptyList(),
+                    abortReason = abortReason ?: FeedPollAbortReason.DELETED,
+                )
             } else {
-                val isFirstPoll = freshFeed.lastPolled.isNullOrBlank()
-                val existingSource = dao.getFeedSourceById(freshFeed.id)
-                val existingEntry = dao.getEntryById(freshFeed.id)
-                val isFeedUserEdited = existingEntry?.metadataJson?.let(::isEntryUserEdited) == true
-                val updatedFeed =
-                    buildUpdatedPolledFeed(
-                        feed = freshFeed,
-                        batch = batch,
-                        nowIso = nowIso,
-                        localPeerId = localPeerId,
-                        syncableFeed = syncableFeed,
-                        allowAutoThumbnail = !isFeedUserEdited,
-                    )
-                val expectedSourceTitle =
-                    updatedFeed.title.trim().takeUnless {
-                        isUrlPlaceholderFeedTitle(it, updatedFeed.url)
-                    }
-                val configChanged =
-                    updatedFeed.title != freshFeed.title ||
-                        updatedFeed.feedType != freshFeed.feedType ||
-                        updatedFeed.siteUrl != freshFeed.siteUrl ||
-                        updatedFeed.thumbnailUrl != freshFeed.thumbnailUrl ||
-                        existingSource?.feedTitle != expectedSourceTitle
-                val wasClean =
-                    !freshFeed.isLocalDirty &&
-                        existingSource?.isLocalDirty != true &&
-                        existingEntry?.isLocalDirty != true
-                dao.upsertFeed(
-                    feed = updatedFeed,
-                    markDirty = configChanged && syncableFeed,
+                persistVerifiedPolledBatchInTx(
+                    dao = dao,
+                    freshFeed = freshFeed,
+                    batch = batch,
+                    nowIso = nowIso,
+                    localPeerId = localPeerId,
+                    syncableFeed = syncableFeed,
                     nodeId = nodeId,
                 )
-                recordPollOnlyFeedIfCleanInTx(
-                    dao,
-                    freshFeed.id,
-                    wasClean && !configChanged,
-                    syncableFeed,
-                )
-                upsertPolledItems(
-                        dao = dao,
-                        feed = updatedFeed,
-                        candidates = batch.items,
-                        nowIso = nowIso,
-                        markDirty = syncableFeed,
-                        nodeId = nodeId,
-                        isFirstPoll = isFirstPoll,
-                    )
-                    .copy(
-                        canAutoDiscoverFavicon =
-                            !isFeedUserEdited && updatedFeed.thumbnailUrl.isNullOrBlank()
-                    )
             }
         }
 
     private suspend fun recordPollFailure(
         dao: RocheDao,
         feed: FeedRow,
+        fetchUrl: String,
         localPeerId: String,
         completedIso: String,
         errorMessage: String,
         syncableFeed: Boolean,
         nodeId: String,
         writeLock: DbWriteLock,
-    ) {
+    ): FeedPollAbortReason? =
         writeLock.withBackgroundWriteTx(dao) {
             val freshFeed = dao.getFeedById(feed.id)
-            if (freshFeed != null) {
+            val abortReason = resolveFeedPollAbortReason(freshFeed, fetchUrl)
+            if (abortReason != null || freshFeed == null) {
+                abortReason ?: FeedPollAbortReason.DELETED
+            } else {
                 val existingSource = dao.getFeedSourceById(freshFeed.id)
                 val existingEntry = dao.getEntryById(freshFeed.id)
                 val wasClean =
@@ -490,21 +496,9 @@ internal object LocalFeedPoller {
                     nodeId = nodeId,
                 )
                 recordPollOnlyFeedIfCleanInTx(dao, freshFeed.id, wasClean, syncableFeed)
+                null
             }
         }
-    }
-
-    private suspend fun recordPollOnlyFeedIfCleanInTx(
-        dao: RocheDao,
-        feedId: String,
-        wasCleanPollOnly: Boolean,
-        syncableFeed: Boolean,
-    ) {
-        if (!syncableFeed || !wasCleanPollOnly) return
-        dao.getFeedSourceById(feedId)?.hlc?.let { pollOnlyHlc ->
-            recordPollOnlyDirtySourceInTx(dao, feedId, pollOnlyHlc)
-        }
-    }
 
     internal fun sanitizeFeedFetchError(error: Throwable): String =
         when (error) {
@@ -576,7 +570,7 @@ internal object LocalFeedPoller {
             else -> text.substring(0, maxChars)
         }
 
-    private fun buildUpdatedPolledFeed(
+    internal fun buildUpdatedPolledFeed(
         feed: FeedRow,
         batch: ParsedFeedBatch,
         nowIso: String,
@@ -622,7 +616,7 @@ internal object LocalFeedPoller {
         )
     }
 
-    private suspend fun upsertPolledItems(
+    internal suspend fun upsertPolledItems(
         dao: RocheDao,
         feed: FeedRow,
         candidates: List<ParsedFeedCandidateItem>,
@@ -690,6 +684,72 @@ internal object LocalFeedPoller {
             rawFfiItems = ffiBatch.items,
             episodeFallbackThumbnailUrl = episodeArtwork,
         )
+    }
+}
+
+internal suspend fun LocalFeedPoller.persistVerifiedPolledBatchInTx(
+    dao: RocheDao,
+    freshFeed: FeedRow,
+    batch: ParsedFeedBatch,
+    nowIso: String,
+    localPeerId: String,
+    syncableFeed: Boolean,
+    nodeId: String,
+): PolledUpsertResult {
+    val isFirstPoll = freshFeed.lastPolled.isNullOrBlank()
+    val existingSource = dao.getFeedSourceById(freshFeed.id)
+    val existingEntry = dao.getEntryById(freshFeed.id)
+    val isFeedUserEdited = existingEntry?.metadataJson?.let(::isEntryUserEdited) == true
+    val updatedFeed =
+        buildUpdatedPolledFeed(
+            feed = freshFeed,
+            batch = batch,
+            nowIso = nowIso,
+            localPeerId = localPeerId,
+            syncableFeed = syncableFeed,
+            allowAutoThumbnail = !isFeedUserEdited,
+        )
+    val expectedSourceTitle =
+        updatedFeed.title.trim().takeUnless { isUrlPlaceholderFeedTitle(it, updatedFeed.url) }
+    val configChanged =
+        updatedFeed.title != freshFeed.title ||
+            updatedFeed.feedType != freshFeed.feedType ||
+            updatedFeed.siteUrl != freshFeed.siteUrl ||
+            updatedFeed.thumbnailUrl != freshFeed.thumbnailUrl ||
+            existingSource?.feedTitle != expectedSourceTitle
+    val wasClean =
+        !freshFeed.isLocalDirty &&
+            existingSource?.isLocalDirty != true &&
+            existingEntry?.isLocalDirty != true
+    dao.upsertFeed(
+        feed = updatedFeed,
+        markDirty = configChanged && syncableFeed,
+        nodeId = nodeId,
+    )
+    recordPollOnlyFeedIfCleanInTx(dao, freshFeed.id, wasClean && !configChanged, syncableFeed)
+    return upsertPolledItems(
+            dao = dao,
+            feed = updatedFeed,
+            candidates = batch.items,
+            nowIso = nowIso,
+            markDirty = syncableFeed,
+            nodeId = nodeId,
+            isFirstPoll = isFirstPoll,
+        )
+        .copy(
+            canAutoDiscoverFavicon = !isFeedUserEdited && updatedFeed.thumbnailUrl.isNullOrBlank()
+        )
+}
+
+internal suspend fun recordPollOnlyFeedIfCleanInTx(
+    dao: RocheDao,
+    feedId: String,
+    wasCleanPollOnly: Boolean,
+    syncableFeed: Boolean,
+) {
+    if (!syncableFeed || !wasCleanPollOnly) return
+    dao.getFeedSourceById(feedId)?.hlc?.let { pollOnlyHlc ->
+        recordPollOnlyDirtySourceInTx(dao, feedId, pollOnlyHlc)
     }
 }
 

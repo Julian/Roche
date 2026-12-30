@@ -11,8 +11,8 @@ import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.model.FeedItem
+import com.grayvines.roche.model.FeedSortOrder
 import com.grayvines.roche.model.FeedType
-import com.grayvines.roche.ui.feeds.FeedSortOrder
 import com.grayvines.roche.ui.feeds.FeedStatusFilter
 import com.grayvines.roche.ui.feeds.FeedTypeFilter
 import com.grayvines.roche.ui.feeds.filterAndSortFeeds

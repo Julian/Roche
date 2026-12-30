@@ -691,6 +691,7 @@ data class FeedRow(
     val showInInbox: Boolean = true,
     val thumbnailUrl: String? = null,
     val volumeBoost: String? = null,
+    val createdAt: String? = null,
 )
 
 data class InboxItemRow(

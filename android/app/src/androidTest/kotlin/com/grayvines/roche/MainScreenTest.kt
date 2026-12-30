@@ -137,21 +137,47 @@ class MainScreenTest {
             )
         val tag = TagItem(id = "tag-1", name = "ml-systems", unreadCount = 2)
         val dispatched = mutableListOf<MainAction>()
+        val feedsFlow =
+            MutableStateFlow(
+                FeedsUiState(
+                    isInitialLoading = false,
+                    feeds = listOf(feed, archivedFeed),
+                    tags = listOf(tag),
+                )
+            )
+        val slices =
+            MainScreenSlices.fromStatic(
+                    navBackStack = tabBaseBackStack(AppTab.FEEDS),
+                    feedsState = feedsFlow.value,
+                )
+                .copy(feedsState = feedsFlow)
 
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    slices =
-                        MainScreenSlices.fromStatic(
-                            navBackStack = tabBaseBackStack(AppTab.FEEDS),
-                            feedsState =
-                                FeedsUiState(
-                                    isInitialLoading = false,
-                                    feeds = listOf(feed, archivedFeed),
-                                    tags = listOf(tag),
-                                ),
-                        ),
-                    onAction = { dispatched.add(it) },
+                    slices = slices,
+                    onAction = { action ->
+                        dispatched.add(action)
+                        when (action) {
+                            is MainAction.SetFeedSortOrder ->
+                                feedsFlow.value =
+                                    feedsFlow.value.copy(
+                                        settings =
+                                            feedsFlow.value.settings.copy(
+                                                feedSortOrder = action.sortOrder
+                                            )
+                                    )
+                            is MainAction.SetShowArchivedFeeds ->
+                                feedsFlow.value =
+                                    feedsFlow.value.copy(
+                                        filterState =
+                                            feedsFlow.value.filterState.copy(
+                                                showArchived = action.show
+                                            )
+                                    )
+                            else -> Unit
+                        }
+                    },
                     onShareEntry = {},
                     onOpenExternalUrl = {},
                 )
@@ -165,6 +191,7 @@ class MainScreenTest {
         composeRule.onNodeWithTag("archived_feed_row_feed-archived-1").assertDoesNotExist()
 
         composeRule.onNodeWithTag("feeds_sort_btn").performClick()
+        composeRule.onNodeWithTag("feeds_sort_subscribed").assertExists()
         composeRule.onNodeWithTag("feeds_sort_unread").assertExists().performClick()
 
         composeRule.onNodeWithTag("feeds_filter_btn").performClick()
@@ -694,19 +721,33 @@ class MainScreenTest {
                 isActive = false,
             )
 
+        val feedsFlow =
+            MutableStateFlow(
+                FeedsUiState(
+                    isInitialLoading = false,
+                    feeds = listOf(archivedFeed),
+                )
+            )
+        val slices =
+            MainScreenSlices.fromStatic(
+                    navBackStack = tabBaseBackStack(AppTab.FEEDS),
+                    feedsState = feedsFlow.value,
+                )
+                .copy(feedsState = feedsFlow)
+
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    slices =
-                        MainScreenSlices.fromStatic(
-                            navBackStack = tabBaseBackStack(AppTab.FEEDS),
-                            feedsState =
-                                FeedsUiState(
-                                    isInitialLoading = false,
-                                    feeds = listOf(archivedFeed),
-                                ),
-                        ),
-                    onAction = {},
+                    slices = slices,
+                    onAction = { action ->
+                        if (action is MainAction.SetShowArchivedFeeds) {
+                            feedsFlow.value =
+                                feedsFlow.value.copy(
+                                    filterState =
+                                        feedsFlow.value.filterState.copy(showArchived = action.show)
+                                )
+                        }
+                    },
                     onShareEntry = {},
                     onOpenExternalUrl = {},
                 )

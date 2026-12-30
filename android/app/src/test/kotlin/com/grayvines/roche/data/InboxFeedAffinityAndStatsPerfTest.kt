@@ -67,8 +67,9 @@ class InboxFeedAffinityAndStatsPerfTest {
                 val firstEmission = CompletableDeferred<Unit>()
                 val collectJob =
                     launch(testDispatcher) {
-                        streams.inboxFeedStatsForSettledWindow(settled).take(2).collect { rowMap ->
-                            emissions.add(rowMap)
+                        streams.inboxFeedStatsForSettledWindow(settled).take(2).collect { emission
+                            ->
+                            emissions.add(emission.statsById)
                             firstEmission.complete(Unit)
                         }
                     }

@@ -5,6 +5,9 @@ import androidx.savedstate.serialization.encodeToSavedState
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.ui.boards.BoardStreamFilter
+import com.grayvines.roche.ui.feeds.FeedStatusFilter
+import com.grayvines.roche.ui.feeds.FeedTypeFilter
+import com.grayvines.roche.ui.feeds.FeedsFilterState
 import com.grayvines.roche.ui.shell.RocheNavKey
 import com.grayvines.roche.ui.shell.SavedNavigationUiState
 import com.grayvines.roche.ui.shell.SettingsNavKey
@@ -35,6 +38,13 @@ class SavedNavigationBundleTest {
             SavedNavigationUiState(
                 backStack = navKeys,
                 activeFilter = InboxFilter.ALL,
+                feedsFilter =
+                    FeedsFilterState(
+                        statusFilter = FeedStatusFilter.ERRORS,
+                        typeFilter = FeedTypeFilter.PODCAST,
+                        showArchived = true,
+                        searchQuery = "oxide",
+                    ),
                 searchQuery = "navigation3",
                 selectedCatalogCollectionId = "col-1",
                 selectedBoardId = "board-hn",
@@ -69,5 +79,26 @@ class SavedNavigationBundleTest {
             listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Tab(AppTab.QUEUE)),
             decoded.resolveInitialBackStack(),
         )
+    }
+
+    @Test
+    fun savedNavigationUiStateDefaultsMissingFeedsFilterFromLegacyBundle() {
+        val original =
+            SavedNavigationUiState(
+                backStack = listOf(RocheNavKey.Tab(AppTab.FEEDS)),
+                feedsFilter =
+                    FeedsFilterState(
+                        statusFilter = FeedStatusFilter.UNREAD,
+                        typeFilter = FeedTypeFilter.PODCAST,
+                        showArchived = true,
+                        searchQuery = "rust",
+                    ),
+            )
+        val legacyBundle = encodeToSavedState(SavedNavigationUiState.serializer(), original)
+        legacyBundle.remove("feedsFilter")
+
+        val decoded = decodeFromSavedState(SavedNavigationUiState.serializer(), legacyBundle)
+        assertEquals(FeedsFilterState(), decoded.feedsFilter)
+        assertEquals(listOf(RocheNavKey.Tab(AppTab.FEEDS)), decoded.resolveInitialBackStack())
     }
 }

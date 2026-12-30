@@ -79,6 +79,7 @@ internal class SettingsFeatureModel(
                     current.copy(showCollectionDrawsOnHome = action.enabled)
                 is MainAction.SetDeArrowEnabled -> current.copy(deArrowEnabled = action.enabled)
                 is MainAction.UpdateViewMode -> applyViewModeUpdate(current, action)
+                is MainAction.SetFeedSortOrder -> current.copy(feedSortOrder = action.sortOrder)
             }
         }
     }

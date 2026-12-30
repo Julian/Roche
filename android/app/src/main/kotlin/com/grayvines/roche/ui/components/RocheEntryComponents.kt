@@ -703,3 +703,34 @@ internal fun PausedFeedBadge(modifier: Modifier = Modifier) {
         )
     }
 }
+
+@Composable
+internal fun HiddenFromInboxBadge(
+    modifier: Modifier = Modifier,
+    fontSize: TextUnit = 9.5.sp,
+    lineHeight: TextUnit = 13.sp,
+    horizontalPadding: Dp = 5.dp,
+) {
+    val colors = LocalRocheColors.current
+    val shape = RocheShapes.Pill
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            modifier
+                .clip(shape)
+                .background(colors.surfaceElevated)
+                .border(1.dp, colors.border, shape)
+                .padding(horizontal = horizontalPadding, vertical = 1.dp),
+    ) {
+        Text(
+            text = "Hidden from inbox",
+            color = colors.textMuted,
+            fontFamily = FontFamily.Monospace,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
+            fontWeight = FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}

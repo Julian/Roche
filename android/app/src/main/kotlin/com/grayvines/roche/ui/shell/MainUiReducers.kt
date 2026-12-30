@@ -3,6 +3,7 @@ package com.grayvines.roche.ui.shell
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.ui.boards.BoardStoryContextTarget
+import com.grayvines.roche.ui.feeds.FeedsFilterState
 
 internal fun reduceUiAction(
     state: TransientUiState,
@@ -17,6 +18,23 @@ internal fun reduceUiAction(
         is MainAction.PlayerChromeUi -> reducePlayerChromeUiAction(state, action)
         is MainAction.CatalogUi -> reduceCatalogUiAction(state, action)
         is MainAction.BoardUi -> reduceBoardModalAction(state, action)
+        is MainAction.FeedsUi -> reduceFeedsUiAction(state, action)
+    }
+
+private fun reduceFeedsUiAction(
+    state: TransientUiState,
+    action: MainAction.FeedsUi,
+): TransientUiState =
+    when (action) {
+        is MainAction.SelectFeedStatusFilter ->
+            state.copy(feedsFilter = state.feedsFilter.copy(statusFilter = action.filter))
+        is MainAction.SelectFeedTypeFilter ->
+            state.copy(feedsFilter = state.feedsFilter.copy(typeFilter = action.filter))
+        is MainAction.SetShowArchivedFeeds ->
+            state.copy(feedsFilter = state.feedsFilter.copy(showArchived = action.show))
+        is MainAction.UpdateFeedsSearchQuery ->
+            state.copy(feedsFilter = state.feedsFilter.copy(searchQuery = action.query))
+        MainAction.ClearFeedsFilters -> state.copy(feedsFilter = FeedsFilterState())
     }
 
 private fun reduceNavigationUiAction(

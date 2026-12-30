@@ -3,7 +3,6 @@ package com.grayvines.roche.ui.feeds
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -55,6 +54,7 @@ import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.CoverAspectBucket
 import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.FeedItem
+import com.grayvines.roche.model.FeedSortOrder
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.TagItem
 import com.grayvines.roche.model.ViewModeChange
@@ -67,6 +67,7 @@ import com.grayvines.roche.ui.components.ActiveFilterChipSpec
 import com.grayvines.roche.ui.components.FeedListAvatar
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.HiddenFromInboxBadge
 import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.PausedFeedBadge
 import com.grayvines.roche.ui.components.RefreshIcon
@@ -186,34 +187,30 @@ private class FeedsFilterController(
 )
 
 @Composable
-private fun rememberFeedsFilterController(): FeedsFilterController {
+private fun rememberFeedsFilterController(
+    state: FeedsUiState,
+    onAction: (MainAction) -> Unit,
+): FeedsFilterController {
     var showFilterDrawer by rememberSaveable { mutableStateOf(false) }
-    var sortOrder by rememberSaveable { mutableStateOf(FeedSortOrder.MOST_CONSUMED) }
-    var statusFilter by rememberSaveable { mutableStateOf(FeedStatusFilter.ALL) }
-    var typeFilter by rememberSaveable { mutableStateOf(FeedTypeFilter.ALL) }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
-    var showArchived by rememberSaveable { mutableStateOf(false) }
+    val filterState = state.filterState
     return FeedsFilterController(
-        sortOrder = sortOrder,
-        statusFilter = statusFilter,
-        typeFilter = typeFilter,
-        searchQuery = searchQuery,
-        showArchived = showArchived,
+        sortOrder = state.settings.feedSortOrder,
+        statusFilter = filterState.statusFilter,
+        typeFilter = filterState.typeFilter,
+        searchQuery = filterState.searchQuery,
+        showArchived = filterState.showArchived,
         showFilterDrawer = showFilterDrawer,
-        onSelectSortOrder = { sortOrder = it },
-        onSelectStatusFilter = { statusFilter = it },
-        onSelectTypeFilter = { typeFilter = it },
-        onSearchQueryChange = { searchQuery = it },
+        onSelectSortOrder = { onAction(MainAction.SetFeedSortOrder(it)) },
+        onSelectStatusFilter = { onAction(MainAction.SelectFeedStatusFilter(it)) },
+        onSelectTypeFilter = { onAction(MainAction.SelectFeedTypeFilter(it)) },
+        onSearchQueryChange = { onAction(MainAction.UpdateFeedsSearchQuery(it)) },
         onToggleFilterDrawer = { showFilterDrawer = !showFilterDrawer },
         onDismissFilterDrawer = { showFilterDrawer = false },
-        onToggleShowArchived = { showArchived = !showArchived },
-        onShowArchived = { showArchived = true },
-        onClearFilters = {
-            statusFilter = FeedStatusFilter.ALL
-            typeFilter = FeedTypeFilter.ALL
-            showArchived = false
-            searchQuery = ""
+        onToggleShowArchived = {
+            onAction(MainAction.SetShowArchivedFeeds(!filterState.showArchived))
         },
+        onShowArchived = { onAction(MainAction.SetShowArchivedFeeds(true)) },
+        onClearFilters = { onAction(MainAction.ClearFeedsFilters) },
     )
 }
 
@@ -226,7 +223,7 @@ fun FeedsAndTagsTabContent(
         key(filter) { rememberLazyGridState() }
     },
 ) {
-    val filters = rememberFeedsFilterController()
+    val filters = rememberFeedsFilterController(state = state, onAction = onAction)
     val derived =
         rememberFeedsListDerived(
             state.activeFeeds,
@@ -737,7 +734,9 @@ private fun FeedsDrawerStatusAndTypeSections(
             )
         }
     }
-    if (derived.availableTypeFilters.size > 2) {
+    if (
+        derived.availableTypeFilters.size > 2 || derived.effectiveTypeFilter != FeedTypeFilter.ALL
+    ) {
         RocheFilterSection(title = "Type") {
             derived.availableTypeFilters.forEach { typeFilter ->
                 FilterChipPill(
@@ -922,7 +921,7 @@ internal fun resolveFeedsEmptyMessage(
     return when {
         archivedOnly -> "No active feeds. Enable Show paused in Filter to view paused feeds."
         !hasActiveFeeds && archivedCount == 0 ->
-            "No subscribed feeds yet. Tap + to subscribe to RSS, arXiv, or YouTube."
+            "No subscribed feeds yet. Tap + to subscribe to RSS, Podcasts, YouTube, or arXiv."
         searchQuery.isNotBlank() -> "No feeds matched \"${searchQuery.trim()}\"."
         statusFilter == FeedStatusFilter.UNREAD ->
             if (typeFilter == FeedTypeFilter.ALL) {
@@ -1132,7 +1131,9 @@ private fun FeedRowIdentityBlock(
                     FeedKindBadge(feedType = feed.feedType)
                 }
                 if (!feed.showInInbox) {
-                    HiddenFromInboxBadge(feedId = feed.id)
+                    HiddenFromInboxBadge(
+                        modifier = Modifier.testTag("feed_hidden_from_inbox_badge_${feed.id}")
+                    )
                 }
                 Text(
                     text = subtitle,
@@ -1182,32 +1183,6 @@ private fun FeedKindBadge(feedType: FeedType) {
             lineHeight = 13.sp,
             fontWeight = FontWeight.Normal,
             maxLines = 1,
-        )
-    }
-}
-
-@Composable
-private fun HiddenFromInboxBadge(feedId: String) {
-    val colors = LocalRocheColors.current
-    val shape = RocheShapes.Pill
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            Modifier.clip(shape)
-                .background(colors.surfaceElevated)
-                .border(1.dp, colors.border, shape)
-                .padding(horizontal = 5.dp, vertical = 1.dp)
-                .testTag("feed_hidden_from_inbox_badge_$feedId"),
-    ) {
-        Text(
-            text = "Hidden from inbox",
-            color = colors.textMuted,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 9.5.sp,
-            lineHeight = 13.sp,
-            fontWeight = FontWeight.Normal,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
     }
 }

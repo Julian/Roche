@@ -16,6 +16,7 @@ import androidx.datastore.preferences.preferencesDataStoreFile
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.FeedSortOrder
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.model.VolumeBoost
@@ -184,6 +185,7 @@ internal constructor(
         } else {
             prefs[KEY_VIEW_MODE_OVERRIDES] = encodeViewModeOverrides(updated.viewModeOverrides)
         }
+        prefs[KEY_FEED_SORT_ORDER] = updated.feedSortOrder.name
     }
 
     private fun encodeBearerToken(plaintext: String): String {
@@ -279,6 +281,10 @@ internal constructor(
                 deArrowEnabled = this[KEY_DEARROW_ENABLED] ?: false,
                 rankClusterSize = this[KEY_RANK_CLUSTER_SIZE] ?: Settings.DEFAULT_RANK_CLUSTER_SIZE,
                 viewModeOverrides = decodeViewModeOverrides(this[KEY_VIEW_MODE_OVERRIDES]),
+                feedSortOrder =
+                    this[KEY_FEED_SORT_ORDER]?.let { raw ->
+                        FeedSortOrder.entries.firstOrNull { it.name == raw }
+                    } ?: FeedSortOrder.MOST_CONSUMED,
                 hasUndecryptableToken = rawStoredToken.isNotEmpty() && decodedToken.isEmpty(),
             )
             .clamped()
@@ -306,6 +312,7 @@ internal constructor(
         internal val KEY_DEARROW_ENABLED = booleanPreferencesKey("dearrow_enabled")
         internal val KEY_RANK_CLUSTER_SIZE = intPreferencesKey("rank_cluster_size")
         internal val KEY_VIEW_MODE_OVERRIDES = stringPreferencesKey("view_mode_overrides")
+        internal val KEY_FEED_SORT_ORDER = stringPreferencesKey("feed_sort_order")
 
         fun create(context: Context): SettingsRepository {
             val appContext = context.applicationContext

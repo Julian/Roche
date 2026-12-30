@@ -290,19 +290,35 @@ class ViewModesUiTest {
                 thumbnailUrl = "https://yt3.googleusercontent.com/avatar=s800",
             )
 
+        val dispatched = mutableListOf<MainAction>()
+        val feedsFlow =
+            MutableStateFlow(
+                FeedsUiState(
+                    isInitialLoading = false,
+                    feeds = listOf(rssFeed, podcastFeed, youtubeFeed),
+                )
+            )
+        val slices =
+            MainScreenSlices.fromStatic(
+                    navBackStack = tabBaseBackStack(AppTab.FEEDS),
+                    feedsState = feedsFlow.value,
+                )
+                .copy(feedsState = feedsFlow)
+
         composeRule.setContent {
             RocheTheme {
                 MainScreen(
-                    slices =
-                        MainScreenSlices.fromStatic(
-                            navBackStack = tabBaseBackStack(AppTab.FEEDS),
-                            feedsState =
-                                FeedsUiState(
-                                    isInitialLoading = false,
-                                    feeds = listOf(rssFeed, podcastFeed, youtubeFeed),
-                                ),
-                        ),
-                    onAction = {},
+                    slices = slices,
+                    onAction = { action ->
+                        dispatched.add(action)
+                        if (action is MainAction.SelectFeedTypeFilter) {
+                            feedsFlow.update { cur ->
+                                cur.copy(
+                                    filterState = cur.filterState.copy(typeFilter = action.filter)
+                                )
+                            }
+                        }
+                    },
                     onShareEntry = {},
                     onOpenExternalUrl = {},
                 )
@@ -332,6 +348,8 @@ class ViewModesUiTest {
         val podTile = composeRule.onNodeWithTag("feed_tile_feed-pod")
         assertPureSquareGalleryTile(podTile)
         assertSingleTalkBackTileNode(podTile, expectedSubstring = "Podcast: Oxide and Friends")
+        composeRule.onNodeWithTag("feed_tile_more_feed-pod").assertExists().performClick()
+        assertTrue(dispatched.contains(MainAction.OpenFeedContextSheet("feed-pod")))
 
         // Switching to YouTube defaults to GRID (artwork + visible channel caption below).
         composeRule.onNodeWithTag("feeds_filter_btn").performClick()
@@ -342,6 +360,8 @@ class ViewModesUiTest {
         val ytTile = composeRule.onNodeWithTag("feed_tile_feed-yt")
         assertSquareTileHasCaptionBelow(ytTile)
         assertSingleTalkBackTileNode(ytTile, expectedSubstring = "YouTube: Veritasium")
+        composeRule.onNodeWithTag("feed_tile_more_feed-yt").assertExists().performClick()
+        assertTrue(dispatched.contains(MainAction.OpenFeedContextSheet("feed-yt")))
     }
 
     @Test

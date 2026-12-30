@@ -56,6 +56,7 @@ describe('feedSort', () => {
       'consumed',
       'entries',
       'updated',
+      'subscribed',
       'alphabetical',
       'unread',
     ]);
@@ -65,6 +66,7 @@ describe('feedSort', () => {
     expect(parseFeedSortKey('bogus')).toBe('consumed');
     expect(parseFeedSortKey('entries')).toBe('entries');
     expect(parseFeedSortKey('updated')).toBe('updated');
+    expect(parseFeedSortKey('subscribed')).toBe('subscribed');
     expect(parseFeedSortKey('alphabetical')).toBe('alphabetical');
     expect(parseFeedSortKey('unread')).toBe('unread');
   });
@@ -136,6 +138,37 @@ describe('feedSort', () => {
       'malformed',
       'none-a',
       'none-b',
+    ]);
+  });
+
+  it('sorts by created_at DESC for recently subscribed with null/invalid last and deterministic tie-breaker', () => {
+    const input = [
+      makeFeed('blank-b', 'Beta Blank', { created_at: '   ' }),
+      makeFeed('blank-a', 'Alpha Blank', { created_at: '' }),
+      makeFeed('malformed', 'Malformed Created', { created_at: 'not-a-timestamp' }),
+      makeFeed('older-offset', 'Older Offset', {
+        // 2026-06-02T11:30:00Z
+        created_at: '2026-06-02T13:30:00+02:00',
+      }),
+      makeFeed('tie-z', 'Zebra Tie', { created_at: '2026-06-02T12:00:00Z' }),
+      makeFeed('tie-a', 'The Alpha Tie', { created_at: '2026-06-02T12:00:00Z' }),
+      makeFeed('newest', 'Newest Feed', { created_at: '2026-06-10T08:15:00Z' }),
+      makeFeed('paused-newest', 'Paused Newest', {
+        is_active: false,
+        created_at: '2026-06-20T00:00:00Z',
+      }),
+    ];
+
+    const sorted = sortFeeds(input, 'subscribed', labelFn);
+    expect(sorted.map((f) => f.id)).toEqual([
+      'newest',
+      'tie-a',
+      'tie-z',
+      'older-offset',
+      'blank-a',
+      'blank-b',
+      'malformed',
+      'paused-newest',
     ]);
   });
 

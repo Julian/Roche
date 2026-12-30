@@ -1,7 +1,13 @@
 import type { Feed } from '../api/types';
 import { compareTitlesIgnoringArticles } from './sort';
 
-export type FeedSortKey = 'consumed' | 'entries' | 'updated' | 'alphabetical' | 'unread';
+export type FeedSortKey =
+  | 'consumed'
+  | 'entries'
+  | 'updated'
+  | 'subscribed'
+  | 'alphabetical'
+  | 'unread';
 
 export const DEFAULT_FEED_SORT: FeedSortKey = 'consumed';
 
@@ -9,6 +15,7 @@ export const FEED_SORT_OPTIONS: ReadonlyArray<{ key: FeedSortKey; label: string 
   { key: 'consumed', label: 'Most consumed' },
   { key: 'entries', label: 'Most entries' },
   { key: 'updated', label: 'Recently updated' },
+  { key: 'subscribed', label: 'Recently subscribed' },
   { key: 'alphabetical', label: 'Alphabetical (A–Z)' },
   { key: 'unread', label: 'New first' },
 ];
@@ -18,6 +25,7 @@ export function parseFeedSortKey(raw: string | null | undefined): FeedSortKey {
     case 'consumed':
     case 'entries':
     case 'updated':
+    case 'subscribed':
     case 'alphabetical':
     case 'unread':
       return raw;
@@ -79,6 +87,11 @@ function compareWithinActiveGroup(
       return (
         compareTimestampsDesc(a.latest_entry_at, b.latest_entry_at) ||
         compareTimestampsDesc(a.last_polled, b.last_polled) ||
+        compareLabelsAsc(a, b, labelFn)
+      );
+    case 'subscribed':
+      return (
+        compareTimestampsDesc(a.created_at, b.created_at) ||
         compareLabelsAsc(a, b, labelFn)
       );
     case 'alphabetical':

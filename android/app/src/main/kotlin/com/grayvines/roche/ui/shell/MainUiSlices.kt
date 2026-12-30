@@ -30,6 +30,7 @@ import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
 import com.grayvines.roche.ui.catalog.CatalogDetailUiState
 import com.grayvines.roche.ui.catalog.CatalogEntryContextMembership
 import com.grayvines.roche.ui.diary.DiaryUiState
+import com.grayvines.roche.ui.feeds.FeedsFilterState
 import com.grayvines.roche.ui.home.computeInProgressItems
 import com.grayvines.roche.ui.inbox.buildInboxScopeBuckets
 import com.grayvines.roche.ui.ranking.ActiveRankSessionUiState
@@ -187,6 +188,7 @@ data class FeedsUiState(
     val archivedFeeds: List<FeedItem> = computeArchivedFeeds(feeds),
     val tags: List<TagItem> = emptyList(),
     val selectedTag: String? = null,
+    val filterState: FeedsFilterState = FeedsFilterState(),
     val refreshingFeedIds: Set<String> = emptySet(),
     val isManualRefreshing: Boolean = false,
     val settings: Settings = Settings(),

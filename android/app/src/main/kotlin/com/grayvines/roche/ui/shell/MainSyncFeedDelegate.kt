@@ -5,6 +5,9 @@ import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.ArchiveStateSnapshot
 import com.grayvines.roche.data.BATCH_DISMISS_NEW_ITEMS_ARRIVED_MESSAGE
+import com.grayvines.roche.data.FeedPausedException
+import com.grayvines.roche.data.FeedRefreshSkippedException
+import com.grayvines.roche.data.PAUSED_FEED_REFRESH_MESSAGE
 import com.grayvines.roche.data.SyncFallbackOutcome
 import com.grayvines.roche.data.feeds.DEFAULT_YT_BACKFILL_MAX_PAGES
 import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
@@ -151,9 +154,22 @@ internal class MainSyncFeedDelegate(
         }
     }
 
+    private fun tryAcquireFeedRefreshLock(feedId: String): Boolean {
+        var acquired = false
+        host.updateTransient { current ->
+            if (feedId in current.refreshingFeedIds) {
+                acquired = false
+                current
+            } else {
+                acquired = true
+                current.copy(refreshingFeedIds = current.refreshingFeedIds + feedId)
+            }
+        }
+        return acquired
+    }
+
     private suspend fun performRefreshFeed(feedId: String) {
-        if (!host.tryAcquireSyncLock()) return
-        host.updateTransient { it.copy(refreshingFeedIds = it.refreshingFeedIds + feedId) }
+        if (!tryAcquireFeedRefreshLock(feedId)) return
         try {
             host.repository.feeds
                 .refreshFeed(feedId)
@@ -162,14 +178,18 @@ internal class MainSyncFeedDelegate(
                     host.showStatusMessage("Refreshed \"$cleanTitle\"")
                 }
                 .onFailure { error ->
-                    host.showStatusMessage(
-                        "Refresh failed (${formatErrorDetail(error, "unreachable")})"
-                    )
+                    when (error) {
+                        is FeedRefreshSkippedException -> Unit
+                        is FeedPausedException ->
+                            host.showStatusMessage(PAUSED_FEED_REFRESH_MESSAGE)
+                        else ->
+                            host.showStatusMessage(
+                                "Refresh failed (${formatErrorDetail(error, "unreachable")})"
+                            )
+                    }
                 }
         } finally {
-            host.updateTransient {
-                it.copy(isSyncing = false, refreshingFeedIds = it.refreshingFeedIds - feedId)
-            }
+            host.updateTransient { it.copy(refreshingFeedIds = it.refreshingFeedIds - feedId) }
         }
     }
 

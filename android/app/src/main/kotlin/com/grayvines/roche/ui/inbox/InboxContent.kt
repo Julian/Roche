@@ -97,6 +97,7 @@ import com.grayvines.roche.ui.components.EntryLandscapeThumbnail
 import com.grayvines.roche.ui.components.EntrySourceMetadataRow
 import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.LocalHasLiveSyncProgressBanner
 import com.grayvines.roche.ui.components.MoreDotsIcon
 import com.grayvines.roche.ui.components.PlayPauseIcon
 import com.grayvines.roche.ui.components.RocheActiveFiltersBar
@@ -177,11 +178,13 @@ fun InboxTabContent(
             resolveInboxFormatFilters(state, selectedFeedId)
         }
     val activeFilterCount = resolveInboxActiveFilterCount(state, selectedTag)
+    val hideSpinnerForBanner = selectedFeedId == null && LocalHasLiveSyncProgressBanner.current
 
     RocheRefreshableTabScaffold(
-        isRefreshing = state.isManualRefreshing,
-        onRefresh = { onAction(MainAction.ManualRefresh) },
+        isRefreshing = isInboxScopeRefreshing(state, selectedFeedId),
+        onRefresh = { onAction(resolveInboxRefreshAction(selectedFeedId)) },
         pullToRefreshTestTag = "inbox_pull_to_refresh",
+        hideRefreshingIndicatorWhenBannerActive = hideSpinnerForBanner,
         header = {
             InboxHeaderSection(
                 state = state,
@@ -197,11 +200,7 @@ fun InboxTabContent(
         },
         subHeader = {
             if (!showFilterDrawer) {
-                InboxActiveFiltersBar(
-                    state = state,
-                    selectedTag = selectedTag,
-                    onAction = onAction,
-                )
+                InboxActiveFiltersBar(state, selectedTag, onAction)
             }
         },
         drawer = {
@@ -703,37 +702,60 @@ private fun InboxEmptyOrLoadingPane(
         RocheTabLoadingState(label = "Loading inbox…", testTag = "inbox_loading_state")
     } else {
         val footer = resolveYoutubeBackfillFooterState(selectedFeed, selectedTag, state)
-        InboxEmptyState(
-            hasEntriesAtAll =
-                state.hasAnyEntriesInScope
-                    ?: hasEntriesInCurrentInboxScope(
-                        allEntries = state.allEntries,
-                        selectedFeed = selectedFeed,
-                        selectedTag = selectedTag,
+        val hasEntriesAtAll = resolveHasEntriesInInboxScope(state, selectedFeed, selectedTag)
+        val footerSlot: (@Composable () -> Unit)? = footer?.let { footerState ->
+            {
+                YoutubeBackfillFooter(
+                    footerState = footerState,
+                    onLoadOlder = {
+                        onAction(MainAction.BackfillYoutubeFeed(footerState.feedId))
+                    },
+                )
+            }
+        }
+        if (selectedFeed != null && selectedTag == null) {
+            ScopedFeedEmptyState(
+                feed = selectedFeed,
+                model =
+                    resolveScopedFeedEmptyState(
+                        feed = selectedFeed,
+                        hasEntriesAtAll = hasEntriesAtAll,
+                        activeFilter = state.activeFilter,
+                        activeFormatFilter = state.activeFormatFilter,
+                        isRefreshing = selectedFeed.id in state.refreshingFeedIds,
                     ),
-            canResetFilter =
-                state.activeFilter != InboxFilter.ALL ||
-                    state.activeFormatFilter != InboxFormatFilter.ALL,
-            onShowAllClick = {
-                onAction(MainAction.SelectFilter(InboxFilter.ALL))
-                onAction(MainAction.SelectInboxFormatFilter(InboxFormatFilter.ALL))
-            },
-            onManageFeedsClick = { onAction(MainAction.SelectTab(AppTab.FEEDS)) },
-            onSyncClick = { onAction(MainAction.SyncNow) },
-            content =
-                footer?.let { footerState ->
-                    {
-                        YoutubeBackfillFooter(
-                            footerState = footerState,
-                            onLoadOlder = {
-                                onAction(MainAction.BackfillYoutubeFeed(footerState.feedId))
-                            },
-                        )
-                    }
+                onAction = onAction,
+                content = footerSlot,
+            )
+        } else {
+            InboxEmptyState(
+                hasEntriesAtAll = hasEntriesAtAll,
+                canResetFilter =
+                    state.activeFilter != InboxFilter.ALL ||
+                        state.activeFormatFilter != InboxFormatFilter.ALL,
+                onShowAllClick = {
+                    onAction(MainAction.SelectFilter(InboxFilter.ALL))
+                    onAction(MainAction.SelectInboxFormatFilter(InboxFormatFilter.ALL))
                 },
-        )
+                onManageFeedsClick = { onAction(MainAction.SelectTab(AppTab.FEEDS)) },
+                onSyncClick = { onAction(MainAction.SyncNow) },
+                content = footerSlot,
+            )
+        }
     }
 }
+
+private fun resolveHasEntriesInInboxScope(
+    state: InboxUiState,
+    selectedFeed: FeedItem?,
+    selectedTag: String?,
+): Boolean =
+    state.hasAnyEntriesInScope
+        ?: hasEntriesInCurrentInboxScope(
+            allEntries = state.allEntries,
+            selectedFeed = selectedFeed,
+            selectedTag = selectedTag,
+        )
 
 internal fun hasEntriesInCurrentInboxScope(
     allEntries: List<InboxEntry>,
@@ -877,25 +899,6 @@ internal fun resolveInboxDayBucket(
     }
 }
 
-private fun resolveInboxHeaderBadgeText(
-    state: InboxUiState,
-    entries: List<InboxEntry>,
-    hasScopeFilter: Boolean,
-): String? {
-    if (state.isInitialLoading && entries.isEmpty()) return null
-    val count =
-        if (
-            !hasScopeFilter &&
-                state.activeFilter == InboxFilter.UNREAD &&
-                state.activeFormatFilter == InboxFormatFilter.ALL
-        ) {
-            state.inboxUnreadCount ?: entries.size
-        } else {
-            entries.size
-        }
-    return formatIntegerCount(count)
-}
-
 @Composable
 private fun InboxHeaderSection(
     state: InboxUiState,
@@ -926,7 +929,8 @@ private fun InboxHeaderSection(
     val title = resolveInboxHeaderTitle(state, selectedFeedId, selectedTag)
     RocheTabTopHeader(
         title = title,
-        badgeText = resolveInboxHeaderBadgeText(state, entries, hasScopeFilter),
+        badgeText =
+            resolveInboxHeaderBadgeText(state, entries, selectedFeedId, selectedFeed, selectedTag),
         showCastButton = false,
         onBackToHome = resolveInboxBackToHomeAction(hasScopeFilter, state, onAction),
         navigationAction = resolveInboxScopeBackAction(hasScopeFilter, onAction),
@@ -942,7 +946,9 @@ private fun InboxHeaderSection(
             viewModePresentation = viewModePresentation,
             onToggleFilterDrawer = onToggleFilterDrawer,
             onOpenFeedSettings =
-                selectedFeedId?.let { id -> { onAction(MainAction.OpenFeedContextSheet(id)) } },
+                selectedFeed?.let { feed ->
+                    { onAction(MainAction.OpenFeedContextSheet(feed.id)) }
+                },
             onRequestBatchDismiss = { days ->
                 pendingConfirm =
                     resolvePendingConfirmIfReady(isSummaryPending, dismissSummary, days)
@@ -951,9 +957,7 @@ private fun InboxHeaderSection(
             onAction = onAction,
         )
     }
-    if (selectedFeed != null && !selectedFeed.showInInbox) {
-        ScopedFeedHiddenIndicator(feedId = selectedFeed.id)
-    }
+    InboxScopedFeedHeaderBanners(state, entries, selectedFeed, selectedTag, onAction)
     pendingConfirm?.let { confirm ->
         ArchiveAllConfirmDialog(
             confirm = confirm,
@@ -965,6 +969,29 @@ private fun InboxHeaderSection(
             },
         )
     }
+}
+
+@Composable
+private fun InboxScopedFeedHeaderBanners(
+    state: InboxUiState,
+    entries: List<InboxEntry>,
+    selectedFeed: FeedItem?,
+    selectedTag: String?,
+    onAction: (MainAction) -> Unit,
+) {
+    if (selectedFeed == null || selectedTag != null) return
+    val showBanners =
+        shouldShowScopedFeedStatusBanners(
+            entriesEmpty = entries.isEmpty(),
+            isInitialLoading = state.isInitialLoading,
+            hasEntriesAtAll = resolveHasEntriesInInboxScope(state, selectedFeed, selectedTag),
+        )
+    ScopedFeedStatusBanners(
+        feed = selectedFeed,
+        isRefreshing = selectedFeed.id in state.refreshingFeedIds,
+        showPausedAndErrorBanners = showBanners,
+        onAction = onAction,
+    )
 }
 
 private fun resolvePendingConfirmIfReady(
@@ -998,47 +1025,6 @@ private fun resolveInboxHeaderLeadingBadge(
             title = title,
             feedType = feed.feedType,
             size = 22.dp,
-        )
-    }
-}
-
-@Composable
-private fun ScopedFeedHiddenIndicator(feedId: String) {
-    val colors = LocalRocheColors.current
-    val shape = RocheShapes.Pill
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
-                .testTag("scoped_feed_hidden_indicator_$feedId"),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier =
-                Modifier.clip(shape)
-                    .background(colors.surfaceElevated)
-                    .border(1.dp, colors.border, shape)
-                    .padding(horizontal = 6.dp, vertical = 1.dp),
-        ) {
-            Text(
-                text = "Hidden from inbox",
-                color = colors.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 10.sp,
-                lineHeight = 14.sp,
-                fontWeight = FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Text(
-            text = "Items stay in this feed",
-            color = colors.textMuted,
-            fontSize = 11.5.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
     }
 }

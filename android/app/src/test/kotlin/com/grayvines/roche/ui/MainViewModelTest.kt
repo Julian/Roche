@@ -40,6 +40,7 @@ import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedItem
+import com.grayvines.roche.model.FeedSortOrder
 import com.grayvines.roche.model.isCrossPeerRescueError
 import com.grayvines.roche.playback.AudioBackendListener
 import com.grayvines.roche.playback.AudioLoadRequest
@@ -54,7 +55,6 @@ import com.grayvines.roche.ranking.RankBoardState
 import com.grayvines.roche.reader.ArticleBlock
 import com.grayvines.roche.reader.parseHtmlArticleDocument
 import com.grayvines.roche.reader.resolveSafeAnchorHref
-import com.grayvines.roche.ui.feeds.FeedSortOrder
 import com.grayvines.roche.ui.feeds.FeedStatusFilter
 import com.grayvines.roche.ui.feeds.FeedTypeFilter
 import com.grayvines.roche.ui.feeds.filterAndSortFeeds

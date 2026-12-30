@@ -1644,7 +1644,8 @@ internal const val FEED_ROW_SELECT =
         "fs.fetchFullContent AS fetchFullContent, " +
         "fs.showInInbox AS showInInbox, " +
         "e.thumbnailUrl AS thumbnailUrl, " +
-        "fs.volumeBoost AS volumeBoost " +
+        "fs.volumeBoost AS volumeBoost, " +
+        "e.createdAt AS createdAt " +
         "FROM feed_sources fs " +
         "CROSS JOIN entries e ON e.id = fs.collectionId " +
         "WHERE +e.mergedIntoId IS NULL"

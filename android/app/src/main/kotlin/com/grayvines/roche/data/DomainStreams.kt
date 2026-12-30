@@ -486,20 +486,54 @@ internal constructor(
 
     internal fun inboxFeedStatsForSettledWindow(
         settledWindowFlow: Flow<Pair<InboxBatchDismissScopeKey, InboxInputStamp>>
-    ): Flow<Map<String, FeedStatsRow>> =
+    ): Flow<InboxFeedStatsEmission> =
         settledWindowFlow
-            .filter { (scope, _) -> scope.selectedFeedId == null }
-            .map { (_, stamp) -> stamp.toFeedAffinityStamp() }
+            .map { (scope, stamp) ->
+                val feedId = scope.selectedFeedId
+                if (feedId != null) {
+                    InboxFeedStatsKey.SingleFeed(feedId, stamp.toFeedStatsStamp())
+                } else {
+                    InboxFeedStatsKey.GlobalAffinity(stamp.toFeedAffinityStamp())
+                }
+            }
             .distinctUntilChanged()
             .conflate()
-            .map { triggerStamp ->
-                resolveInboxFeedAffinityStatsEmission(dao, feedStatsCache, triggerStamp)
+            .map { key ->
+                when (key) {
+                    is InboxFeedStatsKey.GlobalAffinity ->
+                        resolveInboxFeedAffinityStatsEmission(dao, feedStatsCache, key.stamp)
+                    is InboxFeedStatsKey.SingleFeed ->
+                        resolveSingleFeedStatsEmission(dao, feedStatsCache, key.feedId, key.stamp)
+                }
             }
             .flowOn(dispatchers.default)
 
     internal fun lookupCachedFeedAffinityStats(
         expectedStamp: FeedAffinityStamp?
-    ): Map<String, FeedStatsRow>? = expectedStamp?.let { feedStatsCache.getForAffinity(it) }
+    ): InboxFeedStatsEmission? =
+        expectedStamp
+            ?.let { feedStatsCache.getEntryForAffinity(it) }
+            ?.let { entry ->
+                InboxFeedStatsEmission(
+                    statsById = entry.statsById,
+                    scopeFeedId = null,
+                    statsStamp = entry.stamp,
+                )
+            }
+
+    internal fun lookupCachedSingleFeedStats(
+        feedId: String,
+        expectedStamp: FeedStatsStamp?,
+    ): InboxFeedStatsEmission? =
+        expectedStamp
+            ?.let { feedStatsCache.getEntryAtLeast(it) }
+            ?.let { entry ->
+                InboxFeedStatsEmission(
+                    statsById = entry.statsById[feedId]?.let { mapOf(feedId to it) }.orEmpty(),
+                    scopeFeedId = feedId,
+                    statsStamp = entry.stamp,
+                )
+            }
 
     internal fun inboxBatchDismissSummary(
         scopeFlow: Flow<InboxBatchDismissScopeKey>,
@@ -881,18 +915,81 @@ internal suspend fun loadFeedsAndRecordStats(
     data
 }
 
+internal data class InboxFeedStatsEmission(
+    val statsById: Map<String, FeedStatsRow> = emptyMap(),
+    val scopeFeedId: String? = null,
+    val statsStamp: FeedStatsStamp? = null,
+)
+
+private sealed interface InboxFeedStatsKey {
+    data class GlobalAffinity(val stamp: FeedAffinityStamp) : InboxFeedStatsKey
+
+    data class SingleFeed(val feedId: String, val stamp: FeedStatsStamp) : InboxFeedStatsKey
+}
+
 internal suspend fun resolveInboxFeedAffinityStatsEmission(
     dao: RocheDao,
     cache: FeedStatsCache,
     triggerStamp: FeedAffinityStamp,
-): Map<String, FeedStatsRow> {
-    cache.getForAffinity(triggerStamp)?.let {
-        return it
+): InboxFeedStatsEmission {
+    cache.getEntryForAffinity(triggerStamp)?.let { entry ->
+        return InboxFeedStatsEmission(
+            statsById = entry.statsById,
+            scopeFeedId = null,
+            statsStamp = entry.stamp,
+        )
     }
     return dao.executeInReadTransaction {
         val liveStamp = dao.getRepositoryStamp().toFeedStatsStamp()
-        cache.getForAffinity(liveStamp.toFeedAffinityStamp())
-            ?: dao.getFeedStats().associateBy { it.id }.also { cache.put(liveStamp, it) }
+        val cached = cache.getEntryForAffinity(liveStamp.toFeedAffinityStamp())
+        if (cached != null) {
+            InboxFeedStatsEmission(
+                statsById = cached.statsById,
+                scopeFeedId = null,
+                statsStamp = cached.stamp,
+            )
+        } else {
+            val loaded = dao.getFeedStats().associateBy { it.id }
+            cache.put(liveStamp, loaded)
+            InboxFeedStatsEmission(
+                statsById = loaded,
+                scopeFeedId = null,
+                statsStamp = liveStamp,
+            )
+        }
+    }
+}
+
+internal suspend fun resolveSingleFeedStatsEmission(
+    dao: RocheDao,
+    cache: FeedStatsCache,
+    feedId: String,
+    triggerStamp: FeedStatsStamp,
+): InboxFeedStatsEmission {
+    cache.getEntryAtLeast(triggerStamp)?.let { entry ->
+        return InboxFeedStatsEmission(
+            statsById = entry.statsById[feedId]?.let { mapOf(feedId to it) }.orEmpty(),
+            scopeFeedId = feedId,
+            statsStamp = entry.stamp,
+        )
+    }
+    return dao.executeInReadTransaction {
+        val liveStamp = dao.getRepositoryStamp().toFeedStatsStamp()
+        val cached = cache.getEntryAtLeast(liveStamp)
+        if (cached != null) {
+            InboxFeedStatsEmission(
+                statsById = cached.statsById[feedId]?.let { mapOf(feedId to it) }.orEmpty(),
+                scopeFeedId = feedId,
+                statsStamp = cached.stamp,
+            )
+        } else {
+            val row = dao.getFeedStatsByIds(listOf(feedId)).firstOrNull()
+            InboxFeedStatsEmission(
+                statsById = row?.let { mapOf(feedId to it) }.orEmpty(),
+                scopeFeedId = feedId,
+                statsStamp = liveStamp,
+            )
+        }
     }
 }
 

@@ -85,6 +85,15 @@ enum class HeadlineFont {
     SANS,
 }
 
+enum class FeedSortOrder(val label: String) {
+    MOST_CONSUMED("Most consumed"),
+    MOST_ENTRIES("Most entries"),
+    RECENTLY_UPDATED("Recently updated"),
+    RECENTLY_SUBSCRIBED("Recently subscribed"),
+    ALPHABETICAL("A–Z"),
+    UNREAD_FIRST("New first"),
+}
+
 @kotlinx.serialization.Serializable
 enum class InboxFilter(val label: String) {
     ALL("All"),
@@ -210,6 +219,7 @@ data class FeedItem(
     val entryCount: Int = 0,
     val latestEntryAt: String? = null,
     val description: String? = null,
+    val createdAt: String? = null,
 ) {
     val isPaused: Boolean = !isActive
     val isArchived: Boolean = !isActive

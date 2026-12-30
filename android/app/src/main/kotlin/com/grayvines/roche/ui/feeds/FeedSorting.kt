@@ -4,6 +4,7 @@ import com.grayvines.roche.core.SORT_TITLE_COMPARATOR
 import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.data.matchesFeedSearch
 import com.grayvines.roche.model.FeedItem
+import com.grayvines.roche.model.FeedSortOrder
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.ui.components.formatIntegerCount
 
@@ -78,6 +79,11 @@ private fun feedSortComparator(sortOrder: FeedSortOrder): Comparator<FeedItem> {
                 }
                 .thenComparator { a, b ->
                     compareOptionalIsoDescending(a.lastPolled, b.lastPolled)
+                }
+                .then(alpha)
+        FeedSortOrder.RECENTLY_SUBSCRIBED ->
+            Comparator<FeedItem> { a, b ->
+                    compareOptionalIsoDescending(a.createdAt, b.createdAt)
                 }
                 .then(alpha)
         FeedSortOrder.ALPHABETICAL -> alpha

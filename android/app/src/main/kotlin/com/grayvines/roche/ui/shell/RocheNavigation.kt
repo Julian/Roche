@@ -7,6 +7,7 @@ import com.grayvines.roche.model.InboxFilter
 import com.grayvines.roche.model.InboxFormatFilter
 import com.grayvines.roche.ui.boards.BoardStreamFilter
 import com.grayvines.roche.ui.boards.BoardsFeatureState
+import com.grayvines.roche.ui.feeds.FeedsFilterState
 import com.grayvines.roche.ui.search.SearchFeatureState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -650,6 +651,7 @@ internal data class SavedNavigationUiState(
     val activeFormatFilter: InboxFormatFilter = InboxFormatFilter.ALL,
     val scopedFeedFilter: InboxFilter? = null,
     val scopedFeedFormatFilter: InboxFormatFilter? = null,
+    val feedsFilter: FeedsFilterState = FeedsFilterState(),
     val searchQuery: String = "",
     val selectedCatalogCollectionId: String? = null,
     val selectedBoardId: String? = null,
@@ -672,6 +674,7 @@ internal fun toSavedNavigationUiState(
         activeFormatFilter = local.activeFormatFilter,
         scopedFeedFilter = local.scopedFeedFilter,
         scopedFeedFormatFilter = local.scopedFeedFormatFilter,
+        feedsFilter = local.feedsFilter,
         searchQuery = search.searchQuery,
         selectedCatalogCollectionId = local.selectedCatalogCollectionId,
         selectedBoardId = boards.selectedBoardId,
@@ -686,6 +689,7 @@ internal fun SavedNavigationUiState.toInitialTransientUiState(
         activeFormatFilter = activeFormatFilter,
         scopedFeedFilter = scopedFeedFilter,
         scopedFeedFormatFilter = scopedFeedFormatFilter,
+        feedsFilter = feedsFilter,
         selectedCatalogCollectionId = selectedCatalogCollectionId,
         localNetworkTier = localNetworkTier,
     )

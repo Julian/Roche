@@ -264,12 +264,7 @@ private fun MainFloatingActionButtons(
     onAction: (MainAction) -> Unit,
 ) {
     val addAction = rememberCurrentAddFabAction(activeTab, slices, showAddFab)
-    val addLabel =
-        when (addAction) {
-            MainAction.OpenCreateListSheet -> "Create New List"
-            is MainAction.OpenQuickLogSheet -> "Log or Add Entry"
-            else -> SAVE_FAB_DEFAULT_LABEL
-        }
+    val addLabel = resolveAddFabContentDescription(activeTab = activeTab, addAction = addAction)
     FloatingOverlayButtonStack(
         showSearchFab = showSearchFab,
         showAddFab = showAddFab,
@@ -278,6 +273,17 @@ private fun MainFloatingActionButtons(
         onOpenAddSheet = { onAction(addAction) },
     )
 }
+
+internal fun resolveAddFabContentDescription(
+    activeTab: AppTab,
+    addAction: MainAction,
+): String =
+    when {
+        addAction == MainAction.OpenCreateListSheet -> "Create New List"
+        addAction is MainAction.OpenQuickLogSheet -> "Log or Add Entry"
+        activeTab == AppTab.FEEDS -> "Subscribe to Feed"
+        else -> SAVE_FAB_DEFAULT_LABEL
+    }
 
 @Composable
 private fun rememberCurrentAddFabAction(

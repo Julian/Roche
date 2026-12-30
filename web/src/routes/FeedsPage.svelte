@@ -5,7 +5,6 @@
   import { fetchFeedsList } from '../lib/api/feedsLoader';
   import type {
     AntennaPodImportReport,
-    CreateFeedRequest,
     Feed,
     FeedType,
     UpdateFeedRequest,
@@ -40,8 +39,12 @@
     computeInitialBackfillMaxPages,
     DEFAULT_YOUTUBE_BACKFILL_MAX_PAGES,
     describeFeedExternalLink,
-    isYouTubeChannelInput,
   } from '../lib/utils/video';
+  import {
+    buildCreateFeedRequest,
+    resolveAutoSubscribeType,
+    type SubscribeFeedTypeOption,
+  } from '../lib/utils/feedSubscribe';
   import {
     computeBackfillUnreadDelta,
     shouldRefreshAfterFeedUpdate,
@@ -50,7 +53,6 @@
   import { isFeedEditDraftDirty, registerUnsavedSurface } from '../lib/utils/unsavedChanges';
   import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import {
-    buildPodcastCreatePayload,
     buildPodcastUpdatePayload,
     createDefaultPodcastSettingsDraft,
     getPodcastFeedBadges,
@@ -104,7 +106,7 @@
 
   // Subscribe form
   let subUrl = $state('');
-  let subType = $state<FeedType>('rss');
+  let subType = $state<SubscribeFeedTypeOption>('auto');
   let subTypeTouched = $state(false);
   let subTitle = $state('');
   let subIncludeShorts = $state(false);
@@ -315,12 +317,11 @@
   });
 
   function handleSubUrlInput(): void {
-    if (subTypeTouched) return;
-    if (isYouTubeChannelInput(subUrl)) {
-      subType = 'youtube';
-      subFetchFullContent = false;
-    } else if (subType === 'youtube') {
-      subType = 'rss';
+    const nextType = resolveAutoSubscribeType(subUrl, subType, subTypeTouched);
+    if (nextType !== subType) {
+      subType = nextType;
+      if (subType !== 'rss') subFetchFullContent = false;
+      if (subType !== 'youtube') subIncludeShorts = false;
     }
   }
 
@@ -328,21 +329,16 @@
     e.preventDefault();
     const url = normalizeUrlInput(subUrl);
     if (!url || subBusy) return;
-    const effectiveType: FeedType =
-      !subTypeTouched && isYouTubeChannelInput(url) ? 'youtube' : subType;
-    const payload: CreateFeedRequest = {
+    const payload = buildCreateFeedRequest({
       url,
-      feed_type: effectiveType,
-      title: subTitle.trim() || null,
-      show_in_inbox: subShowInInbox,
-    };
-    if (effectiveType === 'youtube') {
-      payload.include_shorts = subIncludeShorts;
-    } else if (effectiveType === 'rss') {
-      payload.fetch_full_content = subFetchFullContent;
-    } else if (effectiveType === 'podcast') {
-      Object.assign(payload, buildPodcastCreatePayload(subPodcast));
-    }
+      selectedType: subType,
+      typeTouched: subTypeTouched,
+      title: subTitle,
+      includeShorts: subIncludeShorts,
+      fetchFullContent: subFetchFullContent,
+      showInInbox: subShowInInbox,
+      podcast: subPodcast,
+    });
     subBusy = true;
     try {
       const created = await endpoints.feeds.create(payload, { background: true });
@@ -352,7 +348,7 @@
       subFetchFullContent = false;
       subShowInInbox = true;
       subPodcast = createDefaultPodcastSettingsDraft();
-      subType = 'rss';
+      subType = 'auto';
       subTypeTouched = false;
       toast.show(`Subscribed to '${feedLabel(created)}' (refreshing in background)`);
       refresh.startPolling();
@@ -894,10 +890,12 @@
             id="sub-type"
             bind:value={subType}
             onchange={() => {
-              subTypeTouched = true;
+              subTypeTouched = subType !== 'auto';
               if (subType !== 'rss') subFetchFullContent = false;
+              if (subType !== 'youtube') subIncludeShorts = false;
             }}
           >
+            <option value="auto">Auto-detect</option>
             <option value="rss">RSS / Atom</option>
             <option value="podcast">Podcast</option>
             <option value="youtube">YouTube</option>

@@ -15,10 +15,10 @@ import com.grayvines.roche.data.local.upsertItem
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedItem
+import com.grayvines.roche.model.FeedSortOrder
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
-import com.grayvines.roche.ui.feeds.FeedSortOrder
 import com.grayvines.roche.ui.feeds.FeedStatusFilter
 import com.grayvines.roche.ui.feeds.FeedTypeFilter
 import com.grayvines.roche.ui.feeds.filterAndSortFeeds

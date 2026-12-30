@@ -8,6 +8,7 @@ import com.grayvines.roche.data.BATCH_DISMISS_OLDER_THAN_7_DAYS
 import com.grayvines.roche.data.DEFAULT_INBOX_PAGE_SIZE
 import com.grayvines.roche.data.InboxBatchDismissScopeKey
 import com.grayvines.roche.data.InboxBatchDismissSummary
+import com.grayvines.roche.data.InboxFeedStatsEmission
 import com.grayvines.roche.data.InboxInputStamp
 import com.grayvines.roche.data.InboxWindowData
 import com.grayvines.roche.data.InboxWindowEmission
@@ -112,7 +113,7 @@ private data class InboxBatchSummarySnapshot(
 private data class InboxDomainSnapshot(
     val window: InboxWindowSnapshot,
     val summary: InboxBatchSummarySnapshot,
-    val feedStatsById: Map<String, FeedStatsRow> = emptyMap(),
+    val feedStats: InboxFeedStatsEmission = InboxFeedStatsEmission(),
 )
 
 private data class CachedInboxWindowEntry(
@@ -862,14 +863,21 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
         return InboxDomainSnapshot(
             window = currentWindowSnapshot(latest),
             summary = currentSummarySnapshot(latest),
-            feedStatsById = currentFeedStatsSnapshot(latest),
+            feedStats = currentFeedStatsSnapshot(latest),
         )
     }
 
-    private fun currentFeedStatsSnapshot(latest: InboxWindowEmission?): Map<String, FeedStatsRow> =
-        env.domainStreams
-            .lookupCachedFeedAffinityStats(latest?.inputStamp?.toFeedAffinityStamp())
-            .orEmpty()
+    private fun currentFeedStatsSnapshot(latest: InboxWindowEmission?): InboxFeedStatsEmission {
+        val stamp = latest?.inputStamp ?: return InboxFeedStatsEmission()
+        val feedId = currentQuery().selectedFeedId
+        return if (feedId != null) {
+            env.domainStreams.lookupCachedSingleFeedStats(feedId, stamp.toFeedStatsStamp())
+                ?: InboxFeedStatsEmission()
+        } else {
+            env.domainStreams.lookupCachedFeedAffinityStats(stamp.toFeedAffinityStamp())
+                ?: InboxFeedStatsEmission()
+        }
+    }
 
     private fun currentWindowSnapshot(latest: InboxWindowEmission?): InboxWindowSnapshot {
         val query = currentQuery()
@@ -956,7 +964,7 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
                         window = window,
                         data = data,
                         summary = domain.summary,
-                        feedStatsById = domain.feedStatsById,
+                        feedStats = domain.feedStats,
                         navScope = navScope,
                         local = local,
                     )
@@ -968,7 +976,7 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
         window: InboxWindowSnapshot,
         data: InboxWindowData,
         summary: InboxBatchSummarySnapshot,
-        feedStatsById: Map<String, FeedStatsRow>,
+        feedStats: InboxFeedStatsEmission,
         navScope: InboxBatchDismissScopeKey,
         local: InboxTransientFlags,
     ): LoadedInboxProjection {
@@ -988,18 +996,7 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
                 local.optimisticArchives,
             )
         val rawSummary = resolveRawBatchDismissSummary(window, summary)
-        val effectiveSummary = rawSummary?.let { base ->
-            adjustBatchDismissSummaryForOptimisticState(
-                base = base,
-                query = window.query,
-                loadedEntriesById = data.entryById,
-                hasMore = data.hasMore,
-                audioQueueEntryIds = data.audioQueueEntryIds,
-                optimisticFavorites = local.optimisticFavorites,
-                optimisticArchives = local.optimisticArchives,
-                lookupRecentEntry = env.domainStreams.recentEntries::get,
-            )
-        }
+        val effectiveSummary = resolveEffectiveBatchSummary(rawSummary, window, data, local)
         val retained =
             retainedScopes.recordRawAndSnapshot(
                 window = window,
@@ -1015,15 +1012,17 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
         val windowScope = window.query.toBatchDismissScopeKey()
         val windowMatchesNav = windowScope == navScope
         val isSummaryPending =
-            if (windowMatchesNav) {
-                navScope.supportsSummary && rawSummary == null
-            } else {
-                navScope.supportsSummary || windowScope.supportsSummary
-            }
+            resolveInboxSummaryPending(navScope, windowScope, windowMatchesNav, rawSummary)
+        val effectiveFeedStats =
+            resolveFeedStatsForInboxWindow(
+                window.query.selectedFeedId,
+                window.inputStamp,
+                feedStats,
+            )
         return LoadedInboxProjection(
             window = window,
             data = data,
-            feedsWithStats = overlayFeedStats(data.feeds, feedStatsById),
+            feedsWithStats = overlayFeedStats(data.feeds, effectiveFeedStats),
             effectiveVisible = effectiveVisible,
             effectiveById = effectiveById,
             retained = retained,
@@ -1031,6 +1030,36 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
             windowMatchesNav = windowMatchesNav,
         )
     }
+
+    private fun resolveEffectiveBatchSummary(
+        rawSummary: InboxBatchDismissSummary?,
+        window: InboxWindowSnapshot,
+        data: InboxWindowData,
+        local: InboxTransientFlags,
+    ): InboxBatchDismissSummary? = rawSummary?.let { base ->
+        adjustBatchDismissSummaryForOptimisticState(
+            base = base,
+            query = window.query,
+            loadedEntriesById = data.entryById,
+            hasMore = data.hasMore,
+            audioQueueEntryIds = data.audioQueueEntryIds,
+            optimisticFavorites = local.optimisticFavorites,
+            optimisticArchives = local.optimisticArchives,
+            lookupRecentEntry = env.domainStreams.recentEntries::get,
+        )
+    }
+
+    private fun resolveInboxSummaryPending(
+        navScope: InboxBatchDismissScopeKey,
+        windowScope: InboxBatchDismissScopeKey,
+        windowMatchesNav: Boolean,
+        rawSummary: InboxBatchDismissSummary?,
+    ): Boolean =
+        if (windowMatchesNav) {
+            navScope.supportsSummary && rawSummary == null
+        } else {
+            navScope.supportsSummary || windowScope.supportsSummary
+        }
 
     private fun navScopeFor(
         nav: InboxNavScopeKey,
@@ -1522,3 +1551,26 @@ private fun applyOptimisticSummaryDelta(
         if (isOlder30d) counts.older30d += delta
     }
 }
+
+internal fun resolveFeedStatsForInboxWindow(
+    selectedFeedId: String?,
+    windowInputStamp: InboxInputStamp?,
+    emission: InboxFeedStatsEmission,
+): Map<String, FeedStatsRow> =
+    if (selectedFeedId == null) {
+        if (emission.scopeFeedId == null) emission.statsById else emptyMap()
+    } else {
+        when (emission.scopeFeedId) {
+            selectedFeedId -> emission.statsById
+            null ->
+                if (
+                    windowInputStamp != null &&
+                        emission.statsStamp?.isAtLeast(windowInputStamp.toFeedStatsStamp()) == true
+                ) {
+                    emission.statsById
+                } else {
+                    emptyMap()
+                }
+            else -> emptyMap()
+        }
+    }

@@ -158,7 +158,10 @@ private fun buildUpsertFeedEntry(
         thumbnailUrl = feed.thumbnailUrl ?: existingEntry?.thumbnailUrl,
         metadataJson = existingEntry?.metadataJson ?: "{}",
         mergedIntoId = existingEntry?.mergedIntoId,
-        createdAt = existingEntry?.createdAt ?: nowIso,
+        createdAt =
+            existingEntry?.createdAt?.takeIf { it.isNotBlank() }
+                ?: feed.createdAt?.takeIf { it.isNotBlank() }
+                ?: nowIso,
         updatedAt = if (markDirty) nowUtcIso() else existingEntry?.updatedAt ?: nowIso,
         hlc = effectiveHlc,
         isLocalDirty = markDirty || feed.isLocalDirty || existingEntry?.isLocalDirty == true,

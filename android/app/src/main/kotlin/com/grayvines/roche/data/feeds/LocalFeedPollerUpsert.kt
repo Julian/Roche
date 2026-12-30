@@ -125,6 +125,7 @@ internal data class PolledUpsertResult(
     val effectiveFeed: FeedRow? = null,
     val canAutoDiscoverFavicon: Boolean = false,
     val linkedCount: Int = 0,
+    val abortReason: FeedPollAbortReason? = null,
 )
 
 private data class PolledBatchSideEffects(val autoQueued: Boolean, val linkedCount: Int)

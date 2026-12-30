@@ -18,6 +18,7 @@ import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryIdentifierDto
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedItem
+import com.grayvines.roche.model.FeedSortOrder
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.InboxEntry
@@ -34,6 +35,9 @@ import com.grayvines.roche.playback.SleepTimerMode
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.ui.boards.BoardStreamFilter
 import com.grayvines.roche.ui.catalog.CatalogEntryContextTarget
+import com.grayvines.roche.ui.feeds.FeedStatusFilter
+import com.grayvines.roche.ui.feeds.FeedTypeFilter
+import com.grayvines.roche.ui.feeds.FeedsFilterState
 import com.grayvines.roche.ui.settings.ConfigSaveFeedback
 import java.io.File
 
@@ -166,6 +170,8 @@ sealed interface MainAction {
 
     sealed interface BoardUi : Ui
 
+    sealed interface FeedsUi : Ui
+
     sealed interface Mutation : MainAction
 
     sealed interface EntryMutation : Mutation
@@ -213,6 +219,16 @@ sealed interface MainAction {
     data class FilterByFeed(val feedId: String?) : NavigationUi
 
     data object NavigateBackFromScope : NavigationUi
+
+    data class SelectFeedStatusFilter(val filter: FeedStatusFilter) : FeedsUi
+
+    data class SelectFeedTypeFilter(val filter: FeedTypeFilter) : FeedsUi
+
+    data class SetShowArchivedFeeds(val show: Boolean) : FeedsUi
+
+    data class UpdateFeedsSearchQuery(val query: String) : FeedsUi
+
+    data object ClearFeedsFilters : FeedsUi
 
     data object OpenSearch : OverlayUi
 
@@ -538,6 +554,8 @@ sealed interface MainAction {
         val scopeKey: String,
         val change: ViewModeChange,
     ) : DisplayPreferenceAction
+
+    data class SetFeedSortOrder(val sortOrder: FeedSortOrder) : DisplayPreferenceAction
 
     data class SetBottomNavSlot(val slotIndex: Int, val tab: AppTab) : SettingsServerAction
 
@@ -939,6 +957,7 @@ internal data class TransientUiState(
     val activeFormatFilter: InboxFormatFilter = InboxFormatFilter.ALL,
     val scopedFeedFilter: InboxFilter? = null,
     val scopedFeedFormatFilter: InboxFormatFilter? = null,
+    val feedsFilter: FeedsFilterState = FeedsFilterState(),
     val optimisticFavorites: Map<String, Boolean> = emptyMap(),
     val optimisticArchives: Map<String, OptimisticEntryTriagePatch> = emptyMap(),
     val refreshingFeedIds: Set<String> = emptySet(),
