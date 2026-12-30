@@ -1,6 +1,5 @@
 package com.grayvines.roche.ui
 
-import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CatalogSnapshot
@@ -23,7 +22,6 @@ import com.grayvines.roche.ui.settings.updateBottomNavSlot
 import com.grayvines.roche.ui.shell.InboxUiState
 import com.grayvines.roche.ui.shell.ListsUiState
 import com.grayvines.roche.ui.shell.MainAction
-import com.grayvines.roche.ui.shell.QueueUiState
 import com.grayvines.roche.ui.shell.RocheNavKey
 import com.grayvines.roche.ui.shell.resolveAddFabAction
 import com.grayvines.roche.ui.shell.resolveNextScopeOrigin
@@ -173,40 +171,8 @@ class ReaderInboxRankUxTest {
     }
 
     @Test
-    fun `resolveAddFabAction in Queue Want tab respects auto-selected non-empty want queue`() {
-        val wantToRead =
-            sampleList(
-                id = WANT_TO_READ_COLLECTION_ID,
-                slug = "want_to_read",
-                title = "Want to Read",
-                entryCount = 0,
-                role = CollectionRole.WANT,
-            )
-        val wantMovies =
-            sampleList(
-                id = "want-movies-id",
-                slug = "want:movies",
-                title = "Want to Watch",
-                entryCount = 3,
-                role = CollectionRole.WANT,
-            )
-        val state =
-            QueueUiState(
-                selectedWantCollectionId = null,
-                catalog = CatalogSnapshot(wantQueues = listOf(wantToRead, wantMovies)),
-            )
-
-        val action = resolveAddFabAction(AppTab.QUEUE, queueState = state)
-        assertTrue(action is MainAction.OpenQuickLogSheet)
-        val quickLog = action as MainAction.OpenQuickLogSheet
-        assertTrue(quickLog.defaultToWant)
-        assertEquals(EntryKind.MOVIE, quickLog.prefillKind)
-
-        val explicitWantRead = state.copy(selectedWantCollectionId = WANT_TO_READ_COLLECTION_ID)
-        assertTrue(
-            resolveAddFabAction(AppTab.QUEUE, queueState = explicitWantRead)
-                is MainAction.OpenAddSheet
-        )
+    fun `resolveAddFabAction in unified Queue tab opens Save URL sheet`() {
+        assertTrue(resolveAddFabAction(AppTab.QUEUE) is MainAction.OpenAddSheet)
     }
 
     @Test

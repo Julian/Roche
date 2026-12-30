@@ -65,13 +65,11 @@ describe('createStreamItemController', () => {
     const item = makeItem({ is_favorite: false, in_want_to_read: false });
     let returnTo = '/queue';
     let titlePlain: string | undefined;
-    let compact = false;
 
     const reads = {
       item: 0,
       returnTo: 0,
       titlePlain: 0,
-      compact: 0,
     };
 
     const ctrl = createStreamItemController({
@@ -87,19 +85,14 @@ describe('createStreamItemController', () => {
         reads.titlePlain += 1;
         return titlePlain;
       },
-      get compact() {
-        reads.compact += 1;
-        return compact;
-      },
     });
 
-    // Reading isFavorite & inQueue must ONLY access props.item — never returnTo, titlePlain, or compact.
+    // Reading isFavorite & inQueue must ONLY access props.item — never returnTo or titlePlain.
     expect(ctrl.isFavorite).toBe(false);
     expect(ctrl.inQueue).toBe(false);
     expect(reads.item).toBeGreaterThan(0);
     expect(reads.returnTo).toBe(0);
     expect(reads.titlePlain).toBe(0);
-    expect(reads.compact).toBe(0);
 
     // Optimistic overrides stay intact without parent mutating item (mirrors /queue and / In Progress rows).
     await ctrl.toggleStar();
@@ -111,15 +104,13 @@ describe('createStreamItemController', () => {
     // Mutate unrelated props (e.g. typing in #queue-filter-input updates returnTo).
     returnTo = '/queue?q=consensus';
     titlePlain = 'Consensus Deep Dive (Plain)';
-    compact = true;
 
     expect(ctrl.readerHref).toBe('/reader/item-1?return_to=%2Fqueue%3Fq%3Dconsensus');
     expect(ctrl.plainTitle).toBe('Consensus Deep Dive (Plain)');
-    expect(ctrl.feedLinkHref).toBe('/?status=all&feed=feed-1');
+    expect(ctrl.feedLinkHref).toBe('/?feed=feed-1');
     expect(ctrl.isFavorite).toBe(true);
     expect(ctrl.inQueue).toBe(true);
     expect(reads.returnTo).toBe(1);
-    expect(reads.compact).toBe(1);
   });
 
   it('reverts optimistic star override on API error and clears busy flag', async () => {
@@ -357,7 +348,7 @@ describe('createStreamItemController', () => {
     }
   });
 
-  it('builds consistent overflow menu actions across article, audio, video, finished, dismissed, compact, gallery, and queue modes', () => {
+  it('builds consistent overflow menu actions across article, audio, video, finished, dismissed, gallery, and queue modes', () => {
     const hasAudioSpy = vi.spyOn(audioQueue, 'has').mockReturnValue(false);
 
     const articleCtrl = createStreamItemController({
@@ -368,6 +359,8 @@ describe('createStreamItemController', () => {
     expect(articleCtrl.dismissTitle).toBe('Dismiss from Inbox');
     expect(articleCtrl.restoreTitle).toBe('Put back to Inbox');
     expect(articleCtrl.restoreLabel).toBe('Inbox');
+    expect(articleCtrl.queueBtnTitle).toBe('Add to Queue');
+    expect(articleCtrl.queueBtnAriaLabel).toBe('Add Consensus Deep Dive to Queue');
     expect(articleCtrl.buildMenuActions().map((a) => (a.kind === 'divider' ? '---' : a.label))).toEqual([
       'Mark finished',
     ]);
@@ -377,7 +370,7 @@ describe('createStreamItemController', () => {
         .map((a) => (a.kind === 'divider' ? '---' : a.label)),
     ).toEqual(['Mark finished', 'Add to Queue']);
 
-    // Non-feed saved item uses Queue wording and compact Remove from Queue instead of Dismiss
+    // Non-feed saved item uses Queue wording
     const savedCtrl = createStreamItemController({
       get item() {
         return makeItem({ feed_id: null, in_want_to_read: true });
@@ -386,11 +379,6 @@ describe('createStreamItemController', () => {
     expect(savedCtrl.dismissTitle).toBe('Dismiss from Queue');
     expect(savedCtrl.restoreTitle).toBe('Put back to Queue');
     expect(savedCtrl.restoreLabel).toBe('Queue');
-    expect(
-      savedCtrl
-        .buildMenuActions({ includeFinish: false, includeRemoveFromQueue: true })
-        .map((a) => (a.kind === 'divider' ? '---' : a.label)),
-    ).toEqual(['---', 'Remove from Queue']);
 
     const audioCtrl = createStreamItemController({
       get item() {
@@ -401,6 +389,8 @@ describe('createStreamItemController', () => {
         });
       },
     });
+    expect(audioCtrl.queueBtnTitle).toBe('Add to Queue (saved backlog)');
+    expect(audioCtrl.queueBtnAriaLabel).toBe('Add Consensus Deep Dive to Queue');
     expect(audioCtrl.buildMenuActions().map((a) => (a.kind === 'divider' ? '---' : a.label))).toEqual([
       'Mark finished',
       '---',

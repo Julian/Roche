@@ -1,7 +1,7 @@
 package com.grayvines.roche.model
 
-import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_SLUG
+import com.grayvines.roche.core.WANT_TO_READ_TITLE
 import com.grayvines.roche.core.isNonThumbnailUrl
 import com.grayvines.roche.core.sanitizePublicHttpUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
@@ -127,7 +127,10 @@ internal fun inboxFormatViewModeScopeKey(formatFilter: InboxFormatFilter): Strin
 internal fun starredViewScopeKey(filterKey: String): String =
     "starred:${filterKey.trim().ifEmpty { "all" }}"
 
-internal fun wantQueueViewScopeKey(collectionId: String): String = "queue:${collectionId.trim()}"
+internal fun wantQueueViewScopeKey(collectionId: String, kind: EntryKind? = null): String {
+    val cleanId = collectionId.trim()
+    return if (kind != null) "queue:$cleanId:${kind.wireValue}" else "queue:$cleanId"
+}
 
 internal fun diaryViewScopeKey(filterKey: String): String =
     "diary:${filterKey.trim().ifEmpty { DEFAULT_DIARY_SCOPE_SUFFIX }}"
@@ -524,57 +527,29 @@ internal fun resolveStarredAspectBucket(
         else -> CoverAspectBucket.SQUARE
     }
 
-internal fun isWantToReadCollection(collectionId: String, slug: String): Boolean =
-    collectionId == WANT_TO_READ_COLLECTION_ID ||
-        slug.trim().equals(WANT_TO_READ_SLUG, ignoreCase = true)
-
 internal fun resolveWantQueueDominantKind(
-    collectionId: String,
-    slug: String,
-    title: String,
-    isDynamic: Boolean,
     kindCounts: List<Pair<EntryKind, Int>>,
-    singleRuleKind: EntryKind? = null,
-): EntryKind? {
-    val inferredEmpty =
-        if (isWantToReadCollection(collectionId, slug)) {
-            null
-        } else {
-            EntryKind.inferForCollectionMeta(slug, title)
-        }
-    return resolveCatalogDominantKind(
-        slug = slug,
-        title = title,
-        isDynamic = isDynamic,
-        kindCounts = kindCounts,
-        singleRuleKind = singleRuleKind,
-        inferredEmptyKind = inferredEmpty,
-    )
-}
+    selectedKind: EntryKind? = null,
+): EntryKind? =
+    selectedKind
+        ?: resolveCatalogDominantKind(
+            slug = WANT_TO_READ_SLUG,
+            title = WANT_TO_READ_TITLE,
+            isDynamic = false,
+            kindCounts = kindCounts,
+            singleRuleKind = null,
+            inferredEmptyKind = null,
+        )
 
 internal fun defaultWantQueueViewConfig(
-    collectionId: String,
-    slug: String,
-    title: String,
-    isDynamic: Boolean,
-    kindCounts: List<Pair<EntryKind, Int>>,
     artworkCoverage: Float,
-    singleRuleKind: EntryKind? = null,
-): ViewModeConfig {
-    if (isWantToReadCollection(collectionId, slug)) {
-        return ViewModeConfig(mode = DisplayViewMode.LIST, showLabels = true)
+    selectedKind: EntryKind? = null,
+): ViewModeConfig =
+    if (selectedKind != null) {
+        resolveCatalogDefaultViewConfig(selectedKind, artworkCoverage)
+    } else {
+        ViewModeConfig(mode = DisplayViewMode.LIST, showLabels = true)
     }
-    val dominantKind =
-        resolveWantQueueDominantKind(
-            collectionId = collectionId,
-            slug = slug,
-            title = title,
-            isDynamic = isDynamic,
-            kindCounts = kindCounts,
-            singleRuleKind = singleRuleKind,
-        )
-    return resolveCatalogDefaultViewConfig(dominantKind, artworkCoverage)
-}
 
 internal fun defaultDiaryViewConfig(): ViewModeConfig =
     ViewModeConfig(mode = DisplayViewMode.LIST, showLabels = true)

@@ -6,8 +6,6 @@ mod song_dedup;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
-
 use roche_core::UtcDateTime;
 use roche_core::identity::WANT_TO_READ_SLUG;
 use serde::{Deserialize, Serialize};
@@ -30,7 +28,7 @@ use crate::{
         CatalogEntry, CatalogRepo, CollectionSummary, ComparisonRecord, ConsumptionLogView, Db,
         EntryDetailView, UpdateEntryInput, UpsertEntryInput,
     },
-    domain::{CollectionRole, ConsumptionStatus, EntryKind},
+    domain::{ConsumptionStatus, EntryKind},
     util::Patch,
 };
 
@@ -319,8 +317,7 @@ impl<'a> CatalogService<'a> {
         Ok(ResolveAddListEntryOutcome { entry, linked_existing })
     }
 
-    /// Toggles `entry_id`'s membership in its active/target Want queue, creating the queue if
-    /// needed when adding.
+    /// Toggles `entry_id`'s membership in the canonical Queue collection.
     pub async fn toggle_entry_want_queue(
         &self,
         entry_id: &str,
@@ -331,34 +328,25 @@ impl<'a> CatalogService<'a> {
             .get_entry_detail(entry_id)
             .await?
             .ok_or_else(|| AppError::not_found(format!("Entry '{entry_id}' not found")))?;
-        let all_lists = self.repo.list_collections(true, false).await?;
-        let list_by_id: HashMap<&str, &CollectionSummary> =
-            all_lists.iter().map(|c| (c.id.as_str(), c)).collect();
+        if detail.entry.kind.default_want_slug().is_none() {
+            return Err(AppError::bad_request(format!(
+                "Cannot queue entry of kind '{}'",
+                detail.entry.kind.as_str()
+            )));
+        }
+        let target_queue =
+            queue_override.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(WANT_TO_READ_SLUG);
+        let queue_col = self.repo.resolve_want_collection_metadata(target_queue).await?;
 
-        let existing_want =
-            detail.parents.iter().filter(|p| p.kind == EntryKind::Collection).find_map(|p| {
-                let col = list_by_id.get(p.id.as_str())?;
-                (col.role == CollectionRole::Want).then_some(*col)
-            });
+        let already_in_queue =
+            detail.parents.iter().any(|p| p.kind == EntryKind::Collection && p.id == queue_col.id);
 
-        if let Some(col) = existing_want
-            && queue_override.is_none_or(|q| {
-                let slug = col.slug.as_deref().unwrap_or(&col.id);
-                q.eq_ignore_ascii_case(slug) || q == col.id
-            })
-        {
-            let slug = col.slug.as_deref().unwrap_or(&col.id);
-            let _ = self.repo.unwant_entry(slug, entry_id).await?;
-            return Ok(EntryQueueToggleOutcome { in_queue: false, queue_title: col.title.clone() });
+        if already_in_queue {
+            let _ = self.repo.remove_collection_entry(&queue_col.id, &detail.entry.id).await?;
+            return Ok(EntryQueueToggleOutcome { in_queue: false, queue_title: queue_col.title });
         }
 
-        let target_queue_slug =
-            queue_override.map(str::trim).filter(|s| !s.is_empty()).map_or_else(
-                || detail.entry.kind.default_want_slug().unwrap_or(WANT_TO_READ_SLUG).to_owned(),
-                ToOwned::to_owned,
-            );
-        let queue_col = self.repo.get_or_create_want_collection(&target_queue_slug).await?;
-        self.repo.add_collection_entry(&queue_col.id, entry_id, None).await?;
+        self.repo.add_collection_entry(&queue_col.id, &detail.entry.id, None).await?;
         Ok(EntryQueueToggleOutcome { in_queue: true, queue_title: queue_col.title })
     }
 
@@ -390,12 +378,7 @@ impl<'a> CatalogService<'a> {
         if req.action.eq_ignore_ascii_case("want") {
             let (queue, entry) =
                 self.want_resolved_or_upsert(&input, req.notes.as_deref(), None).await?;
-            let rank_slug = if req.rank_after && queue.member_count >= 2 {
-                let q_slug = queue.slug.as_deref().unwrap_or(&queue.id);
-                Some(q_slug.strip_prefix("want:").unwrap_or(q_slug).to_owned())
-            } else {
-                None
-            };
+            let rank_slug = (req.rank_after && queue.member_count >= 2).then(|| "queue".to_owned());
             Ok(QuickLogOutcome {
                 action: "want".to_owned(),
                 entry,
@@ -425,8 +408,9 @@ impl<'a> CatalogService<'a> {
         }
     }
 
-    /// Validates that `queue` refers to an existing Want collection, logs `entry_id` as
-    /// `Consumed`, and optionally resolves the post-consumption ranking list slug.
+    /// Validates that `queue` refers to the canonical Queue (accepting `"queue"`, `"read"`,
+    /// `"want:read"`, `WANT_TO_READ_COLLECTION_ID`, or known legacy want aliases), logs `entry_id`
+    /// as `Consumed`, and optionally resolves the post-consumption ranking list slug.
     pub async fn complete_want_queue_entry(
         &self,
         queue: &str,
@@ -437,21 +421,7 @@ impl<'a> CatalogService<'a> {
         if trimmed_queue.is_empty() {
             return Err(AppError::bad_request("Queue slug cannot be empty"));
         }
-        let normalized_queue = if trimmed_queue.starts_with("want:") {
-            trimmed_queue.to_owned()
-        } else {
-            format!("want:{trimmed_queue}")
-        };
-        let queues = self.repo.list_collections(true, false).await?;
-        let queue_exists = queues.iter().any(|c| {
-            c.role == CollectionRole::Want
-                && (c.id == trimmed_queue
-                    || c.slug.as_deref() == Some(trimmed_queue)
-                    || c.slug.as_deref() == Some(normalized_queue.as_str()))
-        });
-        if !queue_exists {
-            return Err(AppError::not_found(format!("Want queue '{trimmed_queue}' not found")));
-        }
+        let _ = self.repo.resolve_want_collection_metadata(trimmed_queue).await?;
 
         let logged =
             self.repo.log_consumption(entry_id, ConsumptionStatus::Consumed, None, None).await?;

@@ -652,7 +652,6 @@ internal data class SavedNavigationUiState(
     val scopedFeedFormatFilter: InboxFormatFilter? = null,
     val searchQuery: String = "",
     val selectedCatalogCollectionId: String? = null,
-    val selectedWantCollectionId: String? = null,
     val selectedBoardId: String? = null,
     val boardStreamFilter: BoardStreamFilter = BoardStreamFilter.ACTIVE,
 )
@@ -675,7 +674,6 @@ internal fun toSavedNavigationUiState(
         scopedFeedFormatFilter = local.scopedFeedFormatFilter,
         searchQuery = search.searchQuery,
         selectedCatalogCollectionId = local.selectedCatalogCollectionId,
-        selectedWantCollectionId = local.selectedWantCollectionId,
         selectedBoardId = boards.selectedBoardId,
         boardStreamFilter = boards.streamFilter,
     )
@@ -689,6 +687,5 @@ internal fun SavedNavigationUiState.toInitialTransientUiState(
         scopedFeedFilter = scopedFeedFilter,
         scopedFeedFormatFilter = scopedFeedFormatFilter,
         selectedCatalogCollectionId = selectedCatalogCollectionId,
-        selectedWantCollectionId = selectedWantCollectionId,
         localNetworkTier = localNetworkTier,
     )

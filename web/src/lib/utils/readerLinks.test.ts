@@ -651,7 +651,7 @@ describe('ReaderLinksController', () => {
     expect(h.ctrl.peekCache(newUrl)?.in_queue).toBe(true);
     expect(h.onMutated).toHaveBeenCalledTimes(1);
 
-    // 2. YouTube URL -> shows Video Queue toast with Undo
+    // 2. YouTube URL -> shows unified Queue toast with Undo
     prose.dispatch('click', {
       target: aYt,
       altKey: true,
@@ -660,7 +660,7 @@ describe('ReaderLinksController', () => {
       shiftKey: false,
     });
     await vi.waitFor(() => expect(h.save).toHaveBeenCalledTimes(2));
-    expect(h.notifyToast).toHaveBeenCalledWith('Added to Video Queue', {
+    expect(h.notifyToast).toHaveBeenCalledWith('Added to Queue', {
       onUndo: expect.any(Function),
     });
 
@@ -899,7 +899,7 @@ describe('ReaderLinksController', () => {
     expect(videoEmbedTriggered).toHaveBeenCalledTimes(1);
     expect(h.save).not.toHaveBeenCalled();
 
-    // Alt+Click on video poster: video embed ignores altKey, readerLinks queues to Video Queue!
+    // Alt+Click on video poster: video embed ignores altKey, readerLinks queues to unified Queue!
     const altEv = prose.dispatch('click', {
       target: videoPoster,
       altKey: true,
@@ -910,7 +910,7 @@ describe('ReaderLinksController', () => {
     expect(altEv.defaultPrevented).toBe(true);
     expect(videoEmbedTriggered).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(h.save).toHaveBeenCalledTimes(1));
-    expect(h.notifyToast).toHaveBeenCalledWith('Added to Video Queue', {
+    expect(h.notifyToast).toHaveBeenCalledWith('Added to Queue', {
       onUndo: expect.any(Function),
     });
 

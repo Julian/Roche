@@ -23,7 +23,6 @@ import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.sanitizePublicHttpUrl
 import com.grayvines.roche.data.catalog.CatalogStore
-import com.grayvines.roche.data.catalog.ensureWantCollectionInDao
 import com.grayvines.roche.data.feeds.SharedPdfCacheStore
 import com.grayvines.roche.data.feeds.enrichWantToReadItemOnDevice
 import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
@@ -40,7 +39,6 @@ import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.media.OfflineCacheManager
 import com.grayvines.roche.media.findCachedPdfFileForEntry
 import com.grayvines.roche.model.ContentType
-import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.inferContentType
 import java.io.File
 import java.io.InputStream
@@ -152,7 +150,7 @@ internal suspend fun runWantToReadEnrichment(
                 .onFailure { err ->
                     RocheLog.warn(
                         FEED_LOG_TAG,
-                        "Background Want to Read enrichment failed",
+                        "Background Queue enrichment failed",
                         err,
                     )
                 }
@@ -307,11 +305,7 @@ private suspend fun persistWantToReadInTx(
     val (targetQueueId, targetQueueTitle) =
         ensureWantQueueForSavedItemInTx(
             dao = dao,
-            targetEntity = targetEntity,
-            normalizedUrl = normalizedUrl,
             isSyncable = isSyncable,
-            nowIso = nowIso,
-            hlc = hlc,
             nodeId = nodeId,
         )
     dao.deleteTombstone("item", itemNaturalKey(null, normalizedUrl))
@@ -347,30 +341,11 @@ private suspend fun persistWantToReadInTx(
 
 private suspend fun ensureWantQueueForSavedItemInTx(
     dao: RocheDao,
-    targetEntity: InboxItemRow,
-    normalizedUrl: String,
     isSyncable: Boolean,
-    nowIso: String,
-    hlc: String,
     nodeId: String,
 ): Pair<String, String> {
-    val isVideo =
-        ContentType.fromWireValue(targetEntity.contentType) == ContentType.VIDEO ||
-            EntryKind.fromWireValue(targetEntity.entryKind) == EntryKind.VIDEO ||
-            extractYoutubeVideoId(normalizedUrl) != null
-    return if (isVideo) {
-        val videoSpec = ensureWantCollectionInDao(dao, EntryKind.VIDEO, null, nowIso, nodeId)
-        val title = dao.getEntryById(videoSpec.collectionId)?.title ?: "Want: Videos"
-        videoSpec.collectionId to title
-    } else {
-        dao.ensureWantToReadSpecExists(markDirty = isSyncable, nodeId = nodeId)
-        if (isSyncable) {
-            dao.getEntryById(WANT_TO_READ_COLLECTION_ID)?.let { wantCol ->
-                dao.upsertEntry(wantCol.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true))
-            }
-        }
-        WANT_TO_READ_COLLECTION_ID to WANT_TO_READ_TITLE
-    }
+    dao.ensureWantToReadSpecExists(markDirty = isSyncable, nodeId = nodeId)
+    return WANT_TO_READ_COLLECTION_ID to WANT_TO_READ_TITLE
 }
 
 private suspend fun applyFoundInToSavedItemInTx(

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { FeedType, HomePayload } from '../lib/api/types';
+  import type { HomePayload } from '../lib/api/types';
   import { resolveCatalogEntryPresentation } from '../lib/utils/catalogEntryPresentation';
   import {
     consumptionStatusLabel,
@@ -9,7 +9,7 @@
   import { externalOnlyVideoHref } from '../lib/utils/video';
   import CreatorLinks from './CreatorLinks.svelte';
   import DrawSleeve from './DrawSleeve.svelte';
-  import ItemRow from './ItemRow.svelte';
+  import HomeQueueRow from './HomeQueueRow.svelte';
   import MathTitle from './MathTitle.svelte';
   import QuickSaveUrlForm from './QuickSaveUrlForm.svelte';
   import RowThumbnail from './RowThumbnail.svelte';
@@ -17,26 +17,20 @@
 
   interface Props {
     data: HomePayload;
-    feedThumbnailById?: Record<string, string | null>;
-    feedTypeById?: Record<string, FeedType>;
-    tagIdByLowerName?: Record<string, string>;
     returnTo?: string;
     onWidgetsChanged?: () => void | Promise<void>;
-    onWtrItemQueueChanged?: (id: string, inQueue: boolean) => void | Promise<void>;
-    onWtrItemCompleted?: (id: string) => void | Promise<void>;
-    onWtrItemRestored?: () => void | Promise<void>;
+    onQueueItemCompleted?: (id: string) => void | Promise<void>;
+    onQueueItemRemoved?: (id: string) => void | Promise<void>;
+    onQueueItemRestored?: () => void | Promise<void>;
   }
 
   let {
     data,
-    feedThumbnailById = {},
-    feedTypeById = {},
-    tagIdByLowerName = {},
     returnTo = '/',
     onWidgetsChanged,
-    onWtrItemQueueChanged,
-    onWtrItemCompleted,
-    onWtrItemRestored,
+    onQueueItemCompleted,
+    onQueueItemRemoved,
+    onQueueItemRestored,
   }: Props = $props();
 
   let readerIds = $derived(new Set(data.reader_item_ids ?? []));
@@ -59,11 +53,11 @@
     />
   {/each}
 
-  <section class="rail-block rail-card" aria-label="Reading Queue">
+  <section class="rail-block rail-card" aria-label="Queue">
     <div class="section-head section-head-link mt-0">
       <h3>
         <a class="section-head-anchor" href="/queue">
-          Queue ({data.want_to_read_total}{data.other_want_total > 0 ? ` + ${data.other_want_total}` : ''})
+          Queue ({data.queue_total})
         </a>
       </h3>
       <span class="section-action">All →</span>
@@ -72,44 +66,43 @@
     <QuickSaveUrlForm
       variant="inline"
       urlId="home-quick-save-url"
-      urlLabel="Save URL to reading queue"
+      urlLabel="Save URL to queue"
       urlPlaceholder="Add URL to queue…"
       submitLabel="Save"
       onSaved={() => onWidgetsChanged?.()}
     />
 
-    {#if data.want_to_read_items.length === 0}
-      {#if data.want_to_read_total > 0 && data.in_progress.length > 0}
-        <p class="empty">All saved articles are currently in progress.</p>
-      {:else if data.want_to_read_total > 0}
+    {#if data.queue_items.length === 0}
+      {#if data.queue_total > 0 && data.in_progress.length > 0}
+        <p class="empty">All queued items are currently in progress.</p>
+      {:else if data.queue_total > 0}
         <p class="empty">
-          More saved articles are in your <a href="/queue">Queue →</a>
-        </p>
-      {:else if data.other_want_total > 0}
-        <p class="empty">
-          No saved articles. <a href="/queue">View {data.other_want_total} in other queues →</a>
+          More items are in your <a href="/queue">Queue →</a>
         </p>
       {:else}
-        <p class="empty">No saved articles in your reading queue.</p>
+        <p class="empty">Your queue is empty.</p>
       {/if}
     {:else}
-      <ul class="inbox-list">
-        {#each data.want_to_read_items as item (item.id)}
-          <ItemRow
-            {item}
-            variant="compact"
-            titleHtml={data.title_html[item.id]}
-            titlePlain={data.title_plain[item.id]}
-            faviconCandidates={data.favicon_candidates[item.id] ?? []}
-            foundInLinks={data.found_in_by_entry_id?.[item.id] ?? []}
-            feedThumbnailUrl={item.feed_id ? (feedThumbnailById[item.feed_id] ?? null) : null}
-            feedType={item.feed_id ? (feedTypeById[item.feed_id] ?? null) : null}
-            {tagIdByLowerName}
+      <ul class="home-queue-list">
+        {#each data.queue_items as qItem (qItem.entry.id)}
+          <HomeQueueRow
+            entry={qItem.entry}
+            addedAt={qItem.added_at}
+            titleHtml={data.title_html[qItem.entry.id]}
+            titlePlain={data.title_plain[qItem.entry.id]}
+            feedTitle={data.entry_feed_titles[qItem.entry.id]}
+            faviconCandidates={data.favicon_candidates[qItem.entry.id] ?? []}
+            foundInLinks={data.found_in_by_entry_id?.[qItem.entry.id] ?? []}
+            artistLinks={data.artist_links}
+            isReader={readerIds.has(qItem.entry.id)}
+            isSubscribedFeed={subscribedFeedIds.has(qItem.entry.id)}
+            durationSeconds={data.entry_durations[qItem.entry.id] ?? null}
             {returnTo}
-            onQueueChanged={(id, inQueue) =>
-              void (onWtrItemQueueChanged ? onWtrItemQueueChanged(id, inQueue) : onWidgetsChanged?.())}
-            onTriageRemoved={(id) => void onWtrItemCompleted?.(id)}
-            onTriageRestored={() => void (onWtrItemRestored ?? onWidgetsChanged)?.()}
+            onCompleted={(id) =>
+              onQueueItemCompleted ? onQueueItemCompleted(id) : onWidgetsChanged?.()}
+            onRemoved={(id) =>
+              onQueueItemRemoved ? onQueueItemRemoved(id) : onWidgetsChanged?.()}
+            onRestored={() => (onQueueItemRestored ?? onWidgetsChanged)?.()}
           />
         {/each}
       </ul>
@@ -208,6 +201,7 @@
 </div>
 
 <style>
+  .home-queue-list,
   .home-diary-list {
     list-style: none;
     padding: 0;
@@ -229,6 +223,7 @@
     flex: 1 1 0;
     min-width: 0;
     padding-block: 0.45rem;
+    overflow-wrap: anywhere;
   }
 
   .home-diary-badge {
@@ -285,5 +280,13 @@
 
   .home-diary-details:hover {
     color: var(--accent);
+  }
+
+  @media (pointer: coarse) {
+    .home-diary-sub :global(a) {
+      min-height: 44px;
+      display: inline-flex;
+      align-items: center;
+    }
   }
 </style>

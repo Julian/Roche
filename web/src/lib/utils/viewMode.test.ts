@@ -15,7 +15,7 @@ import {
   defaultFeedsViewConfig,
   defaultInboxViewConfig,
   defaultListViewConfig,
-  defaultWantQueueViewConfig,
+  defaultQueueViewConfig,
   diaryViewScopeKey,
   encodeViewOverride,
   estimateDefaultWebColumns,
@@ -34,6 +34,7 @@ import {
   parseSingleKindFromRuleJson,
   parseUrlViewOverride,
   pruneViewOverride,
+  queueViewScopeKey,
   readSavedViewOverride,
   registerViewModeShortcut,
   resolveCollectionAspect,
@@ -46,7 +47,6 @@ import {
   updateOverrideColumns,
   updateOverrideMode,
   updateOverrideShowLabels,
-  wantQueueViewScopeKey,
   writeSavedViewOverride,
   type ViewMode,
   type ViewModeConfig,
@@ -806,9 +806,16 @@ describe('nextViewMode toggling and v keyboard shortcut helper', () => {
   });
 });
 
-describe('Want Queue & Diary view mode scope keys and defaults', () => {
-  it('builds consistent Want Queue and Diary scope keys without colliding default vs all', () => {
-    expect(wantQueueViewScopeKey('queue-abc')).toBe('queue:queue-abc');
+describe('Unified Queue & Diary view mode scope keys and defaults', () => {
+  it('builds consistent Queue and Diary scope keys without colliding default vs all', () => {
+    expect(queueViewScopeKey()).toBe('queue:all');
+    expect(queueViewScopeKey('')).toBe('queue:all');
+    expect(queueViewScopeKey(null)).toBe('queue:all');
+    expect(queueViewScopeKey('all')).toBe('queue:all');
+    expect(queueViewScopeKey('album')).toBe('queue:kind:album');
+    expect(queueViewScopeKey('  MOVIE ')).toBe('queue:kind:movie');
+    expect(queueViewScopeKey('bogus')).toBe('queue:all');
+
     expect(diaryViewScopeKey()).toBe('diary:default');
     expect(diaryViewScopeKey('')).toBe('diary:default');
     expect(diaryViewScopeKey(null)).toBe('diary:default');
@@ -834,96 +841,82 @@ describe('Want Queue & Diary view mode scope keys and defaults', () => {
     ]);
   });
 
-  it('computes exact default Want Queue view configs across slugs, dominant kinds, and coverage', () => {
+  it('computes exact default unified Queue view configs for All (mixed vs homogeneous) and kind-filtered views', () => {
+    // Mixed All queue defaults to List even with 100% cover coverage
     expect(
-      defaultWantQueueViewConfig(
-        { slug: 'want:read', title: 'Want to Read', rule_json: null },
-        [{ entry: { kind: 'album' } }],
-        1,
-      ),
-    ).toEqual({ mode: 'list', showLabels: true, columns: null });
-
-    expect(
-      defaultWantQueueViewConfig(
-        { slug: 'want:listen', title: 'Want to Listen', rule_json: null },
-        [{ entry: { kind: 'album' } }],
-        0,
-      ),
-    ).toEqual({ mode: 'grid', showLabels: false, columns: null });
-
-    expect(
-      defaultWantQueueViewConfig(
-        { slug: 'want:podcast', title: 'Podcasts', rule_json: null },
-        [{ entry: { kind: 'podcast' } }],
-        0,
-      ),
-    ).toEqual({ mode: 'grid', showLabels: false, columns: null });
-
-    expect(
-      defaultWantQueueViewConfig(
-        { slug: 'want:videos', title: 'Watch Later', rule_json: null },
-        [{ entry: { kind: 'video' } }],
-        0,
-      ),
-    ).toEqual({ mode: 'grid', showLabels: true, columns: null });
-
-    expect(
-      defaultWantQueueViewConfig(
-        { slug: null, title: 'Artists to Explore', rule_json: null },
-        [{ entry: { kind: 'artist' } }],
-        0,
-      ),
-    ).toEqual({ mode: 'grid', showLabels: true, columns: null });
-
-    for (const [slug, title, kind] of [
-      ['want:book', 'Want to Read (Books)', 'book'],
-      ['want:watch', 'Want to Watch', 'movie'],
-      ['want:tv', 'TV Shows', 'tv'],
-      ['want:play', 'Games Backlog', 'game'],
-    ] as const) {
-      expect(
-        defaultWantQueueViewConfig({ slug, title, rule_json: null }, [{ entry: { kind } }], 0).mode,
-      ).toBe('list');
-      expect(
-        defaultWantQueueViewConfig({ slug, title, rule_json: null }, [{ entry: { kind } }], 0.49).mode,
-      ).toBe('list');
-      expect(
-        defaultWantQueueViewConfig({ slug, title, rule_json: null }, [{ entry: { kind } }], 0.5),
-      ).toEqual({ mode: 'grid', showLabels: true, columns: null });
-      expect(
-        defaultWantQueueViewConfig({ slug, title, rule_json: null }, [{ entry: { kind } }], 1),
-      ).toEqual({ mode: 'grid', showLabels: true, columns: null });
-    }
-
-    expect(
-      defaultWantQueueViewConfig(
-        { slug: 'want:mixed', title: 'Backlog', rule_json: null },
-        [
+      defaultQueueViewConfig({
+        selectedKind: null,
+        rows: [
           { entry: { kind: 'book' } },
           { entry: { kind: 'movie' } },
           { entry: { kind: 'album' } },
         ],
-        1,
-      ).mode,
-    ).toBe('list');
+        baselineCoverage: 1,
+      }),
+    ).toEqual({ mode: 'list', showLabels: true, columns: null });
 
+    // Empty All queue defaults to List
     expect(
-      defaultWantQueueViewConfig(
-        { slug: 'want:papers', title: 'Papers', rule_json: null },
-        [{ entry: { kind: 'paper' } }],
-        1,
-      ).mode,
-    ).toBe('list');
+      defaultQueueViewConfig({ selectedKind: null, rows: [], baselineCoverage: 0 }),
+    ).toEqual({ mode: 'list', showLabels: true, columns: null });
 
+    // Homogeneous All queue adopts that single kind's visual default
     expect(
-      defaultWantQueueViewConfig({ slug: 'want:listen', title: 'Listen', rule_json: null }, [], 0),
+      defaultQueueViewConfig({
+        selectedKind: null,
+        rows: [{ entry: { kind: 'album' } }, { entry: { kind: 'album' } }],
+        baselineCoverage: 0,
+      }),
     ).toEqual({ mode: 'grid', showLabels: false, columns: null });
     expect(
-      defaultWantQueueViewConfig({ slug: 'want:videos', title: 'Videos', rule_json: null }, [], 0),
+      defaultQueueViewConfig({
+        selectedKind: null,
+        rows: [{ entry: { kind: 'video' } }],
+        baselineCoverage: 0,
+      }),
     ).toEqual({ mode: 'grid', showLabels: true, columns: null });
     expect(
-      defaultWantQueueViewConfig({ slug: 'want:book', title: 'Books', rule_json: null }, [], 0).mode,
-    ).toBe('list');
+      defaultQueueViewConfig({
+        selectedKind: null,
+        rows: [{ entry: { kind: 'article' } }],
+        baselineCoverage: 1,
+      }),
+    ).toEqual({ mode: 'list', showLabels: true, columns: null });
+
+    // Kind-filtered Queue views always use that kind's natural visual default
+    expect(
+      defaultQueueViewConfig({ selectedKind: 'album', rows: [], baselineCoverage: 0 }),
+    ).toEqual({ mode: 'grid', showLabels: false, columns: null });
+    expect(
+      defaultQueueViewConfig({ selectedKind: 'podcast', rows: [], baselineCoverage: 0 }),
+    ).toEqual({ mode: 'grid', showLabels: false, columns: null });
+    expect(
+      defaultQueueViewConfig({ selectedKind: 'video', rows: [], baselineCoverage: 0 }),
+    ).toEqual({ mode: 'grid', showLabels: true, columns: null });
+    expect(
+      defaultQueueViewConfig({ selectedKind: 'artist', rows: [], baselineCoverage: 0 }),
+    ).toEqual({ mode: 'grid', showLabels: true, columns: null });
+    expect(
+      defaultQueueViewConfig({ selectedKind: 'article', rows: [], baselineCoverage: 1 }),
+    ).toEqual({ mode: 'list', showLabels: true, columns: null });
+    expect(
+      defaultQueueViewConfig({ selectedKind: 'paper', rows: [], baselineCoverage: 1 }),
+    ).toEqual({ mode: 'list', showLabels: true, columns: null });
+
+    for (const kind of ['book', 'movie', 'tv', 'game'] as const) {
+      expect(
+        defaultQueueViewConfig({ selectedKind: kind, rows: [], baselineCoverage: 0 }).mode,
+      ).toBe('list');
+      expect(
+        defaultQueueViewConfig({ selectedKind: kind, rows: [], baselineCoverage: 0.49 }).mode,
+      ).toBe('list');
+      expect(
+        defaultQueueViewConfig({ selectedKind: kind, rows: [], baselineCoverage: 0.5 }),
+      ).toEqual({ mode: 'grid', showLabels: true, columns: null });
+      expect(
+        defaultQueueViewConfig({ selectedKind: kind, rows: [], baselineCoverage: 1 }),
+      ).toEqual({ mode: 'grid', showLabels: true, columns: null });
+    }
   });
 
   it('resolves entry tile framing across grid/gallery modes, circular artists, and mixed aspects', () => {

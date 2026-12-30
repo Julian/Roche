@@ -180,6 +180,7 @@ pub(in crate::api) struct ListDetailQuery {
 pub(in crate::api) struct ListDetailPayload {
     view: RankedCollectionView,
     is_dynamic: bool,
+    can_rank: bool,
     status_filter: ListStatusFilter,
     default_status_filter: ListStatusFilter,
     total_matching: usize,
@@ -262,6 +263,7 @@ pub(in crate::api) async fn list_detail_get(
     let entry_feed_titles = entry_feed_titles_res?;
 
     let is_dynamic = page.view.collection.is_dynamic();
+    let can_rank = page.can_rank;
     sanitize_collection_plain_fields(&mut page.view.collection);
     for row in &mut page.view.rows {
         sanitize_catalog_creators(&mut row.entry);
@@ -273,6 +275,7 @@ pub(in crate::api) async fn list_detail_get(
     Ok(Json(ListDetailPayload {
         view: page.view,
         is_dynamic,
+        can_rank,
         status_filter: page.status_filter,
         default_status_filter: page.default_status_filter,
         total_matching: page.total_matching,

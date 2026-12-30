@@ -19,9 +19,7 @@
     links.activeMode === 'popover' && Boolean(links.activeHref) && Boolean(links.activeRect),
   );
   let libState = $derived(links.libraryState);
-  let queueCtaLabel = $derived(
-    links.actionBusy ? 'Saving…' : links.isVideoLink ? '+ Video Queue' : '+ Queue',
-  );
+  let queueCtaLabel = $derived(links.actionBusy ? 'Saving…' : '+ Queue');
 
   function readBottomDockHeight(): number {
     if (typeof window === 'undefined' || typeof document === 'undefined') return 0;

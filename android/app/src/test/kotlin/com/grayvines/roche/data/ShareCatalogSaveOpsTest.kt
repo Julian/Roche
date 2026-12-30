@@ -42,7 +42,7 @@ class ShareCatalogSaveOpsTest {
                             ),
                         )
                         .getOrThrow()
-                assertEquals("Want: Books", bookOutcome.queueTitle)
+                assertEquals("Queue", bookOutcome.queueTitle)
                 assertTrue(bookOutcome.shouldAutoEnrich)
                 val bookId = requireNotNull(bookOutcome.entryId)
                 val savedBook = env.database.dao().getEntryById(bookId)
@@ -54,12 +54,9 @@ class ShareCatalogSaveOpsTest {
                         it.scheme == SCHEME_WIKIPEDIA && it.value == "Piranesi_(novel)"
                     }
                 )
-                val wantBooksSpec = env.database.dao().getCollectionSpecBySlug("want:books")
                 assertEquals(
                     1,
-                    env.database
-                        .dao()
-                        .hasCollectionMembership(wantBooksSpec!!.collectionId, bookId),
+                    env.database.dao().hasCollectionMembership(WANT_TO_READ_COLLECTION_ID, bookId),
                 )
 
                 val movieOutcome =
@@ -153,7 +150,7 @@ class ShareCatalogSaveOpsTest {
                         )
                         .getOrThrow()
                 val ytPaperId = requireNotNull(ytPaperOutcome.entryId)
-                assertEquals("Want to Read", ytPaperOutcome.queueTitle)
+                assertEquals("Queue", ytPaperOutcome.queueTitle)
                 assertEquals(
                     1,
                     env.database

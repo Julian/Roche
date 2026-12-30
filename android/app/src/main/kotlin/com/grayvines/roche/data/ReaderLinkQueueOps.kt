@@ -21,7 +21,6 @@ import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.sanitizePublicHttpUrl
 import com.grayvines.roche.core.stripArxivVersion
 import com.grayvines.roche.data.catalog.CatalogStore
-import com.grayvines.roche.data.catalog.ensureWantCollectionInDao
 import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.PersistedHlcClock
@@ -41,7 +40,6 @@ import java.util.Locale
 internal val NON_CONTENT_ENTRY_KINDS: Set<String> =
     setOf("collection", "publication", "channel", "podcast", "artist")
 
-private const val WANT_VIDEOS_DEFAULT_TITLE = "Want: Videos"
 private const val INBOX_STATE_NONE = "none"
 private const val INBOX_STATE_UNREAD = "unread"
 private const val INBOX_STATE_DISMISSED = "dismissed"
@@ -679,35 +677,17 @@ private suspend fun attachEntryToWantQueueInTx(
     isSyncable: Boolean,
     nodeId: String,
 ): WantQueueAttachOutcome {
-    val content = dao.getEntryContentById(entry.id)
-    val isVideo =
-        EntryKind.fromWireValue(entry.kind) == EntryKind.VIDEO ||
-            content?.contentType?.let(ContentType::fromWireValue) == ContentType.VIDEO ||
-            entry.url?.let(::extractYoutubeVideoId) != null
-    val (queueId, queueTitle) =
-        if (isVideo) {
-            val videoSpec = ensureWantCollectionInDao(dao, EntryKind.VIDEO, null, nowIso, nodeId)
-            val title = dao.getEntryById(videoSpec.collectionId)?.title ?: WANT_VIDEOS_DEFAULT_TITLE
-            videoSpec.collectionId to title
-        } else {
-            dao.ensureWantToReadSpecExists(markDirty = isSyncable, nodeId = nodeId)
-            WANT_TO_READ_COLLECTION_ID to WANT_TO_READ_TITLE
-        }
-    val alreadyInQueue = dao.hasCollectionMembership(queueId, entry.id) > 0
+    dao.ensureWantToReadSpecExists(markDirty = isSyncable, nodeId = nodeId)
+    val alreadyInQueue = dao.hasCollectionMembership(WANT_TO_READ_COLLECTION_ID, entry.id) > 0
     if (!alreadyInQueue) {
         val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
-        if (!isVideo && isSyncable) {
-            dao.getEntryById(WANT_TO_READ_COLLECTION_ID)?.let { wantCol ->
-                dao.upsertEntry(wantCol.copy(updatedAt = nowIso, hlc = hlc, isLocalDirty = true))
-            }
-        }
         dao.deleteTombstone(
             TOMBSTONE_ENTITY_COLLECTION_ENTRY,
-            collectionEntryNaturalKey(queueId, entry.id),
+            collectionEntryNaturalKey(WANT_TO_READ_COLLECTION_ID, entry.id),
         )
         dao.upsertCollectionEntry(
             CollectionEntryEntity(
-                collectionId = queueId,
+                collectionId = WANT_TO_READ_COLLECTION_ID,
                 entryId = entry.id,
                 position = null,
                 addedAt = nowIso,
@@ -717,8 +697,8 @@ private suspend fun attachEntryToWantQueueInTx(
         )
     }
     return WantQueueAttachOutcome(
-        collectionId = queueId,
-        title = queueTitle,
+        collectionId = WANT_TO_READ_COLLECTION_ID,
+        title = WANT_TO_READ_TITLE,
         added = !alreadyInQueue,
     )
 }

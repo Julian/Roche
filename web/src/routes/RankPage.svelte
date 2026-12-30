@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { CatalogEntry } from '../lib/api/types';
+  import { WANT_TO_READ_COLLECTION_ID, type CatalogEntry } from '../lib/api/types';
   import { smartTube } from '../lib/cast/smarttube.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
-  import { safeHttpHref } from '../lib/utils/format';
+  import { entryKindListTitle, safeHttpHref } from '../lib/utils/format';
   import {
     MAX_K_DEFAULT,
     MIN_K,
@@ -17,7 +17,11 @@
   } from '../lib/utils/rankModel';
   import { createRankSessionController } from '../lib/utils/rankSessionController.svelte';
   import { safeUsableArtworkUrl } from '../lib/utils/urlSecurity';
-  import { aspectForEntryKind, isPortraitFocalKind } from '../lib/utils/viewMode';
+  import {
+    aspectForEntryKind,
+    isPortraitFocalKind,
+    parseEntryKind,
+  } from '../lib/utils/viewMode';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import FallbackImg from '../components/FallbackImg.svelte';
   import Icons from '../components/Icons.svelte';
@@ -48,6 +52,27 @@
 
   let isHeroDuel = $derived(ctrl.activeCount === MIN_K);
   let showCardSummary = $derived(ctrl.activeCount <= 3);
+  let normalizedSlug = $derived(slug.trim().toLowerCase());
+  let isQueueRoute = $derived(
+    ctrl.wantParam ||
+      normalizedSlug === 'queue' ||
+      normalizedSlug.startsWith('want:') ||
+      normalizedSlug === WANT_TO_READ_COLLECTION_ID,
+  );
+  let isStarredRoute = $derived(normalizedSlug === 'starred');
+  let parsedRouteKind = $derived(parseEntryKind(ctrl.kindParam));
+  let errorBackHref = $derived(
+    isQueueRoute
+      ? parsedRouteKind
+        ? `/queue?kind=${encodeURIComponent(parsedRouteKind)}`
+        : '/queue'
+      : isStarredRoute
+        ? '/lists/starred'
+        : `/lists/${encodeURIComponent(slug)}${parsedRouteKind ? `?kind=${encodeURIComponent(parsedRouteKind)}` : ''}`,
+  );
+  let errorBackLabel = $derived(
+    isQueueRoute ? 'Back to Queue' : isStarredRoute ? 'Back to Starred' : 'Back to List',
+  );
 
   function resolveCardCoverUrl(entry: CatalogEntry): string | null {
     const da = dearrow.resolveEntry(
@@ -66,13 +91,30 @@
 </script>
 
 {#if ctrl.errorMsg}
-  <div class="notice notice-error" role="alert">{ctrl.errorMsg}</div>
+  <div class="rank-studio">
+    <section class="rank-error-card" aria-label={isQueueRoute ? 'Prioritization error' : 'Ranking error'}>
+      <h2 class="rank-studio-title mb-sm">{isQueueRoute ? 'Prioritize' : 'Rank'}</h2>
+      <div class="notice notice-error" role="alert">{ctrl.errorMsg}</div>
+      <div class="flex-row mt-md">
+        <a class="btn btn-primary" href={errorBackHref}>{errorBackLabel}</a>
+        <a class="btn btn-ghost" href="/">Home</a>
+      </div>
+    </section>
+  </div>
 {:else if ctrl.loading && !ctrl.data}
   <p class="empty">Loading ranking session…</p>
 {:else if ctrl.data}
   {@const data = ctrl.data}
   {@const listSlug = data.collection.slug ?? slug}
   {@const collectionTitle = data.collection.title}
+  {@const activeKind = data.kind_filter ?? parseEntryKind(ctrl.kindParam)}
+  {@const activeKindTitle = activeKind ? entryKindListTitle(activeKind) : null}
+  {@const queueReturnHref = activeKind
+    ? `/queue?kind=${encodeURIComponent(activeKind)}`
+    : '/queue'}
+  {@const listReturnHref = activeKind
+    ? `/lists/${encodeURIComponent(listSlug)}?kind=${encodeURIComponent(activeKind)}`
+    : `/lists/${encodeURIComponent(listSlug)}`}
   {@const provisional = data.focus_row
     ? formatProvisionalFocusRank({
         focusIsCompared: data.focus_is_compared,
@@ -90,10 +132,20 @@
       <div class="rank-studio-head-main">
         <nav class="rank-crumb" aria-label="Breadcrumb">
           {#if data.want}
-            <a href="/queue">Queue</a> <span aria-hidden="true">/</span> <span>{collectionTitle}</span>
+            <a href="/queue">Queue</a>
+            {#if activeKindTitle}
+              <span aria-hidden="true">/</span>
+              <a href={queueReturnHref}>{activeKindTitle}</a>
+            {/if}
+            <span aria-hidden="true">/</span>
+            <span>Prioritize</span>
           {:else}
             <a href="/lists">Lists</a> <span aria-hidden="true">/</span>
             <a href={`/lists/${encodeURIComponent(listSlug)}`}>{collectionTitle}</a>
+            {#if activeKindTitle && activeKindTitle.toLowerCase() !== collectionTitle.toLowerCase()}
+              <span aria-hidden="true">/</span>
+              <a href={listReturnHref}>{activeKindTitle}</a>
+            {/if}
           {/if}
         </nav>
 
@@ -148,7 +200,7 @@
         {:else if !data.settled}
           <a
             class="btn btn-small btn-ghost"
-            href={data.want ? '/queue' : `/lists/${encodeURIComponent(listSlug)}`}
+            href={data.want ? queueReturnHref : listReturnHref}
           >
             Done
           </a>
@@ -161,6 +213,7 @@
         {data}
         {listSlug}
         focusParam={ctrl.focusParam}
+        kindParam={ctrl.kindParam}
         buildRankUrl={ctrl.buildRankUrl}
       />
       {#if ctrl.undoCompParam}
@@ -556,6 +609,15 @@
 <style>
   .rank-studio {
     max-width: 48rem;
+    margin-inline: auto;
+  }
+
+  .rank-error-card {
+    background: var(--paper-deep);
+    border: 1px solid var(--rule);
+    border-radius: 6px;
+    padding: 1.4rem 1.6rem;
+    max-width: 42rem;
     margin-inline: auto;
   }
 

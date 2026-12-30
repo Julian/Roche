@@ -947,7 +947,8 @@ async fn test_unified_video_queueing_want_videos_lifecycle_and_fresh_db_add() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let items = db.items();
 
-    // 1. Fresh DB: add_collection_entry("want:videos", ...) creates want:videos automatically
+    // 1. Fresh DB: add_collection_entry("want:videos", ...) aliases to canonical Queue without
+    //    creating a split want:videos collection.
     let manual_vid_entry = db
         .catalog()
         .upsert_entry(&crate::db::UpsertEntryInput {
@@ -960,9 +961,10 @@ async fn test_unified_video_queueing_want_videos_lifecycle_and_fresh_db_add() {
         .unwrap();
     db.catalog().add_collection_entry("want:videos", &manual_vid_entry.id, None).await.unwrap();
     let wv = db.catalog().get_collection_summary("want:videos").await.unwrap();
+    assert_eq!(wv.id, WANT_TO_READ_COLLECTION_ID);
     assert_eq!(wv.member_count, 1);
 
-    // 2. save_manual_input_with_tags for ContentType::Video attaches to want:videos (NOT want:read)
+    // 2. save_manual_input_with_tags for ContentType::Video attaches to unified Queue
     let vid_url = Url::parse("https://www.youtube.com/watch?v=savedVid002").unwrap();
     let (saved_vid, _) = items
         .save_manual_input_with_tags(&ManualItemInput {
@@ -983,7 +985,7 @@ async fn test_unified_video_queueing_want_videos_lifecycle_and_fresh_db_add() {
     assert_eq!(saved_vid.status, ItemStatus::Unread);
     assert_eq!(
         db.catalog().get_collection_summary(WANT_TO_READ_COLLECTION_ID).await.unwrap().member_count,
-        0
+        2
     );
     assert_eq!(db.catalog().get_collection_summary("want:videos").await.unwrap().member_count, 2);
 

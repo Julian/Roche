@@ -60,8 +60,8 @@ internal fun listsDetailScrollKey(state: ListsUiState): String {
 internal fun feedsGridScrollKey(typeFilter: FeedTypeFilter): String =
     "$FEEDS_GRID_KEY_PREFIX${typeFilter.name}"
 
-internal fun wantQueueGridScrollKey(collectionId: String?): String =
-    "$QUEUE_GRID_KEY_PREFIX${collectionId ?: "default"}"
+internal fun wantQueueGridScrollKey(filterKey: String?): String =
+    "$QUEUE_GRID_KEY_PREFIX${filterKey?.trim()?.ifEmpty { "all" } ?: "all"}"
 
 internal fun starredGridScrollKey(filterKey: String?): String =
     "$STARRED_GRID_KEY_PREFIX${filterKey?.trim()?.ifEmpty { "all" } ?: "all"}"

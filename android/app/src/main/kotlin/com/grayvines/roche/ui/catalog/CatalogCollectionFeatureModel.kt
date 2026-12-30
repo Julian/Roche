@@ -1,6 +1,7 @@
 package com.grayvines.roche.ui.catalog
 
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
+import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.catalog.CatalogCollectionPageResult
 import com.grayvines.roche.data.catalog.CatalogListSummary
@@ -11,7 +12,6 @@ import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.ListStatusFilter
 import com.grayvines.roche.model.computeArtworkCoverage
-import com.grayvines.roche.ui.queue.resolveActiveWantQueue
 import com.grayvines.roche.ui.search.SearchFeatureState
 import com.grayvines.roche.ui.shell.MainAction
 import kotlinx.coroutines.CoroutineDispatcher
@@ -181,19 +181,19 @@ internal class CatalogCollectionFeatureModel(
             .flowOn(computationDispatcher)
     }
 
-    /** Cold flow loading the active Want queue page ONLY while Queue destination is subscribed. */
+    /** Cold flow loading the unified Queue page ONLY while Queue destination is subscribed. */
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeActiveWantQueue(
         revisionFlow: Flow<String>,
         wantQueuesFlow: Flow<List<CatalogListSummary>>,
-        selectedWantCollectionIdFlow: Flow<String?>,
     ): Flow<CatalogCollectionUiState> {
         val targetColIdFlow =
-            combine(
-                    wantQueuesFlow.distinctUntilChanged(),
-                    selectedWantCollectionIdFlow.distinctUntilChanged(),
-                ) { queues, selectedId ->
-                    resolveActiveWantQueue(queues, selectedId)?.collectionId
+            wantQueuesFlow
+                .map { queues ->
+                    val canonical = queues.firstOrNull {
+                        it.collectionId == WANT_TO_READ_COLLECTION_ID
+                    }
+                    canonical?.collectionId ?: queues.firstOrNull()?.collectionId
                 }
                 .distinctUntilChanged()
         return targetColIdFlow

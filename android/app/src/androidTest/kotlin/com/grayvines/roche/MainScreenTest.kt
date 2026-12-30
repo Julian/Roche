@@ -9,11 +9,13 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.width
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
@@ -841,7 +843,7 @@ class MainScreenTest {
             CatalogListSummary(
                 collectionId = WANT_TO_READ_COLLECTION_ID,
                 slug = "want:read",
-                title = "Want to Read",
+                title = "Queue",
                 isDynamic = false,
                 role = CollectionRole.WANT,
                 entryCount = 2,
@@ -888,7 +890,6 @@ class MainScreenTest {
                                 QueueUiState(
                                     isInitialLoading = false,
                                     entryById = mapOf(inProgressArticle.id to inProgressArticle),
-                                    selectedWantCollectionId = WANT_TO_READ_COLLECTION_ID,
                                     catalog =
                                         CatalogSnapshot(
                                             wantQueues = listOf(wantQueueSummary),
@@ -937,7 +938,7 @@ class MainScreenTest {
             CatalogListSummary(
                 collectionId = WANT_TO_READ_COLLECTION_ID,
                 slug = "want:read",
-                title = "Want to Read",
+                title = "Queue",
                 isDynamic = false,
                 role = CollectionRole.WANT,
                 entryCount = 1,
@@ -1002,6 +1003,77 @@ class MainScreenTest {
             .onNodeWithText("All saved items are currently in Continue above.")
             .performScrollTo()
             .assertExists()
+    }
+
+    @Test
+    fun homeQueueRendersCatalogCreatorsAndYearAndLongPressOpensQueueContextTarget() {
+        val wantQueueSummary =
+            CatalogListSummary(
+                collectionId = WANT_TO_READ_COLLECTION_ID,
+                slug = "want:read",
+                title = "Queue",
+                isDynamic = false,
+                role = CollectionRole.WANT,
+                entryCount = 2,
+                isPriorityScoped = true,
+            )
+        val bookItem =
+            RankedCatalogEntry(
+                entry =
+                    CatalogEntryItem(
+                        id = "bk-home-1",
+                        kind = EntryKind.BOOK,
+                        title = "Piranesi",
+                        creators = listOf("Susanna Clarke"),
+                        url = null,
+                        publishedAt = null,
+                        releaseYear = 2020,
+                        thumbnailUrl = null,
+                        summary = null,
+                        identifiers = emptyList(),
+                    ),
+                rank = 1,
+                mean = 0.0,
+                variance = 1.0,
+                scoreOutOfTen = 5.0,
+                tier = null,
+            )
+        val actions = mutableListOf<MainAction>()
+        composeRule.setContent {
+            RocheTheme {
+                MainScreen(
+                    slices =
+                        MainScreenSlices.fromStatic(
+                            navBackStack = tabBaseBackStack(AppTab.HOME),
+                            homeState =
+                                HomeUiState(
+                                    isInitialLoading = false,
+                                    catalog =
+                                        CatalogSnapshot(
+                                            wantQueues = listOf(wantQueueSummary),
+                                            wantToReadPreview = listOf(bookItem),
+                                            wantEntryIds = setOf("bk-home-1", "bk-home-2"),
+                                        ),
+                                ),
+                        ),
+                    onAction = actions::add,
+                    onShareEntry = {},
+                    onOpenExternalUrl = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("home_want_item_bk-home-1").performScrollTo().assertIsDisplayed()
+        composeRule
+            .onNodeWithText("Susanna Clarke · 2020 · Book", useUnmergedTree = true)
+            .assertExists()
+        composeRule.onNodeWithTag("home_want_item_bk-home-1").performTouchInput { longClick() }
+        val openCtx = actions.last() as MainAction.OpenCatalogEntryContextSheet
+        org.junit.Assert.assertEquals(WANT_TO_READ_COLLECTION_ID, openCtx.target.sourceCollectionId)
+        org.junit.Assert.assertEquals("Queue", openCtx.target.sourceCollectionTitle)
+        org.junit.Assert.assertTrue(openCtx.target.isWantQueueSource)
+        org.junit.Assert.assertTrue(openCtx.target.canModifySourceList)
+        org.junit.Assert.assertTrue(openCtx.target.canRankInSourceList)
     }
 
     private fun createSampleEntry(): InboxEntry =

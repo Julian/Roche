@@ -7,7 +7,11 @@ use url::Url;
 
 use crate::{
     external_links::{external_identifier_label, external_identifier_url},
-    identity::{WANT_TO_READ_SLUG, deterministic_system_collection_id},
+    identity::{
+        STARRED_COLLECTION_ID, UP_NEXT_COLLECTION_ID, WANT_TO_READ_COLLECTION_ID,
+        WANT_TO_READ_SLUG, deterministic_system_collection_id, is_canonical_queue_id,
+        is_legacy_want_collection_id, legacy_want_slug_for_collection_id,
+    },
 };
 
 /// Minimum reader scroll / playback progress (`>= 0.03`) for an item to count as "In Progress"
@@ -752,20 +756,8 @@ impl EntryKind {
     #[must_use]
     pub const fn default_want_slug(self) -> Option<&'static str> {
         match self {
-            Self::Article | Self::Paper => Some("want:read"),
-            Self::Movie => Some("want:movies"),
-            Self::Tv => Some("want:tv"),
-            Self::Artist => Some("want:artists"),
-            Self::Album => Some("want:albums"),
-            Self::Song => Some("want:songs"),
-            Self::Book => Some("want:books"),
-            Self::Podcast => Some("want:podcasts"),
-            Self::PodcastEpisode => Some("want:podcast_episodes"),
-            Self::Game => Some("want:games"),
-            Self::Video => Some("want:videos"),
-            Self::Channel => Some("want:channels"),
-            Self::Publication => Some("want:publications"),
             Self::Collection => None,
+            _ => Some(WANT_TO_READ_SLUG),
         }
     }
 
@@ -856,6 +848,21 @@ impl EntryKind {
             "collection" | "collections" | "list" | "lists" => Ok(Self::Collection),
             _ => anyhow::bail!("Unknown entry kind '{raw}'"),
         }
+    }
+
+    /// Parses a non-`Collection` media kind filter (accepting singular/plural aliases via
+    /// [`Self::parse_flexible`], rejecting `'collection'`).
+    pub fn parse_media_filter(raw: &str) -> Result<Self> {
+        let parsed = Self::parse_flexible(raw)?;
+        if parsed == Self::Collection {
+            anyhow::bail!("Kind 'collection' cannot be used as a media filter");
+        }
+        Ok(parsed)
+    }
+
+    /// Parses an optional media kind filter, ignoring blank/whitespace-only inputs.
+    pub fn parse_optional_media_filter(raw: Option<&str>) -> Result<Option<Self>> {
+        raw.map(str::trim).filter(|s| !s.is_empty()).map(Self::parse_media_filter).transpose()
     }
 }
 
@@ -1248,9 +1255,104 @@ pub fn default_list_status_filter(
     ListStatusFilter::All
 }
 
+/// Resolved target of a known Queue / legacy `want:*` collection alias.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WantTargetAlias {
+    /// Canonical Queue across all entry kinds (e.g. `"queue"`, `"read"`, `"want:read"`).
+    All,
+    /// Legacy kind-specific want alias (e.g. `"want:movies"`, `"want:videos"`, or `"movies"` in
+    /// want context) that resolves to the canonical Queue and implies an [`EntryKind`] filter.
+    Kind(EntryKind),
+}
+
+impl WantTargetAlias {
+    #[must_use]
+    pub const fn implied_kind(self) -> Option<EntryKind> {
+        match self {
+            Self::All => None,
+            Self::Kind(kind) => Some(kind),
+        }
+    }
+}
+
+/// Returns `true` when `(id, slug, role)` identifies a canonical or legacy `want` collection
+/// that should fold into `WANT_TO_READ_COLLECTION_ID`.
+///
+/// Explicitly returns `false` for non-want protected system collections (`Starred`, `Up Next`)
+/// so callers never silently fold a protected system list into Queue.
 #[must_use]
-pub fn is_want_to_read_base_slug(base_slug: &str) -> bool {
-    matches!(base_slug, "read" | "article" | "articles" | "paper" | "papers")
+pub fn is_want_collection_identity(
+    id: Option<&str>,
+    slug: Option<&str>,
+    role: CollectionRole,
+) -> bool {
+    if id.map(str::trim).is_some_and(|raw| {
+        raw.eq_ignore_ascii_case(STARRED_COLLECTION_ID)
+            || raw.eq_ignore_ascii_case(UP_NEXT_COLLECTION_ID)
+    }) {
+        return false;
+    }
+    if slug
+        .map(str::trim)
+        .is_some_and(|s| s.eq_ignore_ascii_case("starred") || s.eq_ignore_ascii_case("up_next"))
+    {
+        return false;
+    }
+    role == CollectionRole::Want
+        || slug
+            .map(str::trim)
+            .is_some_and(|s| s.len() >= 5 && s.as_bytes()[..5].eq_ignore_ascii_case(b"want:"))
+        || id
+            .map(str::trim)
+            .is_some_and(|raw| is_canonical_queue_id(raw) || is_legacy_want_collection_id(raw))
+}
+
+/// Resolves a known Queue / legacy `want:*` collection target alias.
+///
+/// Returns `None` when `raw` is not a recognized Queue alias (unknown slugs return `404 NotFound`).
+#[must_use]
+pub fn resolve_want_target_alias(raw: &str, want_context: bool) -> Option<WantTargetAlias> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if is_canonical_queue_id(trimmed) {
+        return Some(WantTargetAlias::All);
+    }
+    if let Some(legacy_slug) = legacy_want_slug_for_collection_id(trimmed) {
+        return resolve_want_suffix(legacy_slug.strip_prefix("want:").unwrap_or(legacy_slug));
+    }
+
+    let norm = trimmed.to_ascii_lowercase().replace('-', "_");
+    if let Some(suffix) = norm.strip_prefix("want:") {
+        return resolve_want_suffix(suffix);
+    }
+
+    if matches!(norm.as_str(), "queue" | "read") {
+        return Some(WantTargetAlias::All);
+    }
+    if want_context {
+        return resolve_want_suffix(&norm);
+    }
+    None
+}
+
+fn resolve_want_suffix(suffix: &str) -> Option<WantTargetAlias> {
+    if suffix.is_empty() {
+        return None;
+    }
+    if matches!(suffix, "read" | "queue" | "watch" | "listen" | "play") {
+        return Some(WantTargetAlias::All);
+    }
+    if suffix == "read_books" {
+        return Some(WantTargetAlias::Kind(EntryKind::Book));
+    }
+    if let Ok(kind) = EntryKind::parse_flexible(suffix)
+        && kind != EntryKind::Collection
+    {
+        return Some(WantTargetAlias::Kind(kind));
+    }
+    None
 }
 
 #[must_use]
@@ -1301,13 +1403,7 @@ pub fn derive_manual_collection_slug_and_id(
     }
 
     let (derived_slug, id) = if role == CollectionRole::Want {
-        let full_slug = if is_want_to_read_base_slug(&base_slug) {
-            WANT_TO_READ_SLUG.to_owned()
-        } else {
-            format!("want:{base_slug}")
-        };
-        let det_id = deterministic_system_collection_id(&full_slug);
-        (full_slug, det_id)
+        (WANT_TO_READ_SLUG.to_owned(), WANT_TO_READ_COLLECTION_ID.to_owned())
     } else {
         let det_id = deterministic_system_collection_id(&format!("custom:{base_slug}"));
         (base_slug, det_id)
@@ -1650,5 +1746,98 @@ mod tests {
             vec![EntryKind::Album, EntryKind::Book, EntryKind::Movie]
         );
         assert_eq!(DynamicCollectionRule::default().resolved_kinds(), Vec::<EntryKind>::new());
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_unified_queue_want_slugs_and_aliases() {
+        for kind in EntryKind::ALL {
+            if kind == EntryKind::Collection {
+                assert_eq!(kind.default_want_slug(), None);
+            } else {
+                assert_eq!(kind.default_want_slug(), Some(WANT_TO_READ_SLUG));
+            }
+        }
+
+        let (_, slug, id) = derive_manual_collection_slug_and_id(
+            "Want: Movies",
+            Some("want:movies"),
+            CollectionRole::Want,
+        )
+        .unwrap();
+        assert_eq!(slug, WANT_TO_READ_SLUG);
+        assert_eq!(id, WANT_TO_READ_COLLECTION_ID);
+
+        let (_, slug2, id2) =
+            derive_manual_collection_slug_and_id("Weekend Watch", None, CollectionRole::Want)
+                .unwrap();
+        assert_eq!(slug2, WANT_TO_READ_SLUG);
+        assert_eq!(id2, WANT_TO_READ_COLLECTION_ID);
+
+        assert_eq!(resolve_want_target_alias("queue", false), Some(WantTargetAlias::All));
+        assert_eq!(resolve_want_target_alias("queue", true), Some(WantTargetAlias::All));
+        assert_eq!(resolve_want_target_alias("read", false), Some(WantTargetAlias::All));
+        assert_eq!(resolve_want_target_alias("want:read", false), Some(WantTargetAlias::All));
+        assert_eq!(
+            resolve_want_target_alias(WANT_TO_READ_COLLECTION_ID, false),
+            Some(WantTargetAlias::All)
+        );
+        assert_eq!(
+            resolve_want_target_alias("want:videos", false),
+            Some(WantTargetAlias::Kind(EntryKind::Video))
+        );
+        assert_eq!(
+            resolve_want_target_alias("want:movies", false),
+            Some(WantTargetAlias::Kind(EntryKind::Movie))
+        );
+        assert_eq!(
+            resolve_want_target_alias("want:read_books", false),
+            Some(WantTargetAlias::Kind(EntryKind::Book))
+        );
+        assert_eq!(resolve_want_target_alias("want:watch", false), Some(WantTargetAlias::All));
+        assert_eq!(
+            resolve_want_target_alias("movies", true),
+            Some(WantTargetAlias::Kind(EntryKind::Movie))
+        );
+        assert_eq!(resolve_want_target_alias("movies", false), None);
+        assert_eq!(resolve_want_target_alias("nonexistent-queue", true), None);
+        assert_eq!(resolve_want_target_alias("want:nonexistent-queue", true), None);
+        assert_eq!(resolve_want_target_alias("starred", true), None);
+        let legacy_movies_id = deterministic_system_collection_id("want:movies");
+        assert_eq!(
+            resolve_want_target_alias(&legacy_movies_id, false),
+            Some(WantTargetAlias::Kind(EntryKind::Movie))
+        );
+        assert_eq!(
+            resolve_want_target_alias(&WANT_TO_READ_COLLECTION_ID.to_ascii_uppercase(), false),
+            Some(WantTargetAlias::All)
+        );
+        for &legacy_slug in crate::identity::LEGACY_WANT_SLUGS {
+            assert!(
+                resolve_want_target_alias(legacy_slug, false).is_some(),
+                "every LEGACY_WANT_SLUGS entry must resolve: {legacy_slug}"
+            );
+        }
+
+        // `is_want_collection_identity` never folds Starred or Up Next into Queue.
+        assert!(!is_want_collection_identity(
+            Some(STARRED_COLLECTION_ID),
+            None,
+            CollectionRole::Want
+        ));
+        assert!(!is_want_collection_identity(
+            Some(UP_NEXT_COLLECTION_ID),
+            Some("up_next"),
+            CollectionRole::Want
+        ));
+        assert!(is_want_collection_identity(
+            Some(&WANT_TO_READ_COLLECTION_ID.to_ascii_uppercase()),
+            None,
+            CollectionRole::List
+        ));
+        assert!(is_want_collection_identity(None, Some("WANT:movies"), CollectionRole::System));
+        assert_eq!(EntryKind::parse_media_filter("movies").unwrap(), EntryKind::Movie);
+        assert!(EntryKind::parse_media_filter("collection").is_err());
+        assert_eq!(EntryKind::parse_optional_media_filter(Some("  ")).unwrap(), None);
     }
 }

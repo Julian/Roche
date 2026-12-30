@@ -886,27 +886,27 @@ impl CatalogRepo<'_> {
         Ok(out)
     }
 
-    /// Returns the subset of `entry_ids` that belong to any active `want` collection
-    /// (excluding legacy `system` collections such as `up_next`).
+    /// Returns the subset of `entry_ids` currently queued in the canonical Queue
+    /// (`WANT_TO_READ_COLLECTION_ID`).
     pub async fn want_entry_ids_in(&self, entry_ids: &[String]) -> DbResult<HashSet<String>> {
         if entry_ids.is_empty() {
             return Ok(HashSet::new());
         }
         let mut conn = self.pool.acquire().await?;
-        let rows: Vec<String> = crate::db::query_util::fetch_chunked_scalar_by_ids(
-            &mut conn,
-            entry_ids,
-            "SELECT DISTINCT ce.entry_id
-             FROM collection_entries ce
-             JOIN collection_specs cs ON cs.collection_id = ce.collection_id
-             JOIN entries qc ON qc.id = cs.collection_id
-             WHERE cs.collection_role = 'want'
-               AND qc.merged_into_id IS NULL
-               AND ce.entry_id IN (",
-            ")",
-        )
-        .await?;
-        Ok(rows.into_iter().collect())
+        let rows: Vec<(String,)> =
+            crate::db::query_util::fetch_chunked_with_builder(&mut conn, entry_ids, |chunk| {
+                let mut qb = QueryBuilder::<Sqlite>::new(
+                    "SELECT ce.entry_id
+                     FROM collection_entries ce
+                     WHERE ce.collection_id = ",
+                );
+                qb.push_bind(WANT_TO_READ_COLLECTION_ID).push(" AND ce.entry_id IN (");
+                crate::db::query_util::push_bound_id_list(&mut qb, chunk);
+                qb.push(")");
+                qb
+            })
+            .await?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
     }
 
     /// Searches diary logs matching `query` via `entries_fts` (`title`/`creators`/`summary`),

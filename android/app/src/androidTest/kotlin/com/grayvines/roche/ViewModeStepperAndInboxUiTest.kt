@@ -282,7 +282,6 @@ class ViewModeStepperAndInboxUiTest {
                     isInitialLoading = false,
                     queueEntries = tallAudioQueue,
                     catalog = CatalogSnapshot(wantQueues = listOf(booksQueue)),
-                    selectedWantCollectionId = booksQueue.collectionId,
                     activeWantQueue =
                         CatalogCollectionUiState(
                             collectionId = booksQueue.collectionId,

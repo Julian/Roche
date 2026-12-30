@@ -1,7 +1,6 @@
 package com.grayvines.roche.model
 
 import com.grayvines.roche.core.SCHEME_HACKER_NEWS
-import com.grayvines.roche.core.WANT_TO_READ_TITLE
 import java.util.Locale
 import kotlinx.serialization.Serializable
 
@@ -47,10 +46,6 @@ enum class EntryKind(
                 this == TV ||
                 this == GAME ||
                 this == PAPER
-
-    val defaultWantQueueTitle: String
-        get() =
-            if (this == ARTICLE || this == PAPER) WANT_TO_READ_TITLE else "Want: $systemListTitle"
 
     companion object {
         val quickLogKinds: List<EntryKind> =

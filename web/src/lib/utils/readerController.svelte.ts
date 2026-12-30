@@ -445,14 +445,13 @@ export class ReaderController {
     if (!this.data) return;
     const snapId = this.data.detail.id;
     const snapDetail = this.data.detail;
-    const isVideo = this.meta.isVideo;
     const prev = this.data.detail.in_want_to_read;
     const next = !prev;
     this.data = { ...this.data, detail: { ...this.data.detail, in_want_to_read: next } };
     try {
       if (next) {
         await addItemToQueue(snapId, snapDetail);
-        toast.show(isVideo ? 'Added to Video Queue' : 'Added to Queue');
+        toast.show('Added to Queue');
       } else {
         await removeItemFromQueue(snapId, snapDetail);
         toast.show('Removed from Queue', {

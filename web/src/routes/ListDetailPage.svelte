@@ -82,7 +82,21 @@
     Boolean(data && !data.is_dynamic && data.view.collection.role === 'list'),
   );
   let isEditableManual = $derived(isManualList && !data?.view.collection.has_generator);
-  let rankedMode = $derived((data?.view.comparison_count ?? 0) > 0);
+  let isStarredList = $derived(
+    (data?.view.collection.slug ?? slug).trim().toLowerCase() === 'starred',
+  );
+  let isMixedManual = $derived(
+    Boolean(
+      data &&
+        isManualList &&
+        data.view.collection.role !== 'want' &&
+        data.kind_counts.length > 1,
+    ),
+  );
+  let canRankList = $derived(Boolean(data && !isStarredList && data.can_rank));
+  let rankedMode = $derived(
+    Boolean(!isStarredList && (data?.view.comparison_count ?? 0) > 0),
+  );
   let activeStatus = $derived<ListStatusFilter>(
     data?.view.is_priority_scope
       ? 'all'
@@ -117,6 +131,15 @@
   let subscribedFeedIds = $derived(new Set(data?.subscribed_feed_ids ?? []));
 
   let parsedKind = $derived(parseEntryKind(kindParam));
+  let rankHref = $derived.by(() => {
+    const col = data?.view.collection;
+    const canonSlug = col?.slug ?? col?.id ?? slug;
+    const qs = buildQuery({
+      want: col?.role === 'want' ? true : undefined,
+      kind: parsedKind ?? undefined,
+    });
+    return `/rank/${encodeURIComponent(canonSlug)}${qs}`;
+  });
   let dominantKind = $derived.by(() => {
     if (!data) return null;
     const col = data.view.collection;
@@ -380,9 +403,10 @@
 {:else if data}
   {@const col = data.view.collection}
   {@const canonicalSlug = col.slug ?? col.id}
+  {@const showComparisons = !isStarredList && data.view.comparison_count > 0}
   <div class="layout-rail">
     <section class="lists-main" aria-label="List entries">
-      {#if canonicalSlug !== 'starred'}
+      {#if !isStarredList}
         <div class="list-detail-crumb">
           <a class="reader-back-link" href="/lists">← All Lists</a>
         </div>
@@ -407,22 +431,19 @@
             onColumnsChange={viewMode.setColumns}
             ariaLabel="List view mode"
           />
-          {#if data.full_total >= 2}
-            <a
-              class="btn btn-primary btn-small"
-              href={`/rank/${encodeURIComponent(canonicalSlug)}${col.role === 'want' ? '?want=true' : ''}`}
-            >
+          {#if canRankList}
+            <a class="btn btn-primary btn-small" href={rankHref}>
               Rank
             </a>
           {/if}
         </div>
       </div>
 
-      {#if col.summary || data.view.comparison_count > 0}
+      {#if col.summary || showComparisons}
         <p class="lede">
           {#if col.summary}{col.summary}{/if}
-          {#if col.summary && data.view.comparison_count > 0} · {/if}
-          {#if data.view.comparison_count > 0}
+          {#if col.summary && showComparisons} · {/if}
+          {#if showComparisons}
             {data.view.comparison_count} comparison{data.view.comparison_count === 1 ? '' : 's'}
           {/if}
         </p>
@@ -655,17 +676,22 @@
             {/each}
           </div>
         </section>
-      {:else if !data.generator}
+      {:else if !isStarredList && !data.generator}
         <section class="rail-block rail-card">
           <h3 class="mt-0">Ranking</h3>
-          {#if data.full_total >= 2}
+          {#if canRankList}
             <p class="meta mb-sm">Compare works side-by-side to establish S–D tiers.</p>
-            <a
-              class="btn btn-primary btn-small"
-              href={`/rank/${encodeURIComponent(canonicalSlug)}${col.role === 'want' ? '?want=true' : ''}`}
-            >
+            <a class="btn btn-primary btn-small" href={rankHref}>
               Start Ranking
             </a>
+          {:else if isMixedManual && !parsedKind}
+            <p class="meta mb-0">
+              Filter by a media type to rank works in this mixed list.
+            </p>
+          {:else if parsedKind}
+            <p class="meta mb-0">
+              Need at least 2 works of this type to rank.
+            </p>
           {:else}
             <p class="meta mb-0">
               {data.default_status_filter === 'engaged'

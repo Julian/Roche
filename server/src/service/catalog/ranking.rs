@@ -5,14 +5,15 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     CatalogService,
+    cluster::resolve_effective_rank_kind,
     ep_cache::{EpScoreCache, ScopeOrderingsSnapshot},
 };
 pub use crate::db::WantQueueSort;
 use crate::{
     db::{
         CatalogEntry, CollectionBandQuery, CollectionPageMeta, CollectionSearchFilter,
-        CollectionSummary, ComparedMemberStub, EntryDetailView, ManualWantQueueBatch, SearchTerm,
-        search_sql::MatchedCollectionIds,
+        CollectionSummary, ComparedMemberStub, EntryDetailView, SearchTerm,
+        UnifiedQueueOverviewBatch, search_sql::MatchedCollectionIds,
     },
     domain::{CollectionRole, EntryKind, ListStatusFilter},
     ranking::{
@@ -61,6 +62,7 @@ pub struct RankedCollectionFilter<'a> {
 #[derive(Debug, Clone)]
 pub struct RankedCollectionPage {
     pub view: RankedCollectionView,
+    pub can_rank: bool,
     pub status_filter: ListStatusFilter,
     pub default_status_filter: ListStatusFilter,
     pub total_matching: usize,
@@ -85,13 +87,14 @@ pub struct EntryListAppearance {
 }
 
 impl CatalogService<'_> {
-    /// Returns `true` when `slug_or_id` contains at least 2 rankable entries.
+    /// Returns `true` when `slug_or_id` is rankable and contains at least 2 rankable entries.
+    /// Returns `false` for `Starred` and unfiltered mixed-kind non-want manual lists.
     pub async fn can_rank_collection(
         &self,
         slug_or_id: &str,
         want: bool,
     ) -> Result<bool, AppError> {
-        Ok(self.repo.count_rankable_members(slug_or_id, want).await? >= 2)
+        Ok(self.repo.is_collection_rankable(slug_or_id, want).await?)
     }
 
     /// Determines whether an entry of `kind` just logged as `consumed` can immediately enter a
@@ -133,25 +136,39 @@ impl CatalogService<'_> {
         self.rank_target_after_consumption(completed_entry).await
     }
 
-    /// Lightweight lookup resolving whether `slug_or_id` ranks in priority (want) scope or global
-    /// scope without running EP inference.
-    pub async fn resolve_ranking_scope(
+    /// Lightweight lookup resolving `(collection_id, is_priority_scope, scope_collection_id)` for
+    /// `slug_or_id` without running EP inference.
+    pub async fn resolve_ranking_target(
         &self,
         slug_or_id: &str,
         want: bool,
-    ) -> Result<(bool, Option<String>), AppError> {
-        Ok(self.repo.resolve_ranking_scope(slug_or_id, want).await?)
+    ) -> Result<(String, bool, Option<String>), AppError> {
+        Ok(self.repo.resolve_ranking_target(slug_or_id, want).await?)
     }
 
     /// Loads a collection's rankable members, runs (or reuses cached) EP inference for ONLY the
     /// connected components touching this collection, assigns S-D quantile tiers for global lists,
     /// and computes bar widths.
+    #[cfg(test)]
     pub async fn get_ranked_collection(
         &self,
         slug_or_id: &str,
         want: bool,
     ) -> Result<RankedCollectionView, AppError> {
-        let mut inputs = self.repo.load_collection_ranking_inputs(slug_or_id, want).await?;
+        self.get_ranked_collection_filtered(slug_or_id, want, None).await
+    }
+
+    /// Same as [`Self::get_ranked_collection`] with an optional [`EntryKind`] filter (also
+    /// honoring kind filters implied by legacy `want:<kind>` aliases when `kind_filter` is `None`).
+    pub async fn get_ranked_collection_filtered(
+        &self,
+        slug_or_id: &str,
+        want: bool,
+        kind_filter: Option<EntryKind>,
+    ) -> Result<RankedCollectionView, AppError> {
+        let effective_kind = resolve_effective_rank_kind(slug_or_id, want, kind_filter);
+        let mut inputs =
+            self.repo.load_collection_ranking_inputs(slug_or_id, want, effective_kind).await?;
         let is_priority = inputs.is_priority_scope;
         let member_ids: Vec<String> = inputs.members.iter().map(|m| m.id.clone()).collect();
         let member_set: HashSet<&str> = member_ids.iter().map(String::as_str).collect();
@@ -244,6 +261,13 @@ impl CatalogService<'_> {
 
         let (scores, bands) =
             self.compute_page_score_context(&scope_snap, &mut meta, is_priority).await?;
+        let can_rank = compute_collection_page_can_rank(
+            &meta.collection,
+            is_priority,
+            filter.kind,
+            meta.total_count,
+            &meta.kind_counts,
+        );
         let status = self
             .resolve_page_status_and_facets(
                 &mut meta,
@@ -283,6 +307,7 @@ impl CatalogService<'_> {
                 comparison_count: scores.relevant_comparison_count,
                 rows: page_rows,
             },
+            can_rank,
             status_filter: status.effective_status,
             default_status_filter: status.default_status,
             total_matching,
@@ -833,67 +858,39 @@ impl CatalogService<'_> {
         Ok(page_rows)
     }
 
-    /// Loads page 1 of all non-empty Want queues in a single batched DB transaction (eliminating
-    /// N+1 per-queue queries), ordering rows by `sort` while still computing/caching EP priority
-    /// scores and preserving exact total item counts.
-    pub async fn load_want_queues_overview(
+    /// Loads page 1 of the single canonical `Queue` (`WANT_TO_READ_COLLECTION_ID`) in one
+    /// consistent read transaction, returning a populated `RankedCollectionView` even when the
+    /// queue is empty.
+    pub async fn load_unified_queue_overview(
         &self,
-        want_cols: &[CollectionSummary],
         page_size: usize,
         sort: WantQueueSort,
-    ) -> Result<(Vec<RankedCollectionView>, usize), AppError> {
+    ) -> Result<RankedCollectionView, AppError> {
         let safe_page_size = page_size.clamp(1, 2_000);
-        if want_cols.is_empty() {
-            return Ok((Vec::new(), 0));
-        }
-
-        let want_ids: Vec<String> = want_cols
-            .iter()
-            .filter(|c| c.role == CollectionRole::Want)
-            .map(|c| c.id.clone())
-            .collect();
         let generation = self.ep_cache.map_or(0, EpScoreCache::allocate_generation);
-        let mut batched = self
-            .repo
-            .load_manual_want_queues_overview_batch(&want_ids, safe_page_size, sort)
-            .await?;
-
-        let mut queues = Vec::with_capacity(want_cols.len());
-        let mut total_items = 0usize;
-
-        for col in want_cols {
-            if col.role != CollectionRole::Want {
-                continue;
-            }
-            let Some(batch) = batched.remove(&col.id) else {
-                continue;
-            };
-            if batch.total_count == 0 {
-                continue;
-            }
-            let batch_total = batch.total_count;
-            if let Some(view) =
-                self.build_want_queue_view(col, batch, generation, safe_page_size, sort).await?
-            {
-                total_items = total_items.saturating_add(batch_total);
-                queues.push(view);
-            }
+        let batch = self.repo.load_unified_queue_overview_batch(safe_page_size, sort).await?;
+        if batch.total_count == 0 {
+            return Ok(RankedCollectionView {
+                collection: batch.collection,
+                is_priority_scope: true,
+                comparison_count: 0,
+                rows: Vec::new(),
+            });
         }
-
-        Ok((queues, total_items))
+        self.build_unified_queue_view(batch, generation, safe_page_size, sort).await
     }
 
-    async fn build_want_queue_view(
+    async fn build_unified_queue_view(
         &self,
-        col: &CollectionSummary,
-        batch: ManualWantQueueBatch,
+        batch: UnifiedQueueOverviewBatch,
         generation: u64,
         safe_page_size: usize,
         sort: WantQueueSort,
-    ) -> Result<Option<RankedCollectionView>, AppError> {
+    ) -> Result<RankedCollectionView, AppError> {
+        let mut collection = batch.collection;
         let scope_snap = self
             .build_or_reuse_scope_snapshot(
-                Some(&col.id),
+                Some(&collection.id),
                 batch.revision,
                 generation,
                 batch.orderings,
@@ -938,18 +935,14 @@ impl CatalogService<'_> {
             })
             .collect();
 
-        if rows.is_empty() {
-            return Ok(None);
-        }
-        let mut collection = col.clone();
         collection.member_count = batch.total_count;
         collection.comparison_count = relevant_comparison_count;
-        Ok(Some(RankedCollectionView {
+        Ok(RankedCollectionView {
             collection,
             is_priority_scope: true,
             comparison_count: relevant_comparison_count,
             rows,
-        }))
+        })
     }
 
     /// Computes quality tier letters (`S`..`D`) for a heterogeneous set of entries across their
@@ -1061,7 +1054,9 @@ impl CatalogService<'_> {
             candidate_keys.push(default_slug.to_owned());
         }
         for parent in &detail.parents {
-            if parent.kind == EntryKind::Collection {
+            if parent.kind == EntryKind::Collection
+                && parent.id != roche_core::identity::STARRED_COLLECTION_ID
+            {
                 candidate_keys.push(parent.id.clone());
             }
         }
@@ -1105,6 +1100,7 @@ impl CatalogService<'_> {
             .await
             .ok()?;
         if !matches!(meta.collection.role, CollectionRole::List | CollectionRole::System)
+            || meta.collection.id == roche_core::identity::STARRED_COLLECTION_ID
             || !meta.present_in_full_ids.contains(&detail.entry.id)
             || !seen_col_ids.insert(meta.collection.id.clone())
         {
@@ -1194,6 +1190,7 @@ impl CatalogService<'_> {
                 false,
                 default_status_filter,
                 engaged_ids,
+                None,
                 &detail.entry.title,
                 &detail.entry.id,
             )
@@ -1549,4 +1546,27 @@ fn stub_matches_kind_and_query(
             || folded_creators.iter().any(|c| c.contains(needle))
             || year_str.as_deref().is_some_and(|y| y.contains(needle))
     })
+}
+
+fn compute_collection_page_can_rank(
+    collection: &CollectionSummary,
+    is_priority: bool,
+    active_kind: Option<EntryKind>,
+    full_total: usize,
+    rankable_kind_counts: &[(EntryKind, usize)],
+) -> bool {
+    if collection.id == roche_core::identity::STARRED_COLLECTION_ID {
+        return false;
+    }
+    if let Some(kind) = active_kind {
+        return rankable_kind_counts
+            .iter()
+            .find_map(|&(k, count)| (k == kind).then_some(count))
+            .unwrap_or(0)
+            >= 2;
+    }
+    if !is_priority && !collection.is_dynamic() {
+        return rankable_kind_counts.len() == 1 && full_total >= 2;
+    }
+    full_total >= 2
 }

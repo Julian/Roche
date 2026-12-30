@@ -45,7 +45,6 @@ export interface StreamItemControllerProps {
   feedAffinity?: FeedAffinity | null;
   showFeedAffinity?: boolean;
   returnTo?: string;
-  compact?: boolean;
   queueMode?: boolean;
   onFinished?: (id: string) => void;
   onRankTarget?: (id: string, target: FinishedRowTarget | null) => void;
@@ -176,7 +175,7 @@ export function createStreamItemController(props: StreamItemControllerProps) {
 
     feedLinkHref = $derived.by(() => {
       if (!props.item.feed_id) return null;
-      return (props.compact ?? false) || props.item.status !== 'unread'
+      return props.item.status !== 'unread'
         ? feedAllItemsHref(props.item.feed_id)
         : `/?feed=${encodeURIComponent(props.item.feed_id)}`;
     });
@@ -184,20 +183,16 @@ export function createStreamItemController(props: StreamItemControllerProps) {
     queueBtnTitle = $derived(
       this.hasAudio
         ? this.inQueue
-          ? 'In Want queue (click to remove)'
-          : 'Add to Want queue (reading/media backlog)'
+          ? 'In Queue (saved backlog; click to remove)'
+          : 'Add to Queue (saved backlog)'
         : this.inQueue
           ? 'In Queue (click to remove)'
           : 'Add to Queue',
     );
     queueBtnAriaLabel = $derived(
-      this.hasAudio
-        ? this.inQueue
-          ? `Remove ${this.plainTitle} from Want queue`
-          : `Add ${this.plainTitle} to Want queue`
-        : this.inQueue
-          ? `Remove ${this.plainTitle} from Queue`
-          : `Add ${this.plainTitle} to Queue`,
+      this.inQueue
+        ? `Remove ${this.plainTitle} from Queue`
+        : `Add ${this.plainTitle} to Queue`,
     );
     dismissTitle = $derived(props.item.feed_id ? 'Dismiss from Inbox' : 'Dismiss from Queue');
     restoreTitle = $derived(props.item.feed_id ? 'Put back to Inbox' : 'Put back to Queue');
@@ -361,14 +356,12 @@ export function createStreamItemController(props: StreamItemControllerProps) {
       includeFinish?: boolean;
       includeDetails?: boolean;
       includeQueueToggle?: boolean;
-      includeRemoveFromQueue?: boolean;
       suppressQueueActions?: boolean;
     } = {}): RowMenuAction[] {
       const {
         includeFinish = true,
         includeDetails = true,
         includeQueueToggle = false,
-        includeRemoveFromQueue = false,
         suppressQueueActions = false,
       } = opts;
       const actions: RowMenuAction[] = [];
@@ -459,21 +452,6 @@ export function createStreamItemController(props: StreamItemControllerProps) {
             label: 'Details',
             href: this.readerHref,
             dataAction: 'details',
-          },
-        );
-      }
-
-      if (includeRemoveFromQueue && this.inQueue) {
-        actions.push(
-          { kind: 'divider', id: 'div-remove-queue' },
-          {
-            kind: 'button',
-            id: 'remove-queue',
-            label: 'Remove from Queue',
-            dataAction: 'queue',
-            tone: 'danger',
-            disabled: this.busyQueue || this.busyTriage,
-            onSelect: () => this.toggleQueue(),
           },
         );
       }

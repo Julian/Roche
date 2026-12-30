@@ -1,13 +1,11 @@
-import {
-  WANT_TO_READ_SLUG,
-  type CollectionSummary,
-  type EntryKind,
-  type Feed,
-  type FeedType,
-  type TierLetter,
+import type {
+  EntryKind,
+  Feed,
+  FeedType,
+  TierLetter,
 } from '../../api/types';
 import type { ArtworkAspect, ViewModeConfig } from './codec';
-import { countRowKinds, resolveDominantListKind } from './inference';
+import { countRowKinds } from './inference';
 
 const TIER_ORDER: ReadonlyArray<TierLetter> = ['S', 'A', 'B', 'C', 'D'];
 
@@ -50,25 +48,26 @@ export function defaultListViewConfig(
   }
 }
 
-/** Default Web view config for a Want Queue section using baseline unfiltered rows & coverage. */
-export function defaultWantQueueViewConfig(
-  collection: Pick<CollectionSummary, 'slug' | 'title' | 'rule_json'>,
-  rows: ReadonlyArray<{ entry: { kind: EntryKind } }>,
-  baselineCoverage: number,
-): ViewModeConfig {
-  if (collection.slug?.trim().toLowerCase() === WANT_TO_READ_SLUG) {
+/**
+ * Default Web view config for the unified Queue:
+ * - When filtered to a single `selectedKind`, uses that kind's natural visual default.
+ * - When showing `All` (`selectedKind == null`), defaults to List unless all queued entries
+ *   share a single homogeneous `EntryKind`.
+ */
+export function defaultQueueViewConfig(opts: {
+  selectedKind?: EntryKind | null;
+  rows: ReadonlyArray<{ entry: { kind: EntryKind } }>;
+  baselineCoverage: number;
+}): ViewModeConfig {
+  let targetKind: EntryKind | null = opts.selectedKind ?? null;
+  if (!targetKind) {
+    const kindCounts = countRowKinds(opts.rows);
+    targetKind = kindCounts.length === 1 ? kindCounts[0]![0] : null;
+  }
+  if (!targetKind || targetKind === 'article' || targetKind === 'paper') {
     return { mode: 'list', showLabels: true, columns: null };
   }
-  const dominantKind = resolveDominantListKind({
-    ruleJson: collection.rule_json,
-    kindCounts: countRowKinds(rows),
-    slug: collection.slug,
-    title: collection.title,
-  });
-  if (dominantKind === 'article' || dominantKind === 'paper') {
-    return { mode: 'list', showLabels: true, columns: null };
-  }
-  return defaultListViewConfig(dominantKind, baselineCoverage);
+  return defaultListViewConfig(targetKind, opts.baselineCoverage);
 }
 
 /** Default Web view config for the Feeds Directory by active `kindFilter`. */

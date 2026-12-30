@@ -44,7 +44,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
-import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.data.catalog.inferQuickLogKindForCollection
 import com.grayvines.roche.data.sync.SyncProgressState
 import com.grayvines.roche.model.AppTab
@@ -68,7 +67,6 @@ import com.grayvines.roche.ui.components.syncProgressAccentColor
 import com.grayvines.roche.ui.player.DockedChromecastMiniBar
 import com.grayvines.roche.ui.player.DockedMiniPlayerSlot
 import com.grayvines.roche.ui.player.DockedSmartTubeMiniBar
-import com.grayvines.roche.ui.queue.resolveActiveWantQueue
 import com.grayvines.roche.ui.reader.ReaderUiState
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
@@ -290,7 +288,6 @@ private fun rememberCurrentAddFabAction(
     when {
         !showAddFab -> MainAction.OpenAddSheet()
         activeTab == AppTab.LISTS -> rememberListsAddFabAction(slices.listsState)
-        activeTab == AppTab.QUEUE -> rememberQueueAddFabAction(slices.queueState)
         else -> resolveAddFabAction(activeTab = activeTab)
     }
 
@@ -305,21 +302,6 @@ private fun rememberListsAddFabAction(listsStateFlow: StateFlow<ListsUiState>): 
     val initial =
         remember(listsStateFlow) {
             resolveAddFabAction(activeTab = AppTab.LISTS, listsState = listsStateFlow.value)
-        }
-    return actionFlow.collectAsStateWithLifecycle(initialValue = initial).value
-}
-
-@Composable
-private fun rememberQueueAddFabAction(queueStateFlow: StateFlow<QueueUiState>): MainAction {
-    val actionFlow =
-        remember(queueStateFlow) {
-            queueStateFlow
-                .map { resolveAddFabAction(activeTab = AppTab.QUEUE, queueState = it) }
-                .distinctUntilChanged()
-        }
-    val initial =
-        remember(queueStateFlow) {
-            resolveAddFabAction(activeTab = AppTab.QUEUE, queueState = queueStateFlow.value)
         }
     return actionFlow.collectAsStateWithLifecycle(initialValue = initial).value
 }
@@ -608,7 +590,6 @@ internal fun SaveFloatingActionButton(
 internal fun resolveAddFabAction(
     activeTab: AppTab,
     listsState: ListsUiState = ListsUiState(),
-    queueState: QueueUiState = QueueUiState(),
 ): MainAction =
     when (activeTab) {
         AppTab.BOARDS -> MainAction.OpenAddBoardSheet
@@ -620,7 +601,6 @@ internal fun resolveAddFabAction(
                 targetCollectionId = STARRED_COLLECTION_ID,
                 targetCollectionTitle = "Starred",
             )
-        AppTab.QUEUE -> resolveQueueFabAction(queueState)
         else -> MainAction.OpenAddSheet()
     }
 
@@ -636,20 +616,4 @@ private fun resolveListsFabAction(state: ListsUiState): MainAction {
         targetCollectionTitle = activeList.title.takeIf { editable },
         prefillKind = EntryKind.inferQuickLogKindForCollection(activeList),
     )
-}
-
-private fun resolveQueueFabAction(state: QueueUiState): MainAction {
-    val activeQueue =
-        resolveActiveWantQueue(
-            queues = state.catalog.wantQueues,
-            selectedId = state.selectedWantCollectionId,
-        )
-    return if (activeQueue != null && activeQueue.collectionId != WANT_TO_READ_COLLECTION_ID) {
-        MainAction.OpenQuickLogSheet(
-            defaultToWant = true,
-            prefillKind = EntryKind.inferQuickLogKindForCollection(activeQueue),
-        )
-    } else {
-        MainAction.OpenAddSheet()
-    }
 }

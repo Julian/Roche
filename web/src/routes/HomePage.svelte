@@ -919,32 +919,53 @@
     }
   }
 
-  function handleStreamItemRestored(): void {
+  function handleStreamItemRestored(): Promise<void> {
     pager.clearExcluded();
-    void Promise.all([
+    return Promise.all([
       loadStream({ preserveSelection: true, preserveLoadedWindow: true }),
       loadHomeWidgets(),
       loadFeedsAndTags(),
-    ]);
+    ]).then(() => {});
   }
 
-  function handleWtrItemCompleted(id: string): void {
-    const completed = homeData?.want_to_read_items.find((i) => i.id === id);
+  function handleQueueItemCompleted(id: string): Promise<void> {
+    const matchedStreamItem = items.find((i) => i.id === id);
+    const isReaderItem = Boolean(matchedStreamItem || readerIds.has(id));
+    const hasFeedSource = Boolean(
+      matchedStreamItem?.feed_id || homeData?.entry_feed_titles?.[id],
+    );
     if (homeData) {
       homeData = {
         ...homeData,
-        want_to_read_items: homeData.want_to_read_items.filter((i) => i.id !== id),
-        want_to_read_total: Math.max(0, homeData.want_to_read_total - 1),
+        queue_items: homeData.queue_items.filter((i) => i.entry.id !== id),
+        queue_total: Math.max(0, homeData.queue_total - 1),
       };
     }
-    if (statusParam === 'new') {
+    if (statusParam === 'new' && matchedStreamItem) {
       items = items.filter((i) => i.id !== id);
+      applyUnreadRemovalEffect(matchedStreamItem);
     }
-    void Promise.all([
+    return Promise.all([
       loadHomeWidgets(),
-      loadStream({ preserveSelection: true, preserveLoadedWindow: true }),
-      completed?.feed_id ? loadFeedsAndTags() : Promise.resolve(),
-    ]);
+      isReaderItem
+        ? loadStream({ preserveSelection: true, preserveLoadedWindow: true })
+        : Promise.resolve(),
+      hasFeedSource ? loadFeedsAndTags() : Promise.resolve(),
+    ]).then(() => {});
+  }
+
+  function handleQueueItemRemoved(id: string): Promise<void> {
+    if (homeData) {
+      homeData = {
+        ...homeData,
+        queue_items: homeData.queue_items.filter((i) => i.entry.id !== id),
+        queue_total: Math.max(0, homeData.queue_total - 1),
+      };
+    }
+    items = items.map((item) =>
+      item.id === id ? { ...item, in_want_to_read: false } : item,
+    );
+    return loadHomeWidgets();
   }
 </script>
 
@@ -1313,14 +1334,11 @@
   {#if homeData}
     <HomeRail
       data={homeData}
-      {feedThumbnailById}
-      {feedTypeById}
-      {tagIdByLowerName}
       returnTo={router.fullPath}
       onWidgetsChanged={loadHomeWidgets}
-      onWtrItemQueueChanged={handleStreamQueueChanged}
-      onWtrItemCompleted={handleWtrItemCompleted}
-      onWtrItemRestored={handleStreamItemRestored}
+      onQueueItemCompleted={handleQueueItemCompleted}
+      onQueueItemRemoved={handleQueueItemRemoved}
+      onQueueItemRestored={handleStreamItemRestored}
     />
   {/if}
 </div>

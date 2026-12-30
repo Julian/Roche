@@ -4,15 +4,15 @@ use std::{
 };
 
 use axum::{Json, extract::State};
-use roche_core::identity::WANT_TO_READ_COLLECTION_ID;
+use roche_core::UtcDateTime;
 use serde::{Deserialize, Serialize};
 
 use super::{
     ReaderFoundInLink, ViewHydrationInput, collect_item_favicons_and_sanitize,
     links::{WebExternalLink, collect_web_external_links, extract_entry_tags},
     load_sanitized_collection_previews, render_title_maps, resolve_feed_favicon_candidates,
-    resolve_found_in_links_batch, resolve_item_favicon_candidates, sanitize_catalog_creators,
-    sanitize_collection_plain_fields, sanitize_generator_plain_fields,
+    resolve_found_in_links_batch, resolve_item_favicon_candidates, resolve_web_favicon_candidates,
+    sanitize_catalog_creators, sanitize_collection_plain_fields, sanitize_generator_plain_fields,
     sanitize_in_progress_plain_fields, sanitize_opt_plain, sanitize_web_favicon_url,
 };
 use crate::{
@@ -20,8 +20,8 @@ use crate::{
         error::{ApiError, ProblemQuery},
         http_auth::RequestSecurityContext,
     },
-    db::{CatalogEntry, CollectionGeneratorState, ConsumptionLogView, Item, ItemFilter, ItemPage},
-    domain::{ConsumptionStatus, ItemSortField},
+    db::{CatalogEntry, CollectionGeneratorState, ConsumptionLogView, ItemFilter, ItemPage},
+    domain::ConsumptionStatus,
     service::{InProgressRow, RocheService, WorkspaceSearchResults},
 };
 
@@ -68,12 +68,20 @@ pub(in crate::api) async fn refresh_all_sources(
 
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
+pub(in crate::api) struct HomeQueueItem {
+    pub entry: CatalogEntry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub added_at: Option<UtcDateTime>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct HomePayload {
     in_progress: Vec<InProgressRow>,
     unread_total: i64,
-    want_to_read_items: Vec<Item>,
-    want_to_read_total: usize,
-    other_want_total: usize,
+    queue_items: Vec<HomeQueueItem>,
+    queue_total: usize,
     active_generators: Vec<CollectionGeneratorState>,
     generator_external_links: HashMap<String, Vec<WebExternalLink>>,
     generator_tags: HashMap<String, Vec<String>>,
@@ -86,6 +94,8 @@ pub(in crate::api) struct HomePayload {
     title_html: HashMap<String, String>,
     title_plain: HashMap<String, String>,
     favicon_candidates: HashMap<String, Vec<String>>,
+    entry_feed_titles: HashMap<String, String>,
+    entry_durations: HashMap<String, i64>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     #[cfg_attr(test, ts(as = "Option<_>", optional))]
     found_in_by_entry_id: HashMap<String, Vec<ReaderFoundInLink>>,
@@ -97,69 +107,51 @@ pub(in crate::api) async fn home_get(
     State(service): State<Arc<RocheService>>,
     sec: RequestSecurityContext,
 ) -> Result<Json<HomePayload>, ApiError> {
-    let wtr_filter = ItemFilter {
-        collection_id: Some(WANT_TO_READ_COLLECTION_ID.to_owned()),
-        include_content: Some(false),
-        sort: Some(ItemSortField::AddedAt),
-        per_page: Some(12),
-        ..ItemFilter::default()
-    };
-
     let catalog = service.catalog();
     let catalog_repo = service.db().catalog();
-    let items = service.items();
     let items_repo = service.db().items();
     let (
         active_generators_res,
         in_progress_res,
-        want_to_read_page_res,
+        recent_queue_res,
         unread_total_res,
         recent_diary_res,
-        want_counts_res,
     ) = tokio::join!(
         catalog_repo.list_collection_generators(true),
         service.list_in_progress(Some(6)),
-        items.list_page(&wtr_filter),
+        catalog_repo.list_recent_queue_entries(12),
         items_repo.count_unread(),
         catalog_repo.list_diary(crate::db::DiaryQuery {
             status: Some(ConsumptionStatus::Consumed),
             limit: 8,
             ..crate::db::DiaryQuery::default()
         }),
-        catalog_repo.count_want_collection_members(),
     );
     let mut active_generators = active_generators_res?;
     let in_progress_all = in_progress_res?;
-    let want_to_read_page = want_to_read_page_res?;
+    let (recent_queue_entries, queue_total) = recent_queue_res?;
     let unread_total = unread_total_res?;
     let mut recent_diary = recent_diary_res?;
-    let want_counts = want_counts_res?;
 
     let mut in_progress: Vec<InProgressRow> = in_progress_all.into_iter().take(4).collect();
     let in_progress_ids: HashSet<String> =
         in_progress.iter().map(|r| r.entry_id().to_owned()).collect();
-    let mut want_to_read_items: Vec<Item> = want_to_read_page
-        .items
+    let mut queue_items: Vec<HomeQueueItem> = recent_queue_entries
         .into_iter()
-        .filter(|i| !in_progress_ids.contains(i.id.as_str()))
+        .filter(|(entry, _)| !in_progress_ids.contains(entry.id.as_str()))
         .take(6)
+        .map(|(entry, added_at)| HomeQueueItem { entry, added_at: Some(added_at) })
         .collect();
-
-    let wtr_total =
-        want_counts.get(WANT_TO_READ_COLLECTION_ID).copied().unwrap_or(want_to_read_items.len());
-    let other_want_total: usize = want_counts
-        .iter()
-        .filter(|(id, _)| id.as_str() != WANT_TO_READ_COLLECTION_ID)
-        .map(|(_, count)| *count)
-        .sum();
 
     let mut hydration = ViewHydrationInput::default();
     let mut raw_found_in_by_entry: HashMap<String, Vec<roche_core::found_in::FoundInSource>> =
         HashMap::new();
-    let mut found_in_item_ids: Vec<String> =
-        Vec::with_capacity(in_progress.len().saturating_add(want_to_read_items.len()));
+    let mut found_in_item_ids: Vec<String> = Vec::with_capacity(in_progress.len());
+    let mut queue_and_progress_ids: Vec<String> =
+        Vec::with_capacity(in_progress.len().saturating_add(queue_items.len()));
     for row in &in_progress {
         hydration.push_in_progress(row);
+        queue_and_progress_ids.push(row.entry_id().to_owned());
         match row {
             InProgressRow::Catalog { entry, .. } => {
                 let sources =
@@ -173,9 +165,13 @@ pub(in crate::api) async fn home_get(
             }
         }
     }
-    for item in &want_to_read_items {
-        hydration.push_title(&item.id, &item.title);
-        found_in_item_ids.push(item.id.clone());
+    for item in &queue_items {
+        hydration.push_entry(&item.entry, true);
+        queue_and_progress_ids.push(item.entry.id.clone());
+        let sources = roche_core::found_in::extract_found_in_from_value(Some(&item.entry.metadata));
+        if !sources.is_empty() {
+            raw_found_in_by_entry.entry(item.entry.id.clone()).or_insert(sources);
+        }
     }
     let mut generator_external_links = HashMap::new();
     let mut generator_tags = HashMap::new();
@@ -204,11 +200,15 @@ pub(in crate::api) async fn home_get(
         }
         resolve_found_in_links_batch(&service, raw_found_in_by_entry).await
     };
-    let (meta, diary_tiers, found_in_by_entry_id) = tokio::join!(
+    let (meta, diary_tiers, found_in_by_entry_id, entry_durations_res, entry_feed_titles_res) = tokio::join!(
         hydration.hydrate(&service),
         catalog.load_tiers_for_entries(&diary_entries),
         found_in_fut,
+        service.load_entry_durations(&queue_and_progress_ids),
+        catalog_repo.load_primary_feed_titles_for_entries(&queue_and_progress_ids),
     );
+    let entry_durations = entry_durations_res?;
+    let entry_feed_titles = entry_feed_titles_res?;
 
     let mut favicon_candidates = HashMap::new();
     for row in &mut in_progress {
@@ -219,12 +219,20 @@ pub(in crate::api) async fn home_get(
         }
         sanitize_in_progress_plain_fields(row);
     }
-    collect_item_favicons_and_sanitize(
-        &mut want_to_read_items,
-        sec.forwarded_https,
-        true,
-        &mut favicon_candidates,
-    );
+    for q in &mut queue_items {
+        if q.entry.url.is_some() {
+            favicon_candidates.entry(q.entry.id.clone()).or_insert_with(|| {
+                resolve_web_favicon_candidates(
+                    None,
+                    None,
+                    None,
+                    q.entry.url.as_deref(),
+                    sec.forwarded_https,
+                )
+            });
+        }
+        sanitize_catalog_creators(&mut q.entry);
+    }
     for g in &mut active_generators {
         sanitize_generator_plain_fields(g);
     }
@@ -235,9 +243,8 @@ pub(in crate::api) async fn home_get(
     Ok(Json(HomePayload {
         in_progress,
         unread_total,
-        want_to_read_items,
-        want_to_read_total: wtr_total,
-        other_want_total,
+        queue_items,
+        queue_total,
         active_generators,
         generator_external_links,
         generator_tags,
@@ -249,6 +256,8 @@ pub(in crate::api) async fn home_get(
         title_html: meta.title_html,
         title_plain: meta.title_plain,
         favicon_candidates,
+        entry_feed_titles,
+        entry_durations,
         found_in_by_entry_id,
         is_refreshing: service.is_refreshing(),
     }))

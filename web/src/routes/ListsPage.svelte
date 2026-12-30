@@ -119,7 +119,11 @@
       .reduce((acc, c) => acc + c.member_count, 0),
   );
   let totalRanked = $derived(
-    (data?.collections ?? []).filter((c) => c.comparison_count > 0).length,
+    (data?.collections ?? []).filter(
+      (c) =>
+        c.comparison_count > 0 &&
+        (c.slug ?? c.id).trim().toLowerCase() !== 'starred',
+    ).length,
   );
 
   async function loadOverview(): Promise<void> {
@@ -226,7 +230,7 @@
       {/if}
     </div>
     <div class="list-row-actions">
-      {#if col.member_count >= 2}
+      {#if col.member_count >= 2 && slug.trim().toLowerCase() !== 'starred'}
         <a class="btn btn-small btn-ghost" href={`/rank/${encodeURIComponent(slug)}`}>
           Rank{col.comparison_count > 0 ? ` · ${col.comparison_count}` : ''}
         </a>

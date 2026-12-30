@@ -59,6 +59,7 @@ data class CatalogEntryContextTarget(
     val canModifySourceList: Boolean = false,
     val canRankInSourceList: Boolean = false,
     val isWantQueueSource: Boolean = false,
+    val sourceKindFilter: EntryKind? = null,
     val rank: Int? = null,
     val tier: Char? = null,
 )
@@ -437,10 +438,13 @@ private fun isDetailMusicResolving(
 
 private fun pickPrimaryAppearance(
     appearances: List<CatalogListAppearance>
-): CatalogListAppearance? =
-    appearances.firstOrNull { it.rank != null }
-        ?: appearances.firstOrNull { it.totalCount >= 1 }
-        ?: appearances.firstOrNull()
+): CatalogListAppearance? {
+    val nonStarred = appearances.filter { it.collectionId != STARRED_COLLECTION_ID }
+    val preferred = nonStarred.ifEmpty { appearances }
+    return preferred.firstOrNull { it.rank != null }
+        ?: preferred.firstOrNull { it.totalCount >= 1 }
+        ?: preferred.firstOrNull()
+}
 
 internal fun resolveCatalogEntryById(
     entryId: String,

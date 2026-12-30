@@ -5,8 +5,9 @@ use roche_core::{
         merge_discussions_into_metadata_json,
     },
     identity::{
-        board_natural_key, canonicalize_sync_url, canonicalize_url_match_key,
-        deterministic_board_id, deterministic_item_id, item_natural_key,
+        WANT_TO_READ_COLLECTION_ID, board_natural_key, canonicalize_sync_url,
+        canonicalize_url_match_key, deterministic_board_id, deterministic_item_id,
+        item_natural_key,
     },
     media_urls::extract_arxiv_id,
 };
@@ -24,7 +25,7 @@ use super::{
 use crate::{
     db::{
         ActivityEntityType, CatalogRepo, ConsumptionStatus, ContentType, DbError,
-        DbResult as Result, EntryKind, InboxState, Item, SyncRepo, WriteTx,
+        DbResult as Result, InboxState, Item, SyncRepo, WriteTx,
         entries_core::{self, EntryInsertParams, EntryStateUpsert, resolve_dedup_entry_id},
         items::{
             ItemContentProjection, item_select_query_builder, set_collection_flag_membership_in_tx,
@@ -881,16 +882,14 @@ impl BoardRepo<'_> {
     ) -> Result<()> {
         match action {
             BoardPromoteAction::Queue => {
-                let entry_kind: EntryKind =
-                    sqlx::query_scalar("SELECT kind FROM entries WHERE id = ?")
-                        .bind(entry_id)
-                        .fetch_optional(tx.conn())
-                        .await?
-                        .unwrap_or(EntryKind::Article);
-                let want_col_id =
-                    entries_core::resolve_default_want_collection_id_in_tx(tx, entry_kind, now)
-                        .await?;
-                set_collection_flag_membership_in_tx(tx, &want_col_id, entry_id, true, now).await?;
+                set_collection_flag_membership_in_tx(
+                    tx,
+                    WANT_TO_READ_COLLECTION_ID,
+                    entry_id,
+                    true,
+                    now,
+                )
+                .await?;
             }
             BoardPromoteAction::Star => {
                 set_favorite_membership_in_tx(tx, entry_id, true, now).await?;

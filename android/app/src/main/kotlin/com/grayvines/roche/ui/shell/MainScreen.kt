@@ -54,7 +54,6 @@ import com.grayvines.roche.ui.inbox.LocalIsAudioActuallyPlaying
 import com.grayvines.roche.ui.player.PlayerDestination
 import com.grayvines.roche.ui.queue.QueueTabContent
 import com.grayvines.roche.ui.queue.StarredTabContent
-import com.grayvines.roche.ui.queue.resolveActiveWantQueue
 import com.grayvines.roche.ui.ranking.RankSessionAction
 import com.grayvines.roche.ui.ranking.RankSessionOverlayHost
 import com.grayvines.roche.ui.reader.LocalOnShareLink
@@ -774,14 +773,14 @@ private fun QueueTabSlot(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val state by stateFlow.collectAsStateWithLifecycle()
-    val activeQueueId =
-        resolveActiveWantQueue(state.catalog.wantQueues, state.selectedWantCollectionId)
-            ?.collectionId
     QueueTabContent(
         state = state,
         onAction = onAction,
         listState = scrollStates.lazyListState("queue"),
-        gridState = scrollStates.lazyGridState(wantQueueGridScrollKey(activeQueueId)),
+        gridState = scrollStates.lazyGridState(wantQueueGridScrollKey(null)),
+        gridStateProvider = { kindKey ->
+            scrollStates.lazyGridState(wantQueueGridScrollKey(kindKey))
+        },
         activeAudioEntryId = activeAudioEntryId,
         isAudioPlaying = isAudioPlaying,
         onOpenExternalUrl = onOpenExternalUrl,

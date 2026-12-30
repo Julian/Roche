@@ -1061,26 +1061,26 @@
     {
       "title": "Albums",
       "role": "want",
-      "expected_slug": "want:albums",
-      "expected_collection_id": "4eb48576-6bc6-5d08-851b-bac8e5412207"
+      "expected_slug": "want:read",
+      "expected_collection_id": "2ef71101-a716-5331-9515-cb7b5ce8b3c3"
     },
     {
       "title": "Want: Movies",
       "role": "want",
-      "expected_slug": "want:movies",
-      "expected_collection_id": "63fafe9a-0c79-575c-b40a-b87d0887c6e1"
+      "expected_slug": "want:read",
+      "expected_collection_id": "2ef71101-a716-5331-9515-cb7b5ce8b3c3"
     },
     {
       "title": "want:sci-fi",
       "role": "want",
-      "expected_slug": "want:sci_fi",
-      "expected_collection_id": "cb58064d-61f3-5749-84b4-dc769dad9900"
+      "expected_slug": "want:read",
+      "expected_collection_id": "2ef71101-a716-5331-9515-cb7b5ce8b3c3"
     },
     {
       "title": "Books",
       "role": "want",
-      "expected_slug": "want:books",
-      "expected_collection_id": "b2b3c205-47e7-55ce-9029-b15223a3764b"
+      "expected_slug": "want:read",
+      "expected_collection_id": "2ef71101-a716-5331-9515-cb7b5ce8b3c3"
     },
     {
       "title": "Read",
@@ -1115,8 +1115,8 @@
     {
       "title": "Weekend Watch",
       "role": "want",
-      "expected_slug": "want:weekend_watch",
-      "expected_collection_id": "f74e02ff-d940-5e0a-860d-04c2435f3541"
+      "expected_slug": "want:read",
+      "expected_collection_id": "2ef71101-a716-5331-9515-cb7b5ce8b3c3"
     },
     {
       "title": "",

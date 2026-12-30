@@ -40,7 +40,7 @@ pub(super) use self::{
         EntryDetailRichPayload, EntryDetailRichQuery, EntryLogRequest, EntryLogResponse,
         EntryParentListLink, EntryQueueToggleRequest,
     },
-    home::{HomePayload, InboxPagePayload, RefreshAllResponse, RichSearchPayload},
+    home::{HomePayload, HomeQueueItem, InboxPagePayload, RefreshAllResponse, RichSearchPayload},
     lists::{
         ListDetailPayload, ListDetailQuery, ListsOverviewPayload, ListsOverviewQuery,
         ResolveAddListEntryRequest, ResolveAddListEntryResponse,

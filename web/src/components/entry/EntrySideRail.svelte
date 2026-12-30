@@ -4,6 +4,7 @@
   import { formatShortDate } from '../../lib/utils/dates';
   import {
     consumptionStatusLabel,
+    entryKindDefaultListSlug,
     entryKindLabel,
     statusBadgeClass,
   } from '../../lib/utils/format';
@@ -52,6 +53,9 @@
   let confirmMergeId = $state<string | null>(null);
 
   let entry = $derived(data.detail.entry);
+  let rankedAppearances = $derived(
+    data.appearances.filter((app) => app.slug.trim().toLowerCase() !== 'starred'),
+  );
   let artistNotesLogs = $derived(
     isArtist
       ? data.detail.log_history.filter((l) => Boolean(l.notes && l.notes.trim().length > 0))
@@ -134,12 +138,14 @@
 </script>
 
 <aside class="entry-rail" aria-label={isArtist ? 'Rankings and lists' : 'Rankings, diary, and lists'}>
-  {#if data.appearances.length > 0}
+  {#if rankedAppearances.length > 0}
     <section class="rail-block rail-card" aria-labelledby="rail-heading-rankings">
       <h3 id="rail-heading-rankings" class="mt-0">Rankings</h3>
       <ul class="rail-simple-list">
-        {#each data.appearances as app (app.slug)}
+        {#each rankedAppearances as app (app.slug)}
           {@const canRankApp = app.rank !== null ? app.total >= 2 : app.total >= 1}
+          {@const defaultKindSlug = entryKindDefaultListSlug(entry.kind)}
+          {@const includeKindParam = defaultKindSlug === null || app.slug !== defaultKindSlug}
           <li class="ranking-app-row">
             <div>
               <a href={`/lists/${encodeURIComponent(app.slug)}`}>{app.title}</a>
@@ -163,7 +169,7 @@
                 <a
                   class="btn btn-small btn-ghost"
                   aria-label={`Rank in ${app.title}`}
-                  href={`/rank/${encodeURIComponent(app.slug)}?focus=${encodeURIComponent(entry.id)}`}
+                  href={`/rank/${encodeURIComponent(app.slug)}?focus=${encodeURIComponent(entry.id)}${includeKindParam ? `&kind=${encodeURIComponent(entry.kind)}` : ''}`}
                 >
                   Rank
                 </a>

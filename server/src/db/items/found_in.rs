@@ -6,8 +6,11 @@ use roche_core::{
         FoundInSource, extract_found_in_from_metadata_json, is_self_reference,
         merge_found_in_into_metadata_json,
     },
-    identity::{STARRED_COLLECTION_ID, canonicalize_sync_url, canonicalize_url_match_key},
-    media_urls::{extract_arxiv_id, extract_youtube_video_id, strip_arxiv_version},
+    identity::{
+        STARRED_COLLECTION_ID, WANT_TO_READ_COLLECTION_ID, canonicalize_sync_url,
+        canonicalize_url_match_key,
+    },
+    media_urls::{extract_arxiv_id, strip_arxiv_version},
     rebroadcast::MAX_REBROADCAST_CHAIN_SIZE,
 };
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
@@ -130,20 +133,6 @@ fn escape_sqlite_like(raw: &str) -> String {
         out.push(ch);
     }
     out
-}
-
-/// Returns `true` when an entry should be queued into `"want:videos"` rather than `"want:read"`,
-/// matching Android `ensureWantQueueForSavedItemInTx` and `attachEntryToWantQueueInTx`.
-pub(super) fn is_video_want_queue_target(
-    entry_kind: EntryKind,
-    content_type: ContentType,
-    urls: &[Option<&str>],
-) -> bool {
-    entry_kind == EntryKind::Video
-        || content_type == ContentType::Video
-        || urls.iter().flatten().any(|raw| {
-            url::Url::parse(raw).is_ok_and(|parsed| extract_youtube_video_id(&parsed).is_some())
-        })
 }
 
 /// Normalizes a [`FoundInSource`] and stamps `saved_at` with `now` when blank or invalid.
@@ -1010,9 +999,8 @@ impl ItemRepo<'_> {
     }
 
     /// Attaches `"Found in"` provenance to an existing live reader entry (following
-    /// `merged_into_id`) and optionally adds it to the appropriate Want queue (`want:videos` for
-    /// video entries, `want:read` for all others) while preserving feed inbox state and
-    /// `consumption_log` history.
+    /// `merged_into_id`) and optionally adds it to the canonical Queue (`want:read`) while
+    /// preserving feed inbox state and `consumption_log` history.
     ///
     /// Returns `Ok(None)` when `id` does not resolve to a live reader item (`IS_LIVE_ITEM_SQL`).
     pub async fn attach_found_in(
@@ -1028,44 +1016,35 @@ impl ItemRepo<'_> {
             return Ok(None);
         };
 
-        let mut meta_qb = QueryBuilder::<Sqlite>::new("SELECT i.kind, ");
+        let mut meta_qb = QueryBuilder::<Sqlite>::new(
+            "SELECT 1
+             FROM entries i
+             LEFT JOIN entry_state es ON es.entry_id = i.id
+             LEFT JOIN entry_content ec ON ec.entry_id = i.id
+             WHERE i.id = ",
+        );
         meta_qb
-            .push(ENTRY_DEFAULT_CONTENT_TYPE_SQL)
-            .push(
-                " AS content_type, i.url
-                 FROM entries i
-                 LEFT JOIN entry_state es ON es.entry_id = i.id
-                 LEFT JOIN entry_content ec ON ec.entry_id = i.id
-                 WHERE i.id = ",
-            )
             .push_bind(&canon_id)
             .push(" AND i.merged_into_id IS NULL AND i.kind NOT IN ")
             .push(DEDUP_CONTAINER_KINDS_SQL)
             .push(" AND ")
             .push(IS_LIVE_ITEM_SQL);
-        let Some((entry_kind, content_type, entry_url)): Option<(
-            EntryKind,
-            ContentType,
-            Option<String>,
-        )> = meta_qb.build_query_as().fetch_optional(tx.conn()).await?
-        else {
+        let exists: Option<i64> = meta_qb.build_query_scalar().fetch_optional(tx.conn()).await?;
+        if exists.is_none() {
             return Ok(None);
-        };
+        }
 
         let _ = merge_entry_found_in_in_tx(&mut tx, &canon_id, found_in, None, now).await?;
 
         if add_to_queue {
-            let queue_kind =
-                if is_video_want_queue_target(entry_kind, content_type, &[entry_url.as_deref()]) {
-                    EntryKind::Video
-                } else {
-                    EntryKind::Article
-                };
-            let want_col_id =
-                entries_core::resolve_default_want_collection_id_in_tx(&mut tx, queue_kind, now)
-                    .await?;
-            set_collection_flag_membership_in_tx(&mut tx, &want_col_id, &canon_id, true, now)
-                .await?;
+            set_collection_flag_membership_in_tx(
+                &mut tx,
+                WANT_TO_READ_COLLECTION_ID,
+                &canon_id,
+                true,
+                now,
+            )
+            .await?;
             restore_dismissed_non_feed_state_in_tx(&mut tx, &canon_id, now).await?;
         }
 
@@ -1413,16 +1392,22 @@ mod tests {
         };
         let outcome = db.items().attach_found_in(&entry.id, &src, true).await.unwrap().unwrap();
         assert!(outcome.in_queue);
-        let in_want_videos: Option<i64> = sqlx::query_scalar(
-            "SELECT 1 FROM collection_entries ce
-             JOIN collection_specs cs ON cs.collection_id = ce.collection_id
-             WHERE cs.slug = 'want:videos' AND ce.entry_id = ?",
+        let in_queue: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM collection_entries
+             WHERE collection_id = ? AND entry_id = ?",
         )
+        .bind(WANT_TO_READ_COLLECTION_ID)
         .bind(&entry.id)
         .fetch_optional(db.pool())
         .await
         .unwrap();
-        assert!(in_want_videos.is_some());
+        assert!(in_queue.is_some());
+        let split_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM collection_specs WHERE slug = 'want:videos'")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(split_count, 0);
     }
 
     #[tokio::test]

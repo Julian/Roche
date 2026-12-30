@@ -217,15 +217,12 @@ private fun reduceCatalogUiAction(
             )
         is MainAction.OpenWantQueue ->
             state.copy(
-                selectedWantCollectionId = action.collectionId ?: state.selectedWantCollectionId,
                 activeModal = null,
                 scopedFeedFilter = null,
                 scopedFeedFormatFilter = null,
             )
         is MainAction.SelectCatalogCollection ->
             state.copy(selectedCatalogCollectionId = action.collectionId)
-        is MainAction.SelectWantCollection ->
-            state.copy(selectedWantCollectionId = action.collectionId)
         is MainAction.LaunchCollectionDraw,
         is MainAction.EnrichAndLaunchMusicDraw,
         is MainAction.PlayMusicTrack,

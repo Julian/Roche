@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     db::{CatalogEntry, CollectionSummary},
-    domain::{ListStatusFilter, default_list_status_filter},
+    domain::{EntryKind, ListStatusFilter, default_list_status_filter},
     ranking::{
         ClusterRng, FocusedSessionContext, FocusedSettlementReason, MAX_K_DEFAULT,
         MIN_CONFUSABILITY, MIN_K, N_QUANTILES, RANDOM_SEED_EVERY, RankClusterRequest, Score,
@@ -35,6 +35,7 @@ pub struct ClusterSelectFilter {
     pub iteration: usize,
     pub round_cap: usize,
     pub force_random: bool,
+    pub kind: Option<EntryKind>,
     pub focus_ids: Vec<String>,
     pub excluded_ids: Vec<String>,
     pub session_faced_ids: Vec<String>,
@@ -56,6 +57,7 @@ pub struct PrioritizedCluster {
 pub struct RankSessionRequest<'a> {
     pub slug_or_id: &'a str,
     pub want: bool,
+    pub kind: Option<EntryKind>,
     pub focus_id: Option<&'a str>,
     pub done: bool,
     pub random: bool,
@@ -74,6 +76,7 @@ pub struct RankSessionRequest<'a> {
 pub struct RankSessionSelection {
     pub collection: CollectionSummary,
     pub is_priority_scope: bool,
+    pub kind_filter: Option<EntryKind>,
     pub comparison_count: usize,
     pub total_rows: usize,
     pub compared_rows: usize,
@@ -94,6 +97,7 @@ struct FocusRankContext<'a> {
     want: bool,
     default_status: ListStatusFilter,
     engaged_compared_ids: &'a [String],
+    kind_filter: Option<EntryKind>,
     manual_col_id: Option<&'a str>,
     focus_id: &'a str,
     is_priority: bool,
@@ -158,6 +162,7 @@ struct SessionFocusRowContext<'a> {
     req: &'a RankSessionRequest<'a>,
     collection: &'a CollectionSummary,
     is_priority: bool,
+    kind_filter: Option<EntryKind>,
     focus_requested: bool,
     focus_clean: Option<&'a str>,
     focus_in_col: bool,
@@ -195,6 +200,28 @@ struct FocusedPartialSwapContext<'a> {
 }
 
 impl CatalogService<'_> {
+    async fn ensure_rankable_collection_and_kinds(
+        &self,
+        collection: &CollectionSummary,
+        is_priority: bool,
+        effective_kind: Option<EntryKind>,
+        member_ids: &[String],
+    ) -> Result<(), AppError> {
+        if collection.id == roche_core::identity::STARRED_COLLECTION_ID {
+            return Err(AppError::bad_request("Starred cannot be ranked"));
+        }
+        if !is_priority
+            && effective_kind.is_none()
+            && !collection.is_dynamic()
+            && self.repo.has_multiple_distinct_kinds(member_ids).await?
+        {
+            return Err(AppError::bad_request(
+                "Mixed-kind lists cannot be ranked across types; specify a kind filter.",
+            ));
+        }
+        Ok(())
+    }
+
     /// Prepares one interactive ranking session round without hydrating thousands of unselected
     /// collection members and without solving unrelated global EP components.
     #[allow(clippy::too_many_lines)]
@@ -208,16 +235,31 @@ impl CatalogService<'_> {
         F: Fn(&[String]) -> bool + Send + Sync,
         T: for<'s> Fn(&'s str) -> &'s str + Sync,
     {
-        let mut inputs = self.repo.load_collection_rankable_ids(req.slug_or_id, req.want).await?;
+        let effective_kind = resolve_effective_rank_kind(req.slug_or_id, req.want, req.kind);
+        let mut inputs = self
+            .repo
+            .load_collection_rankable_ids(req.slug_or_id, req.want, effective_kind)
+            .await?;
+        if inputs.collection.id == roche_core::identity::STARRED_COLLECTION_ID {
+            return Err(AppError::bad_request("Starred cannot be ranked"));
+        }
         let is_priority = inputs.is_priority_scope;
         let (focus_requested, canonical_focus) = self
             .resolve_canonical_focus_and_ensure_membership(
                 req,
                 &inputs.collection.id,
                 is_priority,
+                effective_kind,
                 &mut inputs.member_ids,
             )
             .await?;
+        self.ensure_rankable_collection_and_kinds(
+            &inputs.collection,
+            is_priority,
+            effective_kind,
+            &inputs.member_ids,
+        )
+        .await?;
         inputs.collection.member_count = inputs.member_ids.len();
         let focus_clean = canonical_focus.as_deref();
         let total_rows = inputs.member_ids.len();
@@ -257,6 +299,7 @@ impl CatalogService<'_> {
                 req,
                 collection: &inputs.collection,
                 is_priority,
+                kind_filter: effective_kind,
                 focus_requested,
                 focus_clean,
                 focus_in_col,
@@ -338,6 +381,7 @@ impl CatalogService<'_> {
         Ok(RankSessionSelection {
             collection: inputs.collection,
             is_priority_scope: is_priority,
+            kind_filter: effective_kind,
             comparison_count: relevant_comparison_count,
             total_rows,
             compared_rows,
@@ -359,6 +403,7 @@ impl CatalogService<'_> {
         req: &RankSessionRequest<'_>,
         collection_id: &str,
         is_priority: bool,
+        kind_filter: Option<EntryKind>,
         member_ids: &mut Vec<String>,
     ) -> Result<(bool, Option<String>), AppError> {
         // Skip focus resolution entirely when `req.random` is set so `?focus=<invalid>&random=1`
@@ -374,6 +419,7 @@ impl CatalogService<'_> {
                 .find_missing_focus_ids_in_full_collection(
                     collection_id,
                     is_priority,
+                    kind_filter,
                     member_ids,
                     std::slice::from_ref(fid),
                 )
@@ -419,6 +465,7 @@ impl CatalogService<'_> {
             want: ctx.req.want,
             default_status,
             engaged_compared_ids: engaged_ids,
+            kind_filter: ctx.kind_filter,
             manual_col_id,
             focus_id: fid,
             is_priority: ctx.is_priority,
@@ -707,6 +754,7 @@ impl CatalogService<'_> {
                 ctx.want,
                 ctx.default_status,
                 ctx.engaged_compared_ids,
+                ctx.kind_filter,
                 focus_title,
                 ctx.focus_id,
             )
@@ -736,6 +784,7 @@ impl CatalogService<'_> {
         &self,
         collection_id: &str,
         is_priority: bool,
+        kind_filter: Option<EntryKind>,
         existing_member_ids: &[String],
         candidate_focus_ids: &[String],
     ) -> Result<Vec<String>, AppError> {
@@ -745,7 +794,10 @@ impl CatalogService<'_> {
         for fid in candidate_focus_ids {
             if !existing.contains(fid.as_str())
                 && seen.insert(fid.as_str())
-                && self.repo.is_entry_in_full_collection(collection_id, is_priority, fid).await?
+                && self
+                    .repo
+                    .is_entry_in_full_collection(collection_id, is_priority, fid, kind_filter)
+                    .await?
             {
                 missing.push(fid.clone());
             }
@@ -869,7 +921,12 @@ impl CatalogService<'_> {
 
         // Fast path: load ONLY rankable member IDs, pick the winning cluster purely on IDs,
         // and hydrate only the single winning cluster once at the end.
-        let mut inputs = self.repo.load_collection_rankable_ids(slug_or_id, want).await?;
+        let effective_kind = resolve_effective_rank_kind(slug_or_id, want, filter.kind);
+        let mut inputs =
+            self.repo.load_collection_rankable_ids(slug_or_id, want, effective_kind).await?;
+        if inputs.collection.id == roche_core::identity::STARRED_COLLECTION_ID {
+            return Err(AppError::bad_request("Starred cannot be ranked"));
+        }
         let is_priority = inputs.is_priority_scope;
 
         let seed_pool = self.resolve_cluster_seed_pool(filter, &inputs.collection).await?;
@@ -881,6 +938,7 @@ impl CatalogService<'_> {
                 .find_missing_focus_ids_in_full_collection(
                     &inputs.collection.id,
                     is_priority,
+                    effective_kind,
                     &member_ids,
                     focus_ids,
                 )
@@ -901,6 +959,14 @@ impl CatalogService<'_> {
             let child_ids = self.repo.load_child_entry_ids_for_parent(raw_parent_id).await?;
             member_ids.retain(|id| child_ids.contains(id));
         }
+
+        self.ensure_rankable_collection_and_kinds(
+            &inputs.collection,
+            is_priority,
+            effective_kind,
+            &member_ids,
+        )
+        .await?;
 
         let (selected, scores) = self
             .run_filtered_cluster_selection(
@@ -934,7 +1000,12 @@ impl CatalogService<'_> {
     where
         F: Fn(&[String]) -> bool,
     {
-        let mut inputs = self.repo.load_collection_ranking_inputs(slug_or_id, want).await?;
+        let effective_kind = resolve_effective_rank_kind(slug_or_id, want, filter.kind);
+        let mut inputs =
+            self.repo.load_collection_ranking_inputs(slug_or_id, want, effective_kind).await?;
+        if inputs.collection.id == roche_core::identity::STARRED_COLLECTION_ID {
+            return Err(AppError::bad_request("Starred cannot be ranked"));
+        }
         let is_priority = inputs.is_priority_scope;
 
         let seed_pool = self.resolve_cluster_seed_pool(filter, &inputs.collection).await?;
@@ -947,6 +1018,7 @@ impl CatalogService<'_> {
                 .find_missing_focus_ids_in_full_collection(
                     &inputs.collection.id,
                     is_priority,
+                    effective_kind,
                     &existing_member_ids,
                     focus_ids,
                 )
@@ -970,6 +1042,13 @@ impl CatalogService<'_> {
 
         let members = self.filter_cluster_members(inputs.members, filter).await?;
         let filtered_ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
+        self.ensure_rankable_collection_and_kinds(
+            &inputs.collection,
+            is_priority,
+            effective_kind,
+            &filtered_ids,
+        )
+        .await?;
         let mut by_id: HashMap<String, CatalogEntry> =
             members.into_iter().map(|e| (e.id.clone(), e)).collect();
         let (picked, scores) = self
@@ -1133,6 +1212,17 @@ impl CatalogService<'_> {
             Ok(Vec::new())
         }
     }
+}
+
+pub(super) fn resolve_effective_rank_kind(
+    slug_or_id: &str,
+    want: bool,
+    explicit_kind: Option<EntryKind>,
+) -> Option<EntryKind> {
+    explicit_kind.or_else(|| {
+        roche_core::domain::resolve_want_target_alias(slug_or_id, want)
+            .and_then(roche_core::domain::WantTargetAlias::implied_kind)
+    })
 }
 
 const fn resolve_session_bounds(req: &RankSessionRequest<'_>) -> (usize, usize) {

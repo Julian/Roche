@@ -128,6 +128,9 @@ internal suspend fun createCustomListInStore(
     title: String,
     role: CollectionRole,
 ): String {
+    require(role != CollectionRole.WANT) {
+        "Only the built-in Queue collection can have the 'want' role"
+    }
     var created = false
     return exec.runWrite(shouldNotify = { created }) {
         val cleanTitle = title.trim()

@@ -5,10 +5,8 @@ use sqlx::SqliteConnection;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _};
 
 use roche_core::{
-    identity::{
-        WANT_TO_READ_COLLECTION_ID, WANT_TO_READ_SLUG, is_protected_system_collection_id,
-        item_natural_key,
-    },
+    domain::{is_want_collection_identity, resolve_want_target_alias},
+    identity::{WANT_TO_READ_COLLECTION_ID, is_protected_system_collection_id, item_natural_key},
     identity_norm::{
         choose_deterministic_entry_id, normalize_identifier_scheme, normalize_identifier_value,
         normalize_spotify_identifier,
@@ -145,8 +143,8 @@ impl CatalogRepo<'_> {
     }
 
     /// Atomically persists a batch of locally imported documents (PDFs/HTML), their target manual
-    /// collections, `entry_content`, `entry_state` (`inbox_state = 'none'`), optional Want-to-Read
-    /// queue membership (skipping entries already logged as `consumed`), and tags inside a single
+    /// collections, `entry_content`, `entry_state` (`inbox_state = 'none'`), optional Queue
+    /// membership (skipping entries already logged as `consumed`), and tags inside a single
     /// SQLite write transaction.
     ///
     /// When `batch.dry_run` is `true`, all writes execute inside the transaction and roll back
@@ -167,15 +165,15 @@ impl CatalogRepo<'_> {
                 ref_map.insert(key.to_owned(), col_id.clone());
             }
             if let Some(slug) = col.slug.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                ref_map.insert(slug.to_owned(), col_id);
+                ref_map.insert(slug.to_owned(), col_id.clone());
+            }
+            if let Some(explicit_id) = col.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                ref_map.insert(explicit_id.to_owned(), col_id);
             }
         }
 
-        let want_to_read_id = if batch.documents.iter().any(|d| d.want_to_read) {
-            Some(Self::ensure_want_collection_in_tx(&mut tx, WANT_TO_READ_SLUG, now).await?.id)
-        } else {
-            None
-        };
+        let want_to_read_id =
+            batch.documents.iter().any(|d| d.want_to_read).then_some(WANT_TO_READ_COLLECTION_ID);
 
         let mut items = Vec::with_capacity(batch.documents.len());
         let mut seen_entry_ids: HashMap<String, usize> =
@@ -186,7 +184,7 @@ impl CatalogRepo<'_> {
                 &ref_map,
                 &mut cache,
                 doc,
-                want_to_read_id.as_deref(),
+                want_to_read_id,
                 now,
             )
             .await?;
@@ -607,6 +605,12 @@ impl CatalogRepo<'_> {
             if let Some(key) = col.ref_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 ref_map.insert(key.to_owned(), col_id.clone());
             }
+            if let Some(slug) = col.slug.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                ref_map.insert(slug.to_owned(), col_id.clone());
+            }
+            if let Some(explicit_id) = col.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                ref_map.insert(explicit_id.to_owned(), col_id.clone());
+            }
             resolved_col_ids.push(col_id);
         }
 
@@ -832,6 +836,23 @@ impl CatalogRepo<'_> {
     ) -> DbResult<String> {
         let explicit_id = col.id.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let explicit_slug = col.slug.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
+        if is_want_collection_identity(explicit_id, explicit_slug, col.role) {
+            if col.replace_members {
+                return Err(DbError::Conflict(format!(
+                    "Protected system collection '{WANT_TO_READ_COLLECTION_ID}' does not support replace_members"
+                )));
+            }
+            let validated_color = HexColor::parse_optional(col.color.as_deref())
+                .map_err(|e| DbError::InvalidInput(e.to_string()))?;
+            let has_summary = col.summary.as_deref().map(str::trim).is_some_and(|s| !s.is_empty());
+            if has_summary || validated_color.is_some() {
+                return Err(DbError::Conflict(format!(
+                    "Protected system collection '{WANT_TO_READ_COLLECTION_ID}' metadata cannot be modified via batch"
+                )));
+            }
+            return Ok(WANT_TO_READ_COLLECTION_ID.to_owned());
+        }
 
         let mut existing =
             Self::lookup_existing_batch_collection_in_tx(tx.conn(), explicit_id, explicit_slug)
@@ -1215,7 +1236,26 @@ impl CatalogRepo<'_> {
         .fetch_optional(&mut *tx)
         .await?;
 
-        row.ok_or_else(|| DbError::NotFound(format!("Batch collection reference '{trimmed}'")))
+        if let Some(found) = row {
+            return Ok(found);
+        }
+
+        if resolve_want_target_alias(candidate, false).is_some()
+            && let Some(queue_row) = sqlx::query_as(
+                "SELECT e.id, e.title, cs.collection_role, cs.rule_json
+                 FROM collection_specs cs
+                 CROSS JOIN entries e ON e.id = cs.collection_id
+                 WHERE e.merged_into_id IS NULL AND e.id = ?
+                 LIMIT 1",
+            )
+            .bind(WANT_TO_READ_COLLECTION_ID)
+            .fetch_optional(&mut *tx)
+            .await?
+        {
+            return Ok(queue_row);
+        }
+
+        Err(DbError::NotFound(format!("Batch collection reference '{trimmed}'")))
     }
 
     async fn resolve_batch_ref_in_tx(
@@ -1330,7 +1370,10 @@ fn derive_batch_collection_slug_and_id(
 #[allow(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
 
-    use roche_core::{UtcDateTime, identity::STARRED_COLLECTION_ID};
+    use roche_core::{
+        UtcDateTime,
+        identity::{STARRED_COLLECTION_ID, WANT_TO_READ_COLLECTION_ID},
+    };
 
     use crate::db::{
         BatchCollectionInput, BatchCollectionMemberInput, BatchComparisonInput, BatchEntryInput,
@@ -1471,72 +1514,114 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_custom_want_collection_slug_and_id_converge_across_manual_want_and_batch() {
+    async fn test_custom_want_collection_rejected_and_batch_want_folds_into_canonical_queue() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
         let catalog = db.catalog();
-        let expected_id =
-            roche_core::identity::deterministic_system_collection_id("want:weekend_watch");
 
-        let manual = catalog
+        // Manual creation of custom `want` collections is rejected.
+        let manual_err = catalog
             .create_manual_collection("Weekend Watch", None, CollectionRole::Want, None, None)
             .await
-            .unwrap();
-        assert_eq!(manual.slug.as_deref(), Some("want:weekend_watch"));
-        assert_eq!(manual.id, expected_id);
-
-        let resolved = catalog.get_or_create_want_collection("weekend_watch").await.unwrap();
-        assert_eq!(resolved.id, expected_id);
-        assert_eq!(resolved.slug.as_deref(), Some("want:weekend_watch"));
-
-        let prefixed = catalog
-            .create_manual_collection(
-                "Autumn Queue",
-                Some("WANT:Autumn Queue"),
-                CollectionRole::Want,
-                None,
-                None,
-            )
-            .await
-            .unwrap();
-        assert_eq!(prefixed.slug.as_deref(), Some("want:autumn_queue"));
-        assert_eq!(
-            prefixed.id,
-            roche_core::identity::deterministic_system_collection_id("want:autumn_queue")
-        );
-
-        let empty_err = catalog
-            .create_manual_collection("Empty Want", Some("WANT:"), CollectionRole::Want, None, None)
-            .await
             .unwrap_err();
-        assert!(matches!(empty_err, DbError::InvalidInput(_)));
+        assert!(matches!(manual_err, DbError::InvalidInput(_)));
 
+        // Known legacy aliases resolve to canonical Queue; unknown slugs return NotFound.
+        let resolved_movies = catalog.get_or_create_want_collection("movies").await.unwrap();
+        assert_eq!(resolved_movies.id, WANT_TO_READ_COLLECTION_ID);
+        assert_eq!(resolved_movies.slug.as_deref(), Some("want:read"));
+        let resolved_queue = catalog.get_or_create_want_collection("queue").await.unwrap();
+        assert_eq!(resolved_queue.id, WANT_TO_READ_COLLECTION_ID);
+        assert!(matches!(
+            catalog.get_or_create_want_collection("nonexistent-queue").await.unwrap_err(),
+            DbError::NotFound(_)
+        ));
+
+        // Batch collections with `role: Want` or `want:*` slug fold into canonical Queue,
+        // tolerating legacy titles like `"Want to Read (Books)"` and re-scoping batch comparisons.
         let batch_db = Db::connect("sqlite::memory:").await.unwrap();
         let batch = CatalogBatchInput {
-            collections: vec![BatchCollectionInput {
-                ref_key: Some("col:ww".to_owned()),
-                id: None,
-                title: "Weekend Watch".to_owned(),
-                slug: Some("want:weekend_watch".to_owned()),
-                role: CollectionRole::Want,
-                summary: None,
-                color: None,
-                members: Vec::new(),
-                replace_members: false,
+            entries: vec![
+                BatchEntryInput {
+                    ref_key: Some("e:b1".to_owned()),
+                    entry: UpsertEntryInput {
+                        kind: Some(EntryKind::Book),
+                        title: "Dune".to_owned(),
+                        ..Default::default()
+                    },
+                },
+                BatchEntryInput {
+                    ref_key: Some("e:b2".to_owned()),
+                    entry: UpsertEntryInput {
+                        kind: Some(EntryKind::Book),
+                        title: "Hyperion".to_owned(),
+                        ..Default::default()
+                    },
+                },
+            ],
+            collections: vec![
+                BatchCollectionInput {
+                    ref_key: Some("col:ww".to_owned()),
+                    id: None,
+                    title: "Want to Read (Books)".to_owned(),
+                    slug: Some("want:books".to_owned()),
+                    role: CollectionRole::Want,
+                    summary: None,
+                    color: None,
+                    members: vec![
+                        BatchCollectionMemberInput {
+                            entry_ref: "e:b1".to_owned(),
+                            position: None,
+                            added_at: None,
+                        },
+                        BatchCollectionMemberInput {
+                            entry_ref: "e:b2".to_owned(),
+                            position: None,
+                            added_at: None,
+                        },
+                    ],
+                    replace_members: false,
+                },
+                BatchCollectionInput {
+                    ref_key: None,
+                    id: Some("explicit-want-id".to_owned()),
+                    title: "Want to Read".to_owned(),
+                    slug: Some("want:read".to_owned()),
+                    role: CollectionRole::List,
+                    summary: None,
+                    color: None,
+                    members: Vec::new(),
+                    replace_members: false,
+                },
+            ],
+            comparisons: vec![BatchComparisonInput {
+                scope_collection_id: Some("col:ww".to_owned()),
+                ordering: vec![vec!["e:b1".to_owned()], vec!["e:b2".to_owned()]],
+                ts: None,
             }],
             ..Default::default()
         };
-        batch_db.catalog().apply_batch(&batch).await.unwrap();
-        let batched =
-            batch_db.catalog().get_collection_summary("want:weekend_watch").await.unwrap();
-        assert_eq!(batched.id, expected_id);
-        assert_eq!(batched.slug.as_deref(), Some("want:weekend_watch"));
+        let res = batch_db.catalog().apply_batch(&batch).await.unwrap();
+        assert_eq!(res.collections_processed, 2);
+        assert_eq!(res.comparisons_recorded, 1);
 
-        let custom_id_batch = CatalogBatchInput {
+        let want_cols: Vec<_> = batch_db
+            .catalog()
+            .list_collections(true, false)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.role == CollectionRole::Want)
+            .collect();
+        assert_eq!(want_cols.len(), 1);
+
+        // Non-want protected IDs (`Starred`, `Up Next`) must NOT silently fold into Queue even
+        // when `role: Want` is passed — they must reject with `Conflict`.
+        let bad_starred_batch = CatalogBatchInput {
             collections: vec![BatchCollectionInput {
                 ref_key: None,
-                id: Some("explicit-want-id".to_owned()),
-                title: "Explicit Queue".to_owned(),
-                slug: Some("want:explicit_queue".to_owned()),
+                id: Some(STARRED_COLLECTION_ID.to_owned()),
+                title: "Starred".to_owned(),
+                slug: None,
                 role: CollectionRole::Want,
                 summary: None,
                 color: None,
@@ -1545,11 +1630,21 @@ mod tests {
             }],
             ..Default::default()
         };
-        batch_db.catalog().apply_batch(&custom_id_batch).await.unwrap();
-        let explicit =
-            batch_db.catalog().get_collection_summary("want:explicit_queue").await.unwrap();
-        assert_eq!(explicit.id, "explicit-want-id");
-        assert_eq!(explicit.slug.as_deref(), Some("want:explicit_queue"));
+        assert!(matches!(
+            batch_db.catalog().apply_batch(&bad_starred_batch).await,
+            Err(DbError::Conflict(_))
+        ));
+        assert_eq!(want_cols[0].id, WANT_TO_READ_COLLECTION_ID);
+        assert_eq!(want_cols[0].title, "Queue");
+        assert_eq!(want_cols[0].member_count, 2);
+        assert_eq!(want_cols[0].comparison_count, 1);
+
+        let comp_scope: String =
+            sqlx::query_scalar("SELECT scope_collection_id FROM comparisons LIMIT 1")
+                .fetch_one(batch_db.pool())
+                .await
+                .unwrap();
+        assert_eq!(comp_scope, WANT_TO_READ_COLLECTION_ID);
     }
 
     #[tokio::test]

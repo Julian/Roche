@@ -6,7 +6,6 @@ import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.core.rocheAsyncTrace
 import com.grayvines.roche.data.boards.BoardSummary
 import com.grayvines.roche.data.catalog.ACTIVE_STARTED_OVERVIEW_LIMIT
-import com.grayvines.roche.data.catalog.CachedEpScores
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CatalogStore
@@ -19,12 +18,10 @@ import com.grayvines.roche.data.catalog.hydrateDomainEntriesFromDao
 import com.grayvines.roche.data.catalog.isGeneratorEligible
 import com.grayvines.roche.data.catalog.loadActiveDrawSnapshot
 import com.grayvines.roche.data.catalog.loadTitlesByIdsChunked
-import com.grayvines.roche.data.catalog.rankEntriesByOrderings
 import com.grayvines.roche.data.catalog.resolveSpecTitle
 import com.grayvines.roche.data.catalog.sortWantSummaries
 import com.grayvines.roche.data.catalog.toDiaryEntryItem
 import com.grayvines.roche.data.local.CollectionGeneratorEntity
-import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.MergeRedirectIndex
 import com.grayvines.roche.data.local.RepositoryStampRow
 import com.grayvines.roche.data.local.RocheDao
@@ -37,11 +34,13 @@ import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
-import com.grayvines.roche.ranking.EpRankingEngine
 
 internal const val HOME_UNREAD_PREVIEW_LIMIT = 20
 internal const val HOME_IN_PROGRESS_LIMIT = 10
 internal const val QUEUE_IN_PROGRESS_LIMIT = 50
+private const val UNRANKED_PREVIEW_MEAN = 0.0
+private const val UNRANKED_PREVIEW_VARIANCE = 1.0
+private const val UNRANKED_PREVIEW_SCORE_OUT_OF_TEN = 5.0
 
 internal data class HomeDomainData(
     val entries: List<InboxEntry> = emptyList(),
@@ -77,7 +76,7 @@ internal data class SettingsDomainData(
  * - unread count (`COUNT(*)`) + unread/recent inbox preview (`LIMIT 20`)
  * - in-progress reader entries (`LIMIT 10`) + active started catalog entries (`LIMIT 10`)
  * - enabled collection draws (`collection_generators WHERE enabled = 1`)
- * - Want-to-Read preview (`LIMIT 10`) + want queue counts
+ * - Queue preview (`LIMIT 10`) + Queue count
  * - offline entry count (`COUNT(*)`)
  *
  * Zero Boards projection, zero full `CatalogOverviewLoader`, zero full-history entry scan, and zero
@@ -101,7 +100,7 @@ internal suspend fun loadHomeWithWarmEpAlignmentResult(
 ): HomeDomainLoadResult {
     var loaded = loadHomeDomainDataWithStatus(dao, catalog, recentCache)
     if (loaded.needsOutOfTxEpRefresh && catalog.hasWarmEpCache()) {
-        catalog.refreshWarmEpIfStale(includeWtr = true)
+        catalog.refreshWarmEpIfStale(includeWtr = false)
         loaded = loadHomeDomainDataWithStatus(dao, catalog, recentCache)
     }
     return loaded
@@ -122,7 +121,7 @@ internal suspend fun loadHomeDomainDataWithStatus(
         dao.executeInReadTransaction {
             val repositoryStamp = dao.getRepositoryStamp()
             val warmEp =
-                catalog.resolveWarmEpInTx(dao, repositoryStamp.toCatalogStamp(), includeWtr = true)
+                catalog.resolveWarmEpInTx(dao, repositoryStamp.toCatalogStamp(), includeWtr = false)
             val unreadCount = dao.countVisibleUnreadInboxItems()
             val unreadPreviewIds = dao.getVisibleUnreadInboxIds(limit = HOME_UNREAD_PREVIEW_LIMIT)
             val recentFallbackIds =
@@ -170,7 +169,7 @@ private suspend fun loadHomeCatalogSnapshot(
             toDiaryEntryItem(it, warmEp.globalTiers)
         }
     val wantQueues = loadWantQueueSummaries(dao)
-    val wantToReadPreview = loadWantToReadPreviewFast(dao, warmEp.wtrEp)
+    val wantToReadPreview = loadWantToReadPreviewFast(dao)
     val enabledGenerators = loadEnabledGeneratorStates(dao)
     val wantPreviewIds = wantToReadPreview.mapTo(HashSet()) { it.entry.id }
     val wantEntryIds =
@@ -381,10 +380,7 @@ private suspend fun buildEnabledGeneratorState(
     )
 }
 
-private suspend fun loadWantToReadPreviewFast(
-    dao: RocheDao,
-    cachedEp: CachedEpScores?,
-): List<RankedCatalogEntry> {
+private suspend fun loadWantToReadPreviewFast(dao: RocheDao): List<RankedCatalogEntry> {
     val recentRows =
         dao.getEntriesPageByAddedAt(
             collectionId = WANT_TO_READ_COLLECTION_ID,
@@ -392,49 +388,20 @@ private suspend fun loadWantToReadPreviewFast(
             offset = 0,
         )
     if (recentRows.isEmpty()) return emptyList()
-    val addedAtByEntryId = LinkedHashMap<String, String>(recentRows.size)
-    val entitiesById = LinkedHashMap<String, EntryEntity>(recentRows.size)
-    for (row in recentRows) {
-        addedAtByEntryId[row.entry.id] = row.addedAt
-        entitiesById[row.entry.id] = row.entry
-    }
-    val scores = cachedEp?.scores.orEmpty()
-    if (scores.isNotEmpty()) {
-        appendTopRankedWantEntries(dao, scores, entitiesById)
-    }
-    val domainEntries = hydrateDomainEntriesFromDao(dao, entitiesById.values.toList())
-    return rankEntriesByOrderings(
-            entries = domainEntries,
-            isPriorityScoped = true,
-            orderings = cachedEp?.orderings.orEmpty(),
-            precomputedScores = scores,
-            addedAtByEntryId = addedAtByEntryId,
-        )
-        .take(HOME_WANT_TO_READ_PREVIEW_LIMIT)
-}
-
-private suspend fun appendTopRankedWantEntries(
-    dao: RocheDao,
-    scores: Map<String, EpRankingEngine.Score>,
-    entitiesById: LinkedHashMap<String, EntryEntity>,
-) {
-    val activeIds = dao.getActiveCollectionEntryIds(WANT_TO_READ_COLLECTION_ID).toHashSet()
-    if (activeIds.isEmpty()) return
-    val missingActive =
-        scores.entries
-            .asSequence()
-            .filter { (id, _) -> id in activeIds && id !in entitiesById }
-            .sortedWith(
-                compareByDescending<Map.Entry<String, EpRankingEngine.Score>> { it.value.mean }
-                    .thenBy { it.key }
+    val domainById =
+        hydrateDomainEntriesFromDao(dao, recentRows.map { it.entry }).associateBy { it.id }
+    return recentRows.mapIndexedNotNull { idx, row ->
+        domainById[row.entry.id]?.let { entry ->
+            RankedCatalogEntry(
+                entry = entry,
+                rank = idx + 1,
+                mean = UNRANKED_PREVIEW_MEAN,
+                variance = UNRANKED_PREVIEW_VARIANCE,
+                scoreOutOfTen = UNRANKED_PREVIEW_SCORE_OUT_OF_TEN,
+                tier = null,
+                addedAt = row.addedAt,
+                isUnranked = true,
             )
-            .take(HOME_WANT_TO_READ_PREVIEW_LIMIT)
-            .map { it.key }
-            .toList()
-    if (missingActive.isEmpty()) return
-    for (entity in dao.getEntriesByIds(missingActive)) {
-        if (entity.mergedIntoId == null) {
-            entitiesById[entity.id] = entity
         }
     }
 }

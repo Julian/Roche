@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     db::Db,
-    domain::CollectionRole,
+    domain::{CollectionRole, EntryKind},
     ranking::{MAX_FOCUSED_CUSTOM_ROUNDS, RANDOM_SEED_EVERY, focused_safety_round_cap},
     service::{CatalogService, ClusterSelectFilter, RankSessionRequest},
     tui_rank::{ClusterRankOutcome, open_system_browser, prompt_cluster_tty},
@@ -52,6 +52,7 @@ async fn print_focused_settlement(
     catalog: &CatalogService<'_>,
     target: &str,
     effective_want: bool,
+    kind_filter: Option<EntryKind>,
     focus_id: &str,
     quit_early: bool,
 ) -> anyhow::Result<()> {
@@ -60,6 +61,7 @@ async fn print_focused_settlement(
             &RankSessionRequest {
                 slug_or_id: target,
                 want: effective_want,
+                kind: kind_filter,
                 focus_id: Some(focus_id),
                 done: true,
                 ..RankSessionRequest::default()
@@ -98,6 +100,7 @@ async fn print_focused_settlement(
 #[allow(clippy::too_many_arguments)]
 fn build_cli_cluster_filter(
     args: &RankArgs,
+    kind_filter: Option<EntryKind>,
     focus_ids: &[String],
     parent_id: Option<&str>,
     skipped_opponents: &HashSet<String>,
@@ -126,6 +129,7 @@ fn build_cli_cluster_filter(
         iteration: eff_iter,
         round_cap: focused_round_cap,
         force_random: skip_requested,
+        kind: kind_filter,
         focus_ids: focus_ids.to_vec(),
         excluded_ids,
         session_faced_ids,
@@ -135,8 +139,10 @@ fn build_cli_cluster_filter(
     }
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) async fn run_rank_cmd(db: &Db, args: &RankArgs) -> anyhow::Result<()> {
     let catalog = CatalogService::new(db);
+    let kind_filter = EntryKind::parse_optional_media_filter(args.kind.as_deref())?;
     let focus_ids = if let Some(ref f) = args.focus {
         let entry = db.catalog().resolve_entry(f, None, None).await?;
         vec![entry.id]
@@ -170,6 +176,7 @@ pub(super) async fn run_rank_cmd(db: &Db, args: &RankArgs) -> anyhow::Result<()>
         force_random_next = false;
         let filter = build_cli_cluster_filter(
             args,
+            kind_filter,
             &focus_ids,
             parent_id.as_deref(),
             &skipped_opponents,
@@ -234,7 +241,15 @@ pub(super) async fn run_rank_cmd(db: &Db, args: &RankArgs) -> anyhow::Result<()>
     if appended > 0
         && let Some(fid) = focus_ids.first()
     {
-        print_focused_settlement(&catalog, &args.target, effective_want, fid, quit_early).await?;
+        print_focused_settlement(
+            &catalog,
+            &args.target,
+            effective_want,
+            kind_filter,
+            fid,
+            quit_early,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -361,6 +376,7 @@ async fn run_draw_finish_cmd(
             let rank_args = RankArgs {
                 target: list_slug,
                 want: false,
+                kind: None,
                 max_k: 5,
                 max_iters: None,
                 focus: Some(finished.id.clone()),

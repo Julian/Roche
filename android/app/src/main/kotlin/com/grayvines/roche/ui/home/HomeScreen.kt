@@ -33,7 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
-import com.grayvines.roche.core.extractCleanDomain
+import com.grayvines.roche.core.WANT_TO_READ_TITLE
 import com.grayvines.roche.core.extractFoundInSources
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.parseDurationToSecondsLong
@@ -66,6 +66,7 @@ import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.inbox.hasThumbnailSource
+import com.grayvines.roche.ui.queue.buildWantMetaCoreParts
 import com.grayvines.roche.ui.reader.formatFoundInQueueSummary
 import com.grayvines.roche.ui.shell.HomeUiState
 import com.grayvines.roche.ui.shell.InProgressItem
@@ -609,12 +610,6 @@ internal fun HomeWantQueueWidget(
                 .take(maxItems)
         }
     val totalCount = state.catalog.wantItemCount
-    val otherWantCount =
-        remember(state.catalog.wantQueues) {
-            state.catalog.wantQueues
-                .filter { it.collectionId != WANT_TO_READ_COLLECTION_ID }
-                .sumOf { it.entryCount }
-        }
     val offlineCount = state.offlineEntryCount
     val offlineLabel = if (offlineCount > 0) "Offline ($offlineCount)" else "Offline"
 
@@ -641,7 +636,6 @@ internal fun HomeWantQueueWidget(
             HomeWantQueueCardBody(
                 previewItems = previewItems,
                 totalCount = totalCount,
-                otherWantCount = otherWantCount,
                 offlineLabel = offlineLabel,
                 isCompactColumn = isCompactColumn,
                 state = state,
@@ -656,7 +650,6 @@ internal fun HomeWantQueueWidget(
 private fun HomeWantQueueCardBody(
     previewItems: List<RankedCatalogEntry>,
     totalCount: Int,
-    otherWantCount: Int,
     offlineLabel: String,
     isCompactColumn: Boolean,
     state: HomeUiState,
@@ -664,7 +657,7 @@ private fun HomeWantQueueCardBody(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val horizontalPadding = if (isCompactColumn) 10.dp else 12.dp
-    val hasNoVisibleItems = previewItems.isEmpty() && otherWantCount == 0
+    val hasNoVisibleItems = previewItems.isEmpty()
     when {
         hasNoVisibleItems && state.isInitialLoading ->
             RocheCardLoadingState(
@@ -678,11 +671,10 @@ private fun HomeWantQueueCardBody(
                 onAction = onAction,
             )
         else ->
-            HomeWantQueuePopulatedBody(
-                previewItems = previewItems,
-                otherWantCount = otherWantCount,
+            HomeWantQueuePreviewList(
+                items = previewItems,
+                totalCount = totalCount,
                 isCompactColumn = isCompactColumn,
-                horizontalPadding = horizontalPadding,
                 state = state,
                 onAction = onAction,
                 onOpenExternalUrl = onOpenExternalUrl,
@@ -724,40 +716,6 @@ private fun HomeWantQueueEmptyCardBody(
 }
 
 @Composable
-private fun HomeWantQueuePopulatedBody(
-    previewItems: List<RankedCatalogEntry>,
-    otherWantCount: Int,
-    isCompactColumn: Boolean,
-    horizontalPadding: Dp,
-    state: HomeUiState,
-    onAction: (MainAction) -> Unit,
-    onOpenExternalUrl: (String) -> Unit,
-) {
-    HomeWantQueuePreviewList(
-        items = previewItems,
-        isCompactColumn = isCompactColumn,
-        state = state,
-        onAction = onAction,
-        onOpenExternalUrl = onOpenExternalUrl,
-    )
-    if (otherWantCount > 0) {
-        val summaryLabel =
-            if (isCompactColumn) {
-                "+${formatIntegerCount(otherWantCount)} more"
-            } else {
-                "+${formatIntegerCount(otherWantCount)} in other Want queues"
-            }
-        HomeQueueFooterRow(
-            label = summaryLabel,
-            showTopDivider = previewItems.isNotEmpty(),
-            horizontalPadding = horizontalPadding,
-            testTag = "home_other_want_queues_row",
-            onClick = { onAction(MainAction.SelectTab(AppTab.QUEUE)) },
-        )
-    }
-}
-
-@Composable
 private fun HomeQueueFooterRow(
     label: String,
     showTopDivider: Boolean,
@@ -794,6 +752,7 @@ private fun HomeQueueFooterRow(
 @Composable
 private fun HomeWantQueuePreviewList(
     items: List<RankedCatalogEntry>,
+    totalCount: Int,
     isCompactColumn: Boolean,
     state: HomeUiState,
     onAction: (MainAction) -> Unit,
@@ -816,7 +775,7 @@ private fun HomeWantQueuePreviewList(
                 } else {
                     onAction(
                         MainAction.OpenCatalogEntryContextSheet(
-                            CatalogEntryContextTarget(entry = item.entry)
+                            buildHomeWantContextTarget(item, totalCount)
                         )
                     )
                 }
@@ -824,6 +783,20 @@ private fun HomeWantQueuePreviewList(
         )
     }
 }
+
+internal fun buildHomeWantContextTarget(
+    item: RankedCatalogEntry,
+    totalCount: Int,
+): CatalogEntryContextTarget =
+    CatalogEntryContextTarget(
+        entry = item.entry,
+        sourceCollectionId = WANT_TO_READ_COLLECTION_ID,
+        sourceCollectionTitle = WANT_TO_READ_TITLE,
+        canModifySourceList = true,
+        canRankInSourceList = totalCount >= 2,
+        isWantQueueSource = true,
+        rank = item.rank,
+    )
 
 private fun resolveHomeWantItemClick(
     want: RankedCatalogEntry,
@@ -945,13 +918,14 @@ private fun HomeWantCatalogPreviewTextColumn(
     }
 }
 
-private fun formatHomeWantMeta(item: RankedCatalogEntry, videoDuration: String?): String =
-    buildList {
-        item.entry.url?.let(::extractCleanDomain)?.takeIf { it.isNotBlank() }?.let(::add)
-        videoDuration?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
-        add(item.entry.kind.displayLabel)
-    }
-    .joinToString(" · ")
+internal fun formatHomeWantMeta(item: RankedCatalogEntry, videoDuration: String?): String =
+    buildWantMetaCoreParts(
+            entry = item.entry,
+            duration = videoDuration,
+            includeReleaseYear = !item.entry.kind.isReaderOpenable,
+            includeCreatorsForReader = false,
+        )
+        .joinToString(" · ")
 
 internal data class HomeBottomLayout(
     val useTwoColumns: Boolean,

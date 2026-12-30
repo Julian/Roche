@@ -59,10 +59,10 @@ pub use catalog::{
     CatalogRepo, CatalogSearchOptions, CollectionGeneratorState, CollectionPageMeta,
     CollectionSummary, ComparedMemberStub, ComparisonRecord, ConsumptionLogView, DiaryKindFilter,
     DiaryQuery, EntryDetailView, EntryIdentifier, LocalDocDbBatch, LocalDocDbBatchResult,
-    LocalDocDbInput, ManualWantQueueBatch, SongDedupApplyPlan, SongDedupIdentifierOp,
-    SongDedupMergeOp, SongDedupMetadataOp, SongDedupSnapshot, UpdateEntryInput, UpsertEntryInput,
-    WantQueueSort, WantSearchMatch, normalize_identifier_scheme, normalize_identifier_value,
-    strip_album_edition_suffix,
+    LocalDocDbInput, SongDedupApplyPlan, SongDedupIdentifierOp, SongDedupMergeOp,
+    SongDedupMetadataOp, SongDedupSnapshot, UnifiedQueueOverviewBatch, UpdateEntryInput,
+    UpsertEntryInput, WantQueueSort, WantSearchMatch, normalize_identifier_scheme,
+    normalize_identifier_value, strip_album_edition_suffix,
 };
 #[cfg(test)]
 pub use catalog::{

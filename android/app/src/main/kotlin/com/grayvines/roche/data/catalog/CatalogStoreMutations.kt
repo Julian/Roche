@@ -20,7 +20,6 @@ import com.grayvines.roche.data.local.deleteMemberWithTombstoneInTx
 import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.local.listSatisfiedRebroadcastIds
 import com.grayvines.roche.model.ConsumptionStatus
-import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ranking.EpRankingEngine
 import java.time.Instant
 import kotlinx.coroutines.withContext
@@ -376,7 +375,6 @@ internal suspend fun deleteConsumptionLogInStore(
 internal suspend fun wantEntryInStore(
     exec: CatalogWriteExecutor,
     input: UpsertCatalogEntryInput,
-    targetQueueIdOrSlug: String?,
 ): String = exec.runWriteTx { ctx ->
     val resolved =
         upsertEntryInDao(
@@ -386,8 +384,7 @@ internal suspend fun wantEntryInStore(
             markDirty = true,
             nodeId = ctx.nodeId,
         )
-    val queueSpec =
-        ensureWantCollectionInDao(exec.dao, input.kind, targetQueueIdOrSlug, ctx.nowIso, ctx.nodeId)
+    val queueSpec = ensureWantCollectionInDao(exec.dao, ctx.nowIso, ctx.nodeId)
     exec.addCollectionMemberInTx(queueSpec, resolved, ctx)
     resolved
 }
@@ -395,15 +392,13 @@ internal suspend fun wantEntryInStore(
 internal suspend fun wantExistingEntryInStore(
     exec: CatalogWriteExecutor,
     entryId: String,
-    overrideKind: EntryKind?,
 ): Pair<String, String>? =
     exec.runWrite(shouldNotify = { it != null }) {
         val dao = exec.dao
         val resolved = followMergedIdInDao(dao, entryId) ?: entryId.trim()
-        dao.getEntryById(resolved)?.let { existing ->
-            val kind = overrideKind ?: EntryKind.fromWireValue(existing.kind)
+        dao.getEntryById(resolved)?.let {
             exec.executeWriteTxLocked { ctx ->
-                val queueSpec = ensureWantCollectionInDao(dao, kind, null, ctx.nowIso, ctx.nodeId)
+                val queueSpec = ensureWantCollectionInDao(dao, ctx.nowIso, ctx.nodeId)
                 exec.addCollectionMemberInTx(queueSpec, resolved, ctx)
                 queueSpec.collectionId to lookupSpecTitleInDao(dao, queueSpec)
             }

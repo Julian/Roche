@@ -350,6 +350,7 @@ data class CollectionRankMeta(
     val title: String,
     val scopeCollectionId: String?,
     val memberCount: Int = 0,
+    val isMixedKindManualList: Boolean = false,
 )
 
 data class MoveCollectionEntryResult(

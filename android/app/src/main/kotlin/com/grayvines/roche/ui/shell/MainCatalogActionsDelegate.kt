@@ -2,7 +2,6 @@ package com.grayvines.roche.ui.shell
 
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
-import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.parseCreatorsCsv
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.stripInlineMathDelimiters
@@ -11,7 +10,6 @@ import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.catalog.buildReleaseTypeMetadataJson
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
-import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.catalog.shouldAutoEnrichCatalogEntry
 import com.grayvines.roche.ui.catalog.shouldAutoEnrichForRanking
 import com.grayvines.roche.ui.ranking.RankSessionFeatureModel
@@ -99,7 +97,11 @@ internal class MainCatalogActionsDelegate(
             is MainAction.ConfirmAbandonDraw ->
                 performAbandonDraw(action.collectionId, action.notes)
             is MainAction.StartRankingSession ->
-                rankSessionFeature.startSession(action.collectionIdOrSlug, action.focusEntryId)
+                rankSessionFeature.startSession(
+                    action.collectionIdOrSlug,
+                    action.focusEntryId,
+                    action.kindFilter,
+                )
             else -> return false
         }
         return true
@@ -286,20 +288,9 @@ internal class MainCatalogActionsDelegate(
             removeFromWantQueuesWithUndo(existingWantCols, entryId, label = DEFAULT_QUEUE_LABEL)
             return
         }
-        val entry = host.peekCachedEntry(entryId) ?: host.repository.inbox.loadInboxEntry(entryId)
-        val isVideo = entry != null && isVideoEntryForQueue(entry)
         runSuspendCatching {
-            if (isVideo) {
-                val queued =
-                    host.repository.catalog.wantExistingEntry(
-                        entryId = entryId,
-                        overrideKind = EntryKind.VIDEO,
-                    )
-                queued?.second ?: "Want: Videos"
-            } else {
-                host.repository.catalog.addCollectionEntry(WANT_TO_READ_COLLECTION_ID, entryId)
-                DEFAULT_QUEUE_LABEL
-            }
+            host.repository.catalog.addCollectionEntry(WANT_TO_READ_COLLECTION_ID, entryId)
+            DEFAULT_QUEUE_LABEL
         }
             .onSuccess { queueLabel ->
                 host.showStatusMessage("Added to ${stripInlineMathDelimiters(queueLabel)}")
@@ -310,9 +301,6 @@ internal class MainCatalogActionsDelegate(
                 )
             }
     }
-
-    private fun isVideoEntryForQueue(entry: InboxEntry): Boolean =
-        entry.isVideo || extractYoutubeVideoId(entry.url) != null
 
     private suspend fun removeFromWantQueuesWithUndo(
         collectionIds: List<String>,
@@ -474,24 +462,42 @@ internal class MainCatalogActionsDelegate(
         }
         val displayTitle = stripInlineMathDelimiters(cleanTitle)
         if (!action.addToWant && !action.addToListOnly && action.rankAfterLog) {
-            val rankTarget = targetListId ?: action.kind.systemListSlug
-            if (!rankSessionFeature.openSession(rankTarget, entryId)) {
-                host.showStatusMessage(
-                    "Logged \"$displayTitle\" (rank #1 — log at least 2 items to compare)"
-                )
-            }
+            openQuickLogRankSession(action, targetListId, entryId, displayTitle)
         } else {
-            val verb =
-                when {
-                    action.addToListOnly -> "Added to ${listLabel ?: "list"}"
-                    action.addToWant && listLabel != null -> "Added to Queue & $listLabel"
-                    action.addToWant -> "Added to Queue"
-                    action.status == ConsumptionStatus.STARTED -> "Started (In Progress)"
-                    else -> "Logged to Diary"
-                }
+            val verb = formatQuickLogSavedVerb(action, listLabel)
             host.showStatusMessage("$verb · $displayTitle")
         }
     }
+
+    private suspend fun openQuickLogRankSession(
+        action: MainAction.SubmitQuickLog,
+        targetListId: String?,
+        entryId: String,
+        displayTitle: String,
+    ) {
+        val preferredTarget = targetListId?.takeUnless { it == STARRED_COLLECTION_ID }
+        val openedPreferred =
+            preferredTarget != null && rankSessionFeature.openSession(preferredTarget, entryId)
+        val openedRank =
+            openedPreferred || rankSessionFeature.openSession(action.kind.systemListSlug, entryId)
+        if (!openedRank) {
+            host.showStatusMessage(
+                "Logged \"$displayTitle\" (rank #1 — log at least 2 items to compare)"
+            )
+        }
+    }
+
+    private fun formatQuickLogSavedVerb(
+        action: MainAction.SubmitQuickLog,
+        listLabel: String?,
+    ): String =
+        when {
+            action.addToListOnly -> "Added to ${listLabel ?: "list"}"
+            action.addToWant && listLabel != null -> "Added to Queue & $listLabel"
+            action.addToWant -> "Added to Queue"
+            action.status == ConsumptionStatus.STARTED -> "Started (In Progress)"
+            else -> "Logged to Diary"
+        }
 
     private suspend fun performCreateCustomList(rawTitle: String) {
         runSuspendCatching { host.repository.catalog.createCustomList(rawTitle) }

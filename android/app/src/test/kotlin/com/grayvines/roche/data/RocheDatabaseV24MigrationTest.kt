@@ -13,6 +13,7 @@ import com.grayvines.roche.data.local.MIGRATION_24_25
 import com.grayvines.roche.data.local.MIGRATION_25_26
 import com.grayvines.roche.data.local.MIGRATION_26_27
 import com.grayvines.roche.data.local.MIGRATION_27_28
+import com.grayvines.roche.data.local.MIGRATION_28_29
 import com.grayvines.roche.data.local.RocheDatabase
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -53,6 +54,7 @@ class RocheDatabaseV24MigrationTest {
                         MIGRATION_25_26,
                         MIGRATION_26_27,
                         MIGRATION_27_28,
+                        MIGRATION_28_29,
                     )
                     .addCallback(RocheDatabase.schemaCallback())
                     .build()

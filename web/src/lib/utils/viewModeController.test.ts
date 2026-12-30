@@ -46,7 +46,7 @@ describe('ScopedViewModeController query serialization', () => {
       getDefaultConfig: () => ({ mode: 'list', showLabels: true, columns: null }),
     });
 
-    ctrl.saveModeFor('diary:default', { mode: 'list', showLabels: true, columns: null }, 'grid');
+    ctrl.setMode('grid');
     router.search = '?view=list';
 
     expect(ctrl.mode).toBe('list');
@@ -57,67 +57,29 @@ describe('ScopedViewModeController query serialization', () => {
     });
   });
 
-  it('applyQueryParamsFor handles multi-scope serialization, resets, param drops, and strips stale params', () => {
-    router.search = '?queue=q1&view=grid&labels=0&cols=5';
-    const ctrl = createScopedViewMode();
-    const listDefault = { mode: 'list' as const, showLabels: true, columns: null };
-    const gridDefault = { mode: 'grid' as const, showLabels: false, columns: null };
+  it('setMode, setShowLabels, and setColumns clean up legacy and stale URL params', () => {
+    router.pathname = '/queue';
+    router.search = '?kind=book&view=gallery&labels=0&cols=5';
 
-    // Preserves grid params when staying in grid mode
-    const spKeep = new URLSearchParams({ queue: 'q1' });
-    ctrl.applyQueryParamsFor(spKeep, {
-      scopeKey: 'queue:q1',
-      defaultConfig: listDefault,
-      fallbackMode: 'grid',
+    const ctrl = createScopedViewMode({
+      getScopeKey: () => 'queue:kind:book',
+      getDefaultConfig: () => ({ mode: 'list', showLabels: true, columns: null }),
     });
-    expect(spKeep.toString()).toBe('queue=q1&view=grid&labels=0&cols=5');
 
-    // Drops labels/cols selectively when requested (and deletes stale values already on sp)
-    const spDropLabels = new URLSearchParams('queue=q1&view=grid&labels=0&cols=5');
-    ctrl.applyQueryParamsFor(spDropLabels, {
-      scopeKey: 'queue:q1',
-      defaultConfig: listDefault,
-      fallbackMode: 'grid',
-      dropLabelsParam: true,
-    });
-    expect(spDropLabels.toString()).toBe('queue=q1&view=grid&cols=5');
+    expect(ctrl.mode).toBe('grid');
+    expect(ctrl.showLabels).toBe(false);
 
-    const spDropCols = new URLSearchParams('queue=q1&view=grid&labels=0&cols=5');
-    ctrl.applyQueryParamsFor(spDropCols, {
-      scopeKey: 'queue:q1',
-      defaultConfig: listDefault,
-      fallbackMode: 'grid',
-      dropColsParam: true,
-    });
-    expect(spDropCols.toString()).toBe('queue=q1&view=grid&labels=0');
+    // Toggling labels ON strips ?labels= and normalizes legacy ?view=gallery -> ?view=grid
+    ctrl.setShowLabels(true);
+    expect(router.search).toBe('?kind=book&view=grid&cols=5');
 
-    // Drops grid params when switching explicitly to list (deleting stale labels/cols on sp)
-    const spList = new URLSearchParams('queue=q1&view=grid&labels=0&cols=5');
-    ctrl.applyQueryParamsFor(spList, {
-      scopeKey: 'queue:q1',
-      defaultConfig: gridDefault,
-      explicitView: 'list',
-    });
-    expect(spList.toString()).toBe('queue=q1&view=list');
+    // Setting columns strips ?cols= while preserving unrelated params
+    ctrl.setColumns(4);
+    expect(router.search).toBe('?kind=book&view=grid');
 
-    // Deletes stale view/labels/cols when resolved mode matches default with no saved override
-    const spDefault = new URLSearchParams('queue=q1&view=grid&labels=0&cols=5');
-    ctrl.applyQueryParamsFor(spDefault, {
-      scopeKey: 'queue:q1',
-      defaultConfig: listDefault,
-      explicitView: 'list',
-    });
-    expect(spDefault.toString()).toBe('queue=q1');
-
-    // Resets to saved/default mode without carrying stale labels/cols
-    ctrl.saveModeFor('queue:q2', listDefault, 'grid');
-    const spReset = new URLSearchParams('queue=q2&labels=0&cols=5');
-    ctrl.applyQueryParamsFor(spReset, {
-      scopeKey: 'queue:q2',
-      defaultConfig: listDefault,
-      reset: true,
-    });
-    expect(spReset.toString()).toBe('queue=q2&view=grid');
+    // Returning to default list clears ?view= cleanly
+    ctrl.setMode('list');
+    expect(router.search).toBe('?kind=book');
   });
 
   it('preserveViewParam keeps non-layout ?view= params intact while stripping grid params only when present', () => {

@@ -30,7 +30,6 @@ export interface ScopedViewModeOptions {
   getDefaultConfig?: () => ViewModeConfig;
   getAspect?: () => ArtworkAspect;
   variant?: WebGridVariant;
-  onSyncUrl?: (nextMode: ViewMode) => void;
   /** When returning true, preserves the existing `?view=` param (e.g. BoardsPage `?view=dismissed`). */
   preserveViewParam?: (query: URLSearchParams) => boolean;
 }
@@ -39,16 +38,6 @@ export interface EmittedViewQueryParams {
   view: ViewMode | undefined;
   labels: string | undefined;
   cols: string | undefined;
-}
-
-export interface ScopedQueryParamsForOptions {
-  scopeKey: string | null;
-  defaultConfig: ViewModeConfig;
-  explicitView?: ViewMode | null;
-  reset?: boolean;
-  fallbackMode?: ViewMode;
-  dropLabelsParam?: boolean;
-  dropColsParam?: boolean;
 }
 
 export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
@@ -65,7 +54,7 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
       opts.getDefaultConfig ? opts.getDefaultConfig() : DEFAULT_LIST_CONFIG,
     );
     aspect = $derived<ArtworkAspect>(opts.getAspect ? opts.getAspect() : 'square');
-    savedOverride = $derived(this.readSavedFor(this.scopeKey));
+    savedOverride = $derived(this.#readSaved(this.scopeKey));
     config = $derived<ViewModeConfig>(
       resolveViewConfig({
         urlOverride: this.urlOverride,
@@ -75,15 +64,15 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
     );
     mode = $derived<ViewMode>(this.config.mode);
     showLabels = $derived<boolean>(this.config.showLabels);
-    maxColumns = $derived<number>(this.maxColumnsFor(this.scopeKey, this.showLabels));
+    maxColumns = $derived<number>(this.#maxColumns(this.scopeKey, this.showLabels));
     effectiveCustomColumns = $derived<number | null>(
-      this.effectiveCustomColumnsFor(this.scopeKey, this.config),
+      this.#effectiveCustomColumns(this.scopeKey, this.config),
     );
     effectiveColumns = $derived<number>(
-      this.effectiveColumnsFor(this.scopeKey, this.config, this.aspect),
+      this.#effectiveColumns(this.scopeKey, this.config, this.aspect),
     );
     tileDensity = $derived<WebTileDensity>(
-      this.tileDensityFor(this.scopeKey, this.effectiveColumns, this.showLabels),
+      this.#tileDensity(this.scopeKey, this.effectiveColumns, this.showLabels),
     );
     #emittedViewParam = $derived(
       resolveEmittedViewParam({
@@ -105,24 +94,12 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
         : undefined,
     );
 
-    readSavedFor(scopeKey: string | null): ViewModeOverride | null {
+    #readSaved(scopeKey: string | null): ViewModeOverride | null {
       if (!scopeKey) return null;
       if (scopeKey in this.#savedOverrides) {
         return this.#savedOverrides[scopeKey] ?? null;
       }
       return readSavedViewOverride(scopeKey);
-    }
-
-    resolveFor(
-      scopeKey: string | null,
-      defaultConfig: ViewModeConfig,
-      effectiveUrlOverride: ViewModeOverride | null = this.urlOverride,
-    ): ViewModeConfig {
-      return resolveViewConfig({
-        urlOverride: effectiveUrlOverride,
-        savedOverride: this.readSavedFor(scopeKey),
-        defaultConfig,
-      });
     }
 
     #viewportWidth(): number {
@@ -142,7 +119,7 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
       return this.#containerWidths[scopeKey] ?? null;
     }
 
-    maxColumnsFor(scopeKey: string | null, showLabels: boolean): number {
+    #maxColumns(scopeKey: string | null, showLabels: boolean): number {
       const width = this.#containerWidthFor(scopeKey) ?? this.#viewportWidth();
       return resolveMaxWebColumns(width, showLabels);
     }
@@ -151,7 +128,7 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
       return `${scopeKey}:${showLabels ? 1 : 0}:${aspect}`;
     }
 
-    autoColumnsFor(
+    #autoColumns(
       scopeKey: string | null,
       config: ViewModeConfig,
       aspect: ArtworkAspect,
@@ -176,25 +153,25 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
       return estimateDefaultWebColumns(viewportW, aspect, config.showLabels, gridVariant);
     }
 
-    effectiveCustomColumnsFor(scopeKey: string | null, config: ViewModeConfig): number | null {
+    #effectiveCustomColumns(scopeKey: string | null, config: ViewModeConfig): number | null {
       if (config.columns === null) return null;
-      return Math.min(config.columns, this.maxColumnsFor(scopeKey, config.showLabels));
+      return Math.min(config.columns, this.#maxColumns(scopeKey, config.showLabels));
     }
 
-    effectiveColumnsFor(
+    #effectiveColumns(
       scopeKey: string | null,
       config: ViewModeConfig,
       aspect: ArtworkAspect,
     ): number {
-      const custom = this.effectiveCustomColumnsFor(scopeKey, config);
+      const custom = this.#effectiveCustomColumns(scopeKey, config);
       if (custom !== null) return custom;
       return Math.min(
-        this.autoColumnsFor(scopeKey, config, aspect),
-        this.maxColumnsFor(scopeKey, config.showLabels),
+        this.#autoColumns(scopeKey, config, aspect),
+        this.#maxColumns(scopeKey, config.showLabels),
       );
     }
 
-    tileDensityFor(
+    #tileDensity(
       scopeKey: string | null,
       columns: number,
       showLabels: boolean,
@@ -203,12 +180,10 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
       return resolveWebTileDensity(width, columns, showLabels);
     }
 
-    recordGridLayoutFor(
-      scopeKey: string | null,
-      config: ViewModeConfig,
-      aspect: ArtworkAspect,
-      layout: ObservedGridLayout,
-    ): void {
+    recordGridLayout = (layout: ObservedGridLayout): void => {
+      const scopeKey = this.scopeKey;
+      const config = this.config;
+      const aspect = this.aspect;
       if (!scopeKey || layout.containerWidth <= 0) return;
       const widthChanged = this.#containerWidths[scopeKey] !== layout.containerWidth;
       if (widthChanged) {
@@ -234,70 +209,11 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
           this.#observedAutoColumns = { ...this.#observedAutoColumns, [key]: clamped };
         }
       }
-    }
-
-    recordGridLayout = (layout: ObservedGridLayout): void => {
-      this.recordGridLayoutFor(this.scopeKey, this.config, this.aspect, layout);
     };
 
     #persistOverride(scopeKey: string, next: ViewModeOverride | null): void {
       writeSavedViewOverride(scopeKey, next);
       this.#savedOverrides = { ...this.#savedOverrides, [scopeKey]: next };
-    }
-
-    saveModeFor(scopeKey: string, defaultConfig: ViewModeConfig, nextMode: ViewMode): void {
-      const next = updateOverrideMode(this.readSavedFor(scopeKey), nextMode, defaultConfig);
-      this.#persistOverride(scopeKey, next);
-    }
-
-    saveShowLabelsFor(
-      scopeKey: string,
-      defaultConfig: ViewModeConfig,
-      nextShowLabels: boolean,
-    ): void {
-      const next = updateOverrideShowLabels(
-        this.readSavedFor(scopeKey),
-        nextShowLabels,
-        defaultConfig,
-      );
-      this.#persistOverride(scopeKey, next);
-    }
-
-    saveColumnsFor(
-      scopeKey: string,
-      defaultConfig: ViewModeConfig,
-      config: ViewModeConfig,
-      aspect: ArtworkAspect,
-      nextColumns: number,
-    ): void {
-      const maxCols = this.maxColumnsFor(scopeKey, config.showLabels);
-      const bounded = Math.min(clampGridColumns(nextColumns), maxCols);
-      const autoCols = this.autoColumnsFor(scopeKey, { ...config, columns: null }, aspect);
-      const next = updateOverrideColumns(
-        this.readSavedFor(scopeKey),
-        bounded,
-        defaultConfig,
-        autoCols,
-      );
-      this.#persistOverride(scopeKey, next);
-    }
-
-    #emittedParamFor(params: ScopedQueryParamsForOptions): ViewMode | undefined {
-      const saved = this.readSavedFor(params.scopeKey);
-      const savedMode = saved?.mode ?? null;
-      const resolved = params.explicitView
-        ? params.explicitView
-        : params.reset
-          ? (savedMode ?? params.defaultConfig.mode)
-          : (params.fallbackMode ?? this.resolveFor(params.scopeKey, params.defaultConfig).mode);
-      return resolveEmittedViewParam({
-        mode: resolved,
-        defaultMode: params.defaultConfig.mode,
-        savedMode:
-          params.explicitView && params.explicitView === params.defaultConfig.mode
-            ? null
-            : savedMode,
-      });
     }
 
     emittedQueryParams(params?: { scopeChanged?: boolean }): EmittedViewQueryParams {
@@ -311,56 +227,7 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
       };
     }
 
-    #emittedQueryParamsFor(params: ScopedQueryParamsForOptions): EmittedViewQueryParams {
-      const view = this.#emittedParamFor(params);
-      const resolvedMode =
-        params.explicitView ??
-        params.fallbackMode ??
-        this.resolveFor(params.scopeKey, params.defaultConfig).mode;
-      const preserveGridParams = !params.reset && resolvedMode === 'grid';
-      return {
-        view,
-        labels:
-          preserveGridParams &&
-          !params.dropLabelsParam &&
-          this.urlOverride?.showLabels !== undefined
-            ? this.urlOverride.showLabels
-              ? '1'
-              : '0'
-            : undefined,
-        cols:
-          preserveGridParams &&
-          !params.dropColsParam &&
-          this.urlOverride?.columns !== undefined
-            ? String(this.urlOverride.columns)
-            : undefined,
-      };
-    }
-
-    applyQueryParamsFor(sp: URLSearchParams, params: ScopedQueryParamsForOptions): void {
-      const emitted = this.#emittedQueryParamsFor(params);
-      if (emitted.view) {
-        sp.set('view', emitted.view);
-      } else {
-        sp.delete('view');
-      }
-      if (emitted.labels) {
-        sp.set('labels', emitted.labels);
-      } else {
-        sp.delete('labels');
-      }
-      if (emitted.cols) {
-        sp.set('cols', emitted.cols);
-      } else {
-        sp.delete('cols');
-      }
-    }
-
     #syncUrlForMode(nextMode: ViewMode): void {
-      if (opts.onSyncUrl) {
-        opts.onSyncUrl(nextMode);
-        return;
-      }
       const sp = new URLSearchParams(router.route.query);
       if (opts.preserveViewParam?.(sp)) {
         if (nextMode === 'list' && (sp.has('labels') || sp.has('cols'))) {
@@ -389,19 +256,25 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
 
     setMode = (nextMode: ViewMode): void => {
       if (!this.scopeKey) return;
-      this.saveModeFor(this.scopeKey, this.defaultConfig, nextMode);
+      const next = updateOverrideMode(this.#readSaved(this.scopeKey), nextMode, this.defaultConfig);
+      this.#persistOverride(this.scopeKey, next);
       this.#syncUrlForMode(nextMode);
     };
 
     setShowLabels = (nextShowLabels: boolean): void => {
       if (!this.scopeKey) return;
-      this.saveShowLabelsFor(this.scopeKey, this.defaultConfig, nextShowLabels);
+      const next = updateOverrideShowLabels(
+        this.#readSaved(this.scopeKey),
+        nextShowLabels,
+        this.defaultConfig,
+      );
+      this.#persistOverride(this.scopeKey, next);
       const sp = new URLSearchParams(router.route.query);
       const isLegacyGalleryParam = sp.get('view')?.trim().toLowerCase() === 'gallery';
       if (sp.has('labels') || isLegacyGalleryParam) {
         sp.delete('labels');
         if (isLegacyGalleryParam) {
-          const savedAfter = this.readSavedFor(this.scopeKey);
+          const savedAfter = this.#readSaved(this.scopeKey);
           const emitted = resolveEmittedViewParam({
             mode: 'grid',
             defaultMode: this.defaultConfig.mode,
@@ -419,13 +292,20 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
 
     setColumns = (nextColumns: number): void => {
       if (!this.scopeKey) return;
-      this.saveColumnsFor(
+      const maxCols = this.#maxColumns(this.scopeKey, this.config.showLabels);
+      const bounded = Math.min(clampGridColumns(nextColumns), maxCols);
+      const autoCols = this.#autoColumns(
         this.scopeKey,
-        this.defaultConfig,
-        this.config,
+        { ...this.config, columns: null },
         this.aspect,
-        nextColumns,
       );
+      const next = updateOverrideColumns(
+        this.#readSaved(this.scopeKey),
+        bounded,
+        this.defaultConfig,
+        autoCols,
+      );
+      this.#persistOverride(this.scopeKey, next);
       const sp = new URLSearchParams(router.route.query);
       if (sp.has('cols')) {
         sp.delete('cols');

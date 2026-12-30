@@ -1,6 +1,7 @@
 package com.grayvines.roche.ui
 
 import androidx.lifecycle.viewModelScope
+import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.data.SearchScopeFilter
 import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.WorkspaceSearchResult
@@ -9,7 +10,6 @@ import com.grayvines.roche.data.catalog.CatalogSearchPageResult
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.local.CollectionEntryEntity
-import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
@@ -373,6 +373,7 @@ class SearchFeedMatchesTest {
     fun `Queue hydrates non-want-to-read feed titles and filters inProgress items across feeds notes and kind`() =
         runTest {
             val dao = env.database.dao()
+            env.repository.catalog.ensureSystemSeeded()
             dao.upsertFeed(
                 FeedRow(
                     id = "f-yt",
@@ -391,22 +392,6 @@ class SearchFeedMatchesTest {
                     updatedAt = "2026-10-01T10:00:00Z",
                 )
             )
-            dao.upsertEntry(
-                EntryEntity(
-                    id = "want-watch",
-                    kind = "collection",
-                    title = "Want to Watch",
-                    createdAt = "2026-10-01T00:00:00Z",
-                    updatedAt = "2026-10-01T00:00:00Z",
-                )
-            )
-            dao.upsertCollectionSpec(
-                CollectionSpecEntity(
-                    collectionId = "want-watch",
-                    slug = "want-to-watch",
-                    role = "want",
-                )
-            )
             dao.upsertCollectionEntries(
                 listOf(
                     CollectionEntryEntity(
@@ -415,7 +400,7 @@ class SearchFeedMatchesTest {
                         addedAt = "2026-10-01T10:00:00Z",
                     ),
                     CollectionEntryEntity(
-                        collectionId = "want-watch",
+                        collectionId = WANT_TO_READ_COLLECTION_ID,
                         entryId = "vid-1",
                         addedAt = "2026-10-02T10:00:00Z",
                     ),
@@ -423,7 +408,7 @@ class SearchFeedMatchesTest {
             )
 
             val vm = createViewModel()
-            vm.dispatch(MainAction.OpenWantQueue("want-watch"))
+            vm.dispatch(MainAction.OpenWantQueue())
             val queueJob = launch(testDispatcher) { vm.queueState.collect {} }
             try {
                 val loaded =
@@ -495,6 +480,7 @@ class SearchFeedMatchesTest {
     fun `Search loads feeds from SearchDomainData and FilterByFeed closes Search overlay`() =
         runTest {
             val dao = env.database.dao()
+            env.repository.catalog.ensureSystemSeeded()
             dao.upsertFeed(
                 FeedRow(
                     id = "f-stratechery",

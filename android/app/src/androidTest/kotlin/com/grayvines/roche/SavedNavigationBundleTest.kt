@@ -37,7 +37,6 @@ class SavedNavigationBundleTest {
                 activeFilter = InboxFilter.ALL,
                 searchQuery = "navigation3",
                 selectedCatalogCollectionId = "col-1",
-                selectedWantCollectionId = "want-1",
                 selectedBoardId = "board-hn",
                 boardStreamFilter = BoardStreamFilter.DISMISSED,
             )

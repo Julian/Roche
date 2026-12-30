@@ -204,8 +204,15 @@ internal constructor(
     suspend fun resolveProvisionalFocusRank(
         collectionIdOrSlug: String,
         focusEntryId: String,
+        kindFilter: EntryKind? = null,
     ): ProvisionalFocusRank? = runSeededRead {
-        resolveProvisionalFocusRankInStoreDao(dao, epScoreCache, collectionIdOrSlug, focusEntryId)
+        resolveProvisionalFocusRankInStoreDao(
+            dao,
+            epScoreCache,
+            collectionIdOrSlug,
+            focusEntryId,
+            kindFilter,
+        )
     }
 
     suspend fun setCollectionGeneratorEnabled(
@@ -279,15 +286,11 @@ internal constructor(
     suspend fun deleteConsumptionLog(logId: String): Boolean =
         deleteConsumptionLogInStore(writeExecutor, logId)
 
-    suspend fun wantEntry(
-        input: UpsertCatalogEntryInput,
-        targetQueueIdOrSlug: String? = null,
-    ): String = wantEntryInStore(writeExecutor, input, targetQueueIdOrSlug)
+    suspend fun wantEntry(input: UpsertCatalogEntryInput): String =
+        wantEntryInStore(writeExecutor, input)
 
-    suspend fun wantExistingEntry(
-        entryId: String,
-        overrideKind: EntryKind? = null,
-    ): Pair<String, String>? = wantExistingEntryInStore(writeExecutor, entryId, overrideKind)
+    suspend fun wantExistingEntry(entryId: String): Pair<String, String>? =
+        wantExistingEntryInStore(writeExecutor, entryId)
 
     suspend fun createCustomList(
         title: String,
@@ -364,6 +367,7 @@ internal constructor(
         collectionIdOrSlug: String,
         focusEntryId: String? = null,
         excludedSamplePadding: Int = 0,
+        kindFilter: EntryKind? = null,
     ): RankCandidatePoolSnapshot? = runSeededRead {
         loadRankCandidatePoolSnapshotInStoreDao(
             dao,
@@ -371,6 +375,7 @@ internal constructor(
             collectionIdOrSlug,
             focusEntryId,
             excludedSamplePadding,
+            kindFilter,
         )
     }
 
@@ -412,6 +417,7 @@ internal constructor(
         minConfusability: Double = EpRankingEngine.MIN_CONFUSABILITY,
         unrestrictedRandomSeed: Boolean = false,
         focused: FocusedRankSessionConfig = FocusedRankSessionConfig(),
+        kindFilter: EntryKind? = null,
     ): RankClusterSelection = runSeededRead {
         val query =
             RankClusterQuery(
@@ -423,6 +429,7 @@ internal constructor(
                 minConfusability = minConfusability,
                 unrestrictedRandomSeed = unrestrictedRandomSeed,
                 focused = focused,
+                kindFilter = kindFilter,
             )
         selectNextRankClusterInStoreDao(dao, epScoreCache, collectionIdOrSlug, query, seeder.random)
     }
@@ -437,6 +444,7 @@ internal constructor(
         minConfusability: Double = EpRankingEngine.MIN_CONFUSABILITY,
         unrestrictedRandomSeed: Boolean = false,
         focused: FocusedRankSessionConfig = FocusedRankSessionConfig(),
+        kindFilter: EntryKind? = null,
     ): List<RankClusterCandidate> =
         selectNextRankClusterWithReason(
                 collectionIdOrSlug = collectionIdOrSlug,
@@ -448,14 +456,26 @@ internal constructor(
                 minConfusability = minConfusability,
                 unrestrictedRandomSeed = unrestrictedRandomSeed,
                 focused = focused,
+                kindFilter = kindFilter,
             )
             .candidates
 
     suspend fun resolveCollectionRankMeta(
         collectionIdOrSlug: String,
         includeMemberCount: Boolean = true,
+        kindFilter: EntryKind? = null,
     ): CollectionRankMeta? = runSeededRead {
-        resolveCollectionRankMetaInDao(dao, epScoreCache, collectionIdOrSlug, includeMemberCount)
+        resolveCollectionRankMetaInDao(
+            dao,
+            epScoreCache,
+            collectionIdOrSlug,
+            includeMemberCount,
+            kindFilter,
+        )
+    }
+
+    suspend fun resolveEntryKind(entryId: String): EntryKind? = runSeededRead {
+        resolveEntryKindInDao(dao, entryId)
     }
 
     suspend fun resolveEntrySystemListSlug(entryId: String): String? = runSeededRead {
@@ -466,6 +486,7 @@ internal constructor(
         entryId: String,
         preferredCollectionIdOrSlug: String? = null,
         includeNeighbors: Boolean = true,
+        kindFilter: EntryKind? = null,
     ): RankSettlementSummary? = runSeededRead {
         resolveEntrySettlementInStoreDao(
             dao,
@@ -473,6 +494,7 @@ internal constructor(
             entryId,
             preferredCollectionIdOrSlug,
             includeNeighbors,
+            kindFilter,
         )
     }
 

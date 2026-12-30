@@ -6,7 +6,6 @@ import com.grayvines.roche.core.SCHEME_FEED_GUID
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_CONSUMPTION_LOG
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
-import com.grayvines.roche.core.WANT_TO_READ_BASE_SLUGS
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_SLUG
 import com.grayvines.roche.core.WANT_TO_READ_TITLE
@@ -26,7 +25,6 @@ import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.parseIsoInstant
 import com.grayvines.roche.core.sanitizeHttpUrl
 import com.grayvines.roche.core.stripAlbumEditionSuffix
-import com.grayvines.roche.core.systemCollectionUuid
 import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.ConsumptionLogEntity
@@ -557,37 +555,18 @@ internal suspend fun removeFromWantQueuesInDao(
 
 internal suspend fun ensureWantCollectionInDao(
     dao: RocheDao,
-    kind: EntryKind,
-    targetQueueIdOrSlug: String?,
     nowIso: String,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
 ): CollectionSpecEntity {
-    val explicit = targetQueueIdOrSlug?.trim()?.takeIf { it.isNotEmpty() }
-    val rawBase =
-        explicit?.removePrefix("want:")?.lowercase(Locale.ROOT)?.replace('-', '_')
-            ?: kind.systemListSlug
-    val isWantToRead =
-        explicit == null && (kind == EntryKind.ARTICLE || kind == EntryKind.PAPER) ||
-            rawBase in WANT_TO_READ_BASE_SLUGS
-    val baseSlug =
-        if (isWantToRead) {
-            "read"
-        } else {
-            EntryKind.fromFlexibleAlias(rawBase)?.systemListSlug ?: rawBase
-        }
-    val wantSlug = if (isWantToRead) WANT_TO_READ_SLUG else "want:$baseSlug"
-    val title = if (isWantToRead) WANT_TO_READ_TITLE else kind.defaultWantQueueTitle
-    val existing =
-        explicit?.let { dao.getCollectionSpecById(it) ?: dao.getCollectionSpecBySlug(it) }
-            ?: dao.getCollectionSpecBySlug(wantSlug)
+    val existing = dao.getCollectionSpecById(WANT_TO_READ_COLLECTION_ID)
     if (existing != null) {
-        if (dao.getEntryById(existing.collectionId) == null) {
+        if (dao.getEntryById(WANT_TO_READ_COLLECTION_ID) == null) {
             val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
             dao.upsertEntry(
                 EntryEntity(
-                    id = existing.collectionId,
+                    id = WANT_TO_READ_COLLECTION_ID,
                     kind = EntryKind.COLLECTION.wireValue,
-                    title = title,
+                    title = WANT_TO_READ_TITLE,
                     createdAt = nowIso,
                     updatedAt = nowIso,
                     hlc = hlc,
@@ -598,19 +577,18 @@ internal suspend fun ensureWantCollectionInDao(
         return existing
     }
 
-    val id = systemCollectionUuid(wantSlug)
     val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
     val spec =
         CollectionSpecEntity(
-            collectionId = id,
-            slug = wantSlug,
+            collectionId = WANT_TO_READ_COLLECTION_ID,
+            slug = WANT_TO_READ_SLUG,
             role = CollectionRole.WANT.wireValue,
         )
     dao.upsertEntry(
         EntryEntity(
-            id = id,
+            id = WANT_TO_READ_COLLECTION_ID,
             kind = EntryKind.COLLECTION.wireValue,
-            title = title,
+            title = WANT_TO_READ_TITLE,
             createdAt = nowIso,
             updatedAt = nowIso,
             hlc = hlc,
@@ -618,7 +596,9 @@ internal suspend fun ensureWantCollectionInDao(
         )
     )
     dao.upsertCollectionSpec(spec)
-    dao.insertEntryIdentifierIgnore(EntryIdentifierEntity("slug", wantSlug, id))
+    dao.insertEntryIdentifierIgnore(
+        EntryIdentifierEntity("slug", WANT_TO_READ_SLUG, WANT_TO_READ_COLLECTION_ID)
+    )
     return spec
 }
 

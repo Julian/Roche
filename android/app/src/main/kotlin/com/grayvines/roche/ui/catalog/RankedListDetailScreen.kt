@@ -93,14 +93,12 @@ internal fun RankedListDetailPane(
 ) {
     val canEditManualList = isEditableManualUserList(activeList)
     val activeDraw = state.catalog.generatorFor(activeList.collectionId)?.currentDraw
-    val effectiveTotalCount =
-        if (collectionState.isLoaded) collectionState.totalCount else activeList.entryCount
 
     RankedDetailBody(
         activeList = activeList,
         activeDraw = activeDraw,
         canEditManualList = canEditManualList,
-        canRankInList = effectiveTotalCount >= 2,
+        canRankInList = resolveCanRankList(activeList, collectionState),
         collectionState = collectionState,
         presentation = presentation,
         readableIds = state.readableEntryIds,
@@ -407,6 +405,7 @@ internal fun ListDetailHeaderActions(
     list: CatalogListSummary,
     canRank: Boolean,
     canEditManualList: Boolean,
+    selectedKind: EntryKind? = null,
     onRenameList: () -> Unit = {},
     onDeleteList: () -> Unit = {},
     onAction: (MainAction) -> Unit,
@@ -415,12 +414,19 @@ internal fun ListDetailHeaderActions(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (canRank) {
+        if (canRank && list.collectionId != STARRED_COLLECTION_ID) {
             HeaderActionButton(
                 label = "Rank",
                 style = RocheButtonStyle.PRIMARY,
                 horizontalPadding = 12.dp,
-                onClick = { onAction(MainAction.StartRankingSession(list.collectionId)) },
+                onClick = {
+                    onAction(
+                        MainAction.StartRankingSession(
+                            collectionIdOrSlug = list.collectionId,
+                            kindFilter = selectedKind,
+                        )
+                    )
+                },
                 modifier = Modifier.testTag("companion_rank_list_btn"),
             )
         }
@@ -736,6 +742,7 @@ private fun LazyListScope.rankedDetailEntryItems(
             item = item,
             activeList = activeList,
             canRankInList = resolveRowCanRank(item, collectionState, activeList, canRankInList),
+            selectedKind = collectionState.selectedKind,
             readableIds = readableIds,
             subscribedFeedIds = subscribedFeedIds,
             isWide = isWide,
@@ -749,12 +756,47 @@ private fun LazyListScope.rankedDetailEntryItems(
     }
 }
 
+internal fun resolveCanRankList(
+    activeList: CatalogListSummary?,
+    collectionState: CatalogCollectionUiState,
+): Boolean {
+    if (activeList == null || activeList.collectionId == STARRED_COLLECTION_ID) return false
+    val selectedKind = collectionState.selectedKind
+    val isManualNonPriority = !activeList.isDynamic && !activeList.isPriorityScoped
+    if (selectedKind != null) {
+        val kindCount =
+            if (collectionState.isLoaded) {
+                collectionState.kindCounts.firstOrNull { it.first == selectedKind }?.second ?: 0
+            } else {
+                0
+            }
+        return kindCount >= 2
+    }
+    if (isManualNonPriority && collectionState.isLoaded && collectionState.kindCounts.size > 1) {
+        return false
+    }
+    val total = if (collectionState.isLoaded) collectionState.totalCount else activeList.entryCount
+    return total >= 2
+}
+
 internal fun resolveRowCanRank(
     item: RankedCatalogEntry,
     collectionState: CatalogCollectionUiState,
     activeList: CatalogListSummary,
     canRankInList: Boolean,
 ): Boolean {
+    if (activeList.collectionId == STARRED_COLLECTION_ID) return false
+    val isManualMixed =
+        !activeList.isDynamic &&
+            !activeList.isPriorityScoped &&
+            collectionState.isLoaded &&
+            collectionState.kindCounts.size > 1
+    if (isManualMixed) {
+        val sameKindCount =
+            collectionState.kindCounts.firstOrNull { it.first == item.entry.kind }?.second ?: 0
+        val minNeeded = if (item.isUnranked) 1 else 2
+        return sameKindCount >= minNeeded
+    }
     if (!item.isUnranked) return canRankInList
     val poolCount =
         if (collectionState.isLoaded) collectionState.totalCount else activeList.entryCount
@@ -802,6 +844,7 @@ internal fun resolveRankedEntryItemActions(
     subscribedFeedIds: Set<String>,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    selectedKind: EntryKind? = null,
 ): RankedEntryItemActions {
     val onOpenVideo = resolveVideoOpenCallback(onOpenExternalUrl)
     val onOpen =
@@ -829,7 +872,13 @@ internal fun resolveRankedEntryItemActions(
     val openContextSheet = {
         onAction(
             MainAction.OpenCatalogEntryContextSheet(
-                buildRankedRowContextTarget(item, activeList, canModifySourceList, canRankInList)
+                buildRankedRowContextTarget(
+                    item = item,
+                    activeList = activeList,
+                    canModifySourceList = canModifySourceList,
+                    canRankInList = canRankInList,
+                    selectedKind = selectedKind,
+                )
             )
         )
     }
@@ -841,6 +890,7 @@ private fun RankedLazyCardRowItem(
     item: RankedCatalogEntry,
     activeList: CatalogListSummary,
     canRankInList: Boolean,
+    selectedKind: EntryKind?,
     readableIds: Set<String>,
     subscribedFeedIds: Set<String>,
     isWide: Boolean,
@@ -860,6 +910,7 @@ private fun RankedLazyCardRowItem(
             subscribedFeedIds = subscribedFeedIds,
             onAction = onAction,
             onOpenExternalUrl = onOpenExternalUrl,
+            selectedKind = selectedKind,
         )
     Column(
         modifier =
@@ -893,6 +944,7 @@ internal fun buildRankedRowContextTarget(
     activeList: CatalogListSummary,
     canModifySourceList: Boolean,
     canRankInList: Boolean,
+    selectedKind: EntryKind? = null,
 ): CatalogEntryContextTarget =
     CatalogEntryContextTarget(
         entry = item.entry,
@@ -900,6 +952,7 @@ internal fun buildRankedRowContextTarget(
         sourceCollectionTitle = activeList.title,
         canModifySourceList = canModifySourceList,
         canRankInSourceList = canRankInList,
+        sourceKindFilter = selectedKind,
         rank = item.rank.takeUnless { item.isUnranked },
         tier = item.tier,
     )

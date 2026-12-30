@@ -1,10 +1,10 @@
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.MAX_CONSECUTIVE_FAILURES
+import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.deterministicAutoLogId
 import com.grayvines.roche.core.deterministicComparisonId
 import com.grayvines.roche.core.deterministicFeedId
-import com.grayvines.roche.core.systemCollectionUuid
 import com.grayvines.roche.core.throwIfFailure
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.CatalogStore
@@ -156,23 +156,23 @@ class RocheCatalogAndSyncTest {
                         releaseYear = 1983,
                     )
                 )
-            val wantMoviesSpec = database.dao().getCollectionSpecBySlug("want:movies")!!
+            val queueSpec = database.dao().getCollectionSpecById(WANT_TO_READ_COLLECTION_ID)!!
             catalog.recordComparison(
                 ordering = listOf(listOf(wantD), listOf(wantC)),
-                scopeCollectionId = wantMoviesSpec.collectionId,
+                scopeCollectionId = queueSpec.collectionId,
             )
             repository.domainStreams.catalogOverview.first()
             val wantRanked =
-                catalog.loadCollectionPage(wantMoviesSpec.collectionId).entries.sortedBy { it.rank }
+                catalog.loadCollectionPage(queueSpec.collectionId).entries.sortedBy { it.rank }
             assertEquals(listOf(wantD, wantC), wantRanked.map { it.entry.id })
             assertTrue(wantRanked.all { it.tier == null })
 
-            // Completing a Want item promotes it out of Want Queue into global Movies list
+            // Completing a Want item promotes it out of Queue into global Movies list
             catalog.logExistingEntry(wantD, ConsumptionStatus.CONSUMED, "Watched tonight")
             repository.domainStreams.catalogOverview.first()
             assertEquals(
                 listOf(wantC),
-                catalog.loadCollectionPage(wantMoviesSpec.collectionId).entries.map { it.entry.id },
+                catalog.loadCollectionPage(queueSpec.collectionId).entries.map { it.entry.id },
             )
             assertTrue(
                 catalog.loadCollectionPage(moviesSpec.collectionId).entries.any {
@@ -1740,19 +1740,16 @@ class RocheCatalogAndSyncTest {
         }
 
     @Test
-    fun `createCustomList normalizes want prefix and rejects empty symbol-only slugs`() = runTest {
+    fun `createCustomList rejects want role and empty symbol-only slugs`() = runTest {
         val catalog = repository.catalog
-        val wantId = catalog.createCustomList("Weekend Watch", role = CollectionRole.WANT)
-        assertEquals(systemCollectionUuid("want:weekend_watch"), wantId)
-        assertEquals("want:weekend_watch", database.dao().getCollectionSpecById(wantId)?.slug)
-
-        val prefixedLower =
-            catalog.createCustomList("want:Weekend Watch", role = CollectionRole.WANT)
-        val prefixedUpper =
-            catalog.createCustomList("WANT:Weekend Watch", role = CollectionRole.WANT)
-        assertEquals(wantId, prefixedLower)
-        assertEquals(wantId, prefixedUpper)
-
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { catalog.createCustomList("Weekend Watch", role = CollectionRole.WANT) }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                catalog.createCustomList("want:Weekend Watch", role = CollectionRole.WANT)
+            }
+        }
         assertThrows(IllegalArgumentException::class.java) {
             runBlocking { catalog.createCustomList("!!!") }
         }

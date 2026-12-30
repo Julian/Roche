@@ -1,14 +1,18 @@
 import { onDestroy, tick, untrack } from 'svelte';
 import { apiErrorMessage, buildQuery } from '../api/client';
 import { endpoints } from '../api/endpoints';
-import type { CatalogEntry, RankSessionPayload } from '../api/types';
+import {
+  WANT_TO_READ_COLLECTION_ID,
+  type CatalogEntry,
+  type RankSessionPayload,
+} from '../api/types';
 import { smartTube } from '../cast/smarttube.svelte';
 import { router } from '../router.svelte';
 import { dearrow } from '../stores/dearrow.svelte';
 import { modals } from '../stores/modals.svelte';
 import { refresh } from '../stores/refresh.svelte';
 import { toast } from '../stores/toast.svelte';
-import { safeHttpHref } from './format';
+import { entryKindListTitle, safeHttpHref } from './format';
 import { isInteractiveEnterTarget, shouldIgnoreGlobalShortcut } from './keyboard';
 import {
   hitTestRankDrop,
@@ -161,6 +165,7 @@ export class RankSessionController {
   busy = $derived(this.submitting || this.undoing || this.loading);
 
   wantParam = $derived(router.route.query.get('want') === 'true');
+  kindParam = $derived(router.route.query.get('kind') ?? '');
   focusParam = $derived(router.route.query.get('focus') ?? '');
   roundParam = $derived(parseNonNegativeIntParam(router.route.query.get('round')));
   skipParam = $derived(parseNonNegativeIntParam(router.route.query.get('skip')));
@@ -257,6 +262,7 @@ export class RankSessionController {
   ): string => {
     const base: Record<string, string | number | boolean | null | undefined> = {
       want: this.wantParam ? true : undefined,
+      kind: this.kindParam || undefined,
       focus: this.focusParam || undefined,
       round: this.roundParam > 0 ? this.roundParam : undefined,
       skip: this.skipParam > 0 ? this.skipParam : undefined,
@@ -287,6 +293,7 @@ export class RankSessionController {
     const curSlug = this.slug;
     const curSearch = router.search;
     void this.wantParam;
+    void this.kindParam;
     void this.focusParam;
     void this.roundParam;
     void this.skipParam;
@@ -330,6 +337,7 @@ export class RankSessionController {
             curSlug,
             {
               want: this.wantParam ? true : undefined,
+              kind: this.kindParam || undefined,
               focus: this.focusParam || undefined,
               round: this.roundParam || undefined,
               skip: this.skipParam || undefined,
@@ -384,12 +392,32 @@ export class RankSessionController {
               this.rankAnnouncement = payload.skip_notice;
             }
             this.#abortDrag();
-            router.setTitle(
-              `${payload.want ? 'Prioritize' : 'Rank'}: ${payload.collection.title}`,
-            );
+            const kindTitle = payload.kind_filter
+              ? entryKindListTitle(payload.kind_filter)
+              : null;
+            if (payload.want) {
+              router.setTitle(
+                kindTitle ? `Prioritize: Queue (${kindTitle})` : 'Prioritize: Queue',
+              );
+            } else {
+              router.setTitle(
+                kindTitle
+                  ? `Rank: ${payload.collection.title} (${kindTitle})`
+                  : `Rank: ${payload.collection.title}`,
+              );
+            }
             if (payload.pending_enrich_ids && payload.pending_enrich_ids.length > 0) {
               this.#schedulePendingEnrichRefresh(payload.pending_enrich_ids);
             }
+          },
+          onError: () => {
+            const slugLower = curSlug.trim().toLowerCase();
+            const isQueue =
+              this.wantParam ||
+              slugLower === 'queue' ||
+              slugLower.startsWith('want:') ||
+              slugLower === WANT_TO_READ_COLLECTION_ID;
+            router.setTitle(isQueue ? 'Prioritize' : 'Rank');
           },
         },
       );

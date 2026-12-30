@@ -455,10 +455,9 @@ class ShareCatalogSupportTest {
     @Test
     fun `formatCatalogShareSuccessToast formats queue and diary statuses cleanly`() {
         assertEquals(
-            "Added \"Piranesi\" to Want: Books",
+            "Added \"Piranesi\" to Queue",
             formatCatalogShareSuccessToast(
                 savedTitle = "Piranesi",
-                kind = EntryKind.BOOK,
                 addToWant = true,
                 status = ConsumptionStatus.CONSUMED,
             ),
@@ -467,7 +466,6 @@ class ShareCatalogSupportTest {
             "Started \"Stalker\"",
             formatCatalogShareSuccessToast(
                 savedTitle = "Stalker",
-                kind = EntryKind.MOVIE,
                 addToWant = false,
                 status = ConsumptionStatus.STARTED,
             ),
@@ -476,7 +474,6 @@ class ShareCatalogSupportTest {
             "Logged \"Stalker\" (Skipped)",
             formatCatalogShareSuccessToast(
                 savedTitle = "Stalker",
-                kind = EntryKind.MOVIE,
                 addToWant = false,
                 status = ConsumptionStatus.ABANDONED,
             ),
@@ -485,7 +482,6 @@ class ShareCatalogSupportTest {
             "Logged \"Stalker\" to Diary",
             formatCatalogShareSuccessToast(
                 savedTitle = "Stalker",
-                kind = EntryKind.MOVIE,
                 addToWant = false,
                 status = ConsumptionStatus.CONSUMED,
             ),

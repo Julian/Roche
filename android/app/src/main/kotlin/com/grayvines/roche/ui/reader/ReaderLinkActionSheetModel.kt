@@ -27,6 +27,7 @@ import java.net.URI
 import java.util.Locale
 
 private const val DEFAULT_ORIGIN_NOUN = "article"
+private const val LABEL_ADD_TO_QUEUE = "Add to Queue"
 
 data class TappedReaderLink(
     val url: String,
@@ -249,7 +250,6 @@ internal fun resolveReaderLinkActionSheetPresentation(
         buildActionGroups(
             targetState = targetState,
             url = url,
-            isVideoUrl = isVideoUrl,
             canCastSmartTube = canCastSmartTube,
             lookupResult = lookupResult,
             canNoteFoundIn = !alreadyHasSource && originSource != null,
@@ -369,7 +369,6 @@ private fun resolveStatusBadge(
 private fun buildActionGroups(
     targetState: ReaderLinkTargetState,
     url: String,
-    isVideoUrl: Boolean,
     canCastSmartTube: Boolean,
     lookupResult: UrlLibraryMatch?,
     canNoteFoundIn: Boolean,
@@ -396,14 +395,13 @@ private fun buildActionGroups(
                 actionItem(ReaderLinkActionId.COPY_LINK, LABEL_COPY_LINK),
                 actionItem(ReaderLinkActionId.SHARE_LINK, LABEL_SHARE),
             ) to emptyList()
-        ReaderLinkTargetState.NOT_IN_LIBRARY ->
-            buildNotInLibraryActions(url, isVideoUrl, canCastSmartTube)
+        ReaderLinkTargetState.NOT_IN_LIBRARY -> buildNotInLibraryActions(url, canCastSmartTube)
         ReaderLinkTargetState.ALREADY_IN_QUEUE ->
             buildAlreadyInQueueActions(lookupResult, canNoteFoundIn, canCastSmartTube, originNoun)
         ReaderLinkTargetState.IN_INBOX,
         ReaderLinkTargetState.DISMISSED,
         ReaderLinkTargetState.IN_LIBRARY_OTHER ->
-            buildExistingUnqueuedActions(lookupResult, isVideoUrl, canCastSmartTube)
+            buildExistingUnqueuedActions(lookupResult, canCastSmartTube)
         ReaderLinkTargetState.FINISHED -> buildFinishedActions(lookupResult, canCastSmartTube)
     }
 
@@ -421,12 +419,16 @@ private fun buildLoadingActions(
 
 private fun buildNotInLibraryActions(
     url: String,
-    isVideoUrl: Boolean,
     canCastSmartTube: Boolean,
 ): Pair<List<ReaderLinkActionItem>, List<ReaderLinkActionItem>> {
-    val addLabel = if (isVideoUrl) "Add to Video Queue" else "Add to Queue"
     val primary = buildList {
-        add(actionItem(ReaderLinkActionId.ADD_TO_QUEUE, addLabel, ReaderLinkActionEmphasis.PRIMARY))
+        add(
+            actionItem(
+                ReaderLinkActionId.ADD_TO_QUEUE,
+                LABEL_ADD_TO_QUEUE,
+                ReaderLinkActionEmphasis.PRIMARY,
+            )
+        )
         addSmartTubeActionItems(canCastSmartTube)
     }
     val secondary = buildList {
@@ -458,15 +460,13 @@ private fun buildAlreadyInQueueActions(
 
 private fun buildExistingUnqueuedActions(
     match: UrlLibraryMatch?,
-    isVideoUrl: Boolean,
     canCastSmartTube: Boolean,
 ): Pair<List<ReaderLinkActionItem>, List<ReaderLinkActionItem>> {
-    val addLabel = if (isVideoUrl) "Add to Video Queue" else "Add to Queue"
     val primary = buildList {
         add(
             actionItem(
                 ReaderLinkActionId.ADD_EXISTING_TO_QUEUE,
-                addLabel,
+                LABEL_ADD_TO_QUEUE,
                 ReaderLinkActionEmphasis.PRIMARY,
             )
         )

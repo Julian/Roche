@@ -1994,13 +1994,13 @@ async fn test_unified_in_progress_home_queues_and_diary_default_finished() {
             .any(|r| r["source"] == "catalog" && r["entry"]["id"] == book_started.id)
     );
 
-    let home_wtr = home_json["want_to_read_items"].as_array().unwrap();
+    let home_queue = home_json["queue_items"].as_array().unwrap();
     assert!(
-        !home_wtr.iter().any(|i| i["id"] == saved_in_prog.id),
-        "in-progress queued item must be deduplicated from Home want_to_read_items preview"
+        !home_queue.iter().any(|i| i["entry"]["id"] == saved_in_prog.id),
+        "in-progress queued item must be deduplicated from Home queue_items preview"
     );
-    assert!(home_wtr.iter().any(|i| i["id"] == saved_fresh.id));
-    assert_eq!(home_json["want_to_read_total"], 2);
+    assert!(home_queue.iter().any(|i| i["entry"]["id"] == saved_fresh.id));
+    assert_eq!(home_json["queue_total"], 2);
 
     let recent_diary = home_json["recent_diary"].as_array().unwrap();
     assert_eq!(recent_diary.len(), 1);
@@ -2203,22 +2203,24 @@ async fn test_in_progress_api_boundaries_log_validation_and_up_next_isolation() 
     assert!(q_ids.contains(&boundary_ids[2].as_str()), "0.979 must be included");
     assert!(!q_ids.contains(&boundary_ids[0].as_str()), "0.029 must be excluded");
     assert!(!q_ids.contains(&boundary_ids[3].as_str()), "0.98 must be excluded");
-    let queues_arr = queues_json["queues"].as_array().unwrap();
-    assert!(!queues_arr.is_empty(), "want:read queue should be present");
-    assert!(
-        queues_arr.iter().all(|q| {
-            q["collection"]["id"].as_str().expect("queue.collection.id")
-                != roche_core::identity::UP_NEXT_COLLECTION_ID
-        }),
-        "up_next must be hidden from queues"
+    assert_eq!(
+        queues_json["queue"]["collection"]["id"].as_str(),
+        Some(roche_core::identity::WANT_TO_READ_COLLECTION_ID),
+        "canonical Queue should be returned in queue field"
+    );
+    assert_ne!(
+        queues_json["queue"]["collection"]["id"].as_str(),
+        Some(roche_core::identity::UP_NEXT_COLLECTION_ID),
+        "up_next must be hidden from queue"
     );
 
     // 4. Check /api/v1/home: capped at 4 in_progress,
-    //    and legacy up_next does not inflate other_want_total
+    //    and legacy up_next does not inflate queue_total
     let home_json = read_body_json(get_authed(&app, "/api/v1/home", &cookie).await).await;
     let home_in_prog = home_json["in_progress"].as_array().unwrap();
     assert_eq!(home_in_prog.len(), 4);
-    assert_eq!(home_json["other_want_total"], 0);
+    assert!(home_json.get("other_want_total").is_none());
+    assert_eq!(home_json["queue_total"], 1);
 
     // 5. POST /api/v1/catalog/entries/{id}/log validation: missing CSRF -> 403, invalid status -> 400
     let no_csrf = post_json_authed(
@@ -2404,7 +2406,7 @@ async fn test_queues_sort_modes_added_at_and_home_wtr_order() {
     //    ("Zulu" newly queued appears BEFORE older "Alpha").
     let queues_default =
         read_body_json(get_authed(&app, "/api/v1/catalog/queues", &cookie).await).await;
-    let default_rows = queues_default["queues"][0]["rows"].as_array().unwrap();
+    let default_rows = queues_default["queue"]["rows"].as_array().unwrap();
     assert_eq!(default_rows.len(), 2);
     assert_eq!(default_rows[0]["entry"]["id"], item_z.id);
     assert_eq!(default_rows[1]["entry"]["id"], item_a.id);
@@ -2415,7 +2417,7 @@ async fn test_queues_sort_modes_added_at_and_home_wtr_order() {
     let queues_prio =
         read_body_json(get_authed(&app, "/api/v1/catalog/queues?sort=priority", &cookie).await)
             .await;
-    let prio_rows = queues_prio["queues"][0]["rows"].as_array().unwrap();
+    let prio_rows = queues_prio["queue"]["rows"].as_array().unwrap();
     assert_eq!(prio_rows[0]["entry"]["id"], item_a.id);
     assert_eq!(prio_rows[1]["entry"]["id"], item_z.id);
 
@@ -2424,7 +2426,7 @@ async fn test_queues_sort_modes_added_at_and_home_wtr_order() {
         get_authed(&app, "/api/v1/catalog/queues?sort=published_desc", &cookie).await,
     )
     .await;
-    let pub_rows = queues_pub["queues"][0]["rows"].as_array().unwrap();
+    let pub_rows = queues_pub["queue"]["rows"].as_array().unwrap();
     assert_eq!(pub_rows[0]["entry"]["id"], item_a.id);
     assert_eq!(pub_rows[1]["entry"]["id"], item_z.id);
 
@@ -2432,17 +2434,19 @@ async fn test_queues_sort_modes_added_at_and_home_wtr_order() {
     let queues_title =
         read_body_json(get_authed(&app, "/api/v1/catalog/queues?sort=title_asc", &cookie).await)
             .await;
-    let title_rows = queues_title["queues"][0]["rows"].as_array().unwrap();
+    let title_rows = queues_title["queue"]["rows"].as_array().unwrap();
     assert_eq!(title_rows[0]["entry"]["id"], item_a.id);
     assert_eq!(title_rows[1]["entry"]["id"], item_z.id);
 
-    // 5. `/api/v1/home` returns `want_to_read_items` sorted by `added_at DESC` even though Zulu
+    // 5. `/api/v1/home` returns `queue_items` sorted by `added_at DESC` even though Zulu
     //    has an older `published_at` than Alpha!
     let home_json = read_body_json(get_authed(&app, "/api/v1/home", &cookie).await).await;
-    let home_wtr = home_json["want_to_read_items"].as_array().unwrap();
-    assert_eq!(home_wtr.len(), 2);
-    assert_eq!(home_wtr[0]["id"], item_z.id);
-    assert_eq!(home_wtr[1]["id"], item_a.id);
+    let home_queue = home_json["queue_items"].as_array().unwrap();
+    assert_eq!(home_queue.len(), 2);
+    assert_eq!(home_queue[0]["entry"]["id"], item_z.id);
+    assert_eq!(home_queue[1]["entry"]["id"], item_a.id);
+    assert!(home_queue[0]["added_at"].is_string());
+    assert!(home_queue[1]["added_at"].is_string());
 }
 
 #[tokio::test]
@@ -2815,4 +2819,156 @@ async fn test_reader_payload_surfaces_bot_challenge_fetch_error_and_clears_on_re
     let ok_json = read_body_json(ok_resp).await;
     assert!(ok_json["content_html"].as_str().unwrap_or("").contains("Recovered article body"));
     assert!(ok_json.get("fetch_error").is_none());
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_unified_home_and_queues_mixed_kinds_sidecars_and_empty_queue() {
+    let (db, app) = setup_web_app(Config::default()).await;
+    let (cookie, _csrf) = login_browser(&db, &app).await;
+
+    // 1. Empty Queue still returns a populated `queue` object on `/api/v1/catalog/queues`
+    //    and empty `queue_items` + `queue_total = 0` on `/api/v1/home`.
+    let empty_queues =
+        read_body_json(get_authed(&app, "/api/v1/catalog/queues", &cookie).await).await;
+    assert_eq!(
+        empty_queues["queue"]["collection"]["id"],
+        roche_core::identity::WANT_TO_READ_COLLECTION_ID
+    );
+    assert_eq!(empty_queues["queue"]["collection"]["title"], "Queue");
+    assert_eq!(empty_queues["queue"]["rows"].as_array().unwrap().len(), 0);
+    assert_eq!(empty_queues["total_items"], 0);
+
+    let empty_home = read_body_json(get_authed(&app, "/api/v1/home", &cookie).await).await;
+    assert_eq!(empty_home["queue_items"].as_array().unwrap().len(), 0);
+    assert_eq!(empty_home["queue_total"], 0);
+
+    // 2. Add mixed-kind entries: Feed video (with duration + feed title), Book, Article (with
+    //    found_in provenance), and an in-progress Article (must be deduplicated from Home preview).
+    let yt_feed_url = url::Url::parse(
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UCtest123456789012345678",
+    )
+    .unwrap();
+    let yt_feed = db
+        .feeds()
+        .create(crate::db::FeedType::Youtube, &yt_feed_url, Some("Systems Channel"), None)
+        .await
+        .unwrap();
+    let vid_url = url::Url::parse("https://www.youtube.com/watch?v=mixedVid001").unwrap();
+    let video = db
+        .items()
+        .create(&crate::db::NewItem {
+            feed_id: Some(&yt_feed.id),
+            title: "Queued Systems Talk",
+            url: &vid_url,
+            author: Some("Systems Channel"),
+            published_at: None,
+            summary: None,
+            content_type: crate::db::ContentType::Video,
+        })
+        .await
+        .unwrap();
+    db.media().upsert_video_metadata(&video.id, Some(vid_url.as_str()), 1245).await.unwrap();
+    db.catalog()
+        .add_collection_entry(roche_core::identity::WANT_TO_READ_COLLECTION_ID, &video.id, None)
+        .await
+        .unwrap();
+
+    let book = db
+        .catalog()
+        .upsert_entry(&crate::db::UpsertEntryInput {
+            kind: Some(crate::domain::EntryKind::Book),
+            title: "Designing Data-Intensive Applications".to_owned(),
+            creators: vec!["Martin Kleppmann".to_owned()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    db.catalog()
+        .add_collection_entry(roche_core::identity::WANT_TO_READ_COLLECTION_ID, &book.id, None)
+        .await
+        .unwrap();
+
+    let src_url = url::Url::parse("https://example.com/newsletter-src").unwrap();
+    let (src_item, _) =
+        db.items().save_manual_with_tags(&src_url, "Weekly Links", &[]).await.unwrap();
+    db.catalog()
+        .remove_collection_entry(roche_core::identity::WANT_TO_READ_COLLECTION_ID, &src_item.id)
+        .await
+        .unwrap();
+
+    let art_url = url::Url::parse("https://example.com/deep-dive").unwrap();
+    let (article, _) = db
+        .items()
+        .save_manual_input_with_tags(&crate::db::ManualItemInput {
+            url: &art_url,
+            title: "Deep Dive Essay",
+            summary: None,
+            content_html: None,
+            thumbnail_url: None,
+            audio_url: None,
+            duration: None,
+            content_type: crate::db::ContentType::Article,
+            tags: &[],
+            found_in: Some(&roche_core::found_in::FoundInSource {
+                entry_id: Some(src_item.id.clone()),
+                title: "Weekly Links".to_owned(),
+                url: Some(src_url.as_str().to_owned()),
+                source_name: None,
+                saved_at: None,
+            }),
+        })
+        .await
+        .unwrap();
+
+    let in_prog_url = url::Url::parse("https://example.com/reading-now").unwrap();
+    let (in_prog_art, _) =
+        db.items().save_manual_with_tags(&in_prog_url, "Reading Now", &[]).await.unwrap();
+    db.items()
+        .update(&in_prog_art.id, None, None, Some(0.45), crate::db::ReadAtPatch::Unchanged)
+        .await
+        .unwrap();
+
+    // Stamp deterministic distinct `added_at` timestamps: in_prog (newest) > video > book > article.
+    for (eid, ts) in [
+        (&article.id, "2025-05-01T10:00:00+00:00"),
+        (&book.id, "2025-05-02T10:00:00+00:00"),
+        (&video.id, "2025-05-03T10:00:00+00:00"),
+        (&in_prog_art.id, "2025-05-04T10:00:00+00:00"),
+    ] {
+        sqlx::query(
+            "UPDATE collection_entries SET added_at = ? WHERE collection_id = ? AND entry_id = ?",
+        )
+        .bind(ts)
+        .bind(roche_core::identity::WANT_TO_READ_COLLECTION_ID)
+        .bind(eid)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+
+    // 3. Verify GET /api/v1/home returns mixed kinds in added_at DESC order, deduplicated against
+    //    in_progress, with all sidecars populated!
+    let home = read_body_json(get_authed(&app, "/api/v1/home", &cookie).await).await;
+    assert_eq!(home["queue_total"], 4);
+    let q_items = home["queue_items"].as_array().unwrap();
+    let q_ids: Vec<&str> = q_items.iter().map(|i| i["entry"]["id"].as_str().unwrap()).collect();
+    assert_eq!(
+        q_ids,
+        vec![video.id.as_str(), book.id.as_str(), article.id.as_str()],
+        "Home queue_items must span Video + Book + Article in added_at DESC order and deduplicate in_progress"
+    );
+    assert_eq!(home["entry_durations"][&video.id], 1245);
+    assert_eq!(home["entry_feed_titles"][&video.id], "Systems Channel");
+    assert_eq!(home["found_in_by_entry_id"][&article.id][0]["target_entry_id"], src_item.id);
+    assert!(home["favicon_candidates"][&article.id].as_array().is_some_and(|a| !a.is_empty()));
+
+    // 4. Verify GET /api/v1/catalog/queues returns single unified `queue` with all 4 members.
+    let queues = read_body_json(get_authed(&app, "/api/v1/catalog/queues", &cookie).await).await;
+    assert!(queues.get("queues").is_none());
+    assert_eq!(queues["queue"]["collection"]["title"], "Queue");
+    assert_eq!(queues["queue"]["collection"]["member_count"], 4);
+    assert_eq!(queues["queue"]["rows"].as_array().unwrap().len(), 4);
+    assert_eq!(queues["entry_durations"][&video.id], 1245);
+    assert_eq!(queues["entry_feed_titles"][&video.id], "Systems Channel");
 }

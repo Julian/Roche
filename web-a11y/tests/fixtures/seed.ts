@@ -80,9 +80,9 @@ export function seedFixtures(serverBin: string, dataDir: string): void {
         ],
       },
       {
-        ref_key: 'want-books',
-        title: 'Want to Read (Books)',
-        slug: 'want:book',
+        ref_key: 'want-queue',
+        title: 'Queue',
+        slug: 'want:read',
         role: 'want',
         members: [{ entry_ref: 'e3' }, { entry_ref: 'e4' }],
       },

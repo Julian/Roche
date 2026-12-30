@@ -188,15 +188,8 @@ export async function toggleBoardStoryQueue(
         action: 'queue',
       });
       options.onPromoted?.(res);
-      const isVideo = isVideoItem(res.result.item) || isVideoItem(videoHint);
       const addedMsg =
-        shortTitle !== null
-          ? isVideo
-            ? `Added '${shortTitle}' to Video Queue`
-            : `Added '${shortTitle}' to Queue`
-          : isVideo
-            ? 'Added to Video Queue'
-            : 'Added to Queue';
+        shortTitle !== null ? `Added '${shortTitle}' to Queue` : 'Added to Queue';
       if (options.undoAdd) {
         toast.show(addedMsg, {
           onUndo: async () => {

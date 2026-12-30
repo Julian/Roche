@@ -3,6 +3,7 @@ package com.grayvines.roche.data.sync
 import com.grayvines.roche.core.RocheLog
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ENTRY
+import com.grayvines.roche.core.canonicalizeLegacyWantCollectionId
 import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
@@ -888,7 +889,9 @@ private suspend fun findMissingServerPairs(
     val dirtyEntryKeys = dao.getDirtyTombstoneKeysByType(TOMBSTONE_ENTITY_ENTRY).toHashSet()
     val missing = ArrayList<Pair<String, String>>()
     for (rawPair in rawServerPairs) {
-        val resolvedPair = redirects.resolve(rawPair.first) to redirects.resolve(rawPair.second)
+        val resolvedPair =
+            canonicalizeAntiEntropyColId(rawPair.first, redirects) to
+                redirects.resolve(rawPair.second)
         val blocked =
             isPairBlockedByDirtyTombstone(rawPair, resolvedPair, dirtyMemberKeys, dirtyEntryKeys)
         if (resolvedPair !in localPairs && !blocked) {
@@ -940,6 +943,11 @@ private fun combineRedirects(
         dbRedirects.mergedWith(MergeRedirectIndex(idRemap))
     }
 
+private fun canonicalizeAntiEntropyColId(
+    colId: String,
+    redirects: MergeRedirectIndex,
+): String = redirects.resolve(canonicalizeLegacyWantCollectionId(redirects.resolve(colId)))
+
 private suspend fun resolveEffectivePairs(
     dao: RocheDao,
     rawPairs: Set<Pair<String, String>>,
@@ -949,12 +957,8 @@ private suspend fun resolveEffectivePairs(
     if (rawPairs.isEmpty()) return rawPairs
     val dbRedirects = cachedDbRedirects ?: MergeRedirectIndex.load(dao)
     val redirects = combineRedirects(dbRedirects, idRemap)
-    return if (redirects.isEmpty) {
-        rawPairs
-    } else {
-        rawPairs.mapTo(HashSet(rawPairs.size)) { (colId, entryId) ->
-            redirects.resolve(colId) to redirects.resolve(entryId)
-        }
+    return rawPairs.mapTo(HashSet(rawPairs.size)) { (colId, entryId) ->
+        canonicalizeAntiEntropyColId(colId, redirects) to redirects.resolve(entryId)
     }
 }
 

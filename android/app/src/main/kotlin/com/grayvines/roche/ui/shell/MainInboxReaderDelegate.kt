@@ -1,5 +1,6 @@
 package com.grayvines.roche.ui.shell
 
+import com.grayvines.roche.core.WANT_TO_READ_TITLE
 import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.isLikelyFeedUrl
 import com.grayvines.roche.core.runSuspendCatching
@@ -540,7 +541,7 @@ internal class MainInboxReaderDelegate(
                     titleOverride = titleOverride,
                     tagCsv = tagCsv,
                 )
-            val queueLabel = created.queueTitle ?: "Want to Read"
+            val queueLabel = created.queueTitle ?: WANT_TO_READ_TITLE
             val cleanTitle = stripInlineMathDelimiters(created.title).take(SNACKBAR_TITLE_LIMIT)
             host.showStatusMessage("Added to $queueLabel · \"$cleanTitle\"")
         }

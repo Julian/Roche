@@ -67,10 +67,21 @@ describeRocheA11y('Roche Web Accessibility — Routes, Modals & Favicons', (ctx)
         expect(currentUrl.searchParams.get('q')).toBe('Accessibility');
         await expect(page.locator('.active-filters')).toContainText('Format: Articles');
       }
+      if (route === '/starred') {
+        await expect(page.locator('a[href^="/rank/"]')).toHaveCount(0);
+        await expect(page.locator('aside.lists-rail h3', { hasText: 'Ranking' })).toHaveCount(0);
+        await expect(
+          page.locator('aside.lists-rail h3', { hasText: 'Tier Distribution' }),
+        ).toHaveCount(0);
+      }
       if (route === '/') {
         await expect(page.locator('#roche-nav a[href="/inbox"]')).toHaveCount(0);
         await expect(page.locator('#roche-inbox-search')).toBeVisible();
-        await expect(page.locator('section[aria-label="Reading Queue"]')).toBeVisible();
+        const homeQueue = page.locator('section[aria-label="Queue"]');
+        await expect(homeQueue).toBeVisible();
+        await expect(homeQueue).toContainText('Queue (2)');
+        await expect(homeQueue.locator('.home-queue-row')).toHaveCount(2);
+        await expect(homeQueue).toContainText('The Elements of Typographic Style');
         await expect(page.locator('section[aria-label="Recent Diary"]')).toBeVisible();
         const vpWidth = page.viewportSize()?.width ?? 1280;
         if (vpWidth > 880) {
@@ -158,26 +169,43 @@ describeRocheA11y('Roche Web Accessibility — Routes, Modals & Favicons', (ctx)
       if (route === '/lists') {
         await expect(page.locator('text=Design Classics').first()).toBeVisible();
         await expect(page.locator('a.list-row-title', { hasText: 'Books' })).toBeVisible();
+        await expect(page.locator('a[href="/rank/starred"]')).toHaveCount(0);
       }
       if (route === '/queue') {
         const sortSelect = page.locator('#queue-sort');
         await expect(sortSelect).toHaveValue('added_desc');
+        await expect(page.locator('.queue-pill-strip')).toHaveCount(0);
+        await expect(page.locator('[role="group"][aria-label="Filter by queue"]')).toHaveCount(0);
+        await expect(
+          page.locator('[role="group"][aria-label="Filter by media type"]'),
+        ).toHaveCount(0);
         await expect(page.locator('.queue-rank-num')).toHaveCount(0);
         await expect(page.locator('.queue-item-row').first().locator('button[data-queue-action="finish"]')).toBeVisible();
         await expect(page.locator('.queue-item-row').first().locator('button[data-queue-action="dismiss"]')).toBeVisible();
         await expect(page.locator('.queue-item-row button', { hasText: 'Finish & Rank' })).toHaveCount(0);
 
-        // Kind filter pills span both In Progress (Album) and Want (Book) items
-        const kindStrip = page.locator('[role="group"][aria-label="Filter by media type"]');
-        await expect(kindStrip).toBeVisible();
-        await kindStrip.locator('button', { hasText: 'Album' }).click();
+        const prioritizeLink = page.locator('.queue-prioritize-link');
+        await expect(prioritizeLink).toBeVisible();
+        await expect(prioritizeLink).toHaveText('Prioritize →');
+        await expect(prioritizeLink).toHaveAttribute('href', '/rank/queue?want=true');
+
+        // Compact Type <select> spans both In Progress (Album) and Queue (Book) items with zero pill rows
+        const kindSelect = page.locator('#queue-kind');
+        await expect(kindSelect).toBeVisible();
+        await expect(kindSelect).toHaveValue('all');
+        await kindSelect.selectOption('album');
         await expect(page.locator('section[aria-label="In Progress"]')).toBeVisible();
         await expect(page.locator('.queue-item-row')).toHaveCount(0);
-        await kindStrip.locator('button', { hasText: 'Book' }).click();
+        await expect(prioritizeLink).toHaveCount(0);
+        await kindSelect.selectOption('book');
         await expect(page.locator('section[aria-label="In Progress"]')).toHaveCount(0);
         await expect(page.locator('.queue-item-row')).toHaveCount(2);
-        await kindStrip.locator('button', { hasText: 'All types' }).click();
+        await expect(prioritizeLink).toHaveText('Prioritize Books →');
+        await expect(prioritizeLink).toHaveAttribute('href', '/rank/queue?want=true&kind=book');
+        await kindSelect.selectOption('all');
         await expect(page.locator('section[aria-label="In Progress"]')).toBeVisible();
+        await expect(prioritizeLink).toHaveText('Prioritize →');
+        await expect(prioritizeLink).toHaveAttribute('href', '/rank/queue?want=true');
 
         const [priorityResp] = await Promise.all([
           page.waitForResponse(

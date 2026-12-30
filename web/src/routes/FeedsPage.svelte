@@ -59,7 +59,6 @@
   import {
     defaultFeedsViewConfig,
     feedsViewScopeKey,
-    type ViewMode,
   } from '../lib/utils/viewMode';
   import { createScopedViewMode } from '../lib/utils/viewModeController.svelte';
   import AntennaPodImportCard from '../components/AntennaPodImportCard.svelte';
@@ -133,7 +132,6 @@
     getDefaultConfig: () => defaultFeedsViewConfig(kindFilter),
     getAspect: () => 'square',
     variant: 'feeds',
-    onSyncUrl: (nextMode) => syncUrl({ explicitView: nextMode }),
   });
 
   let editingFeed = $derived(
@@ -199,20 +197,19 @@
     });
   });
 
-  function syncUrl(opts?: { resetViewForKind?: boolean; explicitView?: ViewMode | null }): void {
+  function syncUrl(opts?: { resetViewForKind?: boolean }): void {
     const sp = new URLSearchParams();
     if (statusFilter !== 'all') sp.set('status', statusFilter);
     if (kindFilter !== 'all') sp.set('kind', kindFilter);
     if (sortOrder !== DEFAULT_FEED_SORT) sp.set('sort', sortOrder);
     if (searchQuery.trim()) sp.set('q', searchQuery.trim());
 
-    viewMode.applyQueryParamsFor(sp, {
-      scopeKey: feedsViewScopeKey(kindFilter),
-      defaultConfig: defaultFeedsViewConfig(kindFilter),
-      explicitView: opts?.explicitView,
-      reset: opts?.resetViewForKind,
-      fallbackMode: viewMode.mode,
+    const emitted = viewMode.emittedQueryParams({
+      scopeChanged: opts?.resetViewForKind,
     });
+    if (emitted.view) sp.set('view', emitted.view);
+    if (emitted.labels) sp.set('labels', emitted.labels);
+    if (emitted.cols) sp.set('cols', emitted.cols);
     router.replaceSearch(sp);
   }
 

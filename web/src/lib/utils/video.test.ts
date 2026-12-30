@@ -1,10 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../api/client';
-import {
-  WANT_TO_READ_COLLECTION_ID,
-  WANT_TO_READ_SLUG,
-  WANT_TO_WATCH_VIDEOS_SLUG,
-} from '../api/types';
+import { WANT_TO_READ_COLLECTION_ID } from '../api/types';
 import {
   addItemToQueue,
   attachProseVideoEmbedHandlers,
@@ -180,23 +176,23 @@ describe('video and YouTube utilities', () => {
     expect(externalOnlyVideoHref(articleItem)).toBeNull();
     expect(externalOnlyVideoHref(unsafeVideo)).toBeNull();
 
-    expect(defaultQueueCollectionIdForItem(ytItem)).toBe(WANT_TO_WATCH_VIDEOS_SLUG);
+    expect(defaultQueueCollectionIdForItem(ytItem)).toBe(WANT_TO_READ_COLLECTION_ID);
     expect(defaultQueueCollectionIdForItem({ kind: 'video', url: null })).toBe(
-      WANT_TO_WATCH_VIDEOS_SLUG,
+      WANT_TO_READ_COLLECTION_ID,
     );
     expect(defaultQueueCollectionIdForItem(articleItem)).toBe(WANT_TO_READ_COLLECTION_ID);
   });
 
-  it('routes queue add/remove to want:videos for videos with 404 fallback to want:read', async () => {
+  it('routes queue add/remove for both videos and articles to the unified Queue collection', async () => {
     const postSpy = vi.spyOn(api, 'post').mockResolvedValue(undefined);
     const deleteSpy = vi.spyOn(api, 'delete').mockResolvedValue(undefined);
 
     const video = { content_type: 'video' as const, url: 'https://youtu.be/abc' };
     const article = { content_type: 'article' as const, url: 'https://example.com/essay' };
 
-    await expect(addItemToQueue('vid-1', video)).resolves.toBe(WANT_TO_WATCH_VIDEOS_SLUG);
+    await expect(addItemToQueue('vid-1', video)).resolves.toBe(WANT_TO_READ_COLLECTION_ID);
     expect(postSpy).toHaveBeenCalledWith(
-      `/api/v1/catalog/lists/${encodeURIComponent(WANT_TO_WATCH_VIDEOS_SLUG)}/entries`,
+      `/api/v1/catalog/lists/${encodeURIComponent(WANT_TO_READ_COLLECTION_ID)}/entries`,
       { entry_id: 'vid-1' },
     );
 
@@ -206,22 +202,12 @@ describe('video and YouTube utilities', () => {
       { entry_id: 'art-1' },
     );
 
-    // Legacy queued video: 404 on want:videos falls back to want:read
-    deleteSpy
-      .mockRejectedValueOnce(new ApiError({ status: 404, message: 'Not Found' }))
-      .mockResolvedValueOnce(undefined);
-
-    await expect(removeItemFromQueue('vid-legacy', video)).resolves.toBe(WANT_TO_READ_SLUG);
-    expect(deleteSpy).toHaveBeenNthCalledWith(
-      1,
-      `/api/v1/catalog/lists/${encodeURIComponent(WANT_TO_WATCH_VIDEOS_SLUG)}/entries/vid-legacy`,
-    );
-    expect(deleteSpy).toHaveBeenNthCalledWith(
-      2,
-      `/api/v1/catalog/lists/${encodeURIComponent(WANT_TO_READ_SLUG)}/entries/vid-legacy`,
+    await expect(removeItemFromQueue('vid-1', video)).resolves.toBe(WANT_TO_READ_COLLECTION_ID);
+    expect(deleteSpy).toHaveBeenCalledWith(
+      `/api/v1/catalog/lists/${encodeURIComponent(WANT_TO_READ_COLLECTION_ID)}/entries/vid-1`,
     );
 
-    // Non-404 errors propagate
+    // Server errors propagate
     deleteSpy.mockRejectedValueOnce(new ApiError({ status: 500, message: 'Server Error' }));
     await expect(removeItemFromQueue('vid-err', video)).rejects.toThrow('Server Error');
   });

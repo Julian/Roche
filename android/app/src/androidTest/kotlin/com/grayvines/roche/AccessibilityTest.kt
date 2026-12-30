@@ -521,7 +521,7 @@ class AccessibilityTest {
             CatalogListSummary(
                 collectionId = WANT_TO_READ_COLLECTION_ID,
                 slug = "want:read",
-                title = "Want to Read",
+                title = "Queue",
                 isDynamic = false,
                 role = CollectionRole.WANT,
                 entryCount = 1,

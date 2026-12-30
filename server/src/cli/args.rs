@@ -130,11 +130,14 @@ pub(super) enum Command {
     },
     /// Display the inferred ranking for a collection or want queue
     Show {
-        /// Collection slug, kind name (e.g. `movies`, `albums`), or UUID
+        /// Collection slug, kind name (e.g. `movies`, `albums`, `queue`), or UUID
         target: String,
         /// Show the want-queue priority ranking for `target`
         #[arg(long)]
         want: bool,
+        /// Filter ranked entries to a specific media kind (e.g. `movie`, `book`, `video`)
+        #[arg(long)]
+        kind: Option<String>,
     },
     /// Display the chronological consumption diary
     Diary {
@@ -169,20 +172,20 @@ pub(super) enum Command {
         #[command(flatten)]
         args: MediaEntryArgs,
     },
-    /// Add an item to a Want queue
+    /// Add an item to the Queue
     Want {
         #[command(flatten)]
         args: MediaEntryArgs,
-        /// Optional custom want-queue slug
+        /// Queue target (defaults to `queue`; legacy want aliases like `movies` also resolve to Queue)
         #[arg(long)]
         queue: Option<String>,
     },
-    /// Remove an item from a Want queue
+    /// Remove an item from the Queue (`roche unwant <query>` or `roche unwant <kind-or-queue> <query>`)
     Unwant {
-        /// Kind or want-queue slug (e.g. `movies` or `want:movies`)
-        target: String,
-        /// Item title, UUID, or external identifier
-        query: String,
+        /// Item title/UUID/identifier (1-arg form) or kind/queue target such as `queue` or `movies` (2-arg form)
+        first: String,
+        /// Item title, UUID, or external identifier when a target or kind is provided first
+        second: Option<String>,
     },
     /// Run an interactive k-way terminal ranking session
     Rank(RankArgs),
@@ -443,11 +446,14 @@ impl MediaEntryArgs {
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
 pub(super) struct RankArgs {
-    /// Target collection slug or kind (e.g. `albums`, `movies`, `sci_fi_canon`)
+    /// Target collection slug or kind (e.g. `albums`, `movies`, `queue`, `sci_fi_canon`)
     pub(super) target: String,
     /// Rank the want-queue priority order for `target`
     #[arg(long)]
     pub(super) want: bool,
+    /// Restrict ranking candidates to a specific media kind (e.g. `movie`, `book`, `video`)
+    #[arg(long)]
+    pub(super) kind: Option<String>,
     /// Maximum cluster size per round (2..=9)
     #[arg(short = 'k', long = "max-k", default_value_t = 5)]
     pub(super) max_k: usize,

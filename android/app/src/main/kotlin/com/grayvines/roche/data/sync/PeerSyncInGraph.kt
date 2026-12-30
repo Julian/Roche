@@ -11,6 +11,7 @@ import com.grayvines.roche.core.TOMBSTONE_ENTITY_ITEM
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.canonicalOrderingJson
+import com.grayvines.roche.core.canonicalizeLegacyWantCollectionId
 import com.grayvines.roche.core.canonicalizeUrlMatchKey
 import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.core.compareHlc
@@ -148,7 +149,7 @@ private suspend fun shouldEnforceItemTombstones(
             val wantColIds = loadWantCollectionIds(txCtx)
             response.collectionEntries.any { ce ->
                 val rawId = ce.collectionId.trim()
-                val resolvedId = redirects.resolve(rawId)
+                val resolvedId = canonicalizeCollectionRef(rawId, redirects)
                 rawId in wantColIds ||
                     resolvedId in wantColIds ||
                     rawId in feedIds ||
@@ -429,10 +430,28 @@ private fun collectMembershipCandidateIds(
 ): Set<String> =
     buildSet(incoming.size * 2) {
         for (ce in incoming) {
-            addRawAndRedirected(this, ce.collectionId, redirects)
+            addRawAndCanonicalCollectionRef(this, ce.collectionId, redirects)
             addRawAndRedirected(this, ce.entryId, redirects)
         }
     }
+
+private fun canonicalizeCollectionRef(rawId: String, redirects: MergeRedirectIndex): String {
+    val clean = rawId.trim()
+    if (clean.isEmpty()) return ""
+    return canonicalizeLegacyWantCollectionId(redirects.resolve(clean))
+}
+
+private fun addRawAndCanonicalCollectionRef(
+    out: MutableSet<String>,
+    rawId: String,
+    redirects: MergeRedirectIndex,
+) {
+    val clean = rawId.trim()
+    if (clean.isEmpty()) return
+    out.add(clean)
+    val resolved = canonicalizeCollectionRef(clean, redirects)
+    if (resolved.isNotEmpty()) out.add(resolved)
+}
 
 private fun addRawAndRedirected(
     out: MutableSet<String>,
@@ -477,7 +496,7 @@ private suspend fun loadCycleCheckEdgesForBatch(
     val parentIds = LinkedHashSet<String>()
     parentIds.addAll(dao.getDistinctCollectionParents())
     for (ce in incoming) {
-        resolveKnownEntryId(ce.collectionId, redirects, knownEntryIds)?.let(parentIds::add)
+        resolveKnownCollectionId(ce.collectionId, redirects, knownEntryIds)?.let(parentIds::add)
     }
     val childrenByParent = HashMap<String, MutableSet<String>>()
     for (chunk in parentIds.chunked(SYNC_BIND_CHUNK_SIZE)) {
@@ -504,6 +523,21 @@ private data class ResolvedIncomingMembership(
     val clearedTombstoneKey: String?,
 )
 
+private fun resolveKnownCollectionId(
+    rawId: String,
+    redirects: MergeRedirectIndex,
+    knownEntryIds: Set<String>,
+): String? {
+    val clean = rawId.trim()
+    if (clean.isEmpty()) return null
+    val resolved = canonicalizeCollectionRef(clean, redirects)
+    return when {
+        resolved.isNotEmpty() && resolved in knownEntryIds -> resolved
+        clean in knownEntryIds -> clean
+        else -> null
+    }
+}
+
 private fun resolveKnownEntryId(
     rawId: String,
     redirects: MergeRedirectIndex,
@@ -525,7 +559,7 @@ private fun resolveIncomingMembershipDto(
 ): ResolvedIncomingMembership? {
     val rawColId = ce.collectionId.trim()
     val rawEntryId = ce.entryId.trim()
-    val colId = resolveKnownEntryId(rawColId, ctx.redirects, ctx.knownEntryIds) ?: return null
+    val colId = resolveKnownCollectionId(rawColId, ctx.redirects, ctx.knownEntryIds) ?: return null
     val entryId = resolveKnownEntryId(rawEntryId, ctx.redirects, ctx.knownEntryIds) ?: return null
     if (isInvalidOrSuppressedEdge(rawColId, rawEntryId, colId, entryId, ctx.suppressedEntryIds)) {
         return null
@@ -977,7 +1011,7 @@ private suspend fun mergeIncomingComparisonsInDao(
     if (incoming.isEmpty()) return
     val scopeCandidates = buildSet {
         for (comp in incoming) {
-            comp.scopeCollectionId?.let { addRawAndRedirected(this, it, redirects) }
+            comp.scopeCollectionId?.let { addRawAndCanonicalCollectionRef(this, it, redirects) }
         }
     }
     val knownScopeIds = txCtx.resolveKnownEntryIds(scopeCandidates)
@@ -1045,7 +1079,7 @@ private suspend fun resolveIncomingComparisonDto(
     if (EpRankingEngine.validateOrdering(canonicalOrdering).isFailure) return null
     val rawScope = comp.scopeCollectionId?.trim()?.takeIf { it.isNotEmpty() }
     val scope = rawScope?.let { raw ->
-        resolveKnownEntryId(raw, redirects, knownScopeIds) ?: return null
+        resolveKnownCollectionId(raw, redirects, knownScopeIds) ?: return null
     }
     val (id, idsToCheck) =
         resolveComparisonIdAndTombstoneKeys(comp, rawScope, scope, canonicalOrdering)
@@ -1182,7 +1216,7 @@ private fun resolveEligibleGeneratorCollectionId(
 ): String? {
     val rawColId = remote.collectionId.trim()
     if (rawColId.isEmpty()) return null
-    val resolvedColId = redirects.resolve(rawColId)
+    val resolvedColId = canonicalizeCollectionRef(rawColId, redirects)
     val spec = specsById[resolvedColId]
     return resolvedColId.takeIf { spec != null && isGeneratorEligible(spec) }
 }

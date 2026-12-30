@@ -17,8 +17,8 @@ use crate::{
         error::{ApiError, OptionalProblemJson, ProblemJson, ProblemPath, ProblemQuery},
         http_auth::RequestSecurityContext,
     },
-    db::{CatalogEntry, CollectionSummary, ConsumptionLogView, DiaryKindFilter, DiaryQuery},
-    domain::{CollectionRole, ConsumptionStatus, EntryKind},
+    db::{CatalogEntry, ConsumptionLogView, DiaryKindFilter, DiaryQuery},
+    domain::{ConsumptionStatus, EntryKind},
     service::{
         InProgressRow, QuickLogInput, QuickLogOutcome, RankedCollectionView, RocheService,
         WantQueueSort,
@@ -177,7 +177,7 @@ pub(in crate::api) struct QueuesQuery {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(in crate::api) struct QueuesPayload {
     in_progress: Vec<InProgressRow>,
-    queues: Vec<RankedCollectionView>,
+    queue: RankedCollectionView,
     total_items: usize,
     artist_links: HashMap<String, String>,
     reader_item_ids: HashSet<String>,
@@ -193,18 +193,15 @@ pub(in crate::api) struct QueuesPayload {
 }
 
 fn collect_queues_found_in_inputs(
-    queues: &[RankedCollectionView],
+    queue: &RankedCollectionView,
     in_progress: &[InProgressRow],
 ) -> (HashMap<String, Vec<roche_core::found_in::FoundInSource>>, Vec<String>) {
     let mut raw_by_entry = HashMap::new();
     let mut in_progress_item_ids = Vec::new();
-    for q in queues {
-        for r in &q.rows {
-            let sources =
-                roche_core::found_in::extract_found_in_from_value(Some(&r.entry.metadata));
-            if !sources.is_empty() {
-                raw_by_entry.entry(r.entry.id.clone()).or_insert(sources);
-            }
+    for r in &queue.rows {
+        let sources = roche_core::found_in::extract_found_in_from_value(Some(&r.entry.metadata));
+        if !sources.is_empty() {
+            raw_by_entry.entry(r.entry.id.clone()).or_insert(sources);
         }
     }
     for row in in_progress {
@@ -226,11 +223,11 @@ fn collect_queues_found_in_inputs(
 
 async fn load_queues_found_in_map(
     service: &RocheService,
-    queues: &[RankedCollectionView],
+    queue: &RankedCollectionView,
     in_progress: &[InProgressRow],
 ) -> HashMap<String, Vec<ReaderFoundInLink>> {
     let (mut raw_by_entry, in_progress_item_ids) =
-        collect_queues_found_in_inputs(queues, in_progress);
+        collect_queues_found_in_inputs(queue, in_progress);
     match service.db().items().load_found_in_for_entry_ids(&in_progress_item_ids).await {
         Ok(in_prog_found_in) => {
             for (eid, sources) in in_prog_found_in {
@@ -255,39 +252,25 @@ pub(in crate::api) async fn queues_get(
     let sort = WantQueueSort::parse_optional(q.sort.as_deref());
     let catalog = service.catalog();
     let catalog_repo = catalog.repo();
-    let (collections_res, in_progress_res) = tokio::join!(
-        catalog_repo.list_collections(true, false),
+    let (queue_res, in_progress_res) = tokio::join!(
+        catalog.load_unified_queue_overview(LIST_PAGE_SIZE, sort),
         service.list_in_progress(Some(100))
     );
-    let collections = collections_res?;
+    let mut queue = queue_res?;
     let mut in_progress = in_progress_res?;
-    let mut want_cols: Vec<CollectionSummary> = collections
-        .into_iter()
-        .filter(|c| c.role == CollectionRole::Want && c.member_count > 0)
-        .collect();
-    want_cols.sort_by(|a, b| {
-        roche_core::sort::cmp_title_id_ignoring_articles(&a.title, &a.id, &b.title, &b.id)
-    });
 
     let in_progress_ids: Vec<String> =
         in_progress.iter().map(|row| row.entry_id().to_owned()).collect();
-    let (queues_res, in_progress_in_want_res) = tokio::join!(
-        catalog.load_want_queues_overview(&want_cols, LIST_PAGE_SIZE, sort),
-        catalog_repo.want_entry_ids_in(&in_progress_ids),
-    );
-    let (mut queues, mut total_items) = queues_res?;
-    let in_progress_in_want = in_progress_in_want_res?;
+    let in_progress_in_want = catalog_repo.want_entry_ids_in(&in_progress_ids).await?;
     let in_progress_only_count =
         in_progress.iter().filter(|row| !in_progress_in_want.contains(row.entry_id())).count();
-    total_items = total_items.saturating_add(in_progress_only_count);
+    let total_items = queue.collection.member_count.saturating_add(in_progress_only_count);
 
     let mut hydration = ViewHydrationInput::default();
-    let mut entry_ids = Vec::new();
-    for q in &queues {
-        for r in &q.rows {
-            hydration.push_entry(&r.entry, true);
-            entry_ids.push(r.entry.id.clone());
-        }
+    let mut entry_ids = Vec::with_capacity(queue.rows.len().saturating_add(in_progress.len()));
+    for r in &queue.rows {
+        hydration.push_entry(&r.entry, true);
+        entry_ids.push(r.entry.id.clone());
     }
     for row in &in_progress {
         hydration.push_in_progress(row);
@@ -297,7 +280,7 @@ pub(in crate::api) async fn queues_get(
         hydration.hydrate(&service),
         service.load_entry_durations(&entry_ids),
         catalog_repo.load_primary_feed_titles_for_entries(&entry_ids),
-        load_queues_found_in_map(&service, &queues, &in_progress),
+        load_queues_found_in_map(&service, &queue, &in_progress),
     );
     let entry_durations = entry_durations_res?;
     let entry_feed_titles = entry_feed_titles_res?;
@@ -311,27 +294,25 @@ pub(in crate::api) async fn queues_get(
         }
         sanitize_in_progress_plain_fields(row);
     }
-    for q in &mut queues {
-        sanitize_collection_plain_fields(&mut q.collection);
-        for r in &mut q.rows {
-            if r.entry.url.is_some() {
-                favicon_candidates.entry(r.entry.id.clone()).or_insert_with(|| {
-                    resolve_web_favicon_candidates(
-                        None,
-                        None,
-                        r.entry.url.as_deref(),
-                        None,
-                        sec.forwarded_https,
-                    )
-                });
-            }
-            sanitize_catalog_creators(&mut r.entry);
+    sanitize_collection_plain_fields(&mut queue.collection);
+    for r in &mut queue.rows {
+        if r.entry.url.is_some() {
+            favicon_candidates.entry(r.entry.id.clone()).or_insert_with(|| {
+                resolve_web_favicon_candidates(
+                    None,
+                    None,
+                    None,
+                    r.entry.url.as_deref(),
+                    sec.forwarded_https,
+                )
+            });
         }
+        sanitize_catalog_creators(&mut r.entry);
     }
 
     Ok(Json(QueuesPayload {
         in_progress,
-        queues,
+        queue,
         total_items,
         artist_links: meta.artist_links,
         reader_item_ids: meta.reader_item_ids,

@@ -2,7 +2,6 @@ import { render } from 'svelte/server';
 import { describe, expect, it } from 'vitest';
 import type {
   CatalogEntry,
-  Item,
   ItemLookupResponse,
   ItemReaderPayload,
   RankedEntryRow,
@@ -12,8 +11,8 @@ import { modals } from '../lib/stores/modals.svelte';
 import { ReaderController } from '../lib/utils/readerController.svelte';
 import { ReaderDwellController } from '../lib/utils/readerDwell.svelte';
 import { ReaderLinksController } from '../lib/utils/readerLinks.svelte';
+import HomeQueueRow from './HomeQueueRow.svelte';
 import InProgressCatalogRow from './InProgressCatalogRow.svelte';
-import ItemRow from './ItemRow.svelte';
 import ReaderItemHeader from './reader/ReaderItemHeader.svelte';
 import ReaderLinkPopover from './reader/ReaderLinkPopover.svelte';
 import ReaderLinkSheet from './reader/ReaderLinkSheet.svelte';
@@ -121,47 +120,6 @@ function makeQueueRow(): RankedEntryRow {
     bar_pct: 50,
     added_at: '2026-12-28T00:00:00Z',
     is_unranked: true,
-  };
-}
-
-function makeCompactItem(): Item {
-  return {
-    id: 'wtr-1',
-    entry_kind: 'article',
-    feed_id: null,
-    feed_url: null,
-    feed_title: null,
-    feed_thumbnail_url: null,
-    feed_show_in_inbox: false,
-    title: 'Queued Home Item',
-    url: 'https://example.org/home-queued',
-    author: null,
-    published_at: '2026-12-25T00:00:00Z',
-    created_at: '2026-12-28T00:00:00Z',
-    summary: null,
-    content_html: null,
-    thumbnail_url: null,
-    audio_url: null,
-    video_url: null,
-    content_type: 'article',
-    status: 'unread',
-    inbox_state: 'none',
-    in_want_to_read: true,
-    is_favorite: false,
-    is_finished: false,
-    read_at: null,
-    read_progress: 0,
-    interaction_updated_at: null,
-    thumbnail_media_id: null,
-    duration: null,
-    tag_names: [],
-    discussions: [],
-    linked_count: 0,
-    has_linked_audio: false,
-    has_linked_video: false,
-    is_rebroadcast: false,
-    is_updated_rebroadcast: false,
-    rebroadcast_edition_count: 0,
   };
 }
 
@@ -328,11 +286,11 @@ describe('Found In provenance rendering', () => {
     expect(unsafe.body).not.toContain('javascript:');
     expect(unsafe.body).toContain('found-in-cue-text');
 
-    // Compact Home Rail ItemRow renders subtle via cue
-    const compactHomeRow = render(ItemRow, {
+    // Home Rail HomeQueueRow renders subtle compact via cue
+    const compactHomeRow = render(HomeQueueRow, {
       props: {
-        item: makeCompactItem(),
-        variant: 'compact',
+        entry: makeQueueRow().entry,
+        isReader: true,
         returnTo: '/',
         foundInLinks: [
           {
@@ -393,7 +351,7 @@ describe('Found In provenance rendering', () => {
       return ctrl;
     };
 
-    // 1. Not in library -> Video link shows + Video Queue + Copy
+    // 1. Not in library -> Video link shows unified + Queue + Copy
     const videoPop = render(ReaderLinkPopover, {
       props: {
         links: makeCtrlWithState('popover', 'https://youtu.be/dQw4w9WgXcQ', {
@@ -409,7 +367,8 @@ describe('Found In provenance rendering', () => {
     });
     expect(videoPop.body).toContain('role="group"');
     expect(videoPop.body).not.toContain('role="region"');
-    expect(videoPop.body).toContain('+ Video Queue');
+    expect(videoPop.body).toContain('+ Queue');
+    expect(videoPop.body).not.toContain('Video Queue');
     expect(videoPop.body).toContain('Copy');
 
     // 2. Already in Queue without current origin -> ✓ In Queue, Open in Reader, + Note found here

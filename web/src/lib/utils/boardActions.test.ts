@@ -2,8 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../api/client';
 import {
   WANT_TO_READ_COLLECTION_ID,
-  WANT_TO_READ_SLUG,
-  WANT_TO_WATCH_VIDEOS_SLUG,
   type BoardItemView,
   type BoardPromoteViewResponse,
   type Item,
@@ -289,7 +287,7 @@ describe('boardActions helpers', () => {
       expect(onUndo).toHaveBeenCalledWith(false);
     });
 
-    it('announces Video Queue and omits undo when undoAdd is not set', async () => {
+    it('announces Queue and omits undo when undoAdd is not set', async () => {
       const videoStory: BoardItemView = {
         ...SAMPLE_STORY,
         url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
@@ -304,19 +302,16 @@ describe('boardActions helpers', () => {
       const toastSpy = vi.spyOn(toast, 'show').mockReturnValue(1);
 
       expect(await toggleBoardStoryQueue('board-1', videoStory)).toBe(true);
-      expect(toastSpy).toHaveBeenCalledWith('Added to Video Queue');
+      expect(toastSpy).toHaveBeenCalledWith('Added to Queue');
     });
 
-    it('removes a queued linked video story with 404 fallback and supports undo re-promote', async () => {
+    it('removes a queued linked video story from the unified Queue and supports undo re-promote', async () => {
       const queuedStory: BoardItemView = {
         ...SAMPLE_STORY,
         linked_entry_id: 'entry-vid',
         in_want_to_read: true,
       };
-      const deleteSpy = vi
-        .spyOn(api, 'delete')
-        .mockRejectedValueOnce(new ApiError({ status: 404, message: 'Not found' }))
-        .mockResolvedValueOnce({});
+      const deleteSpy = vi.spyOn(api, 'delete').mockResolvedValueOnce({});
       const postSpy = vi.spyOn(api, 'post').mockResolvedValueOnce(promoteResponse());
       let capturedUndo: (() => void | Promise<void>) | undefined;
       const toastSpy = vi.spyOn(toast, 'show').mockImplementation((_msg, opts) => {
@@ -334,13 +329,8 @@ describe('boardActions helpers', () => {
         }),
       ).toBe(true);
 
-      expect(deleteSpy).toHaveBeenNthCalledWith(
-        1,
-        `/api/v1/catalog/lists/${encodeURIComponent(WANT_TO_WATCH_VIDEOS_SLUG)}/entries/entry-vid`,
-      );
-      expect(deleteSpy).toHaveBeenNthCalledWith(
-        2,
-        `/api/v1/catalog/lists/${encodeURIComponent(WANT_TO_READ_SLUG)}/entries/entry-vid`,
+      expect(deleteSpy).toHaveBeenCalledWith(
+        `/api/v1/catalog/lists/${encodeURIComponent(WANT_TO_READ_COLLECTION_ID)}/entries/entry-vid`,
       );
       expect(onRemoved).toHaveBeenCalledTimes(1);
       expect(toastSpy).toHaveBeenCalledWith(

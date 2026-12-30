@@ -551,18 +551,14 @@ async fn save_item_with_found_in_handles_new_dedup_self_ref_hlc_and_video_queue(
     assert_eq!(saved_vid["in_want_to_read"], true);
     assert_eq!(saved_vid["metadata"]["found_in"].as_array().unwrap().len(), 1);
 
-    let in_want_videos: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM collection_entries ce
-         JOIN collection_specs cs ON cs.collection_id = ce.collection_id
-         WHERE cs.slug = 'want:videos' AND ce.entry_id = ?",
-    )
-    .bind(vid_id)
-    .fetch_optional(db.pool())
-    .await
-    .unwrap();
-    assert!(in_want_videos.is_some(), "video must be routed to want:videos");
+    let in_want_videos: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM collection_specs WHERE slug = 'want:videos'")
+            .fetch_optional(db.pool())
+            .await
+            .unwrap();
+    assert!(in_want_videos.is_none(), "must NOT create split want:videos collection");
 
-    let in_want_read: Option<i64> = sqlx::query_scalar(
+    let in_queue: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
     )
     .bind(WANT_TO_READ_COLLECTION_ID)
@@ -570,7 +566,7 @@ async fn save_item_with_found_in_handles_new_dedup_self_ref_hlc_and_video_queue(
     .fetch_optional(db.pool())
     .await
     .unwrap();
-    assert!(in_want_read.is_none(), "video must NOT be placed in want:read");
+    assert!(in_queue.is_some(), "video must be routed to unified Queue");
 
     // 5. Deduplicating onto a finished feed item preserves feed inbox link & consumption_log.
     let feed_url = Url::parse("https://blog.example.com/rss.xml").unwrap();
@@ -771,16 +767,22 @@ async fn attach_found_in_endpoint_covers_queue_flags_videos_finished_tombstones_
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(vid_resp["in_queue"], true);
-    let in_want_videos: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM collection_entries ce
-         JOIN collection_specs cs ON cs.collection_id = ce.collection_id
-         WHERE cs.slug = 'want:videos' AND ce.entry_id = ?",
+    let in_queue: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM collection_entries
+         WHERE collection_id = ? AND entry_id = ?",
     )
+    .bind(WANT_TO_READ_COLLECTION_ID)
     .bind(&vid_item.id)
     .fetch_optional(db.pool())
     .await
     .unwrap();
-    assert!(in_want_videos.is_some());
+    assert!(in_queue.is_some());
+    let split_want_videos: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM collection_specs WHERE slug = 'want:videos'")
+            .fetch_optional(db.pool())
+            .await
+            .unwrap();
+    assert!(split_want_videos.is_none());
 
     // 5. Already-finished entry preserves consumption_log while being re-added to queue.
     let fin_url = Url::parse("https://example.com/already-finished").unwrap();
@@ -1120,11 +1122,10 @@ async fn finished_item_requeued_via_found_in_appears_in_queues_and_home_and_non_
 
     let (st, queues_json) = send_json(&app, "GET", "/api/v1/catalog/queues", &auth, None).await;
     assert_eq!(st, StatusCode::OK);
-    let in_queues = queues_json["queues"]
+    let in_queues = queues_json["queue"]["rows"]
         .as_array()
         .unwrap()
         .iter()
-        .flat_map(|q| q["rows"].as_array().unwrap())
         .any(|r| r["entry"]["id"] == fin_item.id);
     assert!(in_queues, "re-queued finished item must appear in GET /api/v1/catalog/queues");
     assert_eq!(
@@ -1134,12 +1135,12 @@ async fn finished_item_requeued_via_found_in_appears_in_queues_and_home_and_non_
 
     let (st, home_json) = send_json(&app, "GET", "/api/v1/home", &auth, None).await;
     assert_eq!(st, StatusCode::OK);
-    let in_home_wtr = home_json["want_to_read_items"]
+    let in_home_queue = home_json["queue_items"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|item| item["id"] == fin_item.id);
-    assert!(in_home_wtr, "re-queued finished item must appear in GET /api/v1/home");
+        .any(|item| item["entry"]["id"] == fin_item.id);
+    assert!(in_home_queue, "re-queued finished item must appear in GET /api/v1/home");
     assert_eq!(home_json["found_in_by_entry_id"][&fin_item.id][0]["target_entry_id"], src_item.id);
 
     // Non-live catalog Book with URL returns 404 on POST /api/v1/items/{id}/found-in and
@@ -1806,17 +1807,7 @@ async fn save_canonicalizes_youtube_avoids_book_and_podcast_hijacking_and_matche
     assert_eq!(st, StatusCode::OK);
     assert_eq!(attach_yt["in_queue"], true);
 
-    let in_want_videos: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM collection_entries ce
-         JOIN collection_specs cs ON cs.collection_id = ce.collection_id
-         WHERE cs.slug = 'want:videos' AND ce.entry_id = ?",
-    )
-    .bind(&yt_as_article.id)
-    .fetch_optional(db.pool())
-    .await
-    .unwrap();
-    assert!(in_want_videos.is_some(), "YouTube URL on Article entry must route to want:videos");
-    let in_want_read: Option<i64> = sqlx::query_scalar(
+    let in_queue: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
     )
     .bind(WANT_TO_READ_COLLECTION_ID)
@@ -1824,7 +1815,13 @@ async fn save_canonicalizes_youtube_avoids_book_and_podcast_hijacking_and_matche
     .fetch_optional(db.pool())
     .await
     .unwrap();
-    assert!(in_want_read.is_none(), "YouTube URL must not be placed in want:read");
+    assert!(in_queue.is_some(), "YouTube URL on Article entry must route to unified Queue");
+    let split_want_videos: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM collection_specs WHERE slug = 'want:videos'")
+            .fetch_optional(db.pool())
+            .await
+            .unwrap();
+    assert!(split_want_videos.is_none(), "must NOT create split want:videos collection");
 }
 
 #[tokio::test]

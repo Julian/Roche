@@ -334,6 +334,7 @@ private fun LazyGridScope.rankedGridItems(
                 activeList = env.activeList,
                 canRankInList =
                     resolveRowCanRank(item, env.collectionState, env.activeList, env.canRankInList),
+                selectedKind = env.collectionState.selectedKind,
                 presentation = env.presentation,
                 readableIds = env.readableIds,
                 entryById = env.entryById,
@@ -351,6 +352,7 @@ private fun RankedCoverGridTileHost(
     item: RankedCatalogEntry,
     activeList: CatalogListSummary,
     canRankInList: Boolean,
+    selectedKind: EntryKind?,
     presentation: ViewModePresentation,
     readableIds: Set<String>,
     entryById: Map<String, InboxEntry>,
@@ -368,6 +370,7 @@ private fun RankedCoverGridTileHost(
             subscribedFeedIds = subscribedFeedIds,
             onAction = onAction,
             onOpenExternalUrl = onOpenExternalUrl,
+            selectedKind = selectedKind,
         )
     val onTap = actions.onOpen ?: actions.onOpenContextSheet
     val entry = item.entry

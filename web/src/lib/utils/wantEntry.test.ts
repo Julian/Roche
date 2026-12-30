@@ -1,6 +1,19 @@
-import { describe, expect, it } from 'vitest';
-import type { CatalogEntry } from '../api/types';
-import { deriveWantEntryMeta } from './wantEntry';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api, ApiError } from '../api/client';
+import {
+  WANT_TO_READ_COLLECTION_ID,
+  WANT_TO_READ_SLUG,
+  type CatalogEntry,
+} from '../api/types';
+import { audioQueue } from '../stores/audioQueue.svelte';
+import { toast } from '../stores/toast.svelte';
+import {
+  buildQuickLogRankHref,
+  completeHomeQueueEntry,
+  completeWantToastMessage,
+  deriveWantEntryMeta,
+  removeHomeQueueEntry,
+} from './wantEntry';
 
 function makeEntry(overrides: Partial<CatalogEntry> = {}): CatalogEntry {
   return {
@@ -172,5 +185,209 @@ describe('deriveWantEntryMeta', () => {
       inProgressFraction: 0.98,
     });
     expect(nearComplete.hasProgressBar).toBe(false);
+  });
+
+  it('derives shared sourceLabel, compactSourceLabel, durationLabel, showDetailsLink, and channel cleanly', () => {
+    const podcastEp = makeEntry({
+      id: 'pod-ep-1',
+      kind: 'podcast_episode',
+      title: 'Episode 12',
+      creators: ['Host Name'],
+      url: 'https://podcast.example/ep12',
+      metadata: { duration_seconds: 2520 },
+    });
+    const epMeta = deriveWantEntryMeta({
+      entry: podcastEp,
+      feedTitle: 'Design Systems FM',
+      isReader: true,
+    });
+    expect(epMeta.durationLabel).toBe('42m');
+    expect(epMeta.sourceLabel).toBe('Design Systems FM');
+    expect(epMeta.compactSourceLabel).toBe('Design Systems FM');
+    expect(epMeta.showSourceFavicon).toBe(true);
+    expect(epMeta.showDetailsLink).toBe(false);
+    expect(epMeta.channel).toBe('Host Name');
+
+    // Catalog book with external URL omits raw host on compactSourceLabel while keeping sourceLabel
+    const book = makeEntry({
+      id: 'book-1',
+      kind: 'book',
+      title: 'Grid Systems',
+      creators: ['Josef Müller-Brockmann'],
+      url: 'https://www.goodreads.com/book/show/123',
+      release_year: 1981,
+    });
+    const bookMeta = deriveWantEntryMeta({ entry: book, isReader: false });
+    expect(bookMeta.sourceLabel).toBe('goodreads.com');
+    expect(bookMeta.compactSourceLabel).toBeNull();
+    expect(bookMeta.showSourceFavicon).toBe(false);
+    expect(bookMeta.showDetailsLink).toBe(false);
+
+    expect(completeWantToastMessage('Short Film', true)).toBe(
+      "Watched 'Short Film' & logged to Diary",
+    );
+    expect(
+      completeWantToastMessage(
+        'A Very Long Essay Title Exceeding Forty-Eight Characters Easily Here',
+        false,
+      ),
+    ).toBe("Finished 'A Very Long Essay Title Exceeding Forty-Eight Ch…' & logged to Diary");
+  });
+});
+
+describe('Home Queue mutation helpers', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('completes reader items with unfinish Undo and prunes/reloads audioQueue for podcasts', async () => {
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValueOnce({
+      logged: { id: 'log-1' },
+      rank_slug: null,
+    });
+    const pruneSpy = vi.spyOn(audioQueue, 'pruneLocal').mockImplementation(() => {});
+    const loadAudioSpy = vi.spyOn(audioQueue, 'load').mockResolvedValue(undefined);
+    let undoCb: (() => void | Promise<void>) | undefined;
+    const toastSpy = vi.spyOn(toast, 'show').mockImplementation((_msg, opts) => {
+      undoCb = opts?.onUndo;
+      return 1;
+    });
+    const onCompleted = vi.fn();
+    const onRestored = vi.fn();
+
+    const ok = await completeHomeQueueEntry(
+      { id: 'pod-1', kind: 'podcast_episode' },
+      {
+        plainTitle: 'Episode 12',
+        isVideo: false,
+        isReader: true,
+        onCompleted,
+        onRestored,
+      },
+    );
+    expect(ok).toBe(true);
+    expect(postSpy).toHaveBeenCalledWith(
+      `/api/v1/catalog/want/${encodeURIComponent(WANT_TO_READ_SLUG)}/complete/pod-1`,
+      { rank_after: false },
+    );
+    expect(pruneSpy).toHaveBeenCalledWith('pod-1');
+    expect(loadAudioSpy).toHaveBeenCalledWith(true);
+    expect(onCompleted).toHaveBeenCalledWith('pod-1');
+    expect(toastSpy).toHaveBeenCalledWith(
+      "Finished 'Episode 12' & logged to Diary",
+      expect.objectContaining({ onUndo: expect.any(Function) }),
+    );
+
+    postSpy.mockResolvedValueOnce({}).mockResolvedValueOnce(undefined);
+    await undoCb?.();
+    expect(postSpy).toHaveBeenNthCalledWith(2, '/api/v1/items/pod-1/unfinish', { requeue: true });
+    expect(postSpy).toHaveBeenNthCalledWith(
+      3,
+      `/api/v1/catalog/lists/${encodeURIComponent(WANT_TO_READ_COLLECTION_ID)}/entries`,
+      { entry_id: 'pod-1' },
+    );
+    expect(onRestored).toHaveBeenCalledTimes(1);
+  });
+
+  it('completes catalog-only entries with deleteDiaryLog + idempotent addItemToQueue Undo', async () => {
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValueOnce({
+      logged: { id: 'log-book-9' },
+      rank_slug: null,
+    });
+    const deleteSpy = vi.spyOn(api, 'delete').mockResolvedValueOnce(undefined);
+    vi.spyOn(audioQueue, 'pruneLocal').mockImplementation(() => {});
+    let undoCb: (() => void | Promise<void>) | undefined;
+    vi.spyOn(toast, 'show').mockImplementation((_msg, opts) => {
+      undoCb = opts?.onUndo;
+      return 1;
+    });
+    const onRestored = vi.fn();
+
+    const ok = await completeHomeQueueEntry(
+      { id: 'book-9', kind: 'book' },
+      {
+        plainTitle: 'Grid Systems',
+        isVideo: false,
+        isReader: false,
+        onRestored,
+      },
+    );
+    expect(ok).toBe(true);
+
+    postSpy.mockResolvedValueOnce(undefined);
+    await undoCb?.();
+    expect(deleteSpy).toHaveBeenCalledWith('/api/v1/catalog/diary/log-book-9');
+    expect(postSpy).toHaveBeenLastCalledWith(
+      `/api/v1/catalog/lists/${encodeURIComponent(WANT_TO_READ_COLLECTION_ID)}/entries`,
+      { entry_id: 'book-9' },
+    );
+    expect(onRestored).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes Home Queue entries with idempotent addItemToQueue Undo and surfaces API errors', async () => {
+    const deleteSpy = vi.spyOn(api, 'delete').mockResolvedValueOnce({});
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValueOnce(undefined);
+    let undoCb: (() => void | Promise<void>) | undefined;
+    const toastSpy = vi.spyOn(toast, 'show').mockImplementation((_msg, opts) => {
+      undoCb = opts?.onUndo;
+      return 1;
+    });
+    const onRemoved = vi.fn();
+    const onRestored = vi.fn();
+
+    expect(
+      await removeHomeQueueEntry('mov-1', {
+        plainTitle: 'Stalker',
+        onRemoved,
+        onRestored,
+      }),
+    ).toBe(true);
+    expect(deleteSpy).toHaveBeenCalledWith(
+      `/api/v1/catalog/want/${encodeURIComponent(WANT_TO_READ_SLUG)}/mov-1`,
+    );
+    expect(onRemoved).toHaveBeenCalledWith('mov-1');
+
+    await undoCb?.();
+    expect(postSpy).toHaveBeenCalledWith(
+      `/api/v1/catalog/lists/${encodeURIComponent(WANT_TO_READ_COLLECTION_ID)}/entries`,
+      { entry_id: 'mov-1' },
+    );
+    expect(onRestored).toHaveBeenCalledTimes(1);
+
+    deleteSpy.mockRejectedValueOnce(new ApiError({ status: 503, message: 'Unavailable' }));
+    expect(await removeHomeQueueEntry('mov-2', { plainTitle: 'Solaris' })).toBe(false);
+    expect(toastSpy).toHaveBeenLastCalledWith('Unavailable', { isError: true });
+  });
+
+  it('builds QuickLog rank URLs from server-returned entry kind rather than reset form default', () => {
+    const bookEntry = makeEntry({ id: 'book-42', kind: 'book' });
+
+    // Filtered to Books on /queue?kind=book (even when form defaultKind="movie"): emits &kind=book
+    expect(
+      buildQuickLogRankHref(
+        { rank_slug: 'queue', rank_want: true, entry: bookEntry },
+        'book',
+      ),
+    ).toBe('/rank/queue?want=true&kind=book&focus=book-42');
+
+    // Filtered to Movies on /queue?kind=movie while submitting a Book: omits &kind=
+    expect(
+      buildQuickLogRankHref(
+        { rank_slug: 'queue', rank_want: true, entry: bookEntry },
+        'movie',
+      ),
+    ).toBe('/rank/queue?want=true&focus=book-42');
+
+    // Non-want ranking ignores wantRankKind
+    expect(
+      buildQuickLogRankHref(
+        { rank_slug: 'books', rank_want: false, entry: bookEntry },
+        'book',
+      ),
+    ).toBe('/rank/books?focus=book-42');
+
+    expect(
+      buildQuickLogRankHref({ rank_slug: null, rank_want: false, entry: bookEntry }, 'book'),
+    ).toBeNull();
   });
 });

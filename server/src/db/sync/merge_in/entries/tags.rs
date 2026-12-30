@@ -1,8 +1,11 @@
 use roche_core::UtcDateTime;
 use roche_core::{
     crdt::lww_incoming_wins,
+    domain::is_want_collection_identity,
     hlc::{clamp_incoming_timestamp, compare_hlc, resolve_or_synthesize_hlc},
-    identity::{STARRED_COLLECTION_ID, deterministic_tag_id, tag_natural_key},
+    identity::{
+        STARRED_COLLECTION_ID, WANT_TO_READ_COLLECTION_ID, deterministic_tag_id, tag_natural_key,
+    },
 };
 use sqlx::SqliteConnection;
 
@@ -37,12 +40,22 @@ impl SyncRepo<'_> {
             CollectionRole::Tag => {
                 Self::merge_single_tag_entry_in_tx(tx, prep, cs, ctx).await?;
             }
-            CollectionRole::List | CollectionRole::Want if !cs.is_dynamic() => {
+            CollectionRole::Want => {
+                if cs.is_dynamic() {
+                    if is_want_collection_identity(Some(rec.id.trim()), cs.slug.as_deref(), cs.role)
+                    {
+                        ctx.id_resolver.record_alias(rec.id.trim(), WANT_TO_READ_COLLECTION_ID);
+                    }
+                } else {
+                    Self::merge_single_collection_entry_in_tx(tx, prep, cs, ctx).await?;
+                }
+            }
+            CollectionRole::List if !cs.is_dynamic() => {
                 Self::merge_single_collection_entry_in_tx(tx, prep, cs, ctx).await?;
             }
             CollectionRole::System
                 if !cs.is_dynamic()
-                    && (rec.id.trim() == STARRED_COLLECTION_ID
+                    && (rec.id.trim().eq_ignore_ascii_case(STARRED_COLLECTION_ID)
                         || cs
                             .slug
                             .as_deref()
@@ -52,10 +65,16 @@ impl SyncRepo<'_> {
                 upgraded.role = CollectionRole::List;
                 Self::merge_single_collection_entry_in_tx(tx, prep, &upgraded, ctx).await?;
             }
-            CollectionRole::Feed
-            | CollectionRole::System
-            | CollectionRole::List
-            | CollectionRole::Want => {}
+            CollectionRole::System
+                if is_want_collection_identity(
+                    Some(rec.id.trim()),
+                    cs.slug.as_deref(),
+                    cs.role,
+                ) =>
+            {
+                ctx.id_resolver.record_alias(rec.id.trim(), WANT_TO_READ_COLLECTION_ID);
+            }
+            CollectionRole::Feed | CollectionRole::System | CollectionRole::List => {}
         }
         Ok(())
     }

@@ -14,6 +14,7 @@ private const val SCHEMA_VERSION_25 = 25
 private const val SCHEMA_VERSION_26 = 26
 private const val SCHEMA_VERSION_27 = 27
 private const val SCHEMA_VERSION_28 = 28
+private const val SCHEMA_VERSION_29 = 29
 private const val COL_IS_LOCAL_DIRTY = "isLocalDirty"
 private const val COL_HLC = "hlc"
 
@@ -140,6 +141,14 @@ internal val MIGRATION_27_28: Migration =
                 "CREATE INDEX IF NOT EXISTS `index_entry_state_progress_entryId` " +
                     "ON `entry_state` (`progress`, `entryId`)"
             )
+            reinstallSchemaTriggers(connection)
+        }
+    }
+
+internal val MIGRATION_28_29: Migration =
+    object : Migration(SCHEMA_VERSION_28, SCHEMA_VERSION_29) {
+        override suspend fun migrate(connection: SQLiteConnection) {
+            migrateUnifyWantQueueV29(connection)
             reinstallSchemaTriggers(connection)
         }
     }

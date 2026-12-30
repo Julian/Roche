@@ -46,9 +46,6 @@ internal const val YT_MUSIC_OLAK_PLAYLIST_URL_PREFIX =
 internal const val TIDAL_BROWSE_ALBUM_PREFIX = "https://tidal.com/browse/album/"
 internal const val TIDAL_LISTEN_ALBUM_PREFIX = "https://listen.tidal.com/album/"
 
-internal val WANT_TO_READ_BASE_SLUGS: Set<String> =
-    setOf("read", "article", "articles", "paper", "papers")
-
 internal const val SCHEME_DOI = "doi"
 internal const val SCHEME_ARXIV = "arxiv"
 internal const val SCHEME_ISBN = "isbn"

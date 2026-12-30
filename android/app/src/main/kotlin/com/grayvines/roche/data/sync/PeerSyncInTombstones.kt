@@ -10,10 +10,13 @@ import com.grayvines.roche.core.TOMBSTONE_ENTITY_FEED
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ITEM
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_TAG
 import com.grayvines.roche.core.TOMBSTONE_TYPE_BOARD
+import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
+import com.grayvines.roche.core.canonicalizeLegacyWantCollectionId
 import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.core.deterministicFeedId
 import com.grayvines.roche.core.deterministicItemId
 import com.grayvines.roche.core.feedNaturalKey
+import com.grayvines.roche.core.isLegacyWantCollectionId
 import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.core.maxHlc
 import com.grayvines.roche.core.tagNaturalKey
@@ -553,7 +556,9 @@ private suspend fun applyCollectionEntryTombstone(
     if (parts.size != 2) return
     val rawCol = parts[0].trim()
     val rawEntry = parts[1].trim()
-    val colId = txCtx.resolveRedirectOrSelf(redirects, rawCol)
+    val mappedCol =
+        canonicalizeLegacyWantCollectionId(txCtx.resolveRedirectOrSelf(redirects, rawCol))
+    val colId = txCtx.resolveRedirectOrSelf(redirects, mappedCol)
     val entryId = txCtx.resolveRedirectOrSelf(redirects, rawEntry)
     if (colId.isEmpty() || entryId.isEmpty()) return
     val dao = txCtx.dao
@@ -586,7 +591,11 @@ private suspend fun applyGeneratorTombstone(
     val dao = txCtx.dao
     val cleanRaw = rawKey.trim()
     val colId = txCtx.resolveRedirectOrSelf(redirects, cleanRaw)
-    if (colId.isEmpty()) return
+    val isProtectedWant =
+        colId == WANT_TO_READ_COLLECTION_ID ||
+            isLegacyWantCollectionId(colId) ||
+            isLegacyWantCollectionId(cleanRaw)
+    if (colId.isEmpty() || isProtectedWant) return
     val existing = dao.getCollectionGenerator(colId)
     if (existing != null && !crdtTombstoneBeatsRecord(tombHlc, existing.hlc)) return
     var deletedAny = existing != null
@@ -643,7 +652,7 @@ private suspend fun isProtectedTombstoneTarget(
     txCtx: SyncTransactionContext,
     entryId: String,
 ): Boolean {
-    if (entryId in PROTECTED_SYSTEM_COLLECTION_IDS) return true
+    if (entryId in PROTECTED_SYSTEM_COLLECTION_IDS || isLegacyWantCollectionId(entryId)) return true
     val spec = txCtx.specsById()[entryId]
     return spec != null && (spec.isDynamic || spec.role in PROTECTED_TOMBSTONE_ROLES)
 }

@@ -10,6 +10,7 @@ import com.grayvines.roche.core.SCHEME_ISBN
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.STARRED_SLUG
 import com.grayvines.roche.core.UP_NEXT_SLUG
+import com.grayvines.roche.core.WANT_SLUG_PREFIX
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_SLUG
 import com.grayvines.roche.core.canonicalizeSyncUrl
@@ -25,6 +26,7 @@ import com.grayvines.roche.core.extractFoundInSources
 import com.grayvines.roche.core.extractYearPrefix
 import com.grayvines.roche.core.formatDurationSecondsLabel
 import com.grayvines.roche.core.hasDiscussionsInMetadata
+import com.grayvines.roche.core.isLegacyWantCollectionId
 import com.grayvines.roche.core.mayContainDiscussionsKey
 import com.grayvines.roche.core.mayContainFoundInKey
 import com.grayvines.roche.core.mergeEntryMetadataJson
@@ -91,7 +93,6 @@ internal const val IDENT_SCHEME_SLUG = "slug"
 internal const val TAG_SLUG_PREFIX = "tag:"
 internal const val ITEM_TOMBSTONE_MANUAL_PREFIX = "manual"
 
-private const val WANT_SLUG_PREFIX = "want:"
 private const val CUSTOM_SLUG_PREFIX = "custom:"
 private const val DEFAULT_CONTENT_TYPE = "article"
 private const val EMPTY_JSON_OBJECT = "{}"
@@ -131,15 +132,18 @@ internal fun deriveManualCollectionId(
     role: CollectionRole,
 ): String? {
     val cleanSlug = slug?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
-    if (cleanSlug != null) {
-        val isReservedSlug =
-            cleanSlug == STARRED_SLUG ||
-                cleanSlug == UP_NEXT_SLUG ||
-                cleanSlug.startsWith(WANT_SLUG_PREFIX)
-        val key = if (isReservedSlug) cleanSlug else "$CUSTOM_SLUG_PREFIX$cleanSlug"
-        return systemCollectionUuid(key)
+    return when {
+        role == CollectionRole.WANT -> WANT_TO_READ_COLLECTION_ID
+        cleanSlug != null && cleanSlug.startsWith(WANT_SLUG_PREFIX) -> WANT_TO_READ_COLLECTION_ID
+        cleanSlug != null -> deriveNonWantSlugCollectionId(cleanSlug)
+        else -> deriveCollectionIdentity(title, role.wireValue)?.collectionId
     }
-    return deriveCollectionIdentity(title, role.wireValue)?.collectionId
+}
+
+private fun deriveNonWantSlugCollectionId(cleanSlug: String): String {
+    val isReservedSlug = cleanSlug == STARRED_SLUG || cleanSlug == UP_NEXT_SLUG
+    val key = if (isReservedSlug) cleanSlug else "$CUSTOM_SLUG_PREFIX$cleanSlug"
+    return systemCollectionUuid(key)
 }
 
 internal fun resolveAcceptedCollectionRole(
@@ -165,13 +169,16 @@ internal fun resolveAcceptedCollectionRole(
     }
 }
 
+private fun isProtectedOrLegacyCollectionId(id: String): Boolean =
+    isProtectedSystemCollectionId(id) || isLegacyWantCollectionId(id)
+
 internal suspend fun isMergeableSpecPair(
     dao: RocheDao,
     dupId: String,
     canonId: String,
 ): Boolean {
     val hasProtected =
-        isProtectedSystemCollectionId(dupId) || isProtectedSystemCollectionId(canonId)
+        isProtectedOrLegacyCollectionId(dupId) || isProtectedOrLegacyCollectionId(canonId)
     val hasFeed = dao.getFeedSourceById(dupId) != null || dao.getFeedSourceById(canonId) != null
     if (hasProtected || hasFeed) return false
     val dupSpec = dao.getCollectionSpecById(dupId)
@@ -192,8 +199,8 @@ internal suspend fun canFoldDuplicateEntries(
 ): Boolean {
     val blockedIds =
         dupId == canonId ||
-            isProtectedSystemCollectionId(dupId) ||
-            isProtectedSystemCollectionId(canonId)
+            isProtectedOrLegacyCollectionId(dupId) ||
+            isProtectedOrLegacyCollectionId(canonId)
     if (blockedIds) return false
     val dupEntry = dao.getEntryById(dupId)
     val canonEntry = dao.getEntryById(canonId)

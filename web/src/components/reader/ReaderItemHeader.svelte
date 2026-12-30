@@ -116,12 +116,12 @@
   starLabel="Star item"
   onToggleStar={ctrl.toggleStar}
   isInQueue={Boolean(data.detail.in_want_to_read)}
-  queueButtonLabel={meta.isPlayableAudio ? '+ Want List' : '+ Queue'}
-  inQueueButtonLabel={meta.isPlayableAudio ? '✓ Want List' : '✓ In Queue'}
+  queueButtonLabel="+ Queue"
+  inQueueButtonLabel="✓ In Queue"
   queueButtonTitle={meta.isPlayableAudio
     ? data.detail.in_want_to_read
-      ? 'Remove from Want queue (reading/media backlog)'
-      : 'Add to Want queue (reading/media backlog)'
+      ? 'Remove from Queue (saved backlog)'
+      : 'Add to Queue (saved backlog)'
     : undefined}
   onToggleQueue={ctrl.toggleQueue}
   isFinished={meta.isFinished}

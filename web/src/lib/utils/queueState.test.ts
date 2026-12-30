@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import type {
-  CatalogEntry,
-  InProgressRow,
-  Item,
-  QueuesPayload,
-  RankedCollectionView,
-  RankedEntryRow,
+import {
+  WANT_TO_READ_COLLECTION_ID,
+  WANT_TO_READ_SLUG,
+  type CatalogEntry,
+  type InProgressRow,
+  type Item,
+  type QueuesPayload,
+  type RankedCollectionView,
+  type RankedEntryRow,
 } from '../api/types';
 import {
   deduplicateFinishedInProgressRow,
@@ -98,42 +100,38 @@ function makeInProgressItem(id: string): InProgressRow {
 
 function makePayload(
   inProgress: InProgressRow[],
-  queues: Array<{ id: string; rows: RankedEntryRow[]; memberCount?: number }>,
+  queueRows: RankedEntryRow[],
+  memberCount = queueRows.length,
 ): QueuesPayload {
-  const wantIds = new Set<string>();
-  let total = 0;
-  const builtQueues: RankedCollectionView[] = queues.map((q) => {
-    const mc = q.memberCount ?? q.rows.length;
-    total += mc;
-    for (const r of q.rows) wantIds.add(r.entry.id);
-    return {
-      collection: {
-        id: q.id,
-        slug: `want:${q.id}`,
-        title: q.id,
-        summary: null,
-        kind: 'collection',
-        role: 'want',
-        rule_json: null,
-        color: null,
-        member_count: mc,
-        comparison_count: 0,
-        has_generator: false,
-        created_at: '2026-01-01T00:00:00Z',
-        updated_at: '2026-01-01T00:00:00Z',
-      },
-      is_priority_scope: true,
-      comparison_count: 0,
-      rows: q.rows,
-    };
-  });
+  const wantIds = new Set(queueRows.map((r) => r.entry.id));
+  let total = memberCount;
   for (const row of inProgress) {
     const id = row.source === 'item' ? row.item.id : row.entry.id;
     if (!wantIds.has(id)) total += 1;
   }
+  const queue: RankedCollectionView = {
+    collection: {
+      id: WANT_TO_READ_COLLECTION_ID,
+      slug: WANT_TO_READ_SLUG,
+      title: 'Queue',
+      summary: null,
+      kind: 'collection',
+      role: 'want',
+      rule_json: null,
+      color: null,
+      member_count: memberCount,
+      comparison_count: 0,
+      has_generator: false,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    },
+    is_priority_scope: true,
+    comparison_count: 0,
+    rows: queueRows,
+  };
   return {
     in_progress: inProgress,
-    queues: builtQueues,
+    queue,
     total_items: total,
     artist_links: {},
     reader_item_ids: [],
@@ -147,42 +145,41 @@ function makePayload(
 }
 
 describe('queueState helpers', () => {
-  it('prunes a multi-queue entry from only the specified queue without touching other queues or in_progress', () => {
+  it('prunes queue_only without touching in_progress and preserves exact total_items', () => {
     const payload = makePayload(
       [makeInProgressCatalog('e1')],
-      [
-        { id: 'q1', rows: [makeWantRow('e1'), makeWantRow('e2')] },
-        { id: 'q2', rows: [makeWantRow('e1')] },
-      ],
+      [makeWantRow('e1'), makeWantRow('e2')],
     );
-    expect(payload.total_items).toBe(3);
+    expect(payload.total_items).toBe(2);
 
-    const afterQ1 = pruneQueuePayload(payload, 'e1', { queueId: 'q1' });
-    expect(afterQ1.in_progress).toHaveLength(1);
-    expect(afterQ1.queues).toHaveLength(2);
-    expect(afterQ1.queues[0]?.rows.map((r) => r.entry.id)).toEqual(['e2']);
-    expect(afterQ1.queues[0]?.collection.member_count).toBe(1);
-    expect(afterQ1.queues[1]?.rows.map((r) => r.entry.id)).toEqual(['e1']);
-    expect(afterQ1.total_items).toBe(2);
+    // Removing e1 from Queue keeps it in in_progress, so total_items stays 2 (queue:e2 + ip:e1)
+    const afterRemoveE1 = pruneQueuePayload(payload, 'e1', 'queue_only');
+    expect(afterRemoveE1.in_progress).toHaveLength(1);
+    expect(afterRemoveE1.queue.rows.map((r) => r.entry.id)).toEqual(['e2']);
+    expect(afterRemoveE1.queue.collection.member_count).toBe(1);
+    expect(afterRemoveE1.total_items).toBe(2);
 
-    // Removing e1 from its LAST Want queue keeps it in in_progress, so total_items stays 2 (q1:e2 + ip:e1)
-    const afterQ2 = pruneQueuePayload(afterQ1, 'e1', { queueId: 'q2' });
-    expect(afterQ2.in_progress).toHaveLength(1);
-    expect(afterQ2.queues).toHaveLength(1);
-    expect(afterQ2.total_items).toBe(2);
+    // Removing e2 (queue-only) decrements total_items to 1 (ip:e1)
+    const afterRemoveE2 = pruneQueuePayload(afterRemoveE1, 'e2', 'queue_only');
+    expect(afterRemoveE2.in_progress).toHaveLength(1);
+    expect(afterRemoveE2.queue.rows).toHaveLength(0);
+    expect(afterRemoveE2.queue.collection.member_count).toBe(0);
+    expect(afterRemoveE2.total_items).toBe(1);
   });
 
-  it('prunes in_progress_only without removing the entry from Want queues or drifting total_items', () => {
+  it('prunes in_progress_only without removing the entry from Queue or drifting total_items', () => {
     const payload = makePayload(
       [makeInProgressCatalog('e1'), makeInProgressItem('e3')],
-      [{ id: 'q1', rows: [makeWantRow('e1'), makeWantRow('e2')] }],
+      [makeWantRow('e1'), makeWantRow('e2')],
     );
     expect(payload.total_items).toBe(3);
 
-    // Skipping e1 (which is also in q1) removes only from in_progress; total_items stays 3
+    // Skipping e1 (which is also in Queue) removes only from in_progress; total_items stays 3
     const afterSkipE1 = pruneQueuePayload(payload, 'e1', 'in_progress_only');
-    expect(afterSkipE1.in_progress.map((r) => (r.source === 'item' ? r.item.id : r.entry.id))).toEqual(['e3']);
-    expect(afterSkipE1.queues[0]?.rows.map((r) => r.entry.id)).toEqual(['e1', 'e2']);
+    expect(
+      afterSkipE1.in_progress.map((r) => (r.source === 'item' ? r.item.id : r.entry.id)),
+    ).toEqual(['e3']);
+    expect(afterSkipE1.queue.rows.map((r) => r.entry.id)).toEqual(['e1', 'e2']);
     expect(afterSkipE1.total_items).toBe(3);
 
     // Dismissing e3 (in_progress only) decrements total_items to 2
@@ -191,55 +188,45 @@ describe('queueState helpers', () => {
     expect(afterDismissE3.total_items).toBe(2);
   });
 
-  it('prunes scope=all across in_progress and multiple Want queues with exact total_items delta', () => {
+  it('prunes scope=all across in_progress and Queue with exact total_items delta', () => {
     const payload = makePayload(
       [makeInProgressCatalog('e1')],
-      [
-        { id: 'q1', rows: [makeWantRow('e1'), makeWantRow('e2')] },
-        { id: 'q2', rows: [makeWantRow('e1')] },
-      ],
+      [makeWantRow('e1'), makeWantRow('e2')],
     );
-    expect(payload.total_items).toBe(3);
+    expect(payload.total_items).toBe(2);
 
     const after = pruneQueuePayload(payload, 'e1', 'all');
     expect(after.in_progress).toHaveLength(0);
-    expect(after.queues).toHaveLength(1);
-    expect(after.queues[0]?.rows.map((r) => r.entry.id)).toEqual(['e2']);
+    expect(after.queue.rows.map((r) => r.entry.id)).toEqual(['e2']);
+    expect(after.queue.collection.member_count).toBe(1);
     expect(after.total_items).toBe(1);
   });
 
-  it('deduplicates Want-queue rows when an In Progress entry enters Rank state', () => {
+  it('deduplicates Queue rows when an In Progress entry enters Rank state', () => {
     const payload = makePayload(
       [makeInProgressCatalog('e1')],
-      [
-        { id: 'q1', rows: [makeWantRow('e1'), makeWantRow('e2')] },
-        { id: 'q2', rows: [makeWantRow('e1')] },
-      ],
+      [makeWantRow('e1'), makeWantRow('e2')],
     );
-    expect(payload.total_items).toBe(3);
+    expect(payload.total_items).toBe(2);
 
     const after = deduplicateFinishedInProgressRow(payload, 'e1');
     expect(after.in_progress).toHaveLength(1);
-    expect(after.queues).toHaveLength(1);
-    expect(after.queues[0]?.rows.map((r) => r.entry.id)).toEqual(['e2']);
-    // q1(e2: 1) + ip_only(e1: 1) = 2
+    expect(after.queue.rows.map((r) => r.entry.id)).toEqual(['e2']);
+    expect(after.queue.collection.member_count).toBe(1);
+    // queue(e2: 1) + ip_only(e1: 1) = 2
     expect(after.total_items).toBe(2);
   });
 
-  it('deduplicates in_progress and other Want queues when a Want row enters Rank state', () => {
+  it('deduplicates in_progress when a Queue row enters Rank state', () => {
     const payload = makePayload(
       [makeInProgressCatalog('e1')],
-      [
-        { id: 'q1', rows: [makeWantRow('e1'), makeWantRow('e2')] },
-        { id: 'q2', rows: [makeWantRow('e1')] },
-      ],
+      [makeWantRow('e1'), makeWantRow('e2')],
     );
-    expect(payload.total_items).toBe(3);
+    expect(payload.total_items).toBe(2);
 
-    const after = deduplicateFinishedWantRow(payload, 'e1', 'q1');
+    const after = deduplicateFinishedWantRow(payload, 'e1');
     expect(after.in_progress).toHaveLength(0);
-    expect(after.queues).toHaveLength(1);
-    expect(after.queues[0]?.rows.map((r) => r.entry.id)).toEqual(['e1', 'e2']);
+    expect(after.queue.rows.map((r) => r.entry.id)).toEqual(['e1', 'e2']);
     expect(after.total_items).toBe(2);
   });
 });

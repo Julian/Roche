@@ -9,7 +9,6 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
@@ -22,6 +21,7 @@ import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
+import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ConsumptionStatus
@@ -35,6 +35,7 @@ import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.model.ViewModeChange
 import com.grayvines.roche.model.ViewModeOverride
 import com.grayvines.roche.model.applyViewModeChange
+import com.grayvines.roche.model.wantQueueViewScopeKey
 import com.grayvines.roche.ui.catalog.CatalogCollectionUiState
 import com.grayvines.roche.ui.diary.DiaryUiState
 import com.grayvines.roche.ui.shell.DiaryScreenUiState
@@ -476,34 +477,14 @@ class ViewModesUiTest {
     @Test
     fun wantQueueDefaultsByKindWhileKeepingAudioUpNextAndInProgressInList() {
         val dispatched = mutableListOf<MainAction>()
-        val albumsQueue =
-            CatalogListSummary(
-                collectionId = "col-want-albums",
-                slug = "want:albums",
-                title = "Want Albums",
-                isDynamic = false,
-                role = CollectionRole.WANT,
-                entryCount = 2,
-                isPriorityScoped = true,
-            )
-        val podcastsQueue =
-            CatalogListSummary(
-                collectionId = "col-want-podcasts",
-                slug = "want:podcasts",
-                title = "Want Podcasts",
-                isDynamic = false,
-                role = CollectionRole.WANT,
-                entryCount = 2,
-                isPriorityScoped = true,
-            )
-        val readQueue =
+        val unifiedQueue =
             CatalogListSummary(
                 collectionId = WANT_TO_READ_COLLECTION_ID,
                 slug = "want:read",
-                title = "Want to Read",
+                title = "Queue",
                 isDynamic = false,
                 role = CollectionRole.WANT,
-                entryCount = 1,
+                entryCount = 5,
                 isPriorityScoped = true,
             )
         val audioEp =
@@ -522,30 +503,16 @@ class ViewModesUiTest {
                 entryKind = EntryKind.ARTICLE,
                 readProgress = 0.45,
             )
-        val albumEntries =
+        val allEntries =
             listOf(
                 sampleRanked("q-alb-1", EntryKind.ALBUM, "Bitches Brew", "Miles Davis", 1970, 1),
                 sampleRanked("q-alb-2", EntryKind.ALBUM, "Head Hunters", "Herbie Hancock", 1973, 2),
+                sampleRanked("q-pod-1", EntryKind.PODCAST, "In Our Time", "BBC Radio 4", 1998, 3),
+                sampleRanked("q-pod-2", EntryKind.PODCAST, "99% Invisible", "Roman Mars", 2010, 4),
+                sampleRanked("q-art-1", EntryKind.ARTICLE, "Queued Essay", "Ada", 2026, 5),
             )
-        val podcastEntries =
-            listOf(
-                sampleRanked("q-pod-1", EntryKind.PODCAST, "In Our Time", "BBC Radio 4", 1998, 1),
-                sampleRanked("q-pod-2", EntryKind.PODCAST, "99% Invisible", "Roman Mars", 2010, 2),
-            )
-        val readEntries =
-            listOf(sampleRanked("q-art-1", EntryKind.ARTICLE, "Queued Essay", "Ada", 2026, 1))
-        val entriesByCollection =
-            mapOf(
-                albumsQueue.collectionId to albumEntries,
-                podcastsQueue.collectionId to podcastEntries,
-                readQueue.collectionId to readEntries,
-            )
-        val kindCountsByCollection =
-            mapOf(
-                albumsQueue.collectionId to listOf(EntryKind.ALBUM to 2),
-                podcastsQueue.collectionId to listOf(EntryKind.PODCAST to 2),
-                readQueue.collectionId to listOf(EntryKind.ARTICLE to 1),
-            )
+        val allKindCounts =
+            listOf(EntryKind.ALBUM to 2, EntryKind.PODCAST to 2, EntryKind.ARTICLE to 1)
         val queueFlow =
             MutableStateFlow(
                 QueueUiState(
@@ -553,19 +520,18 @@ class ViewModesUiTest {
                     entryById =
                         mapOf(audioEp.id to audioEp, inProgressArticle.id to inProgressArticle),
                     audioQueueEntryIds = listOf(audioEp.id),
-                    selectedWantCollectionId = albumsQueue.collectionId,
                     catalog =
                         CatalogSnapshot(
-                            wantQueues = listOf(albumsQueue, podcastsQueue, readQueue),
+                            wantQueues = listOf(unifiedQueue),
                             wantEntryIds =
                                 setOf("q-alb-1", "q-alb-2", "q-pod-1", "q-pod-2", "q-art-1"),
                         ),
                     activeWantQueue =
                         CatalogCollectionUiState(
-                            collectionId = albumsQueue.collectionId,
-                            entries = albumEntries,
-                            totalCount = 2,
-                            kindCounts = listOf(EntryKind.ALBUM to 2),
+                            collectionId = WANT_TO_READ_COLLECTION_ID,
+                            entries = allEntries,
+                            totalCount = allEntries.size,
+                            kindCounts = allKindCounts,
                             isLoaded = true,
                         ),
                 )
@@ -583,41 +549,19 @@ class ViewModesUiTest {
                     slices = slices,
                     onAction = { action ->
                         dispatched.add(action)
-                        when (action) {
-                            is MainAction.SelectWantCollection -> {
-                                val nextId = action.collectionId
-                                val nextItems = entriesByCollection[nextId].orEmpty()
-                                queueFlow.update { cur ->
-                                    cur.copy(
-                                        selectedWantCollectionId = nextId,
-                                        activeWantQueue =
-                                            CatalogCollectionUiState(
-                                                collectionId = nextId,
-                                                entries = nextItems,
-                                                totalCount = nextItems.size,
-                                                kindCounts =
-                                                    kindCountsByCollection[nextId].orEmpty(),
-                                                isLoaded = true,
-                                            ),
-                                    )
-                                }
+                        if (action is MainAction.UpdateViewMode) {
+                            queueFlow.update { cur ->
+                                cur.copy(
+                                    settings =
+                                        cur.settings.copy(
+                                            viewModeOverrides =
+                                                cur.settings.viewModeOverrides.withAppliedChange(
+                                                    action.scopeKey,
+                                                    action.change,
+                                                )
+                                        )
+                                )
                             }
-                            is MainAction.UpdateViewMode -> {
-                                queueFlow.update { cur ->
-                                    cur.copy(
-                                        settings =
-                                            cur.settings.copy(
-                                                viewModeOverrides =
-                                                    cur.settings.viewModeOverrides
-                                                        .withAppliedChange(
-                                                            action.scopeKey,
-                                                            action.change,
-                                                        )
-                                            )
-                                    )
-                                }
-                            }
-                            else -> {}
                         }
                     },
                     onShareEntry = {},
@@ -626,21 +570,31 @@ class ViewModesUiTest {
             }
         }
 
-        // want:albums defaults to GRID while Audio Up Next & In Progress stay in List above.
-        composeRule.onNodeWithTag("want_queue_cover_grid").assertExists()
+        // Unfiltered unified Queue defaults to LIST with zero split picker tabs.
+        composeRule.onNodeWithTag("queue_list").assertExists()
+        composeRule.onNodeWithTag("want_queue_tab_want:read").assertDoesNotExist()
         composeRule.onNodeWithTag("audio_up_next_header").assertExists()
         composeRule.onNodeWithTag("queue_in_progress_section").assertExists()
+        composeRule.onNodeWithTag("queue_list").performScrollToNode(hasTestTag("want_row_q-art-1"))
+        composeRule.onNodeWithTag("want_row_q-art-1").assertExists()
+
+        // Filter to Album -> defaults to GRID while Audio Up Next & In Progress stay in List above.
+        composeRule.onNodeWithTag("want_filter_toggle_btn").performClick()
+        composeRule.onNodeWithTag("want_kind_tab_album").performClick()
+        composeRule.onNodeWithTag("want_filter_toggle_btn").performClick()
+        composeRule.onNodeWithTag("want_queue_cover_grid").assertExists()
         composeRule
             .onNodeWithTag("want_queue_cover_grid")
             .performScrollToNode(hasTestTag("queue_view_mode_btn"))
         composeRule.onNodeWithTag("queue_view_mode_btn").assertExists()
 
-        // Override want:albums to LIST, then return to default GRID clearing override to null.
+        // Override album-filtered Queue to LIST, then return to default GRID clearing override.
+        val albumScopeKey = "queue:$WANT_TO_READ_COLLECTION_ID:album"
         composeRule.onNodeWithTag("queue_view_mode_btn").performClick()
         composeRule.onNodeWithTag("queue_view_mode_option_list").performClick()
         assertEquals(
             ViewModeOverride(mode = DisplayViewMode.LIST),
-            queueFlow.value.settings.viewModeOverrides["queue:col-want-albums"],
+            queueFlow.value.settings.viewModeOverrides[albumScopeKey],
         )
         composeRule.onNodeWithTag("queue_list").assertExists()
         composeRule
@@ -648,10 +602,9 @@ class ViewModesUiTest {
             .performScrollToNode(hasTestTag("queue_view_mode_btn"))
         composeRule.onNodeWithTag("queue_view_mode_btn").performClick()
         composeRule.onNodeWithTag("queue_view_mode_option_grid").performClick()
-        assertNull(queueFlow.value.settings.viewModeOverrides["queue:col-want-albums"])
+        assertNull(queueFlow.value.settings.viewModeOverrides[albumScopeKey])
         assertTrue(dispatched.last() is MainAction.UpdateViewMode)
         composeRule.onNodeWithTag("want_queue_cover_grid").assertExists()
-        // Menu stays open across List -> Grid branch swap on Queue; tapping Grid again closes it.
         composeRule.onNodeWithTag("queue_view_mode_cols_value").assertExists()
         composeRule.onNodeWithTag("queue_view_mode_option_grid").performClick()
 
@@ -662,23 +615,16 @@ class ViewModesUiTest {
         assertSquareTileHasCaptionBelow(albTile)
         assertSingleTalkBackTileNode(albTile, expectedSubstring = "Bitches Brew")
 
-        // Switch to want:podcasts -> defaults to GALLERY (pure artwork, zero caption below).
-        composeRule
-            .onNodeWithTag("want_queue_cover_grid")
-            .performScrollToNode(hasTestTag("want_queue_tab_want:podcasts"))
-        composeRule.onNodeWithTag("want_queue_tab_want:podcasts").performScrollTo().performClick()
+        // Switch filter to Podcast -> defaults to GALLERY (pure artwork, zero caption below).
+        composeRule.onNodeWithTag("want_filter_toggle_btn").performClick()
+        composeRule.onNodeWithTag("want_kind_tab_podcast").performClick()
+        composeRule.onNodeWithTag("want_filter_toggle_btn").performClick()
         composeRule.onNodeWithTag("want_queue_gallery_grid").assertExists()
         val audioHeaderBounds =
             composeRule.onNodeWithTag("audio_up_next_header").getUnclippedBoundsInRoot()
-        val inProgressHeaderBounds =
-            composeRule.onNodeWithTag("queue_in_progress_section").getUnclippedBoundsInRoot()
         assertTrue(
             "Expected Audio Up Next inset >= 12.dp in GALLERY, got ${audioHeaderBounds.left}",
             audioHeaderBounds.left >= 12.dp,
-        )
-        assertTrue(
-            "Expected In Progress inset >= 12.dp in GALLERY, got ${inProgressHeaderBounds.left}",
-            inProgressHeaderBounds.left >= 12.dp,
         )
         composeRule
             .onNodeWithTag("want_queue_gallery_grid")
@@ -687,17 +633,96 @@ class ViewModesUiTest {
         assertPureSquareGalleryTile(podTile)
         assertSingleTalkBackTileNode(podTile, expectedSubstring = "In Our Time")
 
-        // Switch to want:read -> defaults to LIST.
-        composeRule
-            .onNodeWithTag("want_queue_gallery_grid")
-            .performScrollToNode(hasTestTag("want_queue_tab_want:read"))
-        composeRule.onNodeWithTag("want_queue_tab_want:read").performScrollTo().performClick()
+        // Clear filter back to All -> defaults to LIST.
+        composeRule.onNodeWithTag("want_filter_toggle_btn").performClick()
+        composeRule.onNodeWithTag("want_kind_tab_all").performClick()
+        composeRule.onNodeWithTag("want_filter_toggle_btn").performClick()
         composeRule.onNodeWithTag("queue_list").assertExists()
         composeRule.onNodeWithTag("queue_view_mode_btn").assertExists()
         composeRule.onNodeWithTag("want_queue_cover_grid").assertDoesNotExist()
         composeRule.onNodeWithTag("want_queue_gallery_grid").assertDoesNotExist()
-        composeRule.onNodeWithTag("queue_list").performScrollToNode(hasTestTag("want_row_q-art-1"))
-        composeRule.onNodeWithTag("want_row_q-art-1").assertExists()
+    }
+
+    @Test
+    fun unifiedQueueAddMenuExposesSaveUrlAndAddWorkAndPrioritizeHidesWhenFilteredBelowTwo() {
+        val unifiedQueue =
+            CatalogListSummary(
+                collectionId = WANT_TO_READ_COLLECTION_ID,
+                slug = "want:read",
+                title = "Queue",
+                isDynamic = false,
+                role = CollectionRole.WANT,
+                entryCount = 3,
+                isPriorityScoped = true,
+            )
+        val entries =
+            listOf(
+                sampleRanked("q-alb-1", EntryKind.ALBUM, "Kind of Blue", "Miles Davis", 1959, 1),
+                sampleRanked("q-alb-2", EntryKind.ALBUM, "In a Silent Way", "Miles Davis", 1969, 2),
+                sampleRanked("q-art-1", EntryKind.ARTICLE, "Solo Essay", "Ada", 2026, 3),
+            )
+        val actions = mutableListOf<MainAction>()
+        composeRule.setContent {
+            RocheTheme {
+                MainScreen(
+                    slices =
+                        MainScreenSlices.fromStatic(
+                            navBackStack = tabBaseBackStack(AppTab.QUEUE),
+                            queueState =
+                                QueueUiState(
+                                    isInitialLoading = false,
+                                    catalog =
+                                        CatalogSnapshot(
+                                            wantQueues = listOf(unifiedQueue),
+                                            wantEntryIds = setOf("q-alb-1", "q-alb-2", "q-art-1"),
+                                        ),
+                                    activeWantQueue =
+                                        CatalogCollectionUiState(
+                                            collectionId = WANT_TO_READ_COLLECTION_ID,
+                                            entries = entries,
+                                            totalCount = 3,
+                                            kindCounts =
+                                                listOf(
+                                                    EntryKind.ALBUM to 2,
+                                                    EntryKind.ARTICLE to 1,
+                                                ),
+                                            isLoaded = true,
+                                        ),
+                                ),
+                        ),
+                    onAction = actions::add,
+                    onShareEntry = {},
+                    onOpenExternalUrl = {},
+                )
+            }
+        }
+
+        // + Add menu exposes both Save URL and Add Work.
+        composeRule.onNodeWithTag("want_add_btn").performClick()
+        composeRule.onNodeWithTag("want_add_save_url_item").assertExists().performClick()
+        assertTrue(actions.last() is MainAction.OpenAddSheet)
+
+        composeRule.onNodeWithTag("want_add_btn").performClick()
+        composeRule.onNodeWithTag("want_add_work_item").assertExists().performClick()
+        val addWorkAction = actions.last() as MainAction.OpenQuickLogSheet
+        assertTrue(addWorkAction.defaultToWant)
+
+        // Prioritize is visible for unfiltered Queue (3 items) and filtered Album (2 items),
+        // and hidden when filtered to Article (1 item).
+        composeRule.onNodeWithTag("want_prioritize_btn").assertExists()
+
+        composeRule.onNodeWithTag("want_filter_toggle_btn").performClick()
+        composeRule.onNodeWithTag("want_kind_tab_article").performClick()
+        composeRule.onNodeWithTag("want_filter_toggle_btn").performClick()
+        composeRule.onNodeWithTag("want_prioritize_btn").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("want_filter_toggle_btn").performClick()
+        composeRule.onNodeWithTag("want_kind_tab_album").performClick()
+        composeRule.onNodeWithTag("want_filter_toggle_btn").performClick()
+        composeRule.onNodeWithTag("want_prioritize_btn").assertExists().performClick()
+        val rankAction = actions.last() as MainAction.StartRankingSession
+        assertEquals(WANT_TO_READ_COLLECTION_ID, rankAction.collectionIdOrSlug)
+        assertEquals(EntryKind.ALBUM, rankAction.kindFilter)
     }
 
     @Test
@@ -726,7 +751,6 @@ class ViewModesUiTest {
                             queueState =
                                 QueueUiState(
                                     isInitialLoading = false,
-                                    selectedWantCollectionId = singleQueue.collectionId,
                                     catalog =
                                         CatalogSnapshot(
                                             wantQueues = listOf(singleQueue),
@@ -740,6 +764,18 @@ class ViewModesUiTest {
                                             kindCounts = listOf(EntryKind.ALBUM to 2),
                                             isLoaded = true,
                                             baselineArtworkCoverage = 1.0f,
+                                        ),
+                                    settings =
+                                        Settings(
+                                            viewModeOverrides =
+                                                mapOf(
+                                                    wantQueueViewScopeKey(
+                                                        singleQueue.collectionId
+                                                    ) to
+                                                        ViewModeOverride(
+                                                            mode = DisplayViewMode.GRID
+                                                        )
+                                                )
                                         ),
                                 ),
                         ),

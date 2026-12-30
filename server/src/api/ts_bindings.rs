@@ -60,11 +60,11 @@ use super::{
         BoardUndismissViewResponse, DiaryPagePayload, DiaryPageQuery, EntryDetailRichPayload,
         EntryDetailRichQuery, EntryLogRequest, EntryLogResponse, EntryParentListLink,
         EntryQueueToggleRequest, FetchFullContentRequest, FinishItemRequest, FinishItemResponse,
-        HomePayload, InboxPagePayload, ItemReaderPayload, ItemReaderQuery, ListDetailPayload,
-        ListDetailQuery, ListsOverviewPayload, ListsOverviewQuery, PdfMode, QueuesPayload,
-        QuickLogApiResponse, RankSessionApiQuery, RankSessionPayload, RankSubmitRequest,
-        RankSubmitResponse, ReaderAudioSource, ReaderDiscussionLink, ReaderFoundInLink,
-        ReaderLinkedSource, ReaderNewerEditionHint, ReaderRebroadcastEdition,
+        HomePayload, HomeQueueItem, InboxPagePayload, ItemReaderPayload, ItemReaderQuery,
+        ListDetailPayload, ListDetailQuery, ListsOverviewPayload, ListsOverviewQuery, PdfMode,
+        QueuesPayload, QuickLogApiResponse, RankSessionApiQuery, RankSessionPayload,
+        RankSubmitRequest, RankSubmitResponse, ReaderAudioSource, ReaderDiscussionLink,
+        ReaderFoundInLink, ReaderLinkedSource, ReaderNewerEditionHint, ReaderRebroadcastEdition,
         ReaderRebroadcastInfo, ReaderStandaloneRebroadcast, ReaderVideoSource, RefreshAllResponse,
         ResolveAddListEntryRequest, ResolveAddListEntryResponse, RichSearchPayload,
         UnfinishItemRequest, WantCompleteRequest, WantCompleteResponse,
@@ -125,13 +125,10 @@ fn render_web_ts_bindings() -> GeneratedBundle {
         referenced_names: BTreeSet::new(),
     };
 
-    let want_to_watch_videos_slug =
-        EntryKind::Video.default_want_slug().expect("video default want slug");
     let _ = writeln!(
         bundle.content,
         "export const WANT_TO_READ_COLLECTION_ID = {wtr_id:?};\n\
          export const WANT_TO_READ_SLUG = {wtr_slug:?};\n\
-         export const WANT_TO_WATCH_VIDEOS_SLUG = {wtw_slug:?};\n\
          export const IN_PROGRESS_MIN_PROGRESS = {in_prog};\n\
          export const READER_AUTO_READ_THRESHOLD = {auto_read};\n\
          export const MIN_K = {min_k};\n\
@@ -146,7 +143,6 @@ fn render_web_ts_bindings() -> GeneratedBundle {
          export const MAX_BATCH_DISMISS_IDS = {max_batch_dismiss_ids};\n",
         wtr_id = roche_core::identity::WANT_TO_READ_COLLECTION_ID,
         wtr_slug = roche_core::identity::WANT_TO_READ_SLUG,
-        wtw_slug = want_to_watch_videos_slug,
         in_prog = roche_core::domain::IN_PROGRESS_MIN_PROGRESS,
         auto_read = roche_core::domain::READER_AUTO_READ_THRESHOLD,
         min_k = roche_core::ranking::MIN_K,
@@ -305,6 +301,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
 
     // --- Rich Web BFF View Payloads ---
     push_decl::<InProgressRow>(&cfg, &mut bundle);
+    push_decl::<HomeQueueItem>(&cfg, &mut bundle);
     push_decl::<HomePayload>(&cfg, &mut bundle);
     push_decl::<WorkspaceSearchResults>(&cfg, &mut bundle);
     push_decl::<RichSearchPayload>(&cfg, &mut bundle);

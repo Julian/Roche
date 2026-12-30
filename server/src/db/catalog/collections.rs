@@ -5,10 +5,10 @@ use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use roche_core::{
     domain::{
-        ListStatusFilter, default_list_status_filter, is_want_to_read_base_slug,
-        parse_dynamic_collection_rule,
+        ListStatusFilter, WantTargetAlias, default_list_status_filter,
+        parse_dynamic_collection_rule, resolve_want_target_alias,
     },
-    identity::{collection_entry_natural_key, deterministic_system_collection_id},
+    identity::{WANT_TO_READ_COLLECTION_ID, collection_entry_natural_key},
 };
 
 use super::{
@@ -229,26 +229,74 @@ impl CatalogRepo<'_> {
         Ok(out)
     }
 
-    /// Returns live member counts keyed by `collection_id` for every non-merged `want`
-    /// collection (`collection_specs.collection_role = 'want'`).
-    ///
-    /// `Want` collections always use `ListStatusFilter::All` (`default_list_status_filter`), so
-    /// this lightweight aggregate avoids scanning all manual/dynamic lists and comparisons when
-    /// only Want queue totals are needed (e.g. Home view).
-    pub async fn count_want_collection_members(&self) -> DbResult<HashMap<String, usize>> {
-        let rows: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT cs.collection_id, COUNT(m.id)
-             FROM collection_specs cs
-             JOIN entries e ON e.id = cs.collection_id
-             LEFT JOIN collection_entries ce ON ce.collection_id = cs.collection_id
-             LEFT JOIN entries m ON m.id = ce.entry_id AND m.merged_into_id IS NULL
-             WHERE cs.collection_role = 'want'
-               AND e.merged_into_id IS NULL
-             GROUP BY cs.collection_id",
+    /// Loads the canonical Queue's top `limit` entries across ALL `EntryKind`s ordered by
+    /// `added_at DESC, created_at DESC, id DESC`, together with the total live member count in
+    /// `WANT_TO_READ_COLLECTION_ID` inside a single read transaction.
+    pub async fn list_recent_queue_entries(
+        &self,
+        limit: usize,
+    ) -> DbResult<(Vec<(CatalogEntry, UtcDateTime)>, usize)> {
+        #[derive(sqlx::FromRow)]
+        struct QueueRecentRow {
+            q_added_at: UtcDateTime,
+            #[sqlx(flatten)]
+            entry: RawEntryRow,
+        }
+
+        let mut tx = crate::db::begin_read(self.pool).await?;
+        let total_i64: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)
+             FROM collection_entries ce
+             JOIN entries e ON e.id = ce.entry_id
+             WHERE ce.collection_id = ?
+               AND e.merged_into_id IS NULL",
         )
-        .fetch_all(self.pool)
+        .bind(WANT_TO_READ_COLLECTION_ID)
+        .fetch_one(tx.conn())
         .await?;
-        Ok(rows.into_iter().map(|(cid, cnt)| (cid, usize::try_from(cnt).unwrap_or(0))).collect())
+        let total = usize::try_from(total_i64).unwrap_or(0);
+        if total == 0 || limit == 0 {
+            tx.commit().await?;
+            return Ok((Vec::new(), total));
+        }
+
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows: Vec<QueueRecentRow> = sqlx::query_as(concat!(
+            "SELECT ce.added_at AS q_added_at, ",
+            raw_entry_columns!(e),
+            " FROM collection_entries ce
+             JOIN entries e ON e.id = ce.entry_id
+             WHERE ce.collection_id = ?
+               AND e.merged_into_id IS NULL
+             ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', ce.added_at) DESC,
+                      strftime('%Y-%m-%dT%H:%M:%fZ', e.created_at) DESC,
+                      e.id DESC
+             LIMIT ?"
+        ))
+        .bind(WANT_TO_READ_COLLECTION_ID)
+        .bind(limit_i64)
+        .fetch_all(tx.conn())
+        .await?;
+        let added_ats: Vec<UtcDateTime> = rows.iter().map(|r| r.q_added_at).collect();
+        let raw_entries: Vec<RawEntryRow> = rows.into_iter().map(|r| r.entry).collect();
+        let hydrated = Self::hydrate_entries_in_tx(tx.conn(), raw_entries).await?;
+        tx.commit().await?;
+
+        let items = hydrated.into_iter().zip(added_ats).collect();
+        Ok((items, total))
+    }
+
+    /// Lightweight metadata-only resolution for a Want queue target alias without scanning
+    /// members or comparisons (`member_count` and `comparison_count` are returned as `0`).
+    pub async fn resolve_want_collection_metadata(
+        &self,
+        target: &str,
+    ) -> DbResult<CollectionSummary> {
+        let mut conn = self.pool.acquire().await?;
+        let raw = Self::lookup_want_collection_row_in_tx(&mut conn, target)
+            .await?
+            .ok_or_else(|| DbError::NotFound(format!("Want collection '{target}' not found")))?;
+        Ok(raw.into_summary(0, 0))
     }
 
     pub async fn create_manual_collection(
@@ -259,6 +307,11 @@ impl CatalogRepo<'_> {
         summary: Option<&str>,
         color: Option<&str>,
     ) -> DbResult<CollectionSummary> {
+        if role == CollectionRole::Want {
+            return Err(DbError::InvalidInput(
+                "Only the built-in Queue collection can have the 'want' role".to_owned(),
+            ));
+        }
         let (clean_title, derived_slug, id) =
             derive_manual_collection_slug_and_id(title, slug, role)?;
         let clean_title = clean_title.as_str();
@@ -315,17 +368,24 @@ impl CatalogRepo<'_> {
         Ok(summary)
     }
 
-    /// Resolves or deterministically creates the `Want` queue collection for `target`
-    /// (e.g. `"movie"` / `"movies"` -> `"want:movies"`, or an existing `want` collection).
+    /// Resolves the canonical `Queue` (`WANT_TO_READ_COLLECTION_ID`) for any known want target
+    /// alias (`"queue"`, `"read"`, `"want:read"`, `WANT_TO_READ_COLLECTION_ID`, or legacy
+    /// `want:<kind>` / kind targets). Returns [`DbError::NotFound`] for unknown targets without
+    /// creating any new `want:*` collections.
+    #[cfg(test)]
     pub async fn get_or_create_want_collection(&self, target: &str) -> DbResult<CollectionSummary> {
-        let raw = self.ensure_want_collection_row(target).await?;
         let mut tx = crate::db::begin_read(self.pool).await?;
+        let raw = Self::lookup_want_collection_row_in_tx(tx.conn(), target)
+            .await?
+            .ok_or_else(|| DbError::NotFound(format!("Want collection '{target}' not found")))?;
         let summary = Self::summarize_collection_row_in_tx(tx.conn(), raw).await?;
         tx.commit().await?;
         Ok(summary)
     }
 
-    /// Read-only lookup of an existing `Want` queue collection for `target` without creating rows.
+    /// Read-only lookup of the canonical `Want` queue collection for `target` without creating
+    /// rows. Recognizes `"queue"`, `"read"`, `"want:read"`, `WANT_TO_READ_COLLECTION_ID`, and
+    /// known legacy `want:*` / kind targets while returning `Ok(None)` for unknown slugs.
     pub(super) async fn lookup_want_collection_row_in_tx(
         conn: &mut SqliteConnection,
         target: &str,
@@ -337,81 +397,21 @@ impl CatalogRepo<'_> {
             return Ok(Some(existing));
         }
 
-        let (want_slug, _) = derive_want_collection_slug_and_label(trimmed)?;
-        match Self::lookup_collection_row_in_tx(&mut *conn, &want_slug, false).await {
-            Ok(existing) => Ok(Some(existing)),
-            Err(DbError::NotFound(_)) => Ok(None),
-            Err(other) => Err(other),
-        }
-    }
-
-    pub(super) async fn ensure_want_collection_row(
-        &self,
-        target: &str,
-    ) -> DbResult<RawCollectionRow> {
-        let trimmed = target.trim();
-        if let Ok(existing) = self.lookup_collection_row(trimmed, true).await
-            && existing.collection_role == CollectionRole::Want
-        {
-            return Ok(existing);
+        if resolve_want_target_alias(trimmed, true).is_some() {
+            return match Self::lookup_collection_row_in_tx(
+                &mut *conn,
+                WANT_TO_READ_COLLECTION_ID,
+                false,
+            )
+            .await
+            {
+                Ok(existing) => Ok(Some(existing)),
+                Err(DbError::NotFound(_)) => Ok(None),
+                Err(other) => Err(other),
+            };
         }
 
-        let (want_slug, _) = derive_want_collection_slug_and_label(trimmed)?;
-        if let Ok(existing) = self.lookup_collection_row(&want_slug, false).await {
-            return Ok(existing);
-        }
-
-        let now = crate::util::clock::now_utc();
-        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        let raw = Self::ensure_want_collection_in_tx(&mut tx, trimmed, now).await?;
-        tx.commit().await?;
-        Ok(raw)
-    }
-
-    pub(super) async fn ensure_want_collection_in_tx(
-        tx: &mut WriteTx<'_>,
-        target: &str,
-        now: UtcDateTime,
-    ) -> DbResult<RawCollectionRow> {
-        let trimmed = target.trim();
-        if let Ok(existing) = Self::lookup_collection_row_in_tx(tx.conn(), trimmed, true).await
-            && existing.collection_role == CollectionRole::Want
-        {
-            return Ok(existing);
-        }
-
-        let (want_slug, pretty_label) = derive_want_collection_slug_and_label(trimmed)?;
-        if let Ok(existing) = Self::lookup_collection_row_in_tx(tx.conn(), &want_slug, false).await
-        {
-            return Ok(existing);
-        }
-
-        let id = deterministic_system_collection_id(&want_slug);
-        let _ = entries_core::insert_entry_row_or_ignore_in_tx(
-            tx,
-            &EntryInsertParams::minimal(&id, EntryKind::Collection, &pretty_label, now, now),
-        )
-        .await?;
-        sqlx::query!(
-            "INSERT OR IGNORE INTO collection_specs
-             (collection_id, slug, collection_role, rule_json)
-             VALUES (?, ?, 'want', NULL)",
-            &id,
-            &want_slug,
-        )
-        .execute(tx.conn())
-        .await?;
-        entries_core::upsert_entry_identifier_in_tx(tx.conn(), &id, "slug", &want_slug).await?;
-
-        Self::lookup_collection_row_in_tx(tx.conn(), &id, false).await
-    }
-
-    pub async fn ensure_want_collection_id_in_tx(
-        tx: &mut WriteTx<'_>,
-        target: &str,
-        now: UtcDateTime,
-    ) -> DbResult<String> {
-        Ok(Self::ensure_want_collection_in_tx(tx, target, now).await?.id)
+        Ok(None)
     }
 
     pub(super) async fn attach_collection_member_in_tx(
@@ -611,12 +611,7 @@ impl CatalogRepo<'_> {
         position: Option<f64>,
         now: UtcDateTime,
     ) -> DbResult<()> {
-        let trimmed = slug_or_id.trim();
-        let col = if trimmed.len() > 5 && trimmed.as_bytes()[..5].eq_ignore_ascii_case(b"want:") {
-            Self::ensure_want_collection_in_tx(tx, trimmed, now).await?
-        } else {
-            Self::lookup_collection_row_in_tx(tx.conn(), slug_or_id, false).await?
-        };
+        let col = Self::lookup_collection_row_in_tx(tx.conn(), slug_or_id, false).await?;
         if let Some(reason) = col.immutable_reason() {
             return Err(DbError::ImmutableCollection { title: col.title, reason });
         }
@@ -745,19 +740,19 @@ impl CatalogRepo<'_> {
             .bind(&entry_id)
             .fetch_one(tx.conn())
             .await?;
-        let queue_key = match target_queue.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(explicit) => explicit.to_owned(),
-            None => persisted_kind
-                .default_want_slug()
-                .ok_or_else(|| {
-                    DbError::InvalidInput(format!(
-                        "Specify a target want queue for kind '{}'",
-                        persisted_kind.as_str()
-                    ))
-                })?
-                .to_owned(),
+        if persisted_kind.default_want_slug().is_none() {
+            return Err(DbError::InvalidInput(format!(
+                "Cannot queue entry of kind '{}'",
+                persisted_kind.as_str()
+            )));
+        }
+        let queue = if let Some(explicit) = target_queue.map(str::trim).filter(|s| !s.is_empty()) {
+            Self::lookup_want_collection_row_in_tx(tx.conn(), explicit).await?.ok_or_else(|| {
+                DbError::NotFound(format!("Want collection '{explicit}' not found"))
+            })?
+        } else {
+            Self::lookup_collection_row_in_tx(tx.conn(), WANT_TO_READ_COLLECTION_ID, false).await?
         };
-        let queue = Self::ensure_want_collection_in_tx(&mut tx, &queue_key, now).await?;
         Self::attach_collection_member_in_tx(&mut tx, &queue.id, &entry_id, None, now, true)
             .await?;
         tx.commit().await?;
@@ -770,13 +765,48 @@ impl CatalogRepo<'_> {
         Ok((refreshed_queue, entry))
     }
 
+    async fn is_exact_entry_id_in_collection(&self, col_id: &str, raw_id: &str) -> DbResult<bool> {
+        let trimmed = raw_id.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        let mut conn = self.pool.acquire().await?;
+        let Some(canon_id) = Self::follow_merged_id_in_tx(&mut conn, trimmed).await? else {
+            return Ok(false);
+        };
+        let exists: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = ?",
+        )
+        .bind(col_id)
+        .bind(&canon_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        Ok(exists.is_some())
+    }
+
     pub async fn unwant_entry(
         &self,
         target_queue: &str,
         query_or_id: &str,
     ) -> DbResult<CatalogEntry> {
-        let queue = self.ensure_want_collection_row(target_queue).await?;
-        let entry = self.resolve_entry(query_or_id, None, Some(&queue.id)).await?;
+        let queue = {
+            let mut conn = self.pool.acquire().await?;
+            Self::lookup_want_collection_row_in_tx(&mut conn, target_queue).await?.ok_or_else(
+                || DbError::NotFound(format!("Want collection '{target_queue}' not found")),
+            )?
+        };
+        let implied_kind =
+            resolve_want_target_alias(target_queue, true).and_then(WantTargetAlias::implied_kind);
+        let entry = match self.resolve_entry(query_or_id, implied_kind, Some(&queue.id)).await {
+            Ok(found) => found,
+            Err(DbError::NotFound(_))
+                if implied_kind.is_some()
+                    && self.is_exact_entry_id_in_collection(&queue.id, query_or_id).await? =>
+            {
+                self.resolve_entry(query_or_id, None, Some(&queue.id)).await?
+            }
+            Err(err) => return Err(err),
+        };
         self.remove_collection_entry(&queue.id, &entry.id).await?;
         Ok(entry)
     }
@@ -810,15 +840,6 @@ impl CatalogRepo<'_> {
         .fetch_one(&mut *conn)
         .await?;
         Ok(blocked != 0)
-    }
-
-    pub(super) async fn lookup_collection_row(
-        &self,
-        slug_or_id: &str,
-        allow_kind_alias: bool,
-    ) -> DbResult<RawCollectionRow> {
-        let mut conn = self.pool.acquire().await?;
-        Self::lookup_collection_row_in_tx(&mut conn, slug_or_id, allow_kind_alias).await
     }
 
     pub(super) async fn lookup_collection_row_in_tx(
@@ -866,6 +887,22 @@ impl CatalogRepo<'_> {
             return Ok(row);
         }
 
+        if resolve_want_target_alias(q, false).is_some()
+            && let Some(row) = sqlx::query_as::<_, RawCollectionRow>(concat!(
+                "SELECT ",
+                raw_collection_columns!(),
+                " FROM collection_specs cs
+                 CROSS JOIN entries e ON e.id = cs.collection_id
+                 WHERE e.merged_into_id IS NULL AND cs.collection_id = ?
+                 LIMIT 1"
+            ))
+            .bind(WANT_TO_READ_COLLECTION_ID)
+            .fetch_optional(&mut *conn)
+            .await?
+        {
+            return Ok(row);
+        }
+
         if allow_kind_alias
             && let Ok(kind) = EntryKind::parse_flexible(q)
             && let Some(default_slug) = kind.default_list_slug()
@@ -891,7 +928,7 @@ impl CatalogRepo<'_> {
         conn: &mut SqliteConnection,
         raw: RawCollectionRow,
     ) -> DbResult<CollectionSummary> {
-        let member_ids = Self::resolve_rankable_member_ids_in_tx(&mut *conn, &raw).await?;
+        let member_ids = Self::resolve_rankable_member_ids_in_tx(&mut *conn, &raw, None).await?;
         let member_set: HashSet<&str> = member_ids.iter().map(String::as_str).collect();
         let is_priority = raw.collection_role == CollectionRole::Want;
         let comp_count = if member_set.is_empty() {
@@ -938,6 +975,7 @@ impl CatalogRepo<'_> {
     pub(super) async fn resolve_rankable_member_ids_in_tx(
         conn: &mut SqliteConnection,
         col: &RawCollectionRow,
+        kind_filter: Option<EntryKind>,
     ) -> DbResult<Vec<String>> {
         let default_status = default_list_status_filter(
             col.collection_role,
@@ -959,6 +997,9 @@ impl CatalogRepo<'_> {
                  WHERE e.merged_into_id IS NULL",
             );
             append_dynamic_rule_sql_filters(&mut qb, &rule);
+            if let Some(k) = kind_filter {
+                qb.push(" AND e.kind = ").push_bind(k);
+            }
             append_list_status_filter_sql(&mut qb, default_status, &compared_ids);
             qb.push(concat!(
                 " ORDER BY ",
@@ -974,6 +1015,9 @@ impl CatalogRepo<'_> {
                  WHERE ce.collection_id = ",
             );
             qb.push_bind(&col.id).push(" AND e.merged_into_id IS NULL");
+            if let Some(k) = kind_filter {
+                qb.push(" AND e.kind = ").push_bind(k);
+            }
             append_list_status_filter_sql(&mut qb, default_status, &compared_ids);
             qb.push(" ORDER BY ce.position ASC NULLS LAST, ce.added_at DESC, e.id ASC");
             Ok(qb.build_query_scalar().fetch_all(&mut *conn).await?)
@@ -983,6 +1027,7 @@ impl CatalogRepo<'_> {
     pub(super) async fn resolve_rankable_members_in_tx(
         conn: &mut SqliteConnection,
         col: &RawCollectionRow,
+        kind_filter: Option<EntryKind>,
     ) -> DbResult<Vec<CatalogEntry>> {
         let default_status = default_list_status_filter(
             col.collection_role,
@@ -1004,6 +1049,9 @@ impl CatalogRepo<'_> {
                 " FROM entries e WHERE e.merged_into_id IS NULL"
             ));
             append_dynamic_rule_sql_filters(&mut qb, &rule);
+            if let Some(k) = kind_filter {
+                qb.push(" AND e.kind = ").push_bind(k);
+            }
             append_list_status_filter_sql(&mut qb, default_status, &compared_ids);
             qb.push(concat!(
                 " ORDER BY ",
@@ -1020,6 +1068,9 @@ impl CatalogRepo<'_> {
                   WHERE ce.collection_id = "
             ));
             qb.push_bind(&col.id).push(" AND e.merged_into_id IS NULL");
+            if let Some(k) = kind_filter {
+                qb.push(" AND e.kind = ").push_bind(k);
+            }
             append_list_status_filter_sql(&mut qb, default_status, &compared_ids);
             qb.push(" ORDER BY ce.position ASC NULLS LAST, ce.added_at DESC, e.id ASC");
             qb.build_query_as().fetch_all(&mut *conn).await?
@@ -1391,42 +1442,6 @@ fn with_want_notes(base: Option<serde_json::Value>, note_text: &str) -> serde_js
         obj.insert("want_notes".to_owned(), serde_json::Value::String(note_text.to_owned()));
     }
     meta
-}
-
-fn derive_want_collection_slug_and_label(trimmed: &str) -> DbResult<(String, String)> {
-    if let Ok(kind) = EntryKind::parse_flexible(trimmed) {
-        let slug = kind
-            .default_want_slug()
-            .ok_or_else(|| {
-                DbError::InvalidInput(format!(
-                    "Kind '{}' does not have a default want queue",
-                    kind.as_str()
-                ))
-            })?
-            .to_owned();
-        let label = if slug == roche_core::identity::WANT_TO_READ_SLUG {
-            roche_core::identity::WANT_TO_READ_TITLE.to_owned()
-        } else {
-            format!("Want: {}", kind.display_label())
-        };
-        Ok((slug, label))
-    } else {
-        let base_slug =
-            trimmed.strip_prefix("want:").unwrap_or(trimmed).to_ascii_lowercase().replace('-', "_");
-        if is_want_to_read_base_slug(&base_slug) {
-            Ok((
-                roche_core::identity::WANT_TO_READ_SLUG.to_owned(),
-                roche_core::identity::WANT_TO_READ_TITLE.to_owned(),
-            ))
-        } else {
-            let slug = format!("want:{base_slug}");
-            let label = EntryKind::parse_flexible(&base_slug).map_or_else(
-                |_| format!("Want: {base_slug}"),
-                |k| format!("Want: {}", k.display_label()),
-            );
-            Ok((slug, label))
-        }
-    }
 }
 
 pub(super) fn append_dynamic_rule_sql_filters(

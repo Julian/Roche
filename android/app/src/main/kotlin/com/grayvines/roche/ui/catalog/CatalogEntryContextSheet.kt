@@ -35,6 +35,7 @@ import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.CatalogListSummary
+import com.grayvines.roche.data.catalog.formatKindFilteredCollectionTitle
 import com.grayvines.roche.data.catalog.resolveWikipediaUrl
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
@@ -66,6 +67,7 @@ internal data class CatalogEntryContextState(
     val canModifySourceList: Boolean,
     val canRankInSourceList: Boolean,
     val isWantQueueSource: Boolean = false,
+    val sourceKindFilter: EntryKind? = null,
     val rank: Int?,
     val tier: Char?,
     val isReadable: Boolean,
@@ -187,6 +189,7 @@ internal fun buildEntryContextState(
             sourceList?.let(::isManualMutableUserList) ?: target.canModifySourceList,
         canRankInSourceList = resolveLiveCanRank(target, sourceList, state),
         isWantQueueSource = target.isWantQueueSource,
+        sourceKindFilter = target.sourceKindFilter,
         rank = liveRank,
         tier = liveTier,
         isReadable = entry.id in state.readableEntryIds,
@@ -209,10 +212,9 @@ private fun resolveLiveCanRank(
     state: ModalUiState,
 ): Boolean =
     when {
+        target.sourceCollectionId == STARRED_COLLECTION_ID -> false
         target.isWantQueueSource -> resolveWantQueueCanRank(target, state)
-        sourceList != null -> resolveSourceListCount(sourceList, state) >= 2
-        target.sourceCollectionId == STARRED_COLLECTION_ID ->
-            resolveStarredRankCount(target, state) >= 2
+        sourceList != null -> resolveSourceListCanRank(sourceList, target, state)
         else -> target.canRankInSourceList
     }
 
@@ -225,32 +227,42 @@ private fun resolveWantQueueCanRank(
         target.sourceCollectionId != null &&
             activeWant.collectionId == target.sourceCollectionId &&
             activeWant.isLoaded
-    return if (isActiveLoaded) {
-        activeWant.totalCount >= 2 || activeWant.entries.size >= 2
+    if (!isActiveLoaded) return target.canRankInSourceList
+    val kindFilter = target.sourceKindFilter
+    return if (kindFilter != null) {
+        val kindCount =
+            activeWant.kindCounts.firstOrNull { it.first == kindFilter }?.second
+                ?: activeWant.entries.count { it.entry.kind == kindFilter }
+        kindCount >= 2
     } else {
-        target.canRankInSourceList
+        activeWant.totalCount >= 2 || activeWant.entries.size >= 2
     }
 }
 
-private fun resolveSourceListCount(
+private fun resolveSourceListCanRank(
     sourceList: CatalogListSummary,
-    state: ModalUiState,
-): Int {
-    val active = state.activeCollection
-    val isActiveLoaded = active.collectionId == sourceList.collectionId && active.isLoaded
-    return if (isActiveLoaded) active.totalCount else sourceList.entryCount
-}
-
-private fun resolveStarredRankCount(
     target: CatalogEntryContextTarget,
     state: ModalUiState,
-): Int =
-    when {
-        state.starredCollection.isLoaded -> state.starredCollection.totalCount
-        state.catalog.starredEntryIds.isNotEmpty() -> state.catalog.starredEntryIds.size
-        target.canRankInSourceList -> 2
-        else -> 0
+): Boolean {
+    val active = state.activeCollection
+    val isActiveLoaded = active.collectionId == sourceList.collectionId && active.isLoaded
+    if (!isActiveLoaded) return sourceList.entryCount >= 2
+    val kindFilter = target.sourceKindFilter
+    val isManualMixed =
+        !sourceList.isDynamic && !sourceList.isPriorityScoped && active.kindCounts.size > 1
+    return when {
+        kindFilter != null -> resolveLoadedCollectionKindCount(active, kindFilter) >= 2
+        isManualMixed -> resolveLoadedCollectionKindCount(active, target.entry.kind) >= 2
+        else -> active.totalCount >= 2
     }
+}
+
+private fun resolveLoadedCollectionKindCount(
+    active: CatalogCollectionUiState,
+    kindFilter: EntryKind,
+): Int =
+    active.kindCounts.firstOrNull { it.first == kindFilter }?.second
+        ?: active.entries.count { it.entry.kind == kindFilter }
 
 private fun resolveLiveRankAndTier(
     target: CatalogEntryContextTarget,
@@ -538,13 +550,20 @@ private fun MutableList<RocheSheetActionSpec>.addPrimaryRankAction(
 ) {
     val sourceId = presentation.sourceCollectionId
     if (presentation.canRankInSourceList && sourceId != null) {
-        val listLabel = presentation.sourceCollectionTitle?.takeIf { it.isNotBlank() } ?: "List"
+        val baseLabel = presentation.sourceCollectionTitle?.takeIf { it.isNotBlank() } ?: "List"
+        val listLabel = formatKindFilteredCollectionTitle(baseLabel, presentation.sourceKindFilter)
         add(
             RocheSheetActionSpec(
                 label = "Rank in $listLabel",
                 onClick = {
                     onAction(MainAction.CloseCatalogEntryContextSheet)
-                    onAction(MainAction.StartRankingSession(sourceId, presentation.entry.id))
+                    onAction(
+                        MainAction.StartRankingSession(
+                            collectionIdOrSlug = sourceId,
+                            focusEntryId = presentation.entry.id,
+                            kindFilter = presentation.sourceKindFilter,
+                        )
+                    )
                 },
                 modifier = Modifier.testTag("catalog_ctx_rank_btn"),
             )

@@ -1517,3 +1517,522 @@ async fn test_shared_url_item_tombstone_does_not_suppress_peer_sync_episodes() {
         "delete must not emit/overwrite shared-URL item tombstone"
     );
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_migration_046_and_startup_maintenance_unifies_queue_rekeys_comparisons_and_preserves_fresh_clock()
+ {
+    use roche_core::{
+        UtcDateTime,
+        hlc::HlcTimestamp,
+        identity::{
+            WANT_TO_READ_COLLECTION_ID, WANT_TO_READ_SLUG, WANT_TO_READ_TITLE,
+            collection_entry_natural_key, deterministic_comparison_id,
+            deterministic_system_collection_id,
+        },
+    };
+
+    // 1. Fresh DB clock invariance: migration 046 must not bump `sync_clock.current_seq` or
+    //    `entries.sync_seq` on canonical Queue when no legacy want collections exist (preserving
+    //    `current_seq == 0` when starting from `0` and leaving pre-046 watermarks untouched).
+    let fresh_dir = tempfile::tempdir().unwrap();
+    let fresh_path = fresh_dir.path().join("fresh.db");
+    let fresh_pre_pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(&fresh_path).create_if_missing(true),
+        )
+        .await
+        .unwrap();
+    let mut fresh_v45 = sqlx::migrate!("./migrations");
+    fresh_v45.migrations.to_mut().retain(|m| m.version <= 45);
+    fresh_v45.run(&fresh_pre_pool).await.unwrap();
+    let seq_before_046: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(&fresh_pre_pool)
+        .await
+        .unwrap();
+    fresh_pre_pool.close().await;
+
+    let fresh_db = Db::connect(&fresh_path).await.unwrap();
+    let (fresh_cur_seq, fresh_queue_title, fresh_queue_seq): (i64, String, i64) = sqlx::query_as(
+        "SELECT sc.current_seq, e.title, e.sync_seq
+         FROM sync_clock sc
+         JOIN entries e ON e.id = ?
+         WHERE sc.id = 1",
+    )
+    .bind(WANT_TO_READ_COLLECTION_ID)
+    .fetch_one(fresh_db.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        fresh_cur_seq, seq_before_046,
+        "fresh DB migration 046 must not bump sync_clock.current_seq"
+    );
+    assert_eq!(fresh_queue_seq, 0, "fresh DB must retain Queue entries.sync_seq == 0 after 046");
+    assert_eq!(fresh_queue_title, WANT_TO_READ_TITLE);
+    drop(fresh_db);
+
+    // Explicitly verify a pre-046 DB with `current_seq == 0` stays at `0` after 046.
+    let zero_path = fresh_dir.path().join("zero_clock.db");
+    let zero_pre_pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(&zero_path).create_if_missing(true),
+        )
+        .await
+        .unwrap();
+    fresh_v45.run(&zero_pre_pool).await.unwrap();
+    sqlx::query("UPDATE sync_clock SET current_seq = 0 WHERE id = 1")
+        .execute(&zero_pre_pool)
+        .await
+        .unwrap();
+    zero_pre_pool.close().await;
+    let zero_db = Db::connect(&zero_path).await.unwrap();
+    let (zero_cur_seq, zero_queue_seq): (i64, i64) = sqlx::query_as(
+        "SELECT sc.current_seq, e.sync_seq
+         FROM sync_clock sc
+         JOIN entries e ON e.id = ?
+         WHERE sc.id = 1",
+    )
+    .bind(WANT_TO_READ_COLLECTION_ID)
+    .fetch_one(zero_db.pool())
+    .await
+    .unwrap();
+    assert_eq!(zero_cur_seq, 0, "zero-clock DB must stay at current_seq == 0 after 046");
+    assert_eq!(zero_queue_seq, 0, "zero-clock DB must keep Queue sync_seq == 0 after 046");
+    drop(zero_db);
+
+    // 2. Seed a pre-046 database with legacy `want:movies`, `want:videos`, and custom
+    //    `want:weekend_watch` collections, overlapping memberships, priority comparisons,
+    //    a legacy generator row, and both stale and legacy tombstones.
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("legacy_wants.db");
+    let pre_pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(&db_path).create_if_missing(true),
+        )
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA foreign_keys = ON").execute(&pre_pool).await.unwrap();
+    let mut migrator_v45 = sqlx::migrate!("./migrations");
+    migrator_v45.migrations.to_mut().retain(|m| m.version <= 45);
+    migrator_v45.run(&pre_pool).await.unwrap();
+
+    let want_movies_id = deterministic_system_collection_id("want:movies");
+    let want_videos_id = deterministic_system_collection_id("want:videos");
+    let want_custom_id = deterministic_system_collection_id("want:weekend_watch");
+    let t_old = UtcDateTime::from_ymd_hms(2025, 1, 1, 10, 0, 0).unwrap();
+    let t_new = UtcDateTime::from_ymd_hms(2025, 6, 1, 10, 0, 0).unwrap();
+    let hlc_oldest = HlcTimestamp::new(t_old.timestamp_millis() - 5_000, 1, "peer-a").encode();
+    let hlc_old = HlcTimestamp::new(t_old.timestamp_millis(), 1, "peer-a").encode();
+    let hlc_new = HlcTimestamp::new(t_new.timestamp_millis(), 1, "peer-b").encode();
+
+    for (cid, slug, title) in [
+        (&want_movies_id, "want:movies", "Want: Movies"),
+        (&want_videos_id, "want:videos", "Want: Videos"),
+        (&want_custom_id, "want:weekend_watch", "Weekend Watch"),
+    ] {
+        sqlx::query(
+            "INSERT INTO entries (id, kind, title, created_at, updated_at, hlc)
+             VALUES (?, 'collection', ?, ?, ?, ?)",
+        )
+        .bind(cid)
+        .bind(title)
+        .bind(t_old)
+        .bind(t_old)
+        .bind(&hlc_old)
+        .execute(&pre_pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO collection_specs (collection_id, slug, collection_role)
+             VALUES (?, ?, 'want')",
+        )
+        .bind(cid)
+        .bind(slug)
+        .execute(&pre_pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO entry_identifiers (scheme, value, entry_id) VALUES ('slug', ?, ?)",
+        )
+        .bind(slug)
+        .bind(cid)
+        .execute(&pre_pool)
+        .await
+        .unwrap();
+    }
+
+    for (eid, kind, title) in [
+        ("m-1", "movie", "Solaris"),
+        ("m-2", "movie", "Stalker"),
+        ("v-1", "video", "Rust Conf"),
+        ("shared-1", "article", "Shared Essay"),
+    ] {
+        sqlx::query(
+            "INSERT INTO entries (id, kind, title, created_at, updated_at, hlc)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(eid)
+        .bind(kind)
+        .bind(title)
+        .bind(t_old)
+        .bind(t_old)
+        .bind(&hlc_old)
+        .execute(&pre_pool)
+        .await
+        .unwrap();
+    }
+
+    // Overlapping membership on `shared-1`: older row in `want:read` carries `position = 5.0`,
+    // newer row in `want:movies` has `position = NULL` -> dedup must keep newer HLC/added_at AND
+    // preserve non-null position `5.0`.
+    sqlx::query(
+        "INSERT INTO collection_entries (collection_id, entry_id, position, added_at, hlc)
+         VALUES (?, 'shared-1', 5.0, ?, ?),
+                (?, 'shared-1', NULL, ?, ?),
+                (?, 'm-1', 1.0, ?, ?),
+                (?, 'm-2', 2.0, ?, ?),
+                (?, 'v-1', NULL, ?, ?),
+                (?, ?, NULL, ?, ?)",
+    )
+    .bind(WANT_TO_READ_COLLECTION_ID)
+    .bind(t_old)
+    .bind(&hlc_old)
+    .bind(&want_movies_id)
+    .bind(t_new)
+    .bind(&hlc_new)
+    .bind(&want_movies_id)
+    .bind(t_old)
+    .bind(&hlc_old)
+    .bind(&want_custom_id)
+    .bind(t_new)
+    .bind(&hlc_new)
+    .bind(&want_videos_id)
+    .bind(t_new)
+    .bind(&hlc_new)
+    // Self-containment trap: legacy want pointing at canonical Queue must NOT survive.
+    .bind(&want_movies_id)
+    .bind(WANT_TO_READ_COLLECTION_ID)
+    .bind(t_new)
+    .bind(&hlc_new)
+    .execute(&pre_pool)
+    .await
+    .unwrap();
+
+    // Legacy comparison scoped to `want:movies` with legacy deterministic ID.
+    let ordering = vec![vec!["m-1".to_owned()], vec!["m-2".to_owned()]];
+    let old_comp_id =
+        deterministic_comparison_id(Some(&want_movies_id), t_new.timestamp_millis(), &ordering);
+    let expected_comp_id = deterministic_comparison_id(
+        Some(WANT_TO_READ_COLLECTION_ID),
+        t_new.timestamp_millis(),
+        &ordering,
+    );
+    assert_ne!(old_comp_id, expected_comp_id);
+    sqlx::query(
+        "INSERT INTO comparisons (id, ts, scope_collection_id, ordering_json, created_at, hlc)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&old_comp_id)
+    .bind(t_new)
+    .bind(&want_movies_id)
+    .bind(serde_json::to_string(&ordering).unwrap())
+    .bind(t_new)
+    .bind(&hlc_new)
+    .execute(&pre_pool)
+    .await
+    .unwrap();
+
+    // Stale tombstone on canonical Queue older than live membership `v-1`, plus legacy tombstones.
+    let stale_queue_tomb = collection_entry_natural_key(WANT_TO_READ_COLLECTION_ID, "v-1");
+    let legacy_video_tomb = collection_entry_natural_key(&want_videos_id, "m-1");
+    let legacy_custom_tomb = collection_entry_natural_key(&want_custom_id, "m-2");
+    let kept_queue_tomb = collection_entry_natural_key(WANT_TO_READ_COLLECTION_ID, "removed-item");
+    for (nat_key, hlc) in [
+        (&stale_queue_tomb, &hlc_oldest),
+        (&legacy_video_tomb, &hlc_new),
+        (&legacy_custom_tomb, &hlc_new),
+        (&kept_queue_tomb, &hlc_new),
+    ] {
+        sqlx::query(
+            "INSERT INTO sync_tombstones (entity_type, natural_key, deleted_at, hlc)
+             VALUES ('collection_entry', ?, ?, ?)",
+        )
+        .bind(nat_key)
+        .bind(t_old)
+        .bind(hlc)
+        .execute(&pre_pool)
+        .await
+        .unwrap();
+    }
+    pre_pool.close().await;
+
+    // 3. Upgrade via `Db::connect` (runs migration 046 + FK check + startup maintenance).
+    let db = Db::connect(&db_path).await.unwrap();
+
+    // Only the single canonical Queue want collection remains, titled "Queue".
+    let want_rows: Vec<(String, Option<String>, String)> = sqlx::query_as(
+        "SELECT cs.collection_id, cs.slug, e.title
+         FROM collection_specs cs
+         JOIN entries e ON e.id = cs.collection_id
+         WHERE cs.collection_role = 'want'",
+    )
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        want_rows,
+        vec![(
+            WANT_TO_READ_COLLECTION_ID.to_owned(),
+            Some(WANT_TO_READ_SLUG.to_owned()),
+            WANT_TO_READ_TITLE.to_owned(),
+        )]
+    );
+
+    // All 4 distinct entries are merged into canonical Queue (zero self-containment).
+    let members: Vec<(String, Option<f64>, UtcDateTime, String)> = sqlx::query_as(
+        "SELECT entry_id, position, added_at, hlc
+         FROM collection_entries
+         WHERE collection_id = ?
+         ORDER BY entry_id ASC",
+    )
+    .bind(WANT_TO_READ_COLLECTION_ID)
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    let member_ids: Vec<&str> = members.iter().map(|(id, ..)| id.as_str()).collect();
+    assert_eq!(member_ids, vec!["m-1", "m-2", "shared-1", "v-1"]);
+    let shared_row = members.iter().find(|(id, ..)| id == "shared-1").unwrap();
+    assert_eq!(shared_row.1, Some(5.0), "non-null position must be preserved on dedup");
+    assert_eq!(shared_row.2, t_new, "newer added_at must win on dedup");
+    assert_eq!(shared_row.3, hlc_new, "newer hlc must win on dedup");
+
+    // Comparison was re-scoped AND re-keyed to canonical deterministic ID with zero comparison tombstone!
+    let comp_rows: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT id, scope_collection_id FROM comparisons")
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        comp_rows,
+        vec![(expected_comp_id.clone(), Some(WANT_TO_READ_COLLECTION_ID.to_owned()))]
+    );
+    let comp_tombs: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sync_tombstones WHERE entity_type = 'comparison'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(comp_tombs, 0, "re-keying comparisons must NOT write comparison tombstones");
+
+    // Legacy & stale tombstones removed; legitimate unmembered Queue tombstone retained.
+    let remaining_ce_tombs: Vec<String> = sqlx::query_scalar(
+        "SELECT natural_key FROM sync_tombstones WHERE entity_type = 'collection_entry'",
+    )
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(remaining_ce_tombs, vec![kept_queue_tomb]);
+
+    // 4. Reconnecting (re-running startup maintenance) is strictly idempotent with zero writes.
+    let seq_after_upgrade: i64 =
+        sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    drop(db);
+    let db_reopened = Db::connect(&db_path).await.unwrap();
+    let seq_after_reopen: i64 =
+        sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+            .fetch_one(db_reopened.pool())
+            .await
+            .unwrap();
+    assert_eq!(seq_after_reopen, seq_after_upgrade, "startup reconciliation must be idempotent");
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_migration_046_dominating_tombstone_and_duplicate_comparison_collision() {
+    use roche_core::{
+        UtcDateTime,
+        hlc::{HlcTimestamp, compare_hlc},
+        identity::{
+            WANT_TO_READ_COLLECTION_ID, collection_entry_natural_key, deterministic_comparison_id,
+            deterministic_system_collection_id,
+        },
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("conflict_and_dup.db");
+    let pre_pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(&db_path).create_if_missing(true),
+        )
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA foreign_keys = ON").execute(&pre_pool).await.unwrap();
+    let mut migrator_v45 = sqlx::migrate!("./migrations");
+    migrator_v45.migrations.to_mut().retain(|m| m.version <= 45);
+    migrator_v45.run(&pre_pool).await.unwrap();
+
+    let want_videos_id = deterministic_system_collection_id("want:videos");
+    let want_movies_id = deterministic_system_collection_id("want:movies");
+    let now = UtcDateTime::now();
+    let t_old = UtcDateTime::from_ymd_hms(2025, 1, 1, 10, 0, 0).unwrap();
+    let hlc_1 = HlcTimestamp::new(now.timestamp_millis() - 20_000, 1, "peer-a").encode();
+    let hlc_2 = HlcTimestamp::new(now.timestamp_millis() - 5_000, 7, "peer-b").encode();
+
+    for (cid, slug, title) in [
+        (&want_videos_id, "want:videos", "Want: Videos"),
+        (&want_movies_id, "want:movies", "Want: Movies"),
+    ] {
+        sqlx::query(
+            "INSERT INTO entries (id, kind, title, created_at, updated_at, hlc)
+             VALUES (?, 'collection', ?, ?, ?, ?)",
+        )
+        .bind(cid)
+        .bind(title)
+        .bind(t_old)
+        .bind(t_old)
+        .bind(&hlc_1)
+        .execute(&pre_pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO collection_specs (collection_id, slug, collection_role)
+             VALUES (?, ?, 'want')",
+        )
+        .bind(cid)
+        .bind(slug)
+        .execute(&pre_pool)
+        .await
+        .unwrap();
+    }
+
+    for (eid, kind, title) in [("vid-1", "video", "Video One"), ("mov-1", "movie", "Movie One")] {
+        sqlx::query(
+            "INSERT INTO entries (id, kind, title, created_at, updated_at, hlc)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(eid)
+        .bind(kind)
+        .bind(title)
+        .bind(t_old)
+        .bind(t_old)
+        .bind(&hlc_1)
+        .execute(&pre_pool)
+        .await
+        .unwrap();
+    }
+
+    // 1. Live `want:videos` membership at `hlc_1` + dominating canonical `want:read` tombstone at
+    //    `hlc_2 > hlc_1`.
+    sqlx::query(
+        "INSERT INTO collection_entries (collection_id, entry_id, added_at, hlc)
+         VALUES (?, 'vid-1', ?, ?)",
+    )
+    .bind(&want_videos_id)
+    .bind(t_old)
+    .bind(&hlc_1)
+    .execute(&pre_pool)
+    .await
+    .unwrap();
+    let dominating_tomb_key = collection_entry_natural_key(WANT_TO_READ_COLLECTION_ID, "vid-1");
+    sqlx::query(
+        "INSERT INTO sync_tombstones (entity_type, natural_key, deleted_at, hlc)
+         VALUES ('collection_entry', ?, ?, ?)",
+    )
+    .bind(&dominating_tomb_key)
+    .bind(now)
+    .bind(&hlc_2)
+    .execute(&pre_pool)
+    .await
+    .unwrap();
+
+    // 2. Duplicate comparison collision: two legacy wants with identical `(ts, ordering)`.
+    let ordering = vec![vec!["vid-1".to_owned()], vec!["mov-1".to_owned()]];
+    let ordering_json = serde_json::to_string(&ordering).unwrap();
+    let comp_ts = t_old;
+    let legacy_comp_vid =
+        deterministic_comparison_id(Some(&want_videos_id), comp_ts.timestamp_millis(), &ordering);
+    let legacy_comp_mov =
+        deterministic_comparison_id(Some(&want_movies_id), comp_ts.timestamp_millis(), &ordering);
+    let expected_comp_id = deterministic_comparison_id(
+        Some(WANT_TO_READ_COLLECTION_ID),
+        comp_ts.timestamp_millis(),
+        &ordering,
+    );
+    for (comp_id, scope_id) in
+        [(&legacy_comp_vid, &want_videos_id), (&legacy_comp_mov, &want_movies_id)]
+    {
+        sqlx::query(
+            "INSERT INTO comparisons (id, ts, scope_collection_id, ordering_json, created_at, hlc)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(comp_id)
+        .bind(comp_ts)
+        .bind(scope_id)
+        .bind(&ordering_json)
+        .bind(comp_ts)
+        .bind(&hlc_1)
+        .execute(&pre_pool)
+        .await
+        .unwrap();
+    }
+    pre_pool.close().await;
+
+    // Run migration 046 + startup maintenance via `Db::connect`.
+    let db = Db::connect(&db_path).await.unwrap();
+
+    // Dominating tombstone conflict resolved: membership survives with HLC strictly > `hlc_2`,
+    // and the conflicting tombstone is removed.
+    let live_hlc: String = sqlx::query_scalar(
+        "SELECT hlc FROM collection_entries WHERE collection_id = ? AND entry_id = 'vid-1'",
+    )
+    .bind(WANT_TO_READ_COLLECTION_ID)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert!(
+        compare_hlc(&live_hlc, &hlc_2).is_gt(),
+        "migrated Queue membership HLC ({live_hlc}) must strictly beat dominating tombstone HLC ({hlc_2})"
+    );
+    let remaining_tomb: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sync_tombstones WHERE entity_type = 'collection_entry' AND natural_key = ?",
+    )
+    .bind(&dominating_tomb_key)
+    .fetch_optional(db.pool())
+    .await
+    .unwrap();
+    assert!(remaining_tomb.is_none(), "conflicting dominating tombstone must be deleted");
+
+    // Duplicate comparisons collapsed cleanly onto ONE canonical comparison with zero tombstones.
+    let comps: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT id, scope_collection_id FROM comparisons")
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(comps, vec![(expected_comp_id, Some(WANT_TO_READ_COLLECTION_ID.to_owned()))]);
+    let comp_tombs: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sync_tombstones WHERE entity_type = 'comparison'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(comp_tombs, 0);
+
+    // Re-opening is strictly idempotent (zero sync_seq advance).
+    let seq_after = sqlx::query_scalar::<_, i64>("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    drop(db);
+    let db_reopened = Db::connect(&db_path).await.unwrap();
+    let seq_reopened =
+        sqlx::query_scalar::<_, i64>("SELECT current_seq FROM sync_clock WHERE id = 1")
+            .fetch_one(db_reopened.pool())
+            .await
+            .unwrap();
+    assert_eq!(seq_reopened, seq_after);
+}

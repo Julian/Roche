@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
 use sha2::{Digest, Sha256};
 use url::Url;
 
@@ -306,12 +309,87 @@ pub fn deterministic_feed_guid_item_id(feed_url: &str, guid: &str) -> String {
 pub const STARRED_COLLECTION_ID: &str = "533b1315-6e2e-57d3-ba85-dc88531c5a0b";
 pub const UP_NEXT_COLLECTION_ID: &str = "3864ff37-5ed3-5256-9380-f85ff8054f1c";
 pub const WANT_TO_READ_SLUG: &str = "want:read";
-pub const WANT_TO_READ_TITLE: &str = "Want to Read";
+pub const WANT_TO_READ_TITLE: &str = "Queue";
 pub const WANT_TO_READ_COLLECTION_ID: &str = "2ef71101-a716-5331-9515-cb7b5ce8b3c3";
 
 #[must_use]
+pub fn is_canonical_queue_id(id: &str) -> bool {
+    id.trim().eq_ignore_ascii_case(WANT_TO_READ_COLLECTION_ID)
+}
+
+/// Legacy per-kind and verb-based `want:*` collection slugs that were collapsed into the single
+/// canonical Queue collection (`WANT_TO_READ_COLLECTION_ID` / `"want:read"`).
+pub const LEGACY_WANT_SLUGS: &[&str] = &[
+    "want:videos",
+    "want:movies",
+    "want:tv",
+    "want:artists",
+    "want:albums",
+    "want:songs",
+    "want:books",
+    "want:podcasts",
+    "want:podcast_episodes",
+    "want:games",
+    "want:channels",
+    "want:publications",
+    "want:articles",
+    "want:papers",
+    "want:watch",
+    "want:listen",
+    "want:play",
+    "want:read_books",
+    "want:video",
+    "want:movie",
+    "want:book",
+    "want:album",
+    "want:game",
+    "want:song",
+    "want:podcast",
+    "want:episode",
+    "want:podcast_episode",
+    "want:artist",
+    "want:channel",
+    "want:publication",
+    "want:article",
+    "want:paper",
+];
+
+static LEGACY_WANT_ID_TO_SLUG: LazyLock<HashMap<String, &'static str>> = LazyLock::new(|| {
+    LEGACY_WANT_SLUGS.iter().map(|&slug| (deterministic_system_collection_id(slug), slug)).collect()
+});
+
+#[must_use]
+pub fn legacy_want_slug_for_collection_id(id: &str) -> Option<&'static str> {
+    let trimmed = id.trim();
+    if let Some(&slug) = LEGACY_WANT_ID_TO_SLUG.get(trimmed) {
+        return Some(slug);
+    }
+    if trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+        return LEGACY_WANT_ID_TO_SLUG.get(&trimmed.to_ascii_lowercase()).copied();
+    }
+    None
+}
+
+#[must_use]
+pub fn is_legacy_want_collection_id(id: &str) -> bool {
+    legacy_want_slug_for_collection_id(id).is_some()
+}
+
+#[must_use]
+pub fn canonicalize_legacy_want_collection_id(id: &str) -> &str {
+    if is_canonical_queue_id(id) || is_legacy_want_collection_id(id) {
+        WANT_TO_READ_COLLECTION_ID
+    } else {
+        id
+    }
+}
+
+#[must_use]
 pub fn is_protected_system_collection_id(id: &str) -> bool {
-    matches!(id.trim(), STARRED_COLLECTION_ID | UP_NEXT_COLLECTION_ID | WANT_TO_READ_COLLECTION_ID)
+    let trimmed = id.trim();
+    trimmed.eq_ignore_ascii_case(STARRED_COLLECTION_ID)
+        || trimmed.eq_ignore_ascii_case(UP_NEXT_COLLECTION_ID)
+        || trimmed.eq_ignore_ascii_case(WANT_TO_READ_COLLECTION_ID)
 }
 
 #[must_use]
@@ -729,6 +807,30 @@ mod tests {
             deterministic_system_collection_id(WANT_TO_READ_SLUG),
             WANT_TO_READ_COLLECTION_ID
         );
+        assert_eq!(WANT_TO_READ_TITLE, "Queue");
+        assert!(is_canonical_queue_id(WANT_TO_READ_COLLECTION_ID));
+        assert!(is_canonical_queue_id(&WANT_TO_READ_COLLECTION_ID.to_ascii_uppercase()));
+        assert!(is_protected_system_collection_id(&STARRED_COLLECTION_ID.to_ascii_uppercase()));
+        assert!(!is_legacy_want_collection_id(WANT_TO_READ_COLLECTION_ID));
+        assert_eq!(
+            canonicalize_legacy_want_collection_id(
+                &WANT_TO_READ_COLLECTION_ID.to_ascii_uppercase()
+            ),
+            WANT_TO_READ_COLLECTION_ID
+        );
+        for &slug in LEGACY_WANT_SLUGS {
+            let legacy_id = deterministic_system_collection_id(slug);
+            assert_ne!(legacy_id, WANT_TO_READ_COLLECTION_ID);
+            assert!(is_legacy_want_collection_id(&legacy_id), "missing legacy slug {slug}");
+            assert!(is_legacy_want_collection_id(&legacy_id.to_ascii_uppercase()));
+            assert_eq!(legacy_want_slug_for_collection_id(&legacy_id), Some(slug));
+            assert_eq!(
+                canonicalize_legacy_want_collection_id(&legacy_id),
+                WANT_TO_READ_COLLECTION_ID
+            );
+        }
+        assert!(!is_legacy_want_collection_id(STARRED_COLLECTION_ID));
+        assert_eq!(canonicalize_legacy_want_collection_id("custom-list-id"), "custom-list-id");
     }
 
     #[test]

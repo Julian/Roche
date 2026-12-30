@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 use roche_core::{
     UtcDateTime,
@@ -1899,15 +1899,17 @@ async fn archive_batch_older_than_days_and_feed_vs_all_unread_divergence() {
 }
 
 #[tokio::test]
-async fn want_collection_member_counts_match_list_collections() {
+async fn unified_queue_recent_entries_and_count_match_list_collections() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let pool = db.pool();
 
-    // Create multiple want queues (including one left empty) plus non-want collections & feeds.
+    // All legacy want aliases collapse to the single canonical Queue collection.
     let wtr = db.catalog().get_or_create_want_collection("read").await.unwrap();
     assert_eq!(wtr.id, WANT_TO_READ_COLLECTION_ID);
     let want_movies = db.catalog().get_or_create_want_collection("movies").await.unwrap();
     let want_books = db.catalog().get_or_create_want_collection("books").await.unwrap();
+    assert_eq!(want_movies.id, WANT_TO_READ_COLLECTION_ID);
+    assert_eq!(want_books.id, WANT_TO_READ_COLLECTION_ID);
     let normal_list = db
         .catalog()
         .create_manual_collection("Favorites 2026", None, CollectionRole::List, None, None)
@@ -1965,22 +1967,25 @@ async fn want_collection_member_counts_match_list_collections() {
         .await
         .unwrap();
 
-    let expected: HashMap<String, usize> = db
+    let want_cols: Vec<_> = db
         .catalog()
         .list_collections(true, false)
         .await
         .unwrap()
         .into_iter()
         .filter(|c| c.role == CollectionRole::Want)
-        .map(|c| (c.id, c.member_count))
         .collect();
-    let actual = db.catalog().count_want_collection_members().await.unwrap();
+    assert_eq!(want_cols.len(), 1);
+    assert_eq!(want_cols[0].id, WANT_TO_READ_COLLECTION_ID);
+    assert_eq!(want_cols[0].member_count, 2);
 
-    assert_eq!(actual, expected);
-    assert_eq!(actual.get(WANT_TO_READ_COLLECTION_ID), Some(&1));
-    assert_eq!(actual.get(&want_movies.id), Some(&1));
-    assert_eq!(actual.get(&want_books.id), Some(&0));
-    assert!(!actual.contains_key(&normal_list.id));
+    let (recent, total) = db.catalog().list_recent_queue_entries(10).await.unwrap();
+    assert_eq!(total, want_cols[0].member_count);
+    let ids: Vec<&str> = recent.iter().map(|(e, _)| e.id.as_str()).collect();
+    assert_eq!(ids.len(), 2);
+    assert!(ids.contains(&a1.id.as_str()));
+    assert!(ids.contains(&m1.id.as_str()));
+    assert!(!ids.contains(&a2.id.as_str()));
 }
 
 #[tokio::test]

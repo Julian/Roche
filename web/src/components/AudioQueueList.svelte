@@ -346,15 +346,13 @@
             type="button"
             class="aq-episode-btn"
             aria-current={isLoaded ? 'true' : undefined}
-            aria-label={isPlaying
-              ? `Pause ${plainTitle}`
-              : `Play ${plainTitle}${plainFeed ? ` from ${plainFeed}` : ''}`}
             onclick={(e) =>
               handlePlayEpisode(item, e.currentTarget as HTMLElement, {
                 titlePlain: plainTitle,
                 titleHtml: itemTitleHtml,
               })}
           >
+            <span class="sr-only">{isPlaying ? 'Pause ' : 'Play '}</span>
             <RowThumbnail
               src={da.thumbnailUrl}
               fallbackSrc={fallbackThumb}

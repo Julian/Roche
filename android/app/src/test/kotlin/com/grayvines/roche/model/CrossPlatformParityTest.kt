@@ -448,7 +448,7 @@ class CrossPlatformParityTest {
                 resolveWantQueueViewPresentation(
                     queue = wantToRead,
                     kindCounts = listOf(EntryKind.ARTICLE to 82, EntryKind.BOOK to 18),
-                    unfilteredArtworkCoverage = 1.0f,
+                    effectiveArtworkCoverage = 1.0f,
                     overrides = emptyMap(),
                 )
             )

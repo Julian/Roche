@@ -14,6 +14,7 @@ use super::{
 };
 use crate::{
     db::{Db, DiaryKindFilter, DiaryQuery, EntryIdentifier},
+    domain::CollectionRole,
     ranking::{Score, sort_by_score_with_ties},
 };
 
@@ -1336,66 +1337,47 @@ async fn test_load_want_queues_overview_matches_get_ranked_collection_page() {
         .unwrap();
     svc.repo().add_collection_entry(&non_want_list.id, &read_ids[0], None).await.unwrap();
 
-    let mut candidate_cols: Vec<CollectionSummary> = svc
-        .repo()
-        .list_collections(true, false)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|c| c.role == CollectionRole::Want || c.id == non_want_list.id)
-        .collect();
-    assert!(candidate_cols.iter().any(|c| c.role != CollectionRole::Want));
-
     for page_size in [2, 3, 4, 50] {
-        let (overview, total_items) = svc
-            .load_want_queues_overview(&candidate_cols, page_size, WantQueueSort::Priority)
+        let actual =
+            svc.load_unified_queue_overview(page_size, WantQueueSort::Priority).await.unwrap();
+
+        // Cross-path EpScoreCache parity: `load_unified_queue_overview` warmed the cache, so
+        // `get_ranked_collection_page` must trigger zero additional EP solves.
+        let solves_after_overview = cache.component_solve_count();
+        let slug = actual.collection.slug.as_deref().unwrap_or(&actual.collection.id);
+        let expected = svc
+            .get_ranked_collection_page(
+                slug,
+                true,
+                &RankedCollectionFilter::default(),
+                1,
+                page_size,
+            )
             .await
             .unwrap();
-        assert_eq!(overview.len(), 2, "empty queue and non-Want list should be excluded");
-
-        // Cross-path EpScoreCache parity: `load_want_queues_overview` warmed the cache, so
-        // per-queue `get_ranked_collection_page` calls must trigger zero additional EP solves.
-        let solves_after_overview = cache.component_solve_count();
-        let mut expected_total = 0usize;
-        for actual in &overview {
-            let slug = actual.collection.slug.as_deref().unwrap_or(&actual.collection.id);
-            let expected = svc
-                .get_ranked_collection_page(
-                    slug,
-                    true,
-                    &RankedCollectionFilter::default(),
-                    1,
-                    page_size,
-                )
-                .await
-                .unwrap();
-            expected_total += expected.full_total;
-            assert_eq!(actual.collection.id, expected.view.collection.id);
-            assert_eq!(actual.collection.member_count, expected.full_total);
-            assert_eq!(actual.comparison_count, expected.view.comparison_count);
-            assert_eq!(actual.is_priority_scope, expected.view.is_priority_scope);
-            assert_eq!(actual.rows.len(), expected.view.rows.len());
-            for (got_row, exp_row) in actual.rows.iter().zip(expected.view.rows.iter()) {
-                assert_eq!(got_row.rank, exp_row.rank);
-                assert_eq!(got_row.entry.id, exp_row.entry.id);
-                assert_eq!(got_row.tier, exp_row.tier);
-                assert!(got_row.added_at.is_some());
-                assert_eq!(got_row.added_at, exp_row.added_at);
-                assert!((got_row.score.mean - exp_row.score.mean).abs() <= 1e-12);
-                assert!((got_row.score.variance - exp_row.score.variance).abs() <= 1e-12);
-                assert!((got_row.bar_pct - exp_row.bar_pct).abs() <= 1e-9);
-            }
+        assert_eq!(actual.collection.id, expected.view.collection.id);
+        assert_eq!(actual.collection.member_count, expected.full_total);
+        assert_eq!(actual.comparison_count, expected.view.comparison_count);
+        assert_eq!(actual.is_priority_scope, expected.view.is_priority_scope);
+        assert_eq!(actual.rows.len(), expected.view.rows.len());
+        for (got_row, exp_row) in actual.rows.iter().zip(expected.view.rows.iter()) {
+            assert_eq!(got_row.rank, exp_row.rank);
+            assert_eq!(got_row.entry.id, exp_row.entry.id);
+            assert_eq!(got_row.tier, exp_row.tier);
+            assert!(got_row.added_at.is_some());
+            assert_eq!(got_row.added_at, exp_row.added_at);
+            assert!((got_row.score.mean - exp_row.score.mean).abs() <= 1e-12);
+            assert!((got_row.score.variance - exp_row.score.variance).abs() <= 1e-12);
+            assert!((got_row.bar_pct - exp_row.bar_pct).abs() <= 1e-9);
         }
         assert_eq!(cache.component_solve_count(), solves_after_overview);
-        assert_eq!(total_items, expected_total);
     }
 
     // Re-running with warm cache must perform zero additional EP solves.
     let solves_before = cache.component_solve_count();
-    candidate_cols.retain(|c| c.role == CollectionRole::Want);
-    let (overview_cached, _) =
-        svc.load_want_queues_overview(&candidate_cols, 10, WantQueueSort::Priority).await.unwrap();
-    assert_eq!(overview_cached.len(), 2);
+    let overview_cached =
+        svc.load_unified_queue_overview(10, WantQueueSort::Priority).await.unwrap();
+    assert!(!overview_cached.rows.is_empty());
     assert_eq!(cache.component_solve_count(), solves_before);
 }
 
@@ -1468,50 +1450,33 @@ async fn test_load_want_queues_overview_sorting_modes_and_added_at() {
         .await
         .unwrap();
 
-    let want_cols: Vec<CollectionSummary> = svc
-        .repo()
-        .list_collections(true, false)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|c| c.role == CollectionRole::Want)
-        .collect();
-
     // 1. Default (`WantQueueSort::default()` -> AddedDesc): even with page_size=2,
     //    newly queued "Zulu Latest" (t4) and "Charlie New" (t3) are NEVER cut off!
-    let (default_top2, total_top2) =
-        svc.load_want_queues_overview(&want_cols, 2, WantQueueSort::default()).await.unwrap();
-    assert_eq!(total_top2, 4);
-    let top2_titles: Vec<&str> =
-        default_top2[0].rows.iter().map(|r| r.entry.title.as_str()).collect();
+    let default_top2 = svc.load_unified_queue_overview(2, WantQueueSort::default()).await.unwrap();
+    assert_eq!(default_top2.collection.member_count, 4);
+    let top2_titles: Vec<&str> = default_top2.rows.iter().map(|r| r.entry.title.as_str()).collect();
     assert_eq!(top2_titles, vec!["Zulu Latest", "Charlie New"]);
-    assert_eq!(default_top2[0].rows[0].added_at, Some(t4));
-    assert_eq!(default_top2[0].rows[1].added_at, Some(t3));
+    assert_eq!(default_top2.rows[0].added_at, Some(t4));
+    assert_eq!(default_top2.rows[1].added_at, Some(t3));
 
     // Full AddedDesc order
-    let (added_all, _) =
-        svc.load_want_queues_overview(&want_cols, 20, WantQueueSort::default()).await.unwrap();
-    let added_titles: Vec<&str> =
-        added_all[0].rows.iter().map(|r| r.entry.title.as_str()).collect();
+    let added_all = svc.load_unified_queue_overview(20, WantQueueSort::default()).await.unwrap();
+    let added_titles: Vec<&str> = added_all.rows.iter().map(|r| r.entry.title.as_str()).collect();
     assert_eq!(added_titles, vec!["Zulu Latest", "Charlie New", "Bravo Mid", "Alpha Oldest"]);
 
     // 2. Priority: Bravo (>0), then zero-band (Charlie New, Zulu Latest), then Alpha (<0)
-    let (prio, _) =
-        svc.load_want_queues_overview(&want_cols, 20, WantQueueSort::Priority).await.unwrap();
-    let prio_titles: Vec<&str> = prio[0].rows.iter().map(|r| r.entry.title.as_str()).collect();
+    let prio = svc.load_unified_queue_overview(20, WantQueueSort::Priority).await.unwrap();
+    let prio_titles: Vec<&str> = prio.rows.iter().map(|r| r.entry.title.as_str()).collect();
     assert_eq!(prio_titles, vec!["Bravo Mid", "Charlie New", "Zulu Latest", "Alpha Oldest"]);
 
     // 3. PublishedDesc: 2025 -> 2024 -> 2020 -> NULL (Bravo Mid last)
-    let (pub_desc, _) =
-        svc.load_want_queues_overview(&want_cols, 20, WantQueueSort::PublishedDesc).await.unwrap();
-    let pub_titles: Vec<&str> = pub_desc[0].rows.iter().map(|r| r.entry.title.as_str()).collect();
+    let pub_desc = svc.load_unified_queue_overview(20, WantQueueSort::PublishedDesc).await.unwrap();
+    let pub_titles: Vec<&str> = pub_desc.rows.iter().map(|r| r.entry.title.as_str()).collect();
     assert_eq!(pub_titles, vec!["Charlie New", "Alpha Oldest", "Zulu Latest", "Bravo Mid"]);
 
     // 4. TitleAsc: Alpha -> Bravo -> Charlie -> Zulu
-    let (title_asc, _) =
-        svc.load_want_queues_overview(&want_cols, 20, WantQueueSort::TitleAsc).await.unwrap();
-    let alpha_titles: Vec<&str> =
-        title_asc[0].rows.iter().map(|r| r.entry.title.as_str()).collect();
+    let title_asc = svc.load_unified_queue_overview(20, WantQueueSort::TitleAsc).await.unwrap();
+    let alpha_titles: Vec<&str> = title_asc.rows.iter().map(|r| r.entry.title.as_str()).collect();
     assert_eq!(alpha_titles, vec!["Alpha Oldest", "Bravo Mid", "Charlie New", "Zulu Latest"]);
 }
 
@@ -1575,15 +1540,6 @@ async fn test_load_want_queues_overview_pagination_across_all_sort_modes() {
     .await
     .unwrap();
 
-    let want_cols: Vec<CollectionSummary> = svc
-        .repo()
-        .list_collections(true, false)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|c| c.role == CollectionRole::Want)
-        .collect();
-
     let expected_by_sort = [
         (WantQueueSort::AddedDesc, vec!["Echo", "Bravo", "Foxtrot", "Charlie", "Delta", "Alpha"]),
         (WantQueueSort::Priority, vec!["Charlie", "Bravo", "Delta", "Echo", "Foxtrot", "Alpha"]),
@@ -1595,31 +1551,30 @@ async fn test_load_want_queues_overview_pagination_across_all_sort_modes() {
     ];
 
     for (sort, full_expected) in &expected_by_sort {
-        let (full_views, full_total) =
-            svc.load_want_queues_overview(&want_cols, 20, *sort).await.unwrap();
-        assert_eq!(full_total, 6);
-        assert_eq!(full_views[0].collection.member_count, 6);
+        let full_view = svc.load_unified_queue_overview(20, *sort).await.unwrap();
+        assert_eq!(full_view.collection.member_count, 6);
         let full_titles: Vec<&str> =
-            full_views[0].rows.iter().map(|r| r.entry.title.as_str()).collect();
+            full_view.rows.iter().map(|r| r.entry.title.as_str()).collect();
         assert_eq!(full_titles, *full_expected);
 
         for page_size in [2usize, 3usize] {
-            let (paged_views, paged_total) =
-                svc.load_want_queues_overview(&want_cols, page_size, *sort).await.unwrap();
-            assert_eq!(paged_total, 6, "total count must stay 6 for {sort:?} page={page_size}");
-            assert_eq!(paged_views[0].collection.member_count, 6);
-            assert_eq!(paged_views[0].rows.len(), page_size);
+            let paged_view = svc.load_unified_queue_overview(page_size, *sort).await.unwrap();
+            assert_eq!(
+                paged_view.collection.member_count, 6,
+                "total count must stay 6 for {sort:?} page={page_size}"
+            );
+            assert_eq!(paged_view.rows.len(), page_size);
             let paged_titles: Vec<&str> =
-                paged_views[0].rows.iter().map(|r| r.entry.title.as_str()).collect();
+                paged_view.rows.iter().map(|r| r.entry.title.as_str()).collect();
             assert_eq!(
                 paged_titles,
                 full_expected[..page_size],
                 "paginated prefix mismatch for {sort:?} page_size={page_size}"
             );
-            let ranks: Vec<usize> = paged_views[0].rows.iter().map(|r| r.rank).collect();
+            let ranks: Vec<usize> = paged_view.rows.iter().map(|r| r.rank).collect();
             let expected_ranks: Vec<usize> = (1..=page_size).collect();
             assert_eq!(ranks, expected_ranks);
-            for (got, exp) in paged_views[0].rows.iter().zip(full_views[0].rows.iter()) {
+            for (got, exp) in paged_view.rows.iter().zip(full_view.rows.iter()) {
                 assert_eq!(got.entry.id, exp.entry.id);
                 assert_eq!(got.added_at, exp.added_at);
             }
@@ -1679,18 +1634,18 @@ async fn test_catalog_service_resolve_add_and_toggle_want_queue() {
     // 2. toggle_entry_want_queue: toggles membership on and off (default + override).
     let added = svc.toggle_entry_want_queue(&created.entry.id, None).await.unwrap();
     assert!(added.in_queue);
-    assert_eq!(added.queue_title, "Want: Book");
+    assert_eq!(added.queue_title, "Queue");
     let removed = svc.toggle_entry_want_queue(&created.entry.id, None).await.unwrap();
     assert!(!removed.in_queue);
-    assert_eq!(removed.queue_title, "Want: Book");
+    assert_eq!(removed.queue_title, "Queue");
     let custom_added =
         svc.toggle_entry_want_queue(&created.entry.id, Some(WANT_TO_READ_SLUG)).await.unwrap();
     assert!(custom_added.in_queue);
-    assert_eq!(custom_added.queue_title, "Want to Read");
+    assert_eq!(custom_added.queue_title, "Queue");
     let custom_removed =
         svc.toggle_entry_want_queue(&created.entry.id, Some(WANT_TO_READ_SLUG)).await.unwrap();
     assert!(!custom_removed.in_queue);
-    assert_eq!(custom_removed.queue_title, "Want to Read");
+    assert_eq!(custom_removed.queue_title, "Queue");
 }
 
 #[tokio::test]
@@ -1729,7 +1684,7 @@ async fn test_catalog_service_quick_log_and_complete_want_queue() {
         })
         .await
         .unwrap();
-    assert_eq!(w2.rank_slug.as_deref(), Some("movies"));
+    assert_eq!(w2.rank_slug.as_deref(), Some("queue"));
 
     let c1 = svc
         .quick_log_entry(QuickLogInput {
@@ -2663,25 +2618,14 @@ async fn test_article_ignoring_sort_banded_pagination_and_alpha_before_parity() 
             .unwrap();
         svc.repo().add_collection_entry(&read_q.id, &e.id, None).await.unwrap();
     }
-    let want_cols: Vec<CollectionSummary> = svc
-        .repo()
-        .list_collections(true, false)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|c| c.role == CollectionRole::Want)
-        .collect();
-    let (title_asc, _) =
-        svc.load_want_queues_overview(&want_cols, 20, WantQueueSort::TitleAsc).await.unwrap();
-    let want_titles: Vec<&str> = title_asc[0].rows.iter().map(|r| r.entry.title.as_str()).collect();
+    let title_asc = svc.load_unified_queue_overview(20, WantQueueSort::TitleAsc).await.unwrap();
+    let want_titles: Vec<&str> = title_asc.rows.iter().map(|r| r.entry.title.as_str()).collect();
     assert_eq!(
         want_titles,
         ["An American Tail", "Beatles", "The Beatles", "A Clockwork Orange", "The"]
     );
-    let (title_asc_top2, _) =
-        svc.load_want_queues_overview(&want_cols, 2, WantQueueSort::TitleAsc).await.unwrap();
-    let want_top2: Vec<&str> =
-        title_asc_top2[0].rows.iter().map(|r| r.entry.title.as_str()).collect();
+    let title_asc_top2 = svc.load_unified_queue_overview(2, WantQueueSort::TitleAsc).await.unwrap();
+    let want_top2: Vec<&str> = title_asc_top2.rows.iter().map(|r| r.entry.title.as_str()).collect();
     assert_eq!(want_top2, ["An American Tail", "Beatles"]);
 
     // 5. `list_collections` and `ItemRepo::list_filtered_page` (`ItemSortField::Title`).
@@ -4405,4 +4349,353 @@ async fn test_load_tiers_for_entries_batched_matches_per_list_ranking_across_kin
     );
     assert!(mixed_tiers.contains_key(&b1.id));
     assert!(mixed_tiers.contains_key(&a_via_song.id));
+}
+
+#[tokio::test]
+async fn test_starred_ranking_guards_and_kind_filtered_ranking_service() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let svc = CatalogService::new(&db);
+
+    let m1 = db
+        .catalog()
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Movie),
+            title: "Solaris".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let m2 = db
+        .catalog()
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Movie),
+            title: "Stalker".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let b1 = db
+        .catalog()
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Dune".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    for e in [&m1, &m2, &b1] {
+        db.catalog().log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+        db.catalog()
+            .add_collection_entry(roche_core::identity::STARRED_COLLECTION_ID, &e.id, None)
+            .await
+            .unwrap();
+        db.catalog()
+            .add_collection_entry(roche_core::identity::WANT_TO_READ_COLLECTION_ID, &e.id, None)
+            .await
+            .unwrap();
+    }
+
+    // 1. Starred cannot be ranked via `can_rank_collection`, `select_next_cluster`, or `prepare_rank_session`.
+    assert!(!svc.can_rank_collection("starred", false).await.unwrap());
+    assert!(
+        !svc.can_rank_collection(roche_core::identity::STARRED_COLLECTION_ID, false).await.unwrap()
+    );
+    assert!(svc.can_rank_collection("movies", false).await.unwrap());
+
+    assert!(matches!(
+        svc.select_next_cluster("starred", false, &ClusterSelectFilter::default()).await,
+        Err(AppError::BadRequest(_))
+    ));
+    assert!(matches!(
+        svc.select_next_cluster(
+            "starred",
+            false,
+            &ClusterSelectFilter { by_creator: Some("x".to_owned()), ..Default::default() }
+        )
+        .await,
+        Err(AppError::BadRequest(_))
+    ));
+    assert!(matches!(
+        svc.prepare_rank_session(
+            &RankSessionRequest { slug_or_id: "starred", ..Default::default() },
+            |id| id,
+            |_| false,
+        )
+        .await,
+        Err(AppError::BadRequest(_))
+    ));
+
+    // 2. `load_entry_ranked_appearances` omits Starred even when entry is starred, while keeping
+    //    default kind list ("movies") and `get_ranked_collection` / `get_ranked_collection_page`
+    //    keep working for `/lists/starred`.
+    let detail = db.catalog().get_entry_detail(&m1.id).await.unwrap().unwrap();
+    let appearances = svc.load_entry_ranked_appearances(&detail).await;
+    assert!(appearances.iter().any(|a| a.slug == "movies"));
+    assert!(
+        !appearances.iter().any(|a| a.slug == "starred"),
+        "Starred must be omitted from load_entry_ranked_appearances"
+    );
+    let starred_view = svc.get_ranked_collection("starred", false).await.unwrap();
+    assert_eq!(starred_view.rows.len(), 3);
+    let starred_page = svc
+        .get_ranked_collection_page("starred", false, &RankedCollectionFilter::default(), 1, 50)
+        .await
+        .unwrap();
+    assert_eq!(starred_page.full_total, 3);
+
+    // 3. Kind-filtered Queue ranking via `select_next_cluster` and `get_ranked_collection_filtered`.
+    let (_, movie_cluster, _) = svc
+        .select_next_cluster(
+            "queue",
+            true,
+            &ClusterSelectFilter { kind: Some(EntryKind::Movie), max_k: 5, ..Default::default() },
+        )
+        .await
+        .unwrap();
+    assert_eq!(movie_cluster.len(), 2);
+    assert!(movie_cluster.iter().all(|e| e.kind == EntryKind::Movie));
+
+    let filtered_show =
+        svc.get_ranked_collection_filtered("queue", true, Some(EntryKind::Movie)).await.unwrap();
+    assert_eq!(filtered_show.rows.len(), 2);
+    assert!(filtered_show.rows.iter().all(|r| r.entry.kind == EntryKind::Movie));
+}
+
+#[tokio::test]
+async fn test_mixed_kind_manual_list_cluster_and_can_rank_guards() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let svc = CatalogService::new(&db);
+
+    let m1 = db
+        .catalog()
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Movie),
+            title: "Dune".to_owned(),
+            creators: vec!["Denis Villeneuve".to_owned()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let m2 = db
+        .catalog()
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Movie),
+            title: "Arrival".to_owned(),
+            creators: vec!["Denis Villeneuve".to_owned()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let b1 = db
+        .catalog()
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Dune".to_owned(),
+            creators: vec!["Denis Villeneuve".to_owned()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // 1. Mixed-kind manual list: `can_rank_collection` returns false, `select_next_cluster`
+    //    rejects both unfiltered and `by_creator`-filtered paths unless `kind` is specified.
+    let mixed = db
+        .catalog()
+        .create_manual_collection(
+            "Mixed Canon",
+            Some("mixed-canon"),
+            CollectionRole::List,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    for e in [&m1, &m2, &b1] {
+        db.catalog().log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+        db.catalog().add_collection_entry(&mixed.id, &e.id, None).await.unwrap();
+    }
+
+    assert!(!svc.can_rank_collection("mixed-canon", false).await.unwrap());
+    assert_eq!(
+        svc.rank_target_after_generator_finish("mixed-canon", &m1).await.unwrap().as_deref(),
+        Some("movies"),
+        "mixed-kind list must fall back to completed entry's default kind list"
+    );
+    assert!(matches!(
+        svc.select_next_cluster("mixed-canon", false, &ClusterSelectFilter::default()).await,
+        Err(AppError::BadRequest(_))
+    ));
+    assert!(matches!(
+        svc.select_next_cluster(
+            "mixed-canon",
+            false,
+            &ClusterSelectFilter {
+                by_creator: Some("Villeneuve".to_owned()),
+                ..Default::default()
+            }
+        )
+        .await,
+        Err(AppError::BadRequest(_))
+    ));
+    let (_, filtered_cluster, _) = svc
+        .select_next_cluster(
+            "mixed-canon",
+            false,
+            &ClusterSelectFilter {
+                kind: Some(EntryKind::Movie),
+                by_creator: Some("Villeneuve".to_owned()),
+                max_k: 4,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(filtered_cluster.len(), 2);
+    assert!(filtered_cluster.iter().all(|e| e.kind == EntryKind::Movie));
+}
+
+#[tokio::test]
+async fn test_prepare_rank_session_rejects_cross_kind_focus_on_engaged_mixed_list() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let svc = CatalogService::new(&db);
+
+    let m1 = db
+        .catalog()
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Movie),
+            title: "Dune".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let m2 = db
+        .catalog()
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Movie),
+            title: "Arrival".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let unconsumed_book = db
+        .catalog()
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Unfinished Book".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // Engaged mixed-kind list (generator enabled): only movies are engaged, so without focus
+    // it is single-kind, but `?focus=<book_id>` MUST still be rejected by `prepare_rank_session`.
+    let gen_mixed = db
+        .catalog()
+        .create_manual_collection("Gen Mixed", Some("gen-mixed"), CollectionRole::List, None, None)
+        .await
+        .unwrap();
+    for e in [&m1, &m2] {
+        db.catalog().log_consumption(&e.id, ConsumptionStatus::Consumed, None, None).await.unwrap();
+    }
+    for eid in [&m1.id, &m2.id, &unconsumed_book.id] {
+        db.catalog().add_collection_entry(&gen_mixed.id, eid, None).await.unwrap();
+    }
+    db.catalog().set_collection_generator_enabled(&gen_mixed.id, true).await.unwrap();
+    assert!(matches!(
+        svc.prepare_rank_session(
+            &RankSessionRequest {
+                slug_or_id: "gen-mixed",
+                focus_id: Some(&unconsumed_book.id),
+                ..Default::default()
+            },
+            |id| id,
+            |_| false,
+        )
+        .await,
+        Err(AppError::BadRequest(_))
+    ));
+}
+
+#[tokio::test]
+async fn test_unwant_entry_kind_disambiguation_and_collection_reject() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let svc = CatalogService::new(&db);
+
+    let movie_dune = db
+        .catalog()
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Movie),
+            title: "Dune".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let book_dune = db
+        .catalog()
+        .upsert_entry(&UpsertEntryInput {
+            kind: Some(EntryKind::Book),
+            title: "Dune".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let shelf = db
+        .catalog()
+        .create_manual_collection("Shelf", Some("shelf"), CollectionRole::List, None, None)
+        .await
+        .unwrap();
+
+    // `unwant_entry` disambiguates Movie "Dune" from Book "Dune" in unified Queue, refuses
+    // wrong-kind title removals, and still allows exact entry ID fallback for legacy callers.
+    db.catalog()
+        .add_collection_entry(
+            roche_core::identity::WANT_TO_READ_COLLECTION_ID,
+            &movie_dune.id,
+            None,
+        )
+        .await
+        .unwrap();
+    db.catalog()
+        .add_collection_entry(roche_core::identity::WANT_TO_READ_COLLECTION_ID, &book_dune.id, None)
+        .await
+        .unwrap();
+
+    let removed_movie = db.catalog().unwant_entry("movies", "Dune").await.unwrap();
+    assert_eq!(removed_movie.id, movie_dune.id);
+    assert_eq!(removed_movie.kind, EntryKind::Movie);
+
+    // Only Book "Dune" remains; calling `unwant_entry("movies", "Dune")` must return NotFound
+    // instead of silently removing the Book.
+    assert!(matches!(
+        db.catalog().unwant_entry("movies", "Dune").await,
+        Err(crate::db::DbError::NotFound(_))
+    ));
+
+    // Exact entry ID fallback preserves legacy `DELETE /want/want:videos/{uuid}` compatibility.
+    let removed_by_id = db.catalog().unwant_entry("want:videos", &book_dune.id).await.unwrap();
+    assert_eq!(removed_by_id.id, book_dune.id);
+
+    // `EntryKind::Collection` is consistently rejected by `toggle_entry_want_queue` and
+    // `want_resolved_or_upsert` even with an explicit queue target.
+    assert!(matches!(
+        svc.toggle_entry_want_queue(&shelf.id, Some("queue")).await,
+        Err(AppError::BadRequest(_))
+    ));
+    assert!(matches!(
+        db.catalog()
+            .want_resolved_or_upsert(
+                &UpsertEntryInput {
+                    id: Some(shelf.id.clone()),
+                    kind: Some(EntryKind::Collection),
+                    title: shelf.title.clone(),
+                    ..Default::default()
+                },
+                None,
+                Some("queue"),
+                false,
+            )
+            .await,
+        Err(crate::db::DbError::InvalidInput(_))
+    ));
 }

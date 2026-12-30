@@ -879,7 +879,7 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
       page.locator('button[aria-label="Play Episode 12: Archival Grids"]'),
     ).toBeVisible();
     await expect(
-      page.locator('button[aria-label="Add Episode 12: Archival Grids to Want queue"]'),
+      page.locator('button[aria-label="Add Episode 12: Archival Grids to Queue"]'),
     ).toBeVisible();
     const podcastTile = page.locator('.stream-tile').first();
     await podcastTile.locator('button[data-item-action="more"]').click();

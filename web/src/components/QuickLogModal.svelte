@@ -128,6 +128,7 @@
       layout="modal"
       rankCheckboxIdSuffix="rank-after"
       rankLabel="Rank immediately after saving"
+      prioritizeLabel="Prioritize immediately after saving"
       showIdentifier
       showNotes
       notesLabel="Notes (optional)"

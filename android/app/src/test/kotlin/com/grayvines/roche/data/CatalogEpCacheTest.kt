@@ -7,6 +7,7 @@ import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.catalog.loadSmallCollectionRanked
 import com.grayvines.roche.data.local.CollectionEntryEntity
+import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.EntryContentEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryStateEntity
@@ -482,14 +483,37 @@ internal suspend fun seedEpCacheFixture(catalog: CatalogStore): EpCacheFixture {
         catalog.wantEntry(UpsertCatalogEntryInput(kind = EntryKind.BOOK, title = "Hyperion"))
     val book2 =
         catalog.wantEntry(UpsertCatalogEntryInput(kind = EntryKind.BOOK, title = "Blindsight"))
-    val wantBooksId = catalog.resolveCollectionRankMeta("want:books")!!.collectionId
+    val wantBooksId = WANT_TO_READ_COLLECTION_ID
     catalog.recordComparison(listOf(listOf(book1), listOf(book2)), scopeCollectionId = wantBooksId)
 
     val game1 =
-        catalog.wantEntry(UpsertCatalogEntryInput(kind = EntryKind.GAME, title = "Outer Wilds"))
+        catalog.upsertEntry(UpsertCatalogEntryInput(kind = EntryKind.GAME, title = "Outer Wilds"))
     val game2 =
-        catalog.wantEntry(UpsertCatalogEntryInput(kind = EntryKind.GAME, title = "Disco Elysium"))
-    val wantGamesId = catalog.resolveCollectionRankMeta("want:games")!!.collectionId
+        catalog.upsertEntry(UpsertCatalogEntryInput(kind = EntryKind.GAME, title = "Disco Elysium"))
+    val wantGamesId = "test-local-scope-games"
+    val dao = catalog.database.dao()
+    dao.upsertEntry(
+        EntryEntity(
+            id = wantGamesId,
+            kind = EntryKind.COLLECTION.wireValue,
+            title = "Test Scoped Games",
+            createdAt = FIXTURE_NOW_ISO,
+            updatedAt = FIXTURE_NOW_ISO,
+        )
+    )
+    dao.upsertCollectionSpec(
+        CollectionSpecEntity(
+            collectionId = wantGamesId,
+            slug = "test:scoped_games",
+            role = CollectionRole.WANT.wireValue,
+        )
+    )
+    dao.upsertCollectionEntry(
+        CollectionEntryEntity(wantGamesId, game1, addedAt = FIXTURE_NOW_ISO, hlc = "h-g-1")
+    )
+    dao.upsertCollectionEntry(
+        CollectionEntryEntity(wantGamesId, game2, addedAt = FIXTURE_NOW_ISO, hlc = "h-g-2")
+    )
     catalog.recordComparison(listOf(listOf(game1), listOf(game2)), scopeCollectionId = wantGamesId)
 
     val albumListId = catalog.createCustomList("1001 Albums")

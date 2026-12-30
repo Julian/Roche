@@ -210,7 +210,9 @@ internal constructor(
             scope = viewModelScope,
             restoredNavState = restoredNavState,
             restoredBackStack = restoredBackStack,
-            onOpenRankSession = rankSessionFeature::openSession,
+            onOpenRankSession = { collectionIdOrSlug, focusEntryId ->
+                rankSessionFeature.openSession(collectionIdOrSlug, focusEntryId)
+            },
         )
     private val queueFeature = createQueueFeatureForHost(this)
     private val settingsFeature = createSettingsFeatureForHost(this)

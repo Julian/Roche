@@ -2,6 +2,7 @@ package com.grayvines.roche.model
 
 import androidx.compose.ui.graphics.Color
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
+import com.grayvines.roche.core.WANT_TO_READ_SLUG
 import com.grayvines.roche.data.catalog.CatalogEntryItem
 import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CatalogSnapshot
@@ -265,105 +266,82 @@ class Phase3ViewModeTest {
     }
 
     @Test
-    fun `want queue scope keys and defaults keep want_read in list and follow kind rules`() {
-        assertEquals("queue:col-albums", wantQueueViewScopeKey("col-albums"))
+    fun `want queue scope keys and defaults keep unfiltered queue in list and adapt when kind-filtered`() {
+        assertEquals("queue:col-queue", wantQueueViewScopeKey("col-queue"))
+        assertEquals("queue:col-queue:album", wantQueueViewScopeKey("col-queue", EntryKind.ALBUM))
 
-        val wantToRead =
+        val unifiedQueue =
             sampleWantQueue(
                 collectionId = WANT_TO_READ_COLLECTION_ID,
                 slug = "want:read",
-                title = "Want to Read",
+                title = "Queue",
             )
         assertEquals(
             ViewModeConfig(DisplayViewMode.LIST, showLabels = true),
-            wantQueueConfigForSummary(wantToRead, listOf(EntryKind.BOOK to 10), 1.0f),
+            wantQueueConfigForSummary(unifiedQueue, artworkCoverage = 1.0f, selectedKind = null),
         )
-        val wantReadSlug =
-            sampleWantQueue(
-                collectionId = "custom-id",
-                slug = "want:read",
-                title = "Want to Read",
-            )
-        assertEquals(
-            ViewModeConfig(DisplayViewMode.LIST, showLabels = true),
-            wantQueueConfigForSummary(wantReadSlug, listOf(EntryKind.ALBUM to 5), 1.0f),
-        )
-
-        val wantAlbums =
-            sampleWantQueue(
-                collectionId = "col-want-albums",
-                slug = "want:albums",
-                title = "Want Albums",
-            )
         assertEquals(
             ViewModeConfig(DisplayViewMode.GRID, showLabels = true),
-            wantQueueConfigForSummary(wantAlbums, emptyList(), 0.0f),
-        )
-
-        val wantPodcasts =
-            sampleWantQueue(
-                collectionId = "col-want-podcasts",
-                slug = "want:podcasts",
-                title = "Want Podcasts",
-            )
-        assertEquals(
-            ViewModeConfig(DisplayViewMode.GRID, showLabels = false),
-            wantQueueConfigForSummary(wantPodcasts, emptyList(), 0.0f),
+            wantQueueConfigForSummary(
+                unifiedQueue,
+                artworkCoverage = 0.0f,
+                selectedKind = EntryKind.ALBUM,
+            ),
         )
         assertEquals(
             ViewModeConfig(DisplayViewMode.GRID, showLabels = false),
-            wantQueueConfigForSummary(wantPodcasts, listOf(EntryKind.PODCAST to 3), 0.0f),
+            wantQueueConfigForSummary(
+                unifiedQueue,
+                artworkCoverage = 0.0f,
+                selectedKind = EntryKind.PODCAST,
+            ),
         )
-
-        val wantMovies =
-            sampleWantQueue(
-                collectionId = "col-want-movies",
-                slug = "want:movies",
-                title = "Want to Watch",
-            )
         assertEquals(
             ViewModeConfig(DisplayViewMode.GRID, showLabels = true),
-            wantQueueConfigForSummary(wantMovies, listOf(EntryKind.MOVIE to 4), 0.50f),
+            wantQueueConfigForSummary(
+                unifiedQueue,
+                artworkCoverage = 0.50f,
+                selectedKind = EntryKind.MOVIE,
+            ),
         )
-        assertEquals(
-            ViewModeConfig(DisplayViewMode.LIST, showLabels = true),
-            wantQueueConfigForSummary(wantMovies, listOf(EntryKind.MOVIE to 4), 0.49f),
-        )
-
-        val mixedQueue =
-            sampleWantQueue(
-                collectionId = "col-want-mixed",
-                slug = "want:weekend",
-                title = "Weekend Queue",
-            )
         assertEquals(
             ViewModeConfig(DisplayViewMode.LIST, showLabels = true),
             wantQueueConfigForSummary(
-                mixedQueue,
-                listOf(EntryKind.MOVIE to 2, EntryKind.ALBUM to 2),
-                1.0f,
+                unifiedQueue,
+                artworkCoverage = 0.49f,
+                selectedKind = EntryKind.MOVIE,
+            ),
+        )
+        assertEquals(
+            ViewModeConfig(DisplayViewMode.LIST, showLabels = true),
+            wantQueueConfigForSummary(
+                unifiedQueue,
+                artworkCoverage = 1.0f,
+                selectedKind = EntryKind.ARTICLE,
             ),
         )
     }
 
     @Test
     fun `resolveWantQueueViewPresentation respects overrides and tile duration extracts inbox or metadata`() {
-        val wantPodcasts =
+        val unifiedQueue =
             sampleWantQueue(
-                collectionId = "col-want-podcasts",
-                slug = "want:podcasts",
-                title = "Want Podcasts",
+                collectionId = WANT_TO_READ_COLLECTION_ID,
+                slug = "want:read",
+                title = "Queue",
             )
         val defaultPres =
             requireNotNull(
                 resolveWantQueueViewPresentation(
-                    queue = wantPodcasts,
-                    kindCounts = listOf(EntryKind.PODCAST to 2),
-                    unfilteredArtworkCoverage = 1.0f,
+                    queue = unifiedQueue,
+                    kindCounts = listOf(EntryKind.PODCAST to 2, EntryKind.ARTICLE to 1),
+                    effectiveArtworkCoverage = 1.0f,
                     overrides = emptyMap(),
+                    selectedKind = EntryKind.PODCAST,
                 )
             )
-        assertEquals("queue:col-want-podcasts", defaultPres.scopeKey)
+        val podcastScope = wantQueueViewScopeKey(WANT_TO_READ_COLLECTION_ID, EntryKind.PODCAST)
+        assertEquals(podcastScope, defaultPres.scopeKey)
         assertEquals(DisplayViewMode.GRID, defaultPres.defaultConfig.mode)
         assertFalse(defaultPres.defaultConfig.showLabels)
         assertEquals(DisplayViewMode.GRID, defaultPres.viewMode)
@@ -371,14 +349,12 @@ class Phase3ViewModeTest {
         val overriddenPres =
             requireNotNull(
                 resolveWantQueueViewPresentation(
-                    queue = wantPodcasts,
-                    kindCounts = listOf(EntryKind.PODCAST to 2),
-                    unfilteredArtworkCoverage = 1.0f,
+                    queue = unifiedQueue,
+                    kindCounts = listOf(EntryKind.PODCAST to 2, EntryKind.ARTICLE to 1),
+                    effectiveArtworkCoverage = 1.0f,
                     overrides =
-                        mapOf(
-                            "queue:col-want-podcasts" to
-                                ViewModeOverride(mode = DisplayViewMode.LIST)
-                        ),
+                        mapOf(podcastScope to ViewModeOverride(mode = DisplayViewMode.LIST)),
+                    selectedKind = EntryKind.PODCAST,
                 )
             )
         assertEquals(DisplayViewMode.LIST, overriddenPres.viewMode)
@@ -688,12 +664,12 @@ class Phase3ViewModeTest {
     }
 
     @Test
-    fun `want queue selectedKind adapts aspect bucket while keeping defaultMode anchored to baseline`() {
+    fun `want queue selectedKind adapts scope key, aspect bucket, and default mode cleanly`() {
         val mixedQueue =
             sampleWantQueue(
-                collectionId = "col-want-mixed",
-                slug = "want:weekend",
-                title = "Weekend Queue",
+                collectionId = WANT_TO_READ_COLLECTION_ID,
+                slug = WANT_TO_READ_SLUG,
+                title = "Queue",
             )
         val mixedCounts = listOf(EntryKind.MOVIE to 2, EntryKind.VIDEO to 2, EntryKind.ALBUM to 2)
         val unfilteredPres =
@@ -701,11 +677,12 @@ class Phase3ViewModeTest {
                 resolveWantQueueViewPresentation(
                     queue = mixedQueue,
                     kindCounts = mixedCounts,
-                    unfilteredArtworkCoverage = 1.0f,
+                    effectiveArtworkCoverage = 1.0f,
                     overrides = emptyMap(),
                     selectedKind = null,
                 )
             )
+        assertEquals("queue:$WANT_TO_READ_COLLECTION_ID", unfilteredPres.scopeKey)
         assertEquals(DisplayViewMode.LIST, unfilteredPres.defaultConfig.mode)
         assertEquals(CoverAspectBucket.SQUARE, unfilteredPres.aspectBucket)
 
@@ -714,15 +691,13 @@ class Phase3ViewModeTest {
                 resolveWantQueueViewPresentation(
                     queue = mixedQueue,
                     kindCounts = mixedCounts,
-                    unfilteredArtworkCoverage = 1.0f,
-                    overrides =
-                        mapOf(
-                            "queue:col-want-mixed" to ViewModeOverride(mode = DisplayViewMode.GRID)
-                        ),
+                    effectiveArtworkCoverage = 1.0f,
+                    overrides = emptyMap(),
                     selectedKind = EntryKind.MOVIE,
                 )
             )
-        assertEquals(DisplayViewMode.LIST, movieFilteredPres.defaultConfig.mode)
+        assertEquals("queue:$WANT_TO_READ_COLLECTION_ID:movie", movieFilteredPres.scopeKey)
+        assertEquals(DisplayViewMode.GRID, movieFilteredPres.defaultConfig.mode)
         assertEquals(CoverAspectBucket.PORTRAIT, movieFilteredPres.aspectBucket)
 
         val videoFilteredPres =
@@ -730,16 +705,28 @@ class Phase3ViewModeTest {
                 resolveWantQueueViewPresentation(
                     queue = mixedQueue,
                     kindCounts = mixedCounts,
-                    unfilteredArtworkCoverage = 1.0f,
-                    overrides =
-                        mapOf(
-                            "queue:col-want-mixed" to ViewModeOverride(mode = DisplayViewMode.GRID)
-                        ),
+                    effectiveArtworkCoverage = 1.0f,
+                    overrides = emptyMap(),
                     selectedKind = EntryKind.VIDEO,
                 )
             )
-        assertEquals(DisplayViewMode.LIST, videoFilteredPres.defaultConfig.mode)
+        assertEquals("queue:$WANT_TO_READ_COLLECTION_ID:video", videoFilteredPres.scopeKey)
+        assertEquals(DisplayViewMode.GRID, videoFilteredPres.defaultConfig.mode)
         assertEquals(CoverAspectBucket.LANDSCAPE, videoFilteredPres.aspectBucket)
+
+        val articleFilteredPres =
+            requireNotNull(
+                resolveWantQueueViewPresentation(
+                    queue = mixedQueue,
+                    kindCounts = mixedCounts,
+                    effectiveArtworkCoverage = 1.0f,
+                    overrides = emptyMap(),
+                    selectedKind = EntryKind.ARTICLE,
+                )
+            )
+        assertEquals("queue:$WANT_TO_READ_COLLECTION_ID:article", articleFilteredPres.scopeKey)
+        assertEquals(DisplayViewMode.LIST, articleFilteredPres.defaultConfig.mode)
+        assertEquals(CoverAspectBucket.LANDSCAPE, articleFilteredPres.aspectBucket)
     }
 
     @Test

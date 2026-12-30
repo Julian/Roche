@@ -400,7 +400,7 @@ class SecurityAndSettingsUxTest {
         assertFalse(File(File(tempDir, ITEMS_SUBDIR), "entry-2/$SHARED_PDF_FILENAME").exists())
 
         assertEquals(
-            "Saved \"Deep Learning Paper\" to Want to Read",
+            "Saved \"Deep Learning Paper\" to Queue",
             formatWantToReadSuccessToast("Deep Learning Paper"),
         )
     }

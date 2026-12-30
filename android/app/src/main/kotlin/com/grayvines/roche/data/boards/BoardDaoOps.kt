@@ -11,6 +11,7 @@ import com.grayvines.roche.core.TOMBSTONE_ENTITY_ENTRY
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ITEM
 import com.grayvines.roche.core.TOMBSTONE_TYPE_BOARD
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
+import com.grayvines.roche.core.WANT_TO_READ_TITLE
 import com.grayvines.roche.core.boardNaturalKey
 import com.grayvines.roche.core.canonicalArxivAbstractUrl
 import com.grayvines.roche.core.canonicalizeSyncUrl
@@ -41,7 +42,6 @@ import com.grayvines.roche.core.sanitizePublicHttpUrl
 import com.grayvines.roche.core.youtubeThumbnailUrl
 import com.grayvines.roche.data.catalog.addCollectionMemberInDao
 import com.grayvines.roche.data.catalog.appendConsumptionInDao
-import com.grayvines.roche.data.catalog.ensureWantCollectionInDao
 import com.grayvines.roche.data.catalog.logFeedItemConsumedInDao
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemStateEntity
@@ -818,26 +818,15 @@ private suspend fun RocheDao.applyBoardPromoteActionInTx(
 ): String? =
     when (params.action) {
         BoardPromoteAction.QUEUE -> {
-            val isVideo =
-                classifyBoardItemEntryKind(params.item.url) == EntryKind.VIDEO ||
-                    getEntryById(entryId)?.kind.equals(EntryKind.VIDEO.wireValue, ignoreCase = true)
-            val (targetColId, targetTitle) =
-                if (isVideo) {
-                    val spec =
-                        ensureWantCollectionInDao(
-                            this,
-                            EntryKind.VIDEO,
-                            null,
-                            nowIso,
-                            params.nodeId,
-                        )
-                    spec.collectionId to (getEntryById(spec.collectionId)?.title ?: "Want: Videos")
-                } else {
-                    ensureWantToReadSpecExists(markDirty = isSyncable, nodeId = params.nodeId)
-                    WANT_TO_READ_COLLECTION_ID to null
-                }
-            addBoardSystemCollectionInTx(targetColId, entryId, nowIso, hlc, isSyncable)
-            targetTitle
+            ensureWantToReadSpecExists(markDirty = isSyncable, nodeId = params.nodeId)
+            addBoardSystemCollectionInTx(
+                WANT_TO_READ_COLLECTION_ID,
+                entryId,
+                nowIso,
+                hlc,
+                isSyncable,
+            )
+            WANT_TO_READ_TITLE
         }
         BoardPromoteAction.STAR -> {
             ensureStarredSpecExists()

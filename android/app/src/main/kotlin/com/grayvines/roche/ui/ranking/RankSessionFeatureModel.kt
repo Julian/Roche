@@ -1,5 +1,7 @@
 package com.grayvines.roche.ui.ranking
 
+import com.grayvines.roche.core.STARRED_COLLECTION_ID
+import com.grayvines.roche.core.STARRED_SLUG
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.CollectionRankMeta
@@ -8,7 +10,10 @@ import com.grayvines.roche.data.catalog.ProvisionalFocusRank
 import com.grayvines.roche.data.catalog.RankCandidatePoolSnapshot
 import com.grayvines.roche.data.catalog.RankClusterQuery
 import com.grayvines.roche.data.catalog.RankSettlementSummary
+import com.grayvines.roche.data.catalog.formatKindFilteredCollectionTitle
+import com.grayvines.roche.data.catalog.resolveImplicitWantKindFilter
 import com.grayvines.roche.data.settings.SettingsRepository
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ranking.RankClusterCandidate
 import kotlinx.coroutines.CoroutineDispatcher
@@ -91,15 +96,42 @@ internal class RankSessionFeatureModel(
         trackSessionJob(job)
     }
 
-    suspend fun startSession(collectionIdOrSlug: String, focusEntryId: String?) {
-        if (!openSession(collectionIdOrSlug, focusEntryId)) {
-            onShowStatusMessage("Need at least 2 entries in this list to compare")
+    suspend fun startSession(
+        collectionIdOrSlug: String,
+        focusEntryId: String?,
+        kindFilter: EntryKind? = null,
+    ) {
+        when (openSessionOutcome(collectionIdOrSlug, focusEntryId, kindFilter)) {
+            RankSessionOpenOutcome.OPENED -> Unit
+            RankSessionOpenOutcome.BLOCKED_STARRED ->
+                onShowStatusMessage("Starred cannot be ranked")
+            RankSessionOpenOutcome.BLOCKED_MIXED_KIND ->
+                onShowStatusMessage("Filter by Media Type to rank a mixed-kind list")
+            RankSessionOpenOutcome.INSUFFICIENT_ENTRIES ->
+                onShowStatusMessage("Need at least 2 entries in this list to compare")
         }
     }
 
-    suspend fun openSession(collectionIdOrSlug: String, focusEntryId: String?): Boolean {
+    suspend fun openSession(
+        collectionIdOrSlug: String,
+        focusEntryId: String?,
+        kindFilter: EntryKind? = null,
+    ): Boolean =
+        openSessionOutcome(collectionIdOrSlug, focusEntryId, kindFilter) ==
+            RankSessionOpenOutcome.OPENED
+
+    private suspend fun openSessionOutcome(
+        collectionIdOrSlug: String,
+        focusEntryId: String?,
+        kindFilter: EntryKind?,
+    ): RankSessionOpenOutcome {
+        if (isStarredCollectionTarget(collectionIdOrSlug)) {
+            return RankSessionOpenOutcome.BLOCKED_STARRED
+        }
         val canonicalFocusId = focusEntryId?.let { catalog.followMergedId(it) ?: it }
-        val rankMeta = catalog.resolveCollectionRankMeta(collectionIdOrSlug)
+        val target =
+            resolveRankSessionTarget(catalog, collectionIdOrSlug, canonicalFocusId, kindFilter)
+        if (target.failure != null) return target.failure
         val preferredK = readPreferredClusterSize()
         val initialRoundCap = EpRankingEngine.focusedSafetyRoundCap(preferredK)
         val cluster =
@@ -109,85 +141,27 @@ internal class RankSessionFeatureModel(
                 roundIndex = 0,
                 maxK = preferredK,
                 focused = FocusedRankSessionConfig(roundCap = initialRoundCap),
+                kindFilter = target.effectiveKindFilter,
             )
         val nextSession =
             buildInitialRankSession(
+                catalog = catalog,
                 sessionId = nextSessionId++,
                 collectionIdOrSlug = collectionIdOrSlug,
                 focusEntryId = canonicalFocusId,
-                rankMeta = rankMeta,
+                kindFilter = target.effectiveKindFilter,
+                rankMeta = target.rankMeta,
                 preferredK = preferredK,
                 initialRoundCap = initialRoundCap,
                 cluster = cluster,
             )
-        if (nextSession != null) {
-            cancelSessionBackgroundJobs()
-            _session.value = nextSession
-            onSessionOpened()
-            startEntriesRefreshObserver(nextSession.sessionId)
-            scheduleMetadataEnrichment(nextSession)
-        }
-        return nextSession != null
-    }
-
-    private suspend fun buildInitialRankSession(
-        sessionId: Long,
-        collectionIdOrSlug: String,
-        focusEntryId: String?,
-        rankMeta: CollectionRankMeta?,
-        preferredK: Int,
-        initialRoundCap: Int,
-        cluster: List<RankClusterCandidate>,
-    ): ActiveRankSessionUiState? {
-        val title = rankMeta?.title ?: "Rankings"
-        val scopeId = rankMeta?.scopeCollectionId
-        val memberCount = (rankMeta?.memberCount ?: 0).coerceAtLeast(cluster.size)
-        if (cluster.isNotEmpty()) {
-            val provisionalRank = focusEntryId?.let {
-                catalog.resolveProvisionalFocusRank(
-                    collectionIdOrSlug = collectionIdOrSlug,
-                    focusEntryId = it,
-                )
-            }
-            return ActiveRankSessionUiState(
-                sessionId = sessionId,
-                collectionIdOrSlug = collectionIdOrSlug,
-                collectionTitle = title,
-                scopeCollectionId = scopeId,
-                focusEntryId = focusEntryId,
-                roundIndex = 0,
-                roundCap = initialRoundCap,
-                minRoundsBeforeSettle = 0,
-                targetClusterSize = preferredK,
-                loadedMaxK = cluster.size,
-                collectionMemberCount = memberCount,
-                cluster = cluster,
-                settlement = null,
-                provisionalRank = provisionalRank,
-            )
-        }
-        val settlement =
-            focusEntryId
-                ?.let { catalog.resolveEntrySettlement(it, collectionIdOrSlug) }
-                ?.takeIf { it.totalCount >= MIN_RANKABLE_COLLECTION_COUNT }
-        return settlement?.let {
-            ActiveRankSessionUiState(
-                sessionId = sessionId,
-                collectionIdOrSlug = collectionIdOrSlug,
-                collectionTitle = title,
-                scopeCollectionId = scopeId,
-                focusEntryId = focusEntryId,
-                roundIndex = 0,
-                roundCap = initialRoundCap,
-                minRoundsBeforeSettle = 0,
-                targetClusterSize = preferredK,
-                loadedMaxK = 0,
-                collectionMemberCount = it.totalCount.coerceAtLeast(memberCount),
-                cluster = emptyList(),
-                settlement = it,
-                provisionalRank = it.toProvisionalFocusRankOrNull(),
-            )
-        }
+        if (nextSession == null) return RankSessionOpenOutcome.INSUFFICIENT_ENTRIES
+        cancelSessionBackgroundJobs()
+        _session.value = nextSession
+        onSessionOpened()
+        startEntriesRefreshObserver(nextSession.sessionId)
+        scheduleMetadataEnrichment(nextSession)
+        return RankSessionOpenOutcome.OPENED
     }
 
     suspend fun setClusterSize(
@@ -343,7 +317,11 @@ internal class RankSessionFeatureModel(
         }
         val provisionalRank =
             session.focusEntryId?.let {
-                catalog.resolveProvisionalFocusRank(session.collectionIdOrSlug, it)
+                catalog.resolveProvisionalFocusRank(
+                    collectionIdOrSlug = session.collectionIdOrSlug,
+                    focusEntryId = it,
+                    kindFilter = session.kindFilter,
+                )
             }
         val refreshedPreviousCluster = catalog.refreshRankCandidates(lastStep.previousCluster)
         updateLiveRankSession(session) { cur ->
@@ -371,7 +349,11 @@ internal class RankSessionFeatureModel(
         val session = _session.value ?: return
         val settlement =
             session.focusEntryId?.let {
-                catalog.resolveEntrySettlement(it, session.collectionIdOrSlug)
+                catalog.resolveEntrySettlement(
+                    entryId = it,
+                    preferredCollectionIdOrSlug = session.collectionIdOrSlug,
+                    kindFilter = session.kindFilter,
+                )
             }
         if (settlement != null) {
             updateLiveRankSession(session) { cur ->
@@ -427,7 +409,11 @@ internal class RankSessionFeatureModel(
         val chosenIds = nextCluster.mapTo(HashSet(nextCluster.size)) { it.entryId }
         val provisionalRank =
             session.focusEntryId?.let {
-                catalog.resolveProvisionalFocusRank(session.collectionIdOrSlug, it)
+                catalog.resolveProvisionalFocusRank(
+                    collectionIdOrSlug = session.collectionIdOrSlug,
+                    focusEntryId = it,
+                    kindFilter = session.kindFilter,
+                )
             }
         updateLiveRankSession(session) { cur ->
             cur.copy(
@@ -460,31 +446,46 @@ internal class RankSessionFeatureModel(
                     forceRandomNext = forceRandomNext,
                 )
             }
-        if (nextCluster.isNotEmpty()) {
-            val chosenIds = nextCluster.mapTo(HashSet(nextCluster.size)) { it.entryId }
-            val provisionalRank =
-                session.focusEntryId?.let {
-                    catalog.resolveProvisionalFocusRank(session.collectionIdOrSlug, it)
-                }
-            updateLiveRankSession(session) { cur ->
-                session.copy(
-                    roundIndex = nextRound,
-                    loadedMaxK = nextCluster.size,
-                    cluster = nextCluster,
-                    excludedOpponents = session.excludedOpponents - chosenIds,
-                    inlineNotice = null,
-                    settlement = null,
-                    provisionalRank = provisionalRank,
-                    enrichingEntryIds = cur.enrichingEntryIds,
-                    isSubmitting = false,
-                )
-            }
-            _session.value?.let(::scheduleMetadataEnrichment)
+        if (nextCluster.isEmpty()) {
+            finishOrSettleRankSession(session, nextRound)
             return
         }
+        val chosenIds = nextCluster.mapTo(HashSet(nextCluster.size)) { it.entryId }
+        val provisionalRank =
+            session.focusEntryId?.let {
+                catalog.resolveProvisionalFocusRank(
+                    collectionIdOrSlug = session.collectionIdOrSlug,
+                    focusEntryId = it,
+                    kindFilter = session.kindFilter,
+                )
+            }
+        updateLiveRankSession(session) { cur ->
+            session.copy(
+                roundIndex = nextRound,
+                loadedMaxK = nextCluster.size,
+                cluster = nextCluster,
+                excludedOpponents = session.excludedOpponents - chosenIds,
+                inlineNotice = null,
+                settlement = null,
+                provisionalRank = provisionalRank,
+                enrichingEntryIds = cur.enrichingEntryIds,
+                isSubmitting = false,
+            )
+        }
+        _session.value?.let(::scheduleMetadataEnrichment)
+    }
+
+    private suspend fun finishOrSettleRankSession(
+        session: ActiveRankSessionUiState,
+        nextRound: Int,
+    ) {
         val settlement =
             session.focusEntryId?.let {
-                catalog.resolveEntrySettlement(it, session.collectionIdOrSlug)
+                catalog.resolveEntrySettlement(
+                    entryId = it,
+                    preferredCollectionIdOrSlug = session.collectionIdOrSlug,
+                    kindFilter = session.kindFilter,
+                )
             }
         if (settlement != null) {
             updateLiveRankSession(session) { cur ->
@@ -591,6 +592,162 @@ private const val MIN_RANKABLE_COLLECTION_COUNT = 2
 private const val MAX_NON_FOCUSED_COVERED_RETRIES = 4
 private const val MAX_FOCUSED_COVERED_RETRIES = 12
 
+internal enum class RankSessionOpenOutcome {
+    OPENED,
+    BLOCKED_STARRED,
+    BLOCKED_MIXED_KIND,
+    INSUFFICIENT_ENTRIES,
+}
+
+internal data class ResolvedRankSessionTarget(
+    val rankMeta: CollectionRankMeta? = null,
+    val effectiveKindFilter: EntryKind? = null,
+    val failure: RankSessionOpenOutcome? = null,
+)
+
+internal suspend fun resolveRankSessionTarget(
+    catalog: CatalogStore,
+    collectionIdOrSlug: String,
+    canonicalFocusId: String?,
+    requestedKindFilter: EntryKind?,
+): ResolvedRankSessionTarget {
+    val initialKindFilter = requestedKindFilter ?: resolveImplicitWantKindFilter(collectionIdOrSlug)
+    val initialMeta =
+        catalog.resolveCollectionRankMeta(
+            collectionIdOrSlug = collectionIdOrSlug,
+            includeMemberCount = true,
+            kindFilter = initialKindFilter,
+        )
+    if (initialMeta?.collectionId == STARRED_COLLECTION_ID) {
+        return ResolvedRankSessionTarget(failure = RankSessionOpenOutcome.BLOCKED_STARRED)
+    }
+    if (initialKindFilter != null || initialMeta?.isMixedKindManualList != true) {
+        return ResolvedRankSessionTarget(
+            rankMeta = initialMeta,
+            effectiveKindFilter = initialKindFilter,
+        )
+    }
+    val focusKind = canonicalFocusId?.let { catalog.resolveEntryKind(it) }
+    if (focusKind == null) {
+        return ResolvedRankSessionTarget(failure = RankSessionOpenOutcome.BLOCKED_MIXED_KIND)
+    }
+    val scopedMeta =
+        catalog.resolveCollectionRankMeta(
+            collectionIdOrSlug = collectionIdOrSlug,
+            includeMemberCount = true,
+            kindFilter = focusKind,
+        )
+    return ResolvedRankSessionTarget(rankMeta = scopedMeta, effectiveKindFilter = focusKind)
+}
+
+internal fun isStarredCollectionTarget(collectionIdOrSlug: String): Boolean {
+    val clean = collectionIdOrSlug.trim()
+    return clean.equals(STARRED_COLLECTION_ID, ignoreCase = true) ||
+        clean.equals(STARRED_SLUG, ignoreCase = true)
+}
+
+internal suspend fun buildInitialRankSession(
+    catalog: CatalogStore,
+    sessionId: Long,
+    collectionIdOrSlug: String,
+    focusEntryId: String?,
+    kindFilter: EntryKind?,
+    rankMeta: CollectionRankMeta?,
+    preferredK: Int,
+    initialRoundCap: Int,
+    cluster: List<RankClusterCandidate>,
+): ActiveRankSessionUiState? {
+    val scopeId = rankMeta?.scopeCollectionId
+    val title = resolveRankSessionTitle(rankMeta?.title, kindFilter)
+    val memberCount = (rankMeta?.memberCount ?: 0).coerceAtLeast(cluster.size)
+    if (cluster.isEmpty()) {
+        return buildSettledInitialRankSession(
+            catalog = catalog,
+            sessionId = sessionId,
+            collectionIdOrSlug = collectionIdOrSlug,
+            focusEntryId = focusEntryId,
+            kindFilter = kindFilter,
+            title = title,
+            scopeId = scopeId,
+            memberCount = memberCount,
+            preferredK = preferredK,
+            initialRoundCap = initialRoundCap,
+        )
+    }
+    val provisionalRank = focusEntryId?.let {
+        catalog.resolveProvisionalFocusRank(
+            collectionIdOrSlug = collectionIdOrSlug,
+            focusEntryId = it,
+            kindFilter = kindFilter,
+        )
+    }
+    return ActiveRankSessionUiState(
+        sessionId = sessionId,
+        collectionIdOrSlug = collectionIdOrSlug,
+        collectionTitle = title,
+        scopeCollectionId = scopeId,
+        focusEntryId = focusEntryId,
+        kindFilter = kindFilter,
+        roundIndex = 0,
+        roundCap = initialRoundCap,
+        minRoundsBeforeSettle = 0,
+        targetClusterSize = preferredK,
+        loadedMaxK = cluster.size,
+        collectionMemberCount = memberCount,
+        cluster = cluster,
+        settlement = null,
+        provisionalRank = provisionalRank,
+    )
+}
+
+private suspend fun buildSettledInitialRankSession(
+    catalog: CatalogStore,
+    sessionId: Long,
+    collectionIdOrSlug: String,
+    focusEntryId: String?,
+    kindFilter: EntryKind?,
+    title: String,
+    scopeId: String?,
+    memberCount: Int,
+    preferredK: Int,
+    initialRoundCap: Int,
+): ActiveRankSessionUiState? {
+    val settlement =
+        focusEntryId
+            ?.let {
+                catalog.resolveEntrySettlement(
+                    entryId = it,
+                    preferredCollectionIdOrSlug = collectionIdOrSlug,
+                    kindFilter = kindFilter,
+                )
+            }
+            ?.takeIf { it.totalCount >= MIN_RANKABLE_COLLECTION_COUNT }
+    return settlement?.let {
+        ActiveRankSessionUiState(
+            sessionId = sessionId,
+            collectionIdOrSlug = collectionIdOrSlug,
+            collectionTitle = title,
+            scopeCollectionId = scopeId,
+            focusEntryId = focusEntryId,
+            kindFilter = kindFilter,
+            roundIndex = 0,
+            roundCap = initialRoundCap,
+            minRoundsBeforeSettle = 0,
+            targetClusterSize = preferredK,
+            loadedMaxK = 0,
+            collectionMemberCount = it.totalCount.coerceAtLeast(memberCount),
+            cluster = emptyList(),
+            settlement = it,
+            provisionalRank = it.toProvisionalFocusRankOrNull(),
+        )
+    }
+}
+
+private fun resolveRankSessionTitle(
+    rawTitle: String?,
+    kindFilter: EntryKind?,
+): String = formatKindFilteredCollectionTitle(rawTitle ?: "Rankings", kindFilter)
+
 internal fun RankSettlementSummary.toProvisionalFocusRankOrNull(): ProvisionalFocusRank? = takeIf {
     it.isCompared
 }
@@ -624,6 +781,7 @@ internal suspend fun selectDeduplicatedNextCluster(
             collectionIdOrSlug = session.collectionIdOrSlug,
             focusEntryId = session.focusEntryId,
             excludedSamplePadding = baseExcluded.size,
+            kindFilter = session.kindFilter,
         ) ?: return emptyList()
     val primaryPass =
         findUncoveredClusterPass(
@@ -1077,6 +1235,7 @@ internal suspend fun selectClusterWithFallback(
             collectionIdOrSlug = session.collectionIdOrSlug,
             focusEntryId = session.focusEntryId,
             excludedSamplePadding = session.excludedOpponents.size,
+            kindFilter = session.kindFilter,
         ) ?: return emptyList()
     val focusedConfig = session.toFocusedRankConfig(bypassSettlement = bypassSettlement)
     val chosen =
@@ -1230,6 +1389,7 @@ internal suspend fun loadRefreshedSessionMetadata(
                 catalog.resolveEntrySettlement(
                     entryId = curSettlement.entryId,
                     preferredCollectionIdOrSlug = cur.collectionIdOrSlug,
+                    kindFilter = cur.kindFilter,
                 )
             }
                 .getOrNull()

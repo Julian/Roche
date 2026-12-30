@@ -1,6 +1,7 @@
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.SCHEME_ARXIV
+import com.grayvines.roche.core.WANT_TO_READ_TITLE
 import com.grayvines.roche.core.canonicalYoutubeWatchUrl
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.extractArxivIdentifier
@@ -57,7 +58,7 @@ internal suspend fun saveCatalogShareRequest(
                 CatalogShareSaveOutcome(
                     entryId = entryId,
                     savedTitle = input.title,
-                    queueTitle = input.kind.defaultWantQueueTitle,
+                    queueTitle = WANT_TO_READ_TITLE,
                     shouldAutoEnrich = shouldAutoEnrichCatalogShare(input),
                 )
             }

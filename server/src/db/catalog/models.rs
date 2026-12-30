@@ -732,10 +732,11 @@ pub struct CollectionPageMeta {
     pub present_in_full_ids: HashSet<String>,
 }
 
-/// Batched read snapshot for a manual, non-generator Want queue loaded in a single overview
-/// transaction (eliminating N+1 per-queue queries on `/api/v1/catalog/queues`).
-#[derive(Debug, Clone, Default)]
-pub struct ManualWantQueueBatch {
+/// Consistent single-transaction read snapshot for the canonical unified Queue
+/// (`WANT_TO_READ_COLLECTION_ID`) powering `/api/v1/catalog/queues`.
+#[derive(Debug, Clone)]
+pub struct UnifiedQueueOverviewBatch {
+    pub collection: CollectionSummary,
     pub total_count: usize,
     pub revision: (i64, i64, i64),
     pub orderings: Vec<Vec<Vec<String>>>,

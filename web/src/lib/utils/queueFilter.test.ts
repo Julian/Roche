@@ -1,9 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import type { CatalogEntry, InProgressRow, Item, RankedEntryRow } from '../api/types';
+import {
+  WANT_TO_READ_COLLECTION_ID,
+  type CatalogEntry,
+  type InProgressRow,
+  type Item,
+  type RankedEntryRow,
+} from '../api/types';
 import {
   filterInProgressRows,
   filterQueueRows,
   formatQueuedRelativeTime,
+  legacyQueueSlugToKind,
+  parseQueueKindParam,
+  resolveQueueKindFromQuery,
 } from './queueFilter';
 
 function makeRow(
@@ -362,5 +371,57 @@ describe('formatQueuedRelativeTime', () => {
     expect(formatQueuedRelativeTime('2026-06-15T10:00:00Z', now)).toBe('Queued 2h ago');
     expect(formatQueuedRelativeTime('2026-06-12T12:00:00Z', now)).toBe('Queued 3d ago');
     expect(formatQueuedRelativeTime('2025-12-03T12:00:00Z', now)).toBe('Queued Dec 3, 2025');
+  });
+});
+
+describe('Queue URL kind normalization & legacy ?queue= mapping', () => {
+  it('normalizes case-insensitive ?kind= params and falls back to all for unknown tokens', () => {
+    expect(parseQueueKindParam('MOVIE')).toBe('movie');
+    expect(parseQueueKindParam('  Podcast_Episode ')).toBe('podcast_episode');
+    expect(parseQueueKindParam('bogus')).toBe('all');
+    expect(parseQueueKindParam(null)).toBe('all');
+  });
+
+  it('maps legacy ?queue= slugs to EntryKind while keeping canonical Queue tokens as all', () => {
+    expect(legacyQueueSlugToKind('want:videos')).toBe('video');
+    expect(legacyQueueSlugToKind('want:watch')).toBe('movie');
+    expect(legacyQueueSlugToKind('want:movies')).toBe('movie');
+    expect(legacyQueueSlugToKind('want:book')).toBe('book');
+    expect(legacyQueueSlugToKind('want:read_books')).toBe('book');
+    expect(legacyQueueSlugToKind('want:listen')).toBe('album');
+    expect(legacyQueueSlugToKind('want:play')).toBe('game');
+    expect(legacyQueueSlugToKind('want:read')).toBeNull();
+    expect(legacyQueueSlugToKind('queue')).toBeNull();
+    expect(legacyQueueSlugToKind(WANT_TO_READ_COLLECTION_ID)).toBeNull();
+  });
+
+  it('resolves kind from URLSearchParams and flags canonical URL cleanup when needed', () => {
+    expect(resolveQueueKindFromQuery(new URLSearchParams(''))).toEqual({
+      kind: 'all',
+      needsCanonicalSync: false,
+    });
+    expect(resolveQueueKindFromQuery(new URLSearchParams('kind=movie'))).toEqual({
+      kind: 'movie',
+      needsCanonicalSync: false,
+    });
+    expect(resolveQueueKindFromQuery(new URLSearchParams('kind=MOVIE'))).toEqual({
+      kind: 'movie',
+      needsCanonicalSync: true,
+    });
+    expect(resolveQueueKindFromQuery(new URLSearchParams('queue=want:videos'))).toEqual({
+      kind: 'video',
+      needsCanonicalSync: true,
+    });
+    expect(resolveQueueKindFromQuery(new URLSearchParams('queue=want:read'))).toEqual({
+      kind: 'all',
+      needsCanonicalSync: true,
+    });
+    // Explicit ?kind= takes precedence over legacy ?queue=
+    expect(
+      resolveQueueKindFromQuery(new URLSearchParams('kind=book&queue=want:videos')),
+    ).toEqual({
+      kind: 'book',
+      needsCanonicalSync: true,
+    });
   });
 });

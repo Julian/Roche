@@ -19,7 +19,7 @@ use super::{
     IS_IN_ANY_WANT_QUEUE_SQL_I, IS_LIVE_ITEM_SQL, Item, ItemContentProjection, ItemRepo,
     ManualItemInput,
     found_in::{
-        is_video_want_queue_target, merge_entry_found_in_in_tx, prepare_found_in_source,
+        merge_entry_found_in_in_tx, prepare_found_in_source,
         resolve_live_manual_save_dedup_id_in_tx, restore_dismissed_non_feed_state_in_tx,
     },
     item_select_query_builder,
@@ -361,17 +361,14 @@ impl ItemRepo<'_> {
         )
         .await?;
 
-        let want_col_id = Self::resolve_manual_want_queue_col_id_in_tx(
+        set_collection_flag_membership_in_tx(
             &mut tx,
+            WANT_TO_READ_COLLECTION_ID,
             &final_item_id,
-            entry_kind,
-            input.content_type,
-            url_str,
+            true,
             now,
         )
         .await?;
-        set_collection_flag_membership_in_tx(&mut tx, &want_col_id, &final_item_id, true, now)
-            .await?;
 
         entries_core::upsert_url_and_arxiv_identifiers_in_tx(
             tx.conn(),
@@ -465,41 +462,6 @@ impl ItemRepo<'_> {
             if det_occupied.is_some() { uuid::Uuid::new_v4().to_string() } else { det_item_id };
         Self::insert_new_manual_item_in_tx(tx, &insert_id, entry_kind, input, now).await?;
         Ok((insert_id, true))
-    }
-
-    async fn resolve_manual_want_queue_col_id_in_tx(
-        tx: &mut WriteTx<'_>,
-        entry_id: &str,
-        fallback_kind: EntryKind,
-        input_content_type: ContentType,
-        input_url: &str,
-        now: UtcDateTime,
-    ) -> Result<String> {
-        let mut kind_qb = QueryBuilder::<Sqlite>::new("SELECT i.kind, ");
-        kind_qb
-            .push(ENTRY_DEFAULT_CONTENT_TYPE_SQL)
-            .push(
-                " AS content_type, i.url
-                 FROM entries i
-                 LEFT JOIN entry_content ec ON ec.entry_id = i.id
-                 WHERE i.id = ",
-            )
-            .push_bind(entry_id);
-        let persisted: Option<(EntryKind, ContentType, Option<String>)> =
-            kind_qb.build_query_as().fetch_optional(tx.conn()).await?;
-        let (persisted_kind, persisted_ct, persisted_url) =
-            persisted.unwrap_or((fallback_kind, input_content_type, None));
-        let queue_kind = if is_video_want_queue_target(
-            persisted_kind,
-            persisted_ct,
-            &[Some(input_url), persisted_url.as_deref()],
-        ) || input_content_type == ContentType::Video
-        {
-            EntryKind::Video
-        } else {
-            persisted_kind
-        };
-        entries_core::resolve_default_want_collection_id_in_tx(tx, queue_kind, now).await
     }
 
     async fn insert_new_manual_item_in_tx(
@@ -650,9 +612,9 @@ impl ItemRepo<'_> {
         {
             return Ok(false);
         }
-        // Called AFTER detaching manual want queues (`want:read` / `want:videos`), so any
-        // remaining `collection_entries` row (Starred, Up Next, feeds, user lists, tags, or other
-        // want queues) marks the entry as touched and prevents deletion.
+        // Called AFTER detaching from the canonical Queue (`want:read`), so any remaining
+        // `collection_entries` row (Starred, Up Next, feeds, user lists, or tags) marks the
+        // entry as touched and prevents deletion.
         let touched: Option<i64> = sqlx::query_scalar(
             "SELECT 1
              WHERE EXISTS (SELECT 1 FROM consumption_log WHERE entry_id = ?)
@@ -776,8 +738,8 @@ impl ItemRepo<'_> {
 
     /// Undoes an inline-link queue action (mirroring Android `undoInlineLinkQueueInDb`):
     /// - Follows `merged_into_id` on `id` (returning `Ok(None)` when not found or non-live).
-    /// - Always removes the entry from manual want queues (`want:read` / `want:videos`),
-    ///   recording `CollectionEntry` tombstones just like `remove_collection_entry`.
+    /// - Always removes the entry from the canonical Queue (`want:read`), recording
+    ///   `CollectionEntry` tombstones just like `remove_collection_entry`.
     /// - When `was_newly_inserted` is `true` and the entry is completely untouched (not starred,
     ///   no `consumption_log`, no feed/list/tag/queue memberships, no comparisons/generators, no
     ///   active links, no `edited_hlc`, no reader progress/dismissal), cleanly deletes the entry
@@ -804,7 +766,7 @@ impl ItemRepo<'_> {
              FROM collection_entries ce
              LEFT JOIN collection_specs cs ON cs.collection_id = ce.collection_id
              WHERE ce.entry_id = ?
-               AND (ce.collection_id = ? OR cs.slug IN ('want:read', 'want:videos'))",
+               AND (ce.collection_id = ? OR cs.collection_role = 'want')",
         )
         .bind(&canon_id)
         .bind(WANT_TO_READ_COLLECTION_ID)
@@ -1018,14 +980,8 @@ impl ItemRepo<'_> {
         }
 
         if !has_feed && requeue_non_feed {
-            let entry_kind: EntryKind = sqlx::query_scalar("SELECT kind FROM entries WHERE id = ?")
-                .bind(id)
-                .fetch_optional(tx.conn())
-                .await?
-                .unwrap_or(EntryKind::Article);
-            let want_col_id =
-                entries_core::resolve_default_want_collection_id_in_tx(tx, entry_kind, now).await?;
-            set_collection_flag_membership_in_tx(tx, &want_col_id, id, true, now).await?;
+            set_collection_flag_membership_in_tx(tx, WANT_TO_READ_COLLECTION_ID, id, true, now)
+                .await?;
         }
         Ok(true)
     }
@@ -1074,10 +1030,10 @@ impl ItemRepo<'_> {
     /// deletes `consumed` diary logs on `id` AND any live linked siblings (recording sync
     /// tombstones) and resets `progress = 0.0` / `read_at = NULL`.
     ///
-    /// When `requeue_non_feed` is `true`, non-feed items are re-attached to `Want to Read` and
+    /// When `requeue_non_feed` is `true`, non-feed items are re-attached to the Queue and
     /// any dismissed linked siblings are restored to `'unread'`.
     /// When `requeue_non_feed` is `false` (for example, unfinishing a promoted Board story),
-    /// non-feed items keep `inbox_state = 'none'` and preserve their existing `Want to Read`
+    /// non-feed items keep `inbox_state = 'none'` and preserve their existing Queue
     /// membership without being forcibly added to the Queue.
     pub async fn unfinish_reader_item_with_options(
         &self,
@@ -1395,10 +1351,8 @@ impl ItemRepo<'_> {
         }
         if wtr_changed {
             if target_in_wtr {
-                let want_col_id =
-                    entries_core::resolve_default_want_collection_id_in_tx(tx, entry_kind, now)
-                        .await?;
-                set_collection_flag_membership_in_tx(tx, &want_col_id, id, true, now).await?;
+                set_collection_flag_membership_in_tx(tx, WANT_TO_READ_COLLECTION_ID, id, true, now)
+                    .await?;
             } else {
                 crate::db::catalog::remove_from_want_queues_in_tx(tx, id, now).await?;
             }
@@ -2253,7 +2207,7 @@ impl ItemRepo<'_> {
     /// Atomically undoes reader completion in a single SQLite write transaction:
     /// deletes `consumed` diary logs (recording sync tombstones), resets the item to
     /// `Unread` / `progress = 0.0` / `read_at = NULL`, and re-attaches saved non-feed items
-    /// to `Want to Read`.
+    /// to the Queue.
     pub async fn unfinish_reader_item(&self, id: &str) -> Result<bool> {
         self.unfinish_reader_item_with_options(id, true).await
     }

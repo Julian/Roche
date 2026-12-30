@@ -25,7 +25,7 @@
   import RowThumbnail from './RowThumbnail.svelte';
   import TvCastMark from './TvCastMark.svelte';
 
-  type ItemRowVariant = 'stream' | 'in-progress' | 'compact' | 'queue';
+  type ItemRowVariant = 'stream' | 'in-progress' | 'queue';
 
   interface ItemRowQueueFinish {
     target: FinishedRowTarget | null;
@@ -74,7 +74,6 @@
     onTriageRestored,
   }: Props = $props();
 
-  let compact = $derived(variant === 'compact');
   let queueMode = $derived(variant === 'queue');
   let showProgress = $derived(variant === 'in-progress' || variant === 'queue');
   let showExcerpt = $derived(variant === 'stream');
@@ -104,9 +103,6 @@
     },
     get returnTo() {
       return returnTo;
-    },
-    get compact() {
-      return compact;
     },
     get queueMode() {
       return queueMode;
@@ -148,13 +144,6 @@
         suppressQueueActions: Boolean(finishedRankTarget),
       });
     }
-    if (compact) {
-      return ctrl.buildMenuActions({
-        includeFinish: false,
-        includeDetails: true,
-        includeRemoveFromQueue: ctrl.inQueue,
-      });
-    }
     return ctrl.buildMenuActions({
       includeFinish: true,
       includeDetails: true,
@@ -167,16 +156,16 @@
       !ctrl.isFinished ||
       menuActions.length > 0,
   );
-  let excerptText = $derived(showExcerpt && !compact ? clampExcerpt(item.summary, 240) : '');
+  let excerptText = $derived(showExcerpt ? clampExcerpt(item.summary, 240) : '');
   let authorText = $derived(
-    compact || !ctrl.distinctAuthor
+    !ctrl.distinctAuthor
       ? ''
       : ctrl.distinctAuthor.length > 48
         ? `${ctrl.distinctAuthor.slice(0, 47).trimEnd()}…`
         : ctrl.distinctAuthor,
   );
   let discussionLinks = $derived.by(() => {
-    if (compact || !item.discussions.length) return [];
+    if (!item.discussions.length) return [];
     const seen = new Set<string>();
     const out: Array<{ href: string; label: string }> = [];
     for (const d of item.discussions) {
@@ -192,7 +181,6 @@
 <li
   class="inbox-row media-list-row"
   class:is-selected={selected}
-  class:is-compact={compact}
   class:is-finished={Boolean(finishedRankTarget)}
   class:has-feed-affinity={ctrl.activeAffinity !== null}
   data-item-id={item.id}
@@ -208,25 +196,23 @@
     href={ctrl.primaryHref}
     target={ctrl.opensExternally && !ctrl.canCastYouTube ? '_blank' : undefined}
     rel={ctrl.opensExternally ? 'noopener noreferrer' : undefined}
-    surface={compact || selected ? 'paper' : 'deep'}
+    surface={selected ? 'paper' : 'deep'}
     onclick={ctrl.handleVideoPrimaryClick}
   />
 
   <div class="media-list-row-content inbox-content">
-    <div class="media-list-row-body inbox-body" class:has-star={!compact}>
-      {#if !compact}
-        <button
-          type="button"
-          class="btn btn-small btn-ghost btn-icon inbox-star-btn"
-          class:is-starred={ctrl.isFavorite}
-          aria-label={ctrl.isFavorite ? `Unstar ${ctrl.plainTitle}` : `Star ${ctrl.plainTitle}`}
-          aria-pressed={ctrl.isFavorite}
-          disabled={ctrl.busyStar}
-          onclick={ctrl.toggleStar}
-        >
-          {ctrl.isFavorite ? '★' : '☆'}
-        </button>
-      {/if}
+    <div class="media-list-row-body inbox-body has-star">
+      <button
+        type="button"
+        class="btn btn-small btn-ghost btn-icon inbox-star-btn"
+        class:is-starred={ctrl.isFavorite}
+        aria-label={ctrl.isFavorite ? `Unstar ${ctrl.plainTitle}` : `Star ${ctrl.plainTitle}`}
+        aria-pressed={ctrl.isFavorite}
+        disabled={ctrl.busyStar}
+        onclick={ctrl.toggleStar}
+      >
+        {ctrl.isFavorite ? '★' : '☆'}
+      </button>
 
       <div class="inbox-title-line">
       <a
@@ -243,7 +229,7 @@
           <span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>
         {/if}
       </a>
-      {#if !compact && item.feed_id && !finishedRankTarget}
+      {#if item.feed_id && !finishedRankTarget}
         <button
           type="button"
           class="btn btn-small btn-ghost title-queue-btn"
@@ -320,7 +306,7 @@
       {#if item.published_at || item.created_at}
         <span class="byline-item">{formatShortDate(item.published_at ?? item.created_at)}</span>
       {/if}
-      <FoundInCue links={foundInLinks} {returnTo} {compact} />
+      <FoundInCue links={foundInLinks} {returnTo} />
       {#if queueMode && (ctrl.opensExternally || ctrl.canCastYouTube)}
         <a
           class="byline-discussion-link"
@@ -421,19 +407,6 @@
       >
         <Icons name="dismiss" />
       </button>
-    {:else if compact}
-      {#if !ctrl.isFinished}
-        <button
-          type="button"
-          class="btn btn-small btn-ghost btn-quiet"
-          data-item-action="done"
-          title={ctrl.isVideo ? 'Mark watched' : 'Mark finished'}
-          disabled={ctrl.busyTriage}
-          onclick={ctrl.handleFinish}
-        >
-          <span aria-hidden="true">✓</span> Done<span class="sr-only">: {ctrl.plainTitle}</span>
-        </button>
-      {/if}
     {:else}
       {#if ctrl.isDismissed}
         <button
@@ -479,26 +452,6 @@
 <style>
   li.inbox-row {
     position: relative;
-  }
-
-  li.inbox-row.is-compact {
-    --row-thumb-width: 2.9rem;
-    --row-thumb-placeholder-size: 1.05rem;
-    gap: 0.55rem;
-    padding: 0 0.25rem 0 0;
-  }
-
-  li.inbox-row.is-compact:hover {
-    background: transparent;
-  }
-
-  li.inbox-row.is-compact .inbox-content {
-    gap: 0.35rem 0.55rem;
-    padding-block: 0.55rem;
-  }
-
-  li.inbox-row.is-compact .inbox-body {
-    flex: 1 1 8rem;
   }
 
   li.inbox-row.is-selected {
@@ -716,15 +669,11 @@
   }
 
   @media (max-width: 600px) {
-    li.inbox-row:not(.is-compact) {
+    li.inbox-row {
       gap: 0 0.5rem;
     }
-    li.inbox-row:not(.is-compact) .inbox-body.has-star {
+    li.inbox-row .inbox-body.has-star {
       column-gap: 0.35rem;
-    }
-    li.inbox-row.is-compact .inbox-controls {
-      flex-basis: 100%;
-      margin-left: 0;
     }
   }
 </style>

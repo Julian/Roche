@@ -29,6 +29,7 @@ import com.grayvines.roche.core.SCHEME_TMDB_MOVIE
 import com.grayvines.roche.core.SCHEME_TMDB_TV
 import com.grayvines.roche.core.SCHEME_WIKIPEDIA
 import com.grayvines.roche.core.SCHEME_YOUTUBE_MUSIC
+import com.grayvines.roche.core.WANT_TO_READ_TITLE
 import com.grayvines.roche.core.canonicalYoutubeWatchUrl
 import com.grayvines.roche.core.classifyCatalogUrl
 import com.grayvines.roche.core.extractCleanDomain
@@ -225,14 +226,13 @@ internal fun clipShareToastTitle(rawTitle: String): String =
 
 internal fun formatCatalogShareSuccessToast(
     savedTitle: String,
-    kind: EntryKind,
     addToWant: Boolean,
     status: ConsumptionStatus,
     queueTitle: String? = null,
 ): String {
     val clipped = clipShareToastTitle(savedTitle)
     return if (addToWant) {
-        formatCatalogQueueToast(clipped, kind, queueTitle)
+        formatCatalogQueueToast(clipped, queueTitle)
     } else {
         formatCatalogDiaryToast(clipped, status)
     }
@@ -367,12 +367,11 @@ private fun resolveSubmittedShareUrlAndIdentifiers(
 
 private fun formatCatalogQueueToast(
     clippedTitle: String,
-    kind: EntryKind,
     queueTitle: String?,
 ): String {
     val label =
         queueTitle?.let(::stripInlineMathDelimiters)?.trim()?.takeIf { it.isNotEmpty() }
-            ?: kind.defaultWantQueueTitle
+            ?: WANT_TO_READ_TITLE
     return if (clippedTitle.isEmpty()) "Added to $label" else "Added \"$clippedTitle\" to $label"
 }
 

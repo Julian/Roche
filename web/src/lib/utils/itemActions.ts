@@ -42,22 +42,18 @@ export async function toggleItemQueue(
 ): Promise<boolean> {
   const prev = item.in_want_to_read;
   const next = !prev;
-  const isVideo = isVideoItem(item);
   callbacks.onOptimistic?.(next);
   try {
     const shortTitle = clampExcerpt(callbacks.titlePlain ?? item.title, 48);
     if (next) {
       await addItemToQueue(item.id, item);
-      toast.show(
-        isVideo ? `Added '${shortTitle}' to Video Queue` : `Added '${shortTitle}' to Queue`,
-        {
-          onUndo: async () => {
-            await removeItemFromQueue(item.id, item);
-            callbacks.onOptimistic?.(false);
-            callbacks.onChanged?.(false);
-          },
+      toast.show(`Added '${shortTitle}' to Queue`, {
+        onUndo: async () => {
+          await removeItemFromQueue(item.id, item);
+          callbacks.onOptimistic?.(false);
+          callbacks.onChanged?.(false);
         },
-      );
+      });
     } else {
       await removeItemFromQueue(item.id, item);
       toast.show(`Removed '${shortTitle}' from Queue`, {

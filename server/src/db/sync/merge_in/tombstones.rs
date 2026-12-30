@@ -4,10 +4,11 @@ use roche_core::{
     crdt::tombstone_beats_record,
     hlc::{clamp_incoming_timestamp, compare_hlc, max_hlc, resolve_or_synthesize_hlc},
     identity::{
-        board_natural_key, canonicalize_sync_url, canonicalize_url_match_key,
-        collection_entry_natural_key, deterministic_entity_uuid, deterministic_feed_id,
-        feed_natural_key, is_protected_system_collection_id, item_natural_key,
-        parse_item_tombstone_natural_key, tag_natural_key,
+        board_natural_key, canonicalize_legacy_want_collection_id, canonicalize_sync_url,
+        canonicalize_url_match_key, collection_entry_natural_key, deterministic_entity_uuid,
+        deterministic_feed_id, feed_natural_key, is_legacy_want_collection_id,
+        is_protected_system_collection_id, item_natural_key, parse_item_tombstone_natural_key,
+        tag_natural_key,
     },
 };
 use sqlx::SqliteConnection;
@@ -674,7 +675,9 @@ impl SyncRepo<'_> {
         let Some((raw_col, raw_entry)) = norm.key.split_once('\0') else {
             return Ok(());
         };
-        let col_id = ctx.id_resolver.resolve_or_fallback_in_tx(&mut *conn, raw_col).await?;
+        let mapped_col =
+            canonicalize_legacy_want_collection_id(ctx.id_resolver.mapped(raw_col)).to_owned();
+        let col_id = ctx.id_resolver.resolve_or_fallback_in_tx(&mut *conn, &mapped_col).await?;
         let entry_id = ctx.id_resolver.resolve_or_fallback_in_tx(&mut *conn, raw_entry).await?;
         let canon_key = collection_entry_natural_key(&col_id, &entry_id);
         ctx.echo(|s| s.collection_entries.taint((col_id.clone(), entry_id.clone())));
@@ -734,7 +737,7 @@ impl SyncRepo<'_> {
         ctx: &mut MergeContext<'_>,
     ) -> Result<()> {
         let key = norm.key;
-        if is_protected_system_collection_id(key) {
+        if is_protected_system_collection_id(key) || is_legacy_want_collection_id(key) {
             ctx.echo(|s| s.tombstones.taint((ActivityEntityType::Entry, key.to_owned())));
             return Ok(());
         }

@@ -7,6 +7,7 @@
   import { toast } from '../lib/stores/toast.svelte';
   import { LOGGABLE_KINDS, parseCsvList } from '../lib/utils/format';
   import { isQuickLogDraftDirty } from '../lib/utils/unsavedChanges';
+  import { buildQuickLogRankHref } from '../lib/utils/wantEntry';
 
   type QuickLogAction = 'consumed' | 'want' | 'started' | 'abandoned';
 
@@ -29,6 +30,8 @@
     hideRankWhenDisabled?: boolean;
     rankCheckboxIdSuffix?: string;
     rankLabel?: string;
+    prioritizeLabel?: string;
+    wantRankKind?: EntryKind | null;
     showIdentifier?: boolean;
     showNotes?: boolean;
     notesLabel?: string;
@@ -59,6 +62,8 @@
     hideRankWhenDisabled = false,
     rankCheckboxIdSuffix = 'rank',
     rankLabel = 'Rank immediately',
+    prioritizeLabel = 'Prioritize immediately',
+    wantRankKind = null,
     showIdentifier = false,
     showNotes = false,
     notesLabel = 'Notes',
@@ -89,6 +94,9 @@
 
   let effectiveAction = $derived(fixedAction ?? action);
   let canRankAfter = $derived(effectiveAction === 'consumed' || effectiveAction === 'want');
+  let effectiveRankLabel = $derived(
+    effectiveAction === 'want' ? prioritizeLabel : rankLabel,
+  );
 
   $effect(() => {
     if (!canRankAfter) {
@@ -157,12 +165,10 @@
       reset();
       onCompleted?.(res);
 
-      if (res.rank_slug) {
-        const wantQ = res.rank_want ? 'want=true&' : '';
+      const rankHref = buildQuickLogRankHref(res, wantRankKind);
+      if (rankHref) {
         toast.show(res.action === 'want' ? 'Added to Queue' : 'Logged to Diary');
-        router.navigate(
-          `/rank/${encodeURIComponent(res.rank_slug)}?${wantQ}focus=${encodeURIComponent(res.entry.id)}`,
-        );
+        router.navigate(rankHref);
       } else {
         const cleanEntryTitle = res.title_plain || res.entry.title;
         toast.show(
@@ -285,7 +291,7 @@
         bind:checked={rankAfter}
         disabled={!canRankAfter}
       />
-      <label for={`${idPrefix}-${rankCheckboxIdSuffix}`}>{rankLabel}</label>
+      <label for={`${idPrefix}-${rankCheckboxIdSuffix}`}>{effectiveRankLabel}</label>
     </div>
   {/if}
 

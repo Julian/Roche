@@ -189,9 +189,9 @@ impl Cli {
                 let db = crate::RocheServer::connect_db(&cfg).await?;
                 run_lists_cmd(&db, want || all, all).await
             }
-            Some(Command::Show { target, want }) => {
+            Some(Command::Show { target, want, kind }) => {
                 let db = crate::RocheServer::connect_db(&cfg).await?;
-                run_show_cmd(&db, &target, want).await
+                run_show_cmd(&db, &target, want, kind.as_deref()).await
             }
             Some(Command::Diary { year, status, kind, limit }) => {
                 let db = crate::RocheServer::connect_db(&cfg).await?;
@@ -224,14 +224,17 @@ impl Cli {
                 );
                 Ok(())
             }
-            Some(Command::Unwant { target, query }) => {
+            Some(Command::Unwant { first, second }) => {
+                let (target, query) = match second {
+                    Some(q) => (first, q),
+                    None => ("queue".to_owned(), first),
+                };
                 let db = crate::RocheServer::connect_db(&cfg).await?;
                 let entry = db.catalog().unwant_entry(&target, &query).await?;
                 println!(
-                    "Removed '{}' ({}) from want queue '{}'",
+                    "Removed '{}' ({}) from Queue",
                     sanitize_terminal_text(&entry.title),
                     entry.kind.as_str(),
-                    sanitize_terminal_text(&target)
                 );
                 Ok(())
             }

@@ -4,10 +4,14 @@ use std::time::Duration;
 
 use anyhow::Result;
 use roche_core::{
+    UtcDateTime,
+    crdt::tombstone_beats_record,
     html::HtmlSanitizer,
     identity::{
-        SCHEME_FEED_GUID, canonicalize_sync_url, canonicalize_url_match_key,
-        collection_entry_natural_key, deterministic_feed_guid_item_id,
+        SCHEME_FEED_GUID, WANT_TO_READ_COLLECTION_ID, canonical_ordering_json,
+        canonicalize_sync_url, canonicalize_url_match_key, collection_entry_natural_key,
+        deterministic_comparison_id, deterministic_feed_guid_item_id, is_canonical_queue_id,
+        is_legacy_want_collection_id,
     },
 };
 use sqlx::{
@@ -18,7 +22,7 @@ use sqlx::{
 use super::{
     ActivityEntityType, SyncRepo, WriteLock, begin_write,
     content_codec::{CONTENT_HTML_ZSTD_MIN_BYTES, DecodedContentHtml, encode_content_html},
-    query_util::push_bound_id_list,
+    query_util::{fetch_chunked_with_builder, push_bound_id_list},
 };
 use crate::util::clock::now_utc;
 
@@ -398,6 +402,8 @@ pub(super) async fn run_startup_maintenance(
         tx.commit_without_fts_flush().await?;
     }
 
+    reconcile_unified_queue_state_with_lock(pool, write_lock).await?;
+
     let _ = verify_and_heal_fts_index_with_lock(pool, write_lock).await?;
 
     if !is_in_memory && run_auto_vacuum_upgrade {
@@ -408,11 +414,204 @@ pub(super) async fn run_startup_maintenance(
                 "Enabling SQLite incremental auto_vacuum and compacting database via one-shot VACUUM"
             );
             enable_incremental_vacuum_and_compact(pool, write_lock).await?;
+
             let _ = verify_and_heal_fts_index_with_lock(pool, write_lock).await?;
         }
     }
 
     run_pragma_optimize_with_lock(pool, write_lock).await?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct QueueTombstoneCleanup {
+    stale_or_legacy_keys: Vec<String>,
+    dominating_live_conflicts: Vec<(String, String, String)>,
+}
+
+impl QueueTombstoneCleanup {
+    const fn is_empty(&self) -> bool {
+        self.stale_or_legacy_keys.is_empty() && self.dominating_live_conflicts.is_empty()
+    }
+}
+
+async fn collect_queue_tombstone_cleanup(pool: &SqlitePool) -> Result<QueueTombstoneCleanup> {
+    let ce_tombstones: Vec<(String, String)> = sqlx::query_as(
+        "SELECT natural_key, hlc
+         FROM sync_tombstones
+         WHERE entity_type = 'collection_entry'",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut cleanup = QueueTombstoneCleanup::default();
+    let mut queue_tombstones: Vec<(String, String, String)> = Vec::new();
+    for (natural_key, tomb_hlc) in ce_tombstones {
+        let Some((raw_col, raw_entry)) = natural_key.split_once('\0') else {
+            continue;
+        };
+        if is_legacy_want_collection_id(raw_col) {
+            cleanup.stale_or_legacy_keys.push(natural_key);
+        } else if is_canonical_queue_id(raw_col) && !raw_entry.is_empty() {
+            let entry_id = raw_entry.to_owned();
+            queue_tombstones.push((natural_key, entry_id, tomb_hlc));
+        }
+    }
+
+    if !queue_tombstones.is_empty() {
+        let entry_ids: Vec<&str> =
+            queue_tombstones.iter().map(|(_, entry_id, _)| entry_id.as_str()).collect();
+        let mut conn = pool.acquire().await?;
+        let live_rows: Vec<(String, String)> =
+            fetch_chunked_with_builder(&mut conn, &entry_ids, |chunk| {
+                let mut qb = QueryBuilder::<Sqlite>::new(
+                    "SELECT entry_id, hlc
+                     FROM collection_entries
+                     WHERE collection_id = ",
+                );
+                qb.push_bind(WANT_TO_READ_COLLECTION_ID).push(" AND entry_id IN (");
+                push_bound_id_list(&mut qb, chunk);
+                qb.push(")");
+                qb
+            })
+            .await?;
+        let live_hlcs: HashMap<String, String> = live_rows.into_iter().collect();
+        for (natural_key, entry_id, tomb_hlc) in queue_tombstones {
+            if let Some(live_hlc) = live_hlcs.get(&entry_id) {
+                if tombstone_beats_record(&tomb_hlc, live_hlc) {
+                    cleanup.dominating_live_conflicts.push((natural_key, entry_id, tomb_hlc));
+                } else {
+                    cleanup.stale_or_legacy_keys.push(natural_key);
+                }
+            }
+        }
+    }
+    Ok(cleanup)
+}
+
+async fn collect_queue_comparisons_to_rekey(
+    pool: &SqlitePool,
+) -> Result<Vec<(String, String, UtcDateTime, String, UtcDateTime)>> {
+    let comp_rows: Vec<(String, UtcDateTime, String, UtcDateTime)> = sqlx::query_as(
+        "SELECT id, ts, ordering_json, created_at
+         FROM comparisons
+         WHERE scope_collection_id = ?",
+    )
+    .bind(WANT_TO_READ_COLLECTION_ID)
+    .fetch_all(pool)
+    .await?;
+
+    let mut comps_to_rekey = Vec::new();
+    for (old_id, ts, ordering_json, created_at) in comp_rows {
+        let Ok(ordering) = serde_json::from_str::<Vec<Vec<String>>>(&ordering_json) else {
+            continue;
+        };
+        let canonical_id = deterministic_comparison_id(
+            Some(WANT_TO_READ_COLLECTION_ID),
+            ts.timestamp_millis(),
+            &ordering,
+        );
+        if old_id != canonical_id {
+            comps_to_rekey.push((
+                old_id,
+                canonical_id,
+                ts,
+                canonical_ordering_json(&ordering),
+                created_at,
+            ));
+        }
+    }
+    Ok(comps_to_rekey)
+}
+
+/// Idempotent startup reconciliation following migration `046_unify_queue_collection.sql`:
+/// 1. Re-keys any `comparisons` row scoped to `WANT_TO_READ_COLLECTION_ID` whose `id` does not
+///    match `deterministic_comparison_id(Some(WANT_TO_READ_COLLECTION_ID), ts, &ordering)` using
+///    `DELETE` + `INSERT OR IGNORE` with a fresh HLC (without recording a comparison tombstone).
+/// 2. Removes legacy `<legacy_want_id>\0<entry_id>` `collection_entry` tombstones, clears stale
+///    `WANT_TO_READ_COLLECTION_ID` tombstones older than a live membership, and bumps the HLC of
+///    any live migrated Queue membership whose canonical tombstone would otherwise dominate it so
+///    synced peers never silently diverge.
+async fn reconcile_unified_queue_state_with_lock(
+    pool: &SqlitePool,
+    write_lock: &WriteLock,
+) -> Result<()> {
+    let comps_to_rekey = collect_queue_comparisons_to_rekey(pool).await?;
+    let cleanup = collect_queue_tombstone_cleanup(pool).await?;
+
+    if comps_to_rekey.is_empty() && cleanup.is_empty() {
+        return Ok(());
+    }
+
+    let rekeyed_count = comps_to_rekey.len();
+    let bumped_live_count = cleanup.dominating_live_conflicts.len();
+    let cleared_tombstones = cleanup.stale_or_legacy_keys.len().saturating_add(bumped_live_count);
+    let now_ms = now_utc().timestamp_millis();
+    let mut tx = begin_write(pool, write_lock).await?;
+    for (old_id, canonical_id, ts, ord_json, created_at) in comps_to_rekey {
+        sqlx::query("DELETE FROM comparisons WHERE id = ?")
+            .bind(&old_id)
+            .execute(tx.conn())
+            .await?;
+        let already_exists: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM comparisons WHERE id = ?")
+                .bind(&canonical_id)
+                .fetch_optional(tx.conn())
+                .await?;
+        if already_exists.is_none() {
+            let hlc = tx.next_hlc().await?;
+            sqlx::query(
+                "INSERT OR IGNORE INTO comparisons
+                 (id, ts, scope_collection_id, ordering_json, created_at, hlc)
+                 VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&canonical_id)
+            .bind(ts)
+            .bind(WANT_TO_READ_COLLECTION_ID)
+            .bind(&ord_json)
+            .bind(created_at)
+            .bind(&hlc)
+            .execute(tx.conn())
+            .await?;
+        }
+    }
+    for (natural_key, entry_id, tomb_hlc) in cleanup.dominating_live_conflicts {
+        tx.witness_hlc(&tomb_hlc, now_ms).await?;
+        let bumped_hlc = tx.next_hlc().await?;
+        sqlx::query(
+            "UPDATE collection_entries
+             SET hlc = ?
+             WHERE collection_id = ? AND entry_id = ?",
+        )
+        .bind(&bumped_hlc)
+        .bind(WANT_TO_READ_COLLECTION_ID)
+        .bind(&entry_id)
+        .execute(tx.conn())
+        .await?;
+        sqlx::query(
+            "DELETE FROM sync_tombstones
+             WHERE entity_type = 'collection_entry' AND natural_key = ?",
+        )
+        .bind(&natural_key)
+        .execute(tx.conn())
+        .await?;
+    }
+    for natural_key in cleanup.stale_or_legacy_keys {
+        sqlx::query(
+            "DELETE FROM sync_tombstones
+             WHERE entity_type = 'collection_entry' AND natural_key = ?",
+        )
+        .bind(&natural_key)
+        .execute(tx.conn())
+        .await?;
+    }
+    tx.commit_without_fts_flush().await?;
+    tracing::info!(
+        rekeyed_comparisons = rekeyed_count,
+        bumped_live_memberships = bumped_live_count,
+        cleared_tombstones,
+        "Reconciled unified Queue comparisons and tombstones"
+    );
     Ok(())
 }
 

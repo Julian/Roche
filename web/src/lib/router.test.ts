@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { WANT_TO_READ_COLLECTION_ID } from './api/types';
 import {
   activeNavForRoute,
   canonicalizePath,
@@ -64,6 +65,17 @@ describe('matchRoute & activeNavForRoute', () => {
         matchRoute('/reader/item-2', '?return_to=%2Freader%2Fitem-1%3Freturn_to%3D%252Fqueue'),
       ),
     ).toBe('queue');
+  });
+
+  it('highlights queue nav for /rank/queue with or without ?want=true and lists nav for ranked lists', () => {
+    expect(activeNavForRoute(matchRoute('/rank/queue', ''))).toBe('queue');
+    expect(activeNavForRoute(matchRoute('/rank/QUEUE', ''))).toBe('queue');
+    expect(activeNavForRoute(matchRoute(`/rank/${WANT_TO_READ_COLLECTION_ID}`, ''))).toBe('queue');
+    expect(activeNavForRoute(matchRoute('/rank/queue', '?want=true&kind=movie'))).toBe('queue');
+    expect(activeNavForRoute(matchRoute('/rank/want:read', ''))).toBe('queue');
+    expect(activeNavForRoute(matchRoute('/rank/WANT:READ', ''))).toBe('queue');
+    expect(activeNavForRoute(matchRoute('/rank/books', '?want=true'))).toBe('queue');
+    expect(activeNavForRoute(matchRoute('/rank/books', ''))).toBe('lists');
   });
 
   it('memoizes router.route via $derived and updates reactively when pathname/search change', () => {

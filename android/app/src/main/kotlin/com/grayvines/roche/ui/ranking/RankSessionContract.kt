@@ -3,6 +3,7 @@ package com.grayvines.roche.ui.ranking
 import com.grayvines.roche.data.catalog.FocusedRankSessionConfig
 import com.grayvines.roche.data.catalog.ProvisionalFocusRank
 import com.grayvines.roche.data.catalog.RankSettlementSummary
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ranking.EpRankingEngine
 import com.grayvines.roche.ranking.RankClusterCandidate
 
@@ -24,6 +25,7 @@ data class ActiveRankSessionUiState(
     val collectionTitle: String,
     val scopeCollectionId: String? = null,
     val focusEntryId: String? = null,
+    val kindFilter: EntryKind? = null,
     val roundIndex: Int = 0,
     val roundCap: Int = 0,
     val minRoundsBeforeSettle: Int = 0,
@@ -89,6 +91,7 @@ sealed interface RankSessionAction {
     data class StartSession(
         val collectionIdOrSlug: String,
         val focusEntryId: String? = null,
+        val kindFilter: EntryKind? = null,
     ) : RankSessionAction
 
     data class SubmitCluster(
@@ -118,7 +121,7 @@ sealed interface RankSessionAction {
 internal suspend fun RankSessionFeatureModel.executeRankAction(action: RankSessionAction) {
     when (action) {
         is RankSessionAction.StartSession ->
-            startSession(action.collectionIdOrSlug, action.focusEntryId)
+            startSession(action.collectionIdOrSlug, action.focusEntryId, action.kindFilter)
         is RankSessionAction.SubmitCluster ->
             submitCluster(action.ordering, action.excludedEntryIds, action.expectedRoundIndex)
         is RankSessionAction.SetClusterSize ->

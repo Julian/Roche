@@ -89,6 +89,21 @@ describe('itemActions helpers', () => {
       { entry_id: 'item-1' },
     );
 
+    // Video items also announce unified Queue (never "Video Queue")
+    const videoItem: Item = {
+      ...SAMPLE_ITEM,
+      id: 'vid-q-1',
+      title: 'Systems Talk',
+      entry_kind: 'video',
+      content_type: 'video',
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    };
+    expect(await toggleItemQueue(videoItem)).toBe(true);
+    expect(toastSpy).toHaveBeenLastCalledWith(
+      "Added 'Systems Talk' to Queue",
+      expect.objectContaining({ onUndo: expect.any(Function) }),
+    );
+
     const onRemoved = vi.fn();
     expect(await dismissItem(SAMPLE_ITEM, { onRemoved })).toBe(true);
     expect(pruneSpy).toHaveBeenCalledWith('item-1');

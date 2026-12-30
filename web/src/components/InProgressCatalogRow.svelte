@@ -7,8 +7,7 @@
   import { toast } from '../lib/stores/toast.svelte';
   import { entryKindLabel, formatShortDate } from '../lib/utils/format';
   import type { FinishedRowTarget } from '../lib/utils/queueState';
-  import { distinctFeedTitle } from '../lib/utils/textSearch';
-  import { deriveWantEntryMeta } from '../lib/utils/wantEntry';
+  import { completeWantToastMessage, deriveWantEntryMeta } from '../lib/utils/wantEntry';
   import CreatorLinks from './CreatorLinks.svelte';
   import FoundInCue from './FoundInCue.svelte';
   import MathTitle from './MathTitle.svelte';
@@ -63,6 +62,7 @@
       entry,
       titlePlain: dearrowState.title,
       castTitle: titlePlain ?? entry.title,
+      feedTitle,
       isReader,
       isSubscribedFeed,
       returnTo,
@@ -70,8 +70,6 @@
       hasActiveTvDevice: Boolean(smartTube.activeDevice),
     }),
   );
-
-  let displayFeedTitle = $derived(distinctFeedTitle(feedTitle, entry.creators));
 
   function handleVideoPrimaryClick(e: MouseEvent): void {
     smartTube.handleYouTubeLinkClick(e, meta.tvCastTarget);
@@ -85,7 +83,7 @@
         status: 'consumed',
         rank_after: queueMode,
       });
-      toast.show(`Finished '${meta.plainTitle}' & logged to Diary`);
+      toast.show(completeWantToastMessage(meta.plainTitle, meta.isVideo));
       if (queueMode && res.rank_slug) {
         const focusId = res.logged.entry.id || entry.id;
         onFinishedRankTarget?.(entry.id, { rankSlug: res.rank_slug, focusId });
@@ -169,15 +167,15 @@
             <CreatorLinks creators={entry.creators} {artistLinks} />
           </span>
         {/if}
-        {#if displayFeedTitle}
-          <span class="byline-item">{displayFeedTitle}</span>
+        {#if meta.distinctFeed}
+          <span class="byline-item">{meta.distinctFeed}</span>
         {/if}
         {#if entry.release_year}
           <span class="byline-item">{entry.release_year}</span>
         {/if}
         <span class="byline-item">Started {formatShortDate(ts)}</span>
         <FoundInCue links={foundInLinks} {returnTo} />
-        {#if meta.opensExternally || meta.canCastTv || meta.isPodcastFeed}
+        {#if meta.showDetailsLink}
           <a
             class="meta-details-link catalog-meta-link"
             href={meta.detailsHref}
@@ -199,7 +197,7 @@
         entryId={entry.id}
         plainTitle={meta.plainTitle}
         castTitle={meta.tvCastTarget.title}
-        channel={entry.creators[0] ?? null}
+        channel={meta.channel}
         {isReader}
         ytVideoId={meta.ytVideoId}
         canCastTv={meta.canCastTv}

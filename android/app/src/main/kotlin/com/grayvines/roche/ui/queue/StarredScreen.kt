@@ -46,9 +46,7 @@ import com.grayvines.roche.ui.components.ActiveFilterChipSpec
 import com.grayvines.roche.ui.components.AutoLoadMoreEffect
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.FilterChipPill
-import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheActiveFiltersBar
-import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheCatalogEntryRow
 import com.grayvines.roche.ui.components.RocheFilterDrawerPanel
 import com.grayvines.roche.ui.components.RocheFilterFunnelButton
@@ -327,7 +325,6 @@ private fun StarredTabBodySlot(
     StarredTabBody(
         visibleRows = presentation.visibleRows,
         activeChip = presentation.activeChip,
-        canRankInStars = presentation.totalCount >= 2,
         viewPresentation = viewPresentation,
         state = state,
         activeAudioEntryId = activeAudioEntryId,
@@ -407,7 +404,6 @@ private fun dispatchStarredChipAction(chip: StarredFilterChipSpec, onAction: (Ma
 private fun StarredTabBody(
     visibleRows: List<StarredDisplayRow>,
     activeChip: StarredFilterChipSpec,
-    canRankInStars: Boolean,
     viewPresentation: ViewModePresentation,
     state: StarredUiState,
     activeAudioEntryId: String?,
@@ -423,7 +419,6 @@ private fun StarredTabBody(
     if (viewPresentation.viewMode == DisplayViewMode.LIST) {
         StarredEntriesList(
             rows = visibleRows,
-            canRankInStars = canRankInStars,
             state = state,
             activeAudioEntryId = activeAudioEntryId,
             hasMore = state.starredCollection.hasMore,
@@ -435,7 +430,6 @@ private fun StarredTabBody(
     } else {
         StarredCoverGrid(
             rows = visibleRows,
-            canRankInStars = canRankInStars,
             state = state,
             presentation = viewPresentation,
             activeAudioEntryId = activeAudioEntryId,
@@ -506,7 +500,7 @@ private fun StarredListHeaderBar(
     RocheTabTopHeader(
         title = "Starred",
         badgeText = if (hideEmptyBadge) null else totalCount.toString(),
-        showCastButton = totalCount < 2,
+        showCastButton = true,
         onBackToHome =
             if (showBackToHome) {
                 { onAction(MainAction.SelectTab(AppTab.HOME)) }
@@ -530,15 +524,6 @@ private fun StarredListHeaderBar(
             onViewModeChange = onSelectViewMode,
             testTagPrefix = "starred_view_mode",
         )
-        if (totalCount >= 2) {
-            HeaderActionButton(
-                label = "Rank",
-                style = RocheButtonStyle.PRIMARY,
-                horizontalPadding = 12.dp,
-                onClick = { onAction(MainAction.StartRankingSession(STARRED_COLLECTION_ID)) },
-                modifier = Modifier.testTag("starred_rank_btn"),
-            )
-        }
     }
 }
 
@@ -546,7 +531,6 @@ private fun StarredListHeaderBar(
 @Composable
 private fun StarredEntriesList(
     rows: List<StarredDisplayRow>,
-    canRankInStars: Boolean,
     state: StarredUiState,
     activeAudioEntryId: String?,
     hasMore: Boolean,
@@ -656,7 +640,7 @@ private fun StarredEntriesList(
                                                 sourceCollectionId = STARRED_COLLECTION_ID,
                                                 sourceCollectionTitle = "Starred",
                                                 canModifySourceList = false,
-                                                canRankInSourceList = canRankInStars,
+                                                canRankInSourceList = false,
                                                 tier = catItem.tier,
                                             )
                                         )

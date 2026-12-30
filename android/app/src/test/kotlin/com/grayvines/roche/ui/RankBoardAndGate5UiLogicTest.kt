@@ -593,7 +593,7 @@ class RankBoardAndGate5UiLogicTest {
 
             viewModel.dispatch(MainAction.FilterByTag("systems"))
             viewModel.shellState.first { it.selectedTag == "systems" }
-            viewModel.dispatch(MainAction.OpenWantQueue("want-films"))
+            viewModel.dispatch(MainAction.OpenWantQueue())
             assertWantQueueClearedScopeAndPreservedBuckets()
             inboxJob.cancel()
             listsJob.cancel()
@@ -601,14 +601,10 @@ class RankBoardAndGate5UiLogicTest {
         }
 
     private suspend fun assertWantQueueClearedScopeAndPreservedBuckets() {
-        val wantQueueShell =
-            viewModel.shellState.first {
-                it.activeTab == AppTab.QUEUE && it.selectedWantCollectionId == "want-films"
-            }
+        val wantQueueShell = viewModel.shellState.first { it.activeTab == AppTab.QUEUE }
         assertNull(wantQueueShell.selectedFeedId)
         assertNull(wantQueueShell.selectedTag)
         assertNull(wantQueueShell.scopeOriginTab)
-        assertEquals("want-films", wantQueueShell.selectedWantCollectionId)
 
         val scopedKey = RocheNavKey.ScopedInbox(feedId = "f-1", tag = null)
         val inboxAfter = viewModel.inboxState.first { it.selectedTag == null }

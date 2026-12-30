@@ -1,8 +1,63 @@
-import type { InProgressRow, RankedEntryRow } from '../api/types';
+import {
+  WANT_TO_READ_COLLECTION_ID,
+  WANT_TO_READ_SLUG,
+  type EntryKind,
+  type InProgressRow,
+  type RankedEntryRow,
+} from '../api/types';
 import { entryKindLabel, extractDisplayHost, formatRelativeAge } from './format';
 import { matchesSearchTokens, stripUrlScheme, tokenizeSearchQuery } from './textSearch';
+import { inferKindForCollectionMeta, parseEntryKind } from './viewMode/inference';
 
 export type QueueSortOption = 'added_desc' | 'priority' | 'published_desc' | 'title_asc';
+
+export function parseQueueKindParam(raw: string | null | undefined): string {
+  return parseEntryKind(raw) ?? 'all';
+}
+
+/**
+ * Maps legacy per-kind `?queue=` query params (e.g. `want:videos`, `want:watch`, `want:book`)
+ * onto a unified Queue `EntryKind` filter, returning `null` for canonical all-queue tokens.
+ */
+export function legacyQueueSlugToKind(raw: string | null | undefined): EntryKind | null {
+  const norm = raw?.trim().toLowerCase() ?? '';
+  if (
+    !norm ||
+    norm === 'all' ||
+    norm === 'queue' ||
+    norm === 'read' ||
+    norm === WANT_TO_READ_SLUG ||
+    norm === WANT_TO_READ_COLLECTION_ID
+  ) {
+    return null;
+  }
+  return inferKindForCollectionMeta(norm, null);
+}
+
+/**
+ * Resolves the active Queue `kind` filter from URL query params, normalizing case
+ * (`?kind=MOVIE` -> `movie`) and transparently mapping legacy `?queue=` slugs when `?kind=` is absent.
+ */
+export function resolveQueueKindFromQuery(query: URLSearchParams): {
+  kind: string;
+  needsCanonicalSync: boolean;
+} {
+  const rawKind = query.get('kind');
+  const rawQueue = query.get('queue');
+  const parsedKind = parseQueueKindParam(rawKind);
+  if (parsedKind !== 'all') {
+    const needsCanonicalSync = rawKind !== parsedKind || query.has('queue');
+    return { kind: parsedKind, needsCanonicalSync };
+  }
+  const legacyKind = legacyQueueSlugToKind(rawQueue);
+  if (legacyKind) {
+    return { kind: legacyKind, needsCanonicalSync: true };
+  }
+  return {
+    kind: 'all',
+    needsCanonicalSync: Boolean(rawKind || query.has('queue')),
+  };
+}
 
 export const QUEUE_SORT_OPTIONS: ReadonlyArray<{ value: QueueSortOption; label: string }> = [
   { value: 'added_desc', label: 'Recently added' },

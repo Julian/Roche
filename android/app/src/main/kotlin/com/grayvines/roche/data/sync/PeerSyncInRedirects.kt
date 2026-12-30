@@ -2,6 +2,7 @@ package com.grayvines.roche.data.sync
 
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
 import com.grayvines.roche.core.compareHlc
+import com.grayvines.roche.core.isLegacyWantCollectionId
 import com.grayvines.roche.core.maxHlc
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.MergeRedirectIndex
@@ -80,6 +81,9 @@ private fun collectPendingMergeFolds(
     return pending
 }
 
+private fun isProtectedOrLegacyRedirectTarget(id: String): Boolean =
+    isProtectedSystemCollectionId(id) || isLegacyWantCollectionId(id)
+
 private suspend fun resolveRedirectTarget(
     dao: RocheDao,
     rawDupId: String,
@@ -87,7 +91,7 @@ private suspend fun resolveRedirectTarget(
     ctx: IncomingEntriesMergeCtx,
 ): ResolvedRedirectTarget? {
     val mappedTarget = ctx.idRemap[rawTarget] ?: rawTarget
-    if (isProtectedSystemCollectionId(mappedTarget)) return null
+    if (isProtectedOrLegacyRedirectTarget(mappedTarget)) return null
     val rawTargetEntry = dao.getEntryById(mappedTarget)
     val liveTargetId = ctx.txCtx.followMergedId(mappedTarget)
     val brokenChain = rawTargetEntry != null && liveTargetId == null
@@ -95,7 +99,7 @@ private suspend fun resolveRedirectTarget(
     val invalidTarget =
         brokenChain ||
             rawDupId == effectiveTargetId ||
-            isProtectedSystemCollectionId(effectiveTargetId)
+            isProtectedOrLegacyRedirectTarget(effectiveTargetId)
     return if (invalidTarget) null else ResolvedRedirectTarget(effectiveTargetId, liveTargetId)
 }
 
@@ -106,7 +110,13 @@ internal suspend fun mergePendingRedirectEntry(
 ): Pair<String, String>? {
     val rawTarget = rec.mergedIntoId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val rawDupId = rec.id.trim()
-    if (rawDupId.isEmpty() || isProtectedSystemCollectionId(rawDupId)) return null
+    if (
+        rawDupId.isEmpty() ||
+            isProtectedSystemCollectionId(rawDupId) ||
+            isLegacyWantCollectionId(rawDupId)
+    ) {
+        return null
+    }
     val entryHlc = ctx.txCtx.resolveHlc(rec.hlc, rec.updatedAt ?: rec.createdAt)
     return if (isSuppressedByTombstone(rec, entryHlc, ctx.txCtx)) {
         ctx.suppressedEntryIds.add(rawDupId)

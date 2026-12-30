@@ -2,6 +2,7 @@ package com.grayvines.roche.core
 
 import uniffi.roche_core_ffi.entityBoardNaturalKey
 import uniffi.roche_core_ffi.entityCanonicalOrderingJson
+import uniffi.roche_core_ffi.entityCanonicalizeLegacyWantCollectionId
 import uniffi.roche_core_ffi.entityCollectionEntryNaturalKey
 import uniffi.roche_core_ffi.entityDeterministicAutoLogId
 import uniffi.roche_core_ffi.entityDeterministicBoardId
@@ -13,7 +14,10 @@ import uniffi.roche_core_ffi.entityDeterministicItemId
 import uniffi.roche_core_ffi.entityDeterministicTagId
 import uniffi.roche_core_ffi.entityDeterministicTitleEntryId
 import uniffi.roche_core_ffi.entityFeedNaturalKey
+import uniffi.roche_core_ffi.entityIsLegacyWantCollectionId
 import uniffi.roche_core_ffi.entityItemNaturalKey
+import uniffi.roche_core_ffi.entityLegacyWantSlugForCollectionId
+import uniffi.roche_core_ffi.entityLegacyWantSlugs
 import uniffi.roche_core_ffi.entitySystemCollectionUuid
 import uniffi.roche_core_ffi.entityTagNaturalKey
 import uniffi.roche_core_ffi.hrwNormalizeConsecutiveFailures
@@ -39,8 +43,9 @@ internal const val UP_NEXT_SLUG = "up_next"
 internal const val UP_NEXT_TITLE = "Up Next"
 internal const val UP_NEXT_COLLECTION_ID = "3864ff37-5ed3-5256-9380-f85ff8054f1c"
 
+internal const val WANT_SLUG_PREFIX = "want:"
 const val WANT_TO_READ_SLUG = "want:read"
-const val WANT_TO_READ_TITLE = "Want to Read"
+const val WANT_TO_READ_TITLE = "Queue"
 const val WANT_TO_READ_COLLECTION_ID = "2ef71101-a716-5331-9515-cb7b5ce8b3c3"
 
 internal val PROTECTED_SYSTEM_COLLECTION_IDS: Set<String> =
@@ -88,6 +93,16 @@ internal fun deterministicFeedGuidItemId(feedUrl: String, guid: String): String 
 internal fun deterministicTagId(name: String): String = entityDeterministicTagId(name)
 
 internal fun systemCollectionUuid(slug: String): String = entitySystemCollectionUuid(slug)
+
+internal fun legacyWantSlugs(): List<String> = entityLegacyWantSlugs()
+
+internal fun legacyWantSlugForCollectionId(id: String): String? =
+    entityLegacyWantSlugForCollectionId(id)
+
+internal fun isLegacyWantCollectionId(id: String): Boolean = entityIsLegacyWantCollectionId(id)
+
+internal fun canonicalizeLegacyWantCollectionId(id: String): String =
+    entityCanonicalizeLegacyWantCollectionId(id)
 
 internal fun deterministicTitleEntryId(kind: String, title: String): String =
     entityDeterministicTitleEntryId(kind, title)

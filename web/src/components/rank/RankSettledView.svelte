@@ -1,6 +1,7 @@
 <script lang="ts">
-  import type { RankSessionPayload } from '../../lib/api/types';
+  import type { EntryKind, RankSessionPayload } from '../../lib/api/types';
   import { dearrow } from '../../lib/stores/dearrow.svelte';
+  import { entryKindListTitle } from '../../lib/utils/format';
   import {
     MAX_FOCUSED_CUSTOM_ROUNDS,
     buildKeepComparingOverrides,
@@ -8,7 +9,11 @@
     formatEntryKindLabel,
   } from '../../lib/utils/rankModel';
   import { safeUsableArtworkUrl } from '../../lib/utils/urlSecurity';
-  import { aspectForEntryKind, isPortraitFocalKind } from '../../lib/utils/viewMode';
+  import {
+    aspectForEntryKind,
+    isPortraitFocalKind,
+    parseEntryKind,
+  } from '../../lib/utils/viewMode';
   import FallbackImg from '../FallbackImg.svelte';
   import MathTitle from '../MathTitle.svelte';
 
@@ -16,18 +21,39 @@
     data: RankSessionPayload;
     listSlug: string;
     focusParam: string;
+    kindParam?: string;
     buildRankUrl: (
       overrides: Record<string, string | number | boolean | null | undefined>,
     ) => string;
   }
 
-  let { data, listSlug, focusParam, buildRankUrl }: Props = $props();
+  let { data, listSlug, focusParam, kindParam = '', buildRankUrl }: Props = $props();
 
   let collectionTitle = $derived(data.collection.title);
+  let activeKind = $derived(data.kind_filter ?? parseEntryKind(kindParam));
+  let queueReturnHref = $derived(
+    activeKind ? `/queue?kind=${encodeURIComponent(activeKind)}` : '/queue',
+  );
+  let listReturnHref = $derived(
+    activeKind
+      ? `/lists/${encodeURIComponent(listSlug)}?kind=${encodeURIComponent(activeKind)}`
+      : `/lists/${encodeURIComponent(listSlug)}`,
+  );
+
+  function kindPluralPhrase(kind: EntryKind): string {
+    return kind === 'tv' ? 'TV shows' : entryKindListTitle(kind).toLowerCase();
+  }
 
   function settledUnfocusedMessage(): string {
     if (data.total_rows < 2) {
-      return 'Need at least 2 works in this collection before running comparisons.';
+      if (data.want) {
+        return activeKind
+          ? `Need at least 2 ${kindPluralPhrase(activeKind)} in your queue before prioritizing.`
+          : 'Need at least 2 works in your queue before prioritizing.';
+      }
+      return activeKind
+        ? `Need at least 2 ${kindPluralPhrase(activeKind)} in this collection before running comparisons.`
+        : 'Need at least 2 works in this collection before running comparisons.';
     }
     if (data.settled_reason === 'all_pairs_covered') {
       return data.round > 0
@@ -35,16 +61,18 @@
         : 'All unskipped combinations have been reviewed in this session.';
     }
     if (data.settled_reason === 'done') {
-      return 'Ranking session paused.';
+      return data.want ? 'Prioritization session paused.' : 'Ranking session paused.';
     }
     if (data.round > 0) {
-      return `Rankings are well-calibrated after ${data.round} ${data.round === 1 ? 'round' : 'rounds'}.`;
+      return data.want
+        ? `Queue priorities are well-calibrated after ${data.round} ${data.round === 1 ? 'round' : 'rounds'}.`
+        : `Rankings are well-calibrated after ${data.round} ${data.round === 1 ? 'round' : 'rounds'}.`;
     }
-    return 'Rankings are well-calibrated.';
+    return data.want ? 'Queue priorities are well-calibrated.' : 'Rankings are well-calibrated.';
   }
 </script>
 
-<section class="settled-card" aria-label="Ranking settled">
+<section class="settled-card" aria-label={data.want ? 'Prioritization settled' : 'Ranking settled'}>
   {#if data.focus_row}
     {@const focusEntry = data.focus_row.entry}
     {@const focusDearrow = dearrow.resolveEntry(focusEntry, data.title_plain, data.title_html)}
@@ -152,19 +180,26 @@
       </div>
     {/if}
   {:else if data.focus_missing && focusParam}
-    <p class="lede mb-md">
-      This work is not in <strong>{collectionTitle}</strong> yet. Mark it Finished on its
-      <a href={`/entries/${encodeURIComponent(focusParam)}`}>entry page</a> before ranking it.
-    </p>
+    {#if data.want}
+      <p class="lede mb-md">
+        This work is not in your <strong>Queue</strong> yet. Add it to your queue from its
+        <a href={`/entries/${encodeURIComponent(focusParam)}`}>entry page</a> before prioritizing it.
+      </p>
+    {:else}
+      <p class="lede mb-md">
+        This work is not in <strong>{collectionTitle}</strong> yet. Mark it Finished on its
+        <a href={`/entries/${encodeURIComponent(focusParam)}`}>entry page</a> before ranking it.
+      </p>
+    {/if}
   {:else}
     <p class="lede mb-md">{settledUnfocusedMessage()}</p>
   {/if}
 
   <div class="flex-row">
     {#if data.want}
-      <a class="btn btn-primary" href="/queue">Back to Queue</a>
+      <a class="btn btn-primary" href={queueReturnHref}>Back to Queue</a>
     {:else}
-      <a class="btn btn-primary" href={`/lists/${encodeURIComponent(listSlug)}`}>
+      <a class="btn btn-primary" href={listReturnHref}>
         View Ranked List
       </a>
     {/if}

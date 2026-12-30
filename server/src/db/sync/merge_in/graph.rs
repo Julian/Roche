@@ -9,15 +9,17 @@ use roche_core::{
         resolve_incoming_consumption_log_id, resolve_merged_collection_entry,
         resolve_merged_entry_fields, resolve_winning_generator_state,
     },
+    domain::is_want_collection_identity,
     hlc::{
         clamp_incoming_timestamp, clamp_incoming_upper_timestamp, compare_hlc,
         resolve_or_synthesize_hlc,
     },
     identity::{
-        STARRED_COLLECTION_ID, WANT_TO_READ_COLLECTION_ID, WANT_TO_READ_SLUG,
-        canonical_ordering_json, collection_entry_natural_key,
-        deterministic_auto_consumption_log_id, deterministic_comparison_id,
-        deterministic_system_collection_id, is_protected_system_collection_id,
+        STARRED_COLLECTION_ID, WANT_TO_READ_COLLECTION_ID, WANT_TO_READ_SLUG, WANT_TO_READ_TITLE,
+        canonical_ordering_json, canonicalize_legacy_want_collection_id,
+        collection_entry_natural_key, deterministic_auto_consumption_log_id,
+        deterministic_comparison_id, deterministic_system_collection_id,
+        is_legacy_want_collection_id, is_protected_system_collection_id,
     },
 };
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
@@ -296,6 +298,7 @@ impl SyncRepo<'_> {
             tx,
             rec.id.trim(),
             slug_opt.as_deref(),
+            cs.role,
             ctx,
         )
         .await?
@@ -366,7 +369,7 @@ impl SyncRepo<'_> {
             && clean_color == cs.color.as_deref();
 
         if let Some(ex) = &existing_entry {
-            // Protected collections (`Starred`, `Want to Read`, `Up Next`) keep immutable
+            // Protected collections (`Starred`, `Queue`, `Up Next`) keep immutable
             // title/slug/role/visibility.
             if !is_protected {
                 let ex_snap = EntryBibliographicSnapshot {
@@ -422,13 +425,15 @@ impl SyncRepo<'_> {
                 }
             }
         } else {
+            let insert_title =
+                if target_id == WANT_TO_READ_COLLECTION_ID { WANT_TO_READ_TITLE } else { title };
             is_clean = is_clean && rec.created_at == Some(created);
             sqlx::query(
                 "INSERT INTO entries (id, kind, title, summary, created_at, updated_at, hlc)
                  VALUES (?, 'collection', ?, ?, ?, ?, ?)",
             )
             .bind(&target_id)
-            .bind(title)
+            .bind(insert_title)
             .bind(prep.clean_summary.as_deref())
             .bind(created)
             .bind(ctx.now)
@@ -478,12 +483,26 @@ impl SyncRepo<'_> {
         tx: &mut SqliteConnection,
         rec_id: &str,
         slug_opt: Option<&str>,
+        role: CollectionRole,
         ctx: &mut MergeContext<'_>,
     ) -> Result<Option<String>> {
+        if is_want_collection_identity(Some(rec_id), slug_opt, role) {
+            ctx.id_resolver.record_alias(rec_id, WANT_TO_READ_COLLECTION_ID);
+            if let Some(s) = slug_opt
+                && s.starts_with("want:")
+            {
+                let det = deterministic_system_collection_id(s);
+                if det != WANT_TO_READ_COLLECTION_ID {
+                    ctx.id_resolver.record_alias(&det, WANT_TO_READ_COLLECTION_ID);
+                }
+            }
+            return Ok(Some(WANT_TO_READ_COLLECTION_ID.to_owned()));
+        }
+
         let requested_id = if !rec_id.is_empty() {
             rec_id.to_owned()
         } else if let Some(s) = slug_opt {
-            if s == "starred" || s == "up_next" || s.starts_with("want:") {
+            if s == "starred" || s == "up_next" {
                 deterministic_system_collection_id(s)
             } else {
                 deterministic_system_collection_id(&format!("custom:{s}"))
@@ -561,12 +580,17 @@ impl SyncRepo<'_> {
         if raw_dup.is_empty() {
             return Ok(true);
         }
+        let mapped_target =
+            canonicalize_legacy_want_collection_id(ctx.id_resolver.mapped(raw_target)).to_owned();
         let Some(canon_resolved) =
-            ctx.id_resolver.resolve_live_in_tx(tx.conn(), raw_target).await?
+            ctx.id_resolver.resolve_live_in_tx(tx.conn(), &mapped_target).await?
         else {
             return Ok(false);
         };
-        if raw_dup == canon_resolved || is_protected_system_collection_id(raw_dup) {
+        if raw_dup == canon_resolved
+            || is_protected_system_collection_id(raw_dup)
+            || is_legacy_want_collection_id(raw_dup)
+        {
             return Ok(true);
         }
         let entry_hlc = resolve_or_synthesize_hlc(&rec.hlc, rec.updated_at, ctx.now, ctx.peer_id);
@@ -744,7 +768,13 @@ impl SyncRepo<'_> {
     ) -> Result<ResolvedMembershipBatch<'a>> {
         let raw_member_ids: Vec<String> = memberships
             .iter()
-            .flat_map(|ce| [ce.collection_id.clone(), ce.entry_id.clone()])
+            .flat_map(|ce| {
+                let canon_col = canonicalize_legacy_want_collection_id(
+                    ctx.id_resolver.mapped(&ce.collection_id),
+                )
+                .to_owned();
+                [canon_col, ce.entry_id.clone()]
+            })
             .collect();
         ctx.id_resolver.prefetch_live_ids_in_tx(conn, &raw_member_ids).await?;
 
@@ -752,8 +782,10 @@ impl SyncRepo<'_> {
         let mut parent_col_ids = HashSet::new();
         let mut child_entry_ids = HashSet::new();
         for ce in memberships {
-            let Some(col_id) = ctx.id_resolver.resolve_live_in_tx(conn, &ce.collection_id).await?
-            else {
+            let mapped_col =
+                canonicalize_legacy_want_collection_id(ctx.id_resolver.mapped(&ce.collection_id))
+                    .to_owned();
+            let Some(col_id) = ctx.id_resolver.resolve_live_in_tx(conn, &mapped_col).await? else {
                 continue;
             };
             let Some(entry_id) = ctx.id_resolver.resolve_live_in_tx(conn, &ce.entry_id).await?
@@ -1138,7 +1170,10 @@ impl SyncRepo<'_> {
             .flat_map(|comp| {
                 comp.scope_collection_id
                     .iter()
-                    .cloned()
+                    .map(|raw_s| {
+                        canonicalize_legacy_want_collection_id(ctx.id_resolver.mapped(raw_s))
+                            .to_owned()
+                    })
                     .chain(comp.ordering.iter().flatten().cloned())
             })
             .collect();
@@ -1150,7 +1185,10 @@ impl SyncRepo<'_> {
                 comp.scope_collection_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
             let scope_id = match raw_scope_opt {
                 Some(raw_s) => {
-                    let Some(resolved) = ctx.id_resolver.resolve_live_in_tx(tx, raw_s).await?
+                    let mapped_s =
+                        canonicalize_legacy_want_collection_id(ctx.id_resolver.mapped(raw_s))
+                            .to_owned();
+                    let Some(resolved) = ctx.id_resolver.resolve_live_in_tx(tx, &mapped_s).await?
                     else {
                         continue;
                     };
@@ -1862,5 +1900,421 @@ mod tests {
                 .unwrap();
         let parsed: Vec<Vec<String>> = serde_json::from_str(&stored_ord).unwrap();
         assert_eq!(parsed, ordering);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn legacy_want_specs_delta_memberships_comparisons_and_tombstones_canonicalize_to_queue()
+    {
+        use roche_core::identity::{
+            WANT_TO_READ_COLLECTION_ID, WANT_TO_READ_TITLE, collection_entry_natural_key,
+            deterministic_system_collection_id,
+        };
+
+        use crate::db::{
+            CollectionRole, EntryKind, PeerSyncRequest, SyncCollectionEntryRecord,
+            SyncCollectionSpec, SyncEntryRecord, SyncTombstone,
+        };
+
+        let make_entry =
+            |id: String,
+             kind: EntryKind,
+             title: &str,
+             now: UtcDateTime,
+             hlc_val: &str,
+             collection_spec: Option<SyncCollectionSpec>| SyncEntryRecord {
+                id,
+                kind,
+                title: title.to_owned(),
+                creators: Vec::new(),
+                url: None,
+                published_at: None,
+                release_year: None,
+                summary: None,
+                thumbnail_url: None,
+                metadata: None,
+                identifiers: Vec::new(),
+                merged_into_id: None,
+                created_at: Some(now),
+                updated_at: Some(now),
+                hlc: hlc_val.to_owned(),
+                content: None,
+                state: None,
+                collection_spec,
+                feed_source: None,
+            };
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = UtcDateTime::now();
+        let now_ms = now.timestamp_millis();
+        let hlc_1 = hlc(now_ms - 20_000, 1, "legacy-peer");
+        let hlc_2 = hlc(now_ms - 10_000, 1, "legacy-peer");
+        let hlc_3 = hlc(now_ms - 5_000, 1, "legacy-peer");
+
+        let want_videos_id = deterministic_system_collection_id("want:videos");
+        let want_movies_id = deterministic_system_collection_id("want:movies");
+        let want_custom_id = deterministic_system_collection_id("want:weekend_watch");
+
+        // 1. Legacy peer sends split want collection specs (`want:videos`, `want:weekend_watch`)
+        //    AND an outdated `"Want to Read"` title for canonical Queue.
+        let batch1 = PeerSyncRequest {
+            peer_id: "legacy-peer".to_owned(),
+            entries: vec![
+                make_entry(
+                    WANT_TO_READ_COLLECTION_ID.to_owned(),
+                    EntryKind::Collection,
+                    "Want to Read",
+                    now,
+                    &hlc_2,
+                    Some(SyncCollectionSpec {
+                        slug: Some("want:read".to_owned()),
+                        role: CollectionRole::Want,
+                        rule_json: None,
+                        color: None,
+                    }),
+                ),
+                make_entry(
+                    want_videos_id.clone(),
+                    EntryKind::Collection,
+                    "Want: Videos",
+                    now,
+                    &hlc_2,
+                    Some(SyncCollectionSpec {
+                        slug: Some("want:videos".to_owned()),
+                        role: CollectionRole::Want,
+                        rule_json: None,
+                        color: None,
+                    }),
+                ),
+                make_entry(
+                    want_custom_id.clone(),
+                    EntryKind::Collection,
+                    "Weekend Watch",
+                    now,
+                    &hlc_2,
+                    Some(SyncCollectionSpec {
+                        slug: Some("want:weekend_watch".to_owned()),
+                        role: CollectionRole::Want,
+                        rule_json: None,
+                        color: None,
+                    }),
+                ),
+                make_entry(
+                    "sync-vid-1".to_owned(),
+                    EntryKind::Video,
+                    "Talk One",
+                    now,
+                    &hlc_1,
+                    None,
+                ),
+                make_entry("sync-mov-1".to_owned(), EntryKind::Movie, "Solaris", now, &hlc_1, None),
+                make_entry("sync-mov-2".to_owned(), EntryKind::Movie, "Stalker", now, &hlc_1, None),
+            ],
+            collection_entries: vec![SyncCollectionEntryRecord {
+                collection_id: want_custom_id.clone(),
+                entry_id: "sync-vid-1".to_owned(),
+                position: None,
+                added_at: now,
+                hlc: hlc_2.clone(),
+            }],
+            ..Default::default()
+        };
+        db.sync().merge_peer_state(&batch1).await.unwrap();
+
+        // No split want rows created, title stays `"Queue"`, and custom want membership folded in.
+        let want_specs: Vec<(String, String)> = sqlx::query_as(
+            "SELECT cs.collection_id, e.title
+             FROM collection_specs cs
+             JOIN entries e ON e.id = cs.collection_id
+             WHERE cs.collection_role = 'want'",
+        )
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            want_specs,
+            vec![(WANT_TO_READ_COLLECTION_ID.to_owned(), WANT_TO_READ_TITLE.to_owned())]
+        );
+
+        // 2. Delta-only batch (NO specs!) with memberships & comparison targeting legacy `want:movies`.
+        let ordering = vec![vec!["sync-mov-1".to_owned()], vec!["sync-mov-2".to_owned()]];
+        let legacy_comp_id = deterministic_comparison_id(Some(&want_movies_id), now_ms, &ordering);
+        let expected_comp_id =
+            deterministic_comparison_id(Some(WANT_TO_READ_COLLECTION_ID), now_ms, &ordering);
+        let delta_batch = PeerSyncRequest {
+            peer_id: "legacy-peer".to_owned(),
+            collection_entries: vec![
+                SyncCollectionEntryRecord {
+                    collection_id: want_movies_id.clone(),
+                    entry_id: "sync-mov-1".to_owned(),
+                    position: Some(1.0),
+                    added_at: now,
+                    hlc: hlc_2.clone(),
+                },
+                SyncCollectionEntryRecord {
+                    collection_id: want_movies_id.clone(),
+                    entry_id: "sync-mov-2".to_owned(),
+                    position: Some(2.0),
+                    added_at: now,
+                    hlc: hlc_2.clone(),
+                },
+            ],
+            comparisons: vec![SyncComparisonRecord {
+                id: legacy_comp_id,
+                ts: now,
+                scope_collection_id: Some(want_movies_id.clone()),
+                ordering: ordering.clone(),
+                created_at: Some(now),
+                hlc: hlc_2.clone(),
+            }],
+            ..Default::default()
+        };
+        db.sync().merge_peer_state(&delta_batch).await.unwrap();
+
+        let queue_members: Vec<String> = sqlx::query_scalar(
+            "SELECT entry_id FROM collection_entries WHERE collection_id = ? ORDER BY entry_id ASC",
+        )
+        .bind(WANT_TO_READ_COLLECTION_ID)
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(queue_members, vec!["sync-mov-1", "sync-mov-2", "sync-vid-1"]);
+
+        let stored_comp: (String, Option<String>) =
+            sqlx::query_as("SELECT id, scope_collection_id FROM comparisons LIMIT 1")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(stored_comp, (expected_comp_id, Some(WANT_TO_READ_COLLECTION_ID.to_owned())));
+
+        // 3. Incoming legacy `want:videos` tombstone with OLDER HLC is ignored; NEWER HLC deletes
+        //    the canonical Queue membership and records the canonical tombstone key.
+        let older_tomb_batch = PeerSyncRequest {
+            peer_id: "legacy-peer".to_owned(),
+            tombstones: vec![SyncTombstone {
+                entity_type: ActivityEntityType::CollectionEntry,
+                natural_key: collection_entry_natural_key(&want_videos_id, "sync-vid-1"),
+                deleted_at: now,
+                hlc: hlc_1,
+            }],
+            ..Default::default()
+        };
+        db.sync().merge_peer_state(&older_tomb_batch).await.unwrap();
+        let still_there: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = 'sync-vid-1'",
+        )
+        .bind(WANT_TO_READ_COLLECTION_ID)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+        assert!(still_there.is_some(), "older legacy tombstone must not delete newer Queue member");
+
+        let newer_tomb_batch = PeerSyncRequest {
+            peer_id: "legacy-peer".to_owned(),
+            tombstones: vec![
+                SyncTombstone {
+                    entity_type: ActivityEntityType::CollectionEntry,
+                    natural_key: collection_entry_natural_key(&want_videos_id, "sync-vid-1"),
+                    deleted_at: now,
+                    hlc: hlc_3.clone(),
+                },
+                SyncTombstone {
+                    entity_type: ActivityEntityType::Entry,
+                    natural_key: want_videos_id.clone(),
+                    deleted_at: now,
+                    hlc: hlc_3,
+                },
+            ],
+            ..Default::default()
+        };
+        db.sync().merge_peer_state(&newer_tomb_batch).await.unwrap();
+        let deleted: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM collection_entries WHERE collection_id = ? AND entry_id = 'sync-vid-1'",
+        )
+        .bind(WANT_TO_READ_COLLECTION_ID)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+        assert!(deleted.is_none(), "newer legacy tombstone must remove canonical Queue member");
+        let canon_tomb_key = collection_entry_natural_key(WANT_TO_READ_COLLECTION_ID, "sync-vid-1");
+        let has_canon_tomb: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM sync_tombstones WHERE entity_type = 'collection_entry' AND natural_key = ?",
+        )
+        .bind(&canon_tomb_key)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap();
+        assert!(has_canon_tomb.is_some(), "tombstone must persist under canonical Queue key");
+        let queue_still_exists: Option<String> =
+            sqlx::query_scalar("SELECT title FROM entries WHERE id = ?")
+                .bind(WANT_TO_READ_COLLECTION_ID)
+                .fetch_optional(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(queue_still_exists.as_deref(), Some(WANT_TO_READ_TITLE));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn legacy_want_rewrites_are_not_echo_skipped_and_pending_merge_canonicalizes_target() {
+        use roche_core::identity::{
+            WANT_TO_READ_COLLECTION_ID, collection_entry_natural_key,
+            deterministic_system_collection_id,
+        };
+
+        use crate::db::{
+            EntryKind, PeerSyncRequest, SyncCollectionEntryRecord, SyncEntryRecord, SyncTombstone,
+        };
+
+        let make_entry = |id: &str,
+                          kind: EntryKind,
+                          title: &str,
+                          merged_into_id: Option<String>,
+                          now: UtcDateTime,
+                          hlc_val: &str| SyncEntryRecord {
+            id: id.to_owned(),
+            kind,
+            title: title.to_owned(),
+            creators: Vec::new(),
+            url: None,
+            published_at: None,
+            release_year: None,
+            summary: None,
+            thumbnail_url: None,
+            metadata: None,
+            identifiers: Vec::new(),
+            merged_into_id,
+            created_at: Some(now),
+            updated_at: Some(now),
+            hlc: hlc_val.to_owned(),
+            content: None,
+            state: None,
+            collection_spec: None,
+            feed_source: None,
+        };
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let now = UtcDateTime::now();
+        let now_ms = now.timestamp_millis();
+        let hlc_1 = hlc(now_ms - 30_000, 1, "legacy-echo-peer");
+        let hlc_2 = hlc(now_ms - 20_000, 1, "legacy-echo-peer");
+        let hlc_3 = hlc(now_ms - 10_000, 1, "legacy-echo-peer");
+        let want_videos_id = deterministic_system_collection_id("want:videos");
+        let want_movies_id = deterministic_system_collection_id("want:movies");
+
+        // Initial seed sync so peer establishes `since_seq > 0` (enabling `omit_unchanged_echo`).
+        let seed_req = PeerSyncRequest {
+            peer_id: "legacy-echo-peer".to_owned(),
+            entries: vec![
+                make_entry("echo-m1", EntryKind::Movie, "Movie A", None, now, &hlc_1),
+                make_entry("echo-m2", EntryKind::Movie, "Movie B", None, now, &hlc_1),
+                make_entry("echo-v1", EntryKind::Video, "Video A", None, now, &hlc_1),
+            ],
+            collection_entries: vec![SyncCollectionEntryRecord {
+                collection_id: WANT_TO_READ_COLLECTION_ID.to_owned(),
+                entry_id: "echo-v1".to_owned(),
+                position: None,
+                added_at: now,
+                hlc: hlc_1.clone(),
+            }],
+            ..Default::default()
+        };
+        let (seed_resp, _) = db.sync().merge_peer_state(&seed_req).await.unwrap();
+        assert!(seed_resp.sync_seq > 0);
+
+        // Delta sync with `omit_unchanged_echo = true` and `since_seq = seed_resp.sync_seq`:
+        // 1. Legacy membership (`want:videos` -> Queue)
+        // 2. Legacy comparison (`want:movies` -> Queue, recomputed ID)
+        // 3. Legacy tombstone (`want:videos\0echo-v1` -> `WANT_TO_READ_COLLECTION_ID\0echo-v1`)
+        // 4. Delta-only pending merge redirect (`dup-want-col` -> `want:videos` -> Queue)
+        let ordering = vec![vec!["echo-m1".to_owned()], vec!["echo-m2".to_owned()]];
+        let legacy_comp_id = deterministic_comparison_id(Some(&want_movies_id), now_ms, &ordering);
+        let expected_comp_id =
+            deterministic_comparison_id(Some(WANT_TO_READ_COLLECTION_ID), now_ms, &ordering);
+        let delta_req = PeerSyncRequest {
+            peer_id: "legacy-echo-peer".to_owned(),
+            since_seq: seed_resp.sync_seq,
+            omit_unchanged_echo: true,
+            entries: vec![make_entry(
+                "dup-want-col",
+                EntryKind::Collection,
+                "Old Custom Want",
+                Some(want_videos_id.clone()),
+                now,
+                &hlc_2,
+            )],
+            collection_entries: vec![
+                SyncCollectionEntryRecord {
+                    collection_id: want_videos_id.clone(),
+                    entry_id: "echo-m1".to_owned(),
+                    position: None,
+                    added_at: now,
+                    hlc: hlc_2.clone(),
+                },
+                SyncCollectionEntryRecord {
+                    collection_id: want_movies_id.clone(),
+                    entry_id: "echo-m2".to_owned(),
+                    position: None,
+                    added_at: now,
+                    hlc: hlc_2.clone(),
+                },
+            ],
+            comparisons: vec![SyncComparisonRecord {
+                id: legacy_comp_id,
+                ts: now,
+                scope_collection_id: Some(want_movies_id.clone()),
+                ordering: ordering.clone(),
+                created_at: Some(now),
+                hlc: hlc_2.clone(),
+            }],
+            tombstones: vec![SyncTombstone {
+                entity_type: ActivityEntityType::CollectionEntry,
+                natural_key: collection_entry_natural_key(&want_videos_id, "echo-v1"),
+                deleted_at: now,
+                hlc: hlc_3,
+            }],
+            ..Default::default()
+        };
+
+        let (resp, _) = db.sync().merge_peer_state(&delta_req).await.unwrap();
+
+        // Rewritten memberships MUST be echoed back under `WANT_TO_READ_COLLECTION_ID`.
+        assert!(
+            resp.collection_entries.iter().any(|ce| {
+                ce.collection_id == WANT_TO_READ_COLLECTION_ID && ce.entry_id == "echo-m1"
+            }),
+            "rewritten legacy want membership must NOT be echo-skipped"
+        );
+        assert!(
+            resp.collection_entries.iter().any(|ce| {
+                ce.collection_id == WANT_TO_READ_COLLECTION_ID && ce.entry_id == "echo-m2"
+            }),
+            "rewritten legacy want:movies membership must NOT be echo-skipped"
+        );
+        // Rewritten comparison MUST be echoed back under canonical ID & Queue scope.
+        assert!(
+            resp.comparisons.iter().any(|c| {
+                c.id == expected_comp_id
+                    && c.scope_collection_id.as_deref() == Some(WANT_TO_READ_COLLECTION_ID)
+            }),
+            "rewritten legacy want comparison must NOT be echo-skipped"
+        );
+        // Rewritten tombstone MUST be echoed back under canonical Queue key.
+        let expected_tomb_key = collection_entry_natural_key(WANT_TO_READ_COLLECTION_ID, "echo-v1");
+        assert!(
+            resp.tombstones.iter().any(|t| {
+                t.entity_type == ActivityEntityType::CollectionEntry
+                    && t.natural_key == expected_tomb_key
+            }),
+            "rewritten legacy want tombstone must NOT be echo-skipped"
+        );
+        // Pending merge targeting legacy `want:videos` resolved to canonical Queue.
+        let merged_target: Option<String> =
+            sqlx::query_scalar("SELECT merged_into_id FROM entries WHERE id = 'dup-want-col'")
+                .fetch_optional(db.pool())
+                .await
+                .unwrap()
+                .flatten();
+        assert_eq!(merged_target.as_deref(), Some(WANT_TO_READ_COLLECTION_ID));
     }
 }

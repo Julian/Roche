@@ -31,8 +31,8 @@ class CatalogCollectionBatchOpsTest {
     fun `addEntryToCollections deduplicates aliases and tolerates missing collections when configured`() =
         runTest {
             env.repository.catalog.ensureSystemSeeded()
-            val watchQueueId =
-                env.repository.catalog.createCustomList("Want to Watch", CollectionRole.WANT)
+            val customListId =
+                env.repository.catalog.createCustomList("Weekend Picks", CollectionRole.LIST)
             env.database
                 .dao()
                 .upsertEntries(
@@ -53,16 +53,21 @@ class CatalogCollectionBatchOpsTest {
                         listOf(
                             WANT_TO_READ_COLLECTION_ID,
                             "want:read",
-                            watchQueueId,
+                            "queue",
+                            customListId,
                             "deleted-collection-id",
                         ),
                     entryId = "batch-entry-1",
                     ignoreMissingCollections = true,
                 )
-            assertEquals(listOf(WANT_TO_READ_COLLECTION_ID, watchQueueId), added)
+            assertEquals(listOf(WANT_TO_READ_COLLECTION_ID, customListId), added)
             assertEquals(
-                setOf(WANT_TO_READ_COLLECTION_ID, watchQueueId),
+                setOf(WANT_TO_READ_COLLECTION_ID),
                 env.repository.catalog.findWantCollectionsForEntry("batch-entry-1").toSet(),
+            )
+            assertEquals(
+                setOf(WANT_TO_READ_COLLECTION_ID, customListId),
+                env.repository.catalog.findMemberCollectionIds("batch-entry-1"),
             )
 
             val noneAdded =

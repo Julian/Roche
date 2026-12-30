@@ -658,7 +658,7 @@ private fun SearchListMatchesSection(
                     onClick = {
                         val action =
                             if (list.role == CollectionRole.WANT) {
-                                MainAction.OpenWantQueue(list.collectionId)
+                                MainAction.OpenWantQueue()
                             } else {
                                 MainAction.OpenCatalogCollection(list.collectionId)
                             }

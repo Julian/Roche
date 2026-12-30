@@ -196,18 +196,35 @@ private fun wantPublishedSortKey(entry: CatalogEntryItem): String {
     return "%04d-00-00".format(Locale.US, year)
 }
 
+internal fun buildWantMetaCoreParts(
+    entry: CatalogEntryItem,
+    duration: String? = null,
+    includeReleaseYear: Boolean = !entry.kind.isReaderOpenable,
+    includeCreatorsForReader: Boolean = true,
+): List<String> = buildList {
+    val includeCreators = includeCreatorsForReader || !entry.kind.isReaderOpenable
+    val cleanCreators =
+        if (includeCreators) {
+            entry.creators.map(::stripInlineMathDelimiters).filter { it.isNotEmpty() }
+        } else {
+            emptyList()
+        }
+    if (cleanCreators.isNotEmpty()) add(cleanCreators.joinToString(", "))
+    if (includeReleaseYear) {
+        entry.releaseYear?.takeIf { it > 0 }?.let { add(it.toString()) }
+    }
+    val domain = entry.url?.let(::extractCleanDomain)?.takeIf { it.isNotBlank() }
+    if (domain != null) add(domain)
+    duration?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+    add(entry.kind.displayLabel)
+}
+
 internal fun buildWantMetaLine(
     item: RankedCatalogEntry,
     now: Instant = Instant.now(),
     duration: String? = null,
 ): String = buildList {
-    val cleanCreators =
-        item.entry.creators.map(::stripInlineMathDelimiters).filter { it.isNotEmpty() }
-    if (cleanCreators.isNotEmpty()) add(cleanCreators.joinToString(", "))
-    val domain = item.entry.url?.let(::extractCleanDomain)?.takeIf { it.isNotBlank() }
-    if (domain != null) add(domain)
-    duration?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
-    add(item.entry.kind.displayLabel)
+    addAll(buildWantMetaCoreParts(item.entry, duration = duration))
     val addedRel =
         item.addedAt
             ?.takeIf { it.isNotBlank() }

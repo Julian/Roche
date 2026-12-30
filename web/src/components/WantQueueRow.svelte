@@ -2,10 +2,9 @@
   import type { RankedEntryRow, ReaderFoundInLink } from '../lib/api/types';
   import { smartTube } from '../lib/cast/smarttube.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
-  import { entryKindLabel, extractDisplayHost } from '../lib/utils/format';
+  import { entryKindLabel } from '../lib/utils/format';
   import type { QueueSortOption } from '../lib/utils/queueFilter';
   import type { FinishedRowTarget } from '../lib/utils/queueState';
-  import { distinctFeedTitle } from '../lib/utils/textSearch';
   import { deriveWantEntryMeta } from '../lib/utils/wantEntry';
   import CreatorLinks from './CreatorLinks.svelte';
   import FeedFavicon from './FeedFavicon.svelte';
@@ -67,6 +66,7 @@
       entry: row.entry,
       titlePlain: dearrowState.title,
       castTitle: titlePlain ?? row.entry.title,
+      feedTitle,
       isReader,
       isSubscribedFeed,
       returnTo,
@@ -76,18 +76,6 @@
       isFinished: Boolean(finishedTarget),
       hasActiveTvDevice: Boolean(smartTube.activeDevice),
     }),
-  );
-  let host = $derived(extractDisplayHost(row.entry.url));
-  let sourceLabel = $derived(distinctFeedTitle(feedTitle, row.entry.creators) ?? host);
-  let showSourceFavicon = $derived(
-    Boolean(
-      sourceLabel &&
-        (isReader ||
-          row.entry.kind === 'article' ||
-          row.entry.kind === 'paper' ||
-          row.entry.kind === 'podcast_episode' ||
-          row.entry.kind === 'video'),
-    ),
   );
 </script>
 
@@ -135,17 +123,17 @@
             <CreatorLinks creators={row.entry.creators} {artistLinks} />
           </span>
         {/if}
-        {#if meta.videoDuration}
-          <span>{meta.videoDuration}</span>
+        {#if meta.durationLabel}
+          <span>{meta.durationLabel}</span>
         {/if}
-        {#if sourceLabel}
-          {#if showSourceFavicon}
+        {#if meta.sourceLabel}
+          {#if meta.showSourceFavicon}
             <span class="queue-host-source">
-              <FeedFavicon title={sourceLabel} candidates={faviconCandidates} size="sm" />
-              <span>{sourceLabel}</span>
+              <FeedFavicon title={meta.sourceLabel} candidates={faviconCandidates} size="sm" />
+              <span>{meta.sourceLabel}</span>
             </span>
           {:else}
-            <span>{sourceLabel}</span>
+            <span>{meta.sourceLabel}</span>
           {/if}
         {/if}
         <span>{entryKindLabel(row.entry.kind)}</span>
@@ -160,7 +148,7 @@
         {:else if inProgressBadge}
           <span class="badge badge-started">{inProgressBadge}</span>
         {/if}
-        {#if meta.opensExternally || meta.canCastTv || meta.isPodcastFeed}
+        {#if meta.showDetailsLink}
           <a
             class="meta-details-link queue-meta-link"
             href={meta.detailsHref}
@@ -178,7 +166,7 @@
         entryId={row.entry.id}
         plainTitle={meta.plainTitle}
         castTitle={meta.tvCastTarget.title}
-        channel={row.entry.creators[0] ?? null}
+        channel={meta.channel}
         {isReader}
         ytVideoId={meta.ytVideoId}
         canCastTv={meta.canCastTv}

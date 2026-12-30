@@ -14,6 +14,7 @@ import BoardStoryRow from './boards/BoardStoryRow.svelte';
 import CatalogVisualGrid from './CatalogVisualGrid.svelte';
 import DiaryVisualGrid from './DiaryVisualGrid.svelte';
 import FeedsVisualGrid from './FeedsVisualGrid.svelte';
+import HomeQueueRow from './HomeQueueRow.svelte';
 import ItemRow from './ItemRow.svelte';
 import RowActionMenu from './RowActionMenu.svelte';
 import StreamCard from './StreamCard.svelte';
@@ -645,13 +646,18 @@ describe('Refactored visual-grid components preserve DOM contracts in Grid & Gal
     expect(beforeMenu).not.toContain('Add to Up Next');
     expect(beforeMenu).not.toContain('+ Up Next');
 
-    // Compact Reading Queue row uses Remove from Queue instead of Dismiss
-    const compactQueuedRow = render(ItemRow, {
-      props: { item: makeStreamItem({ in_want_to_read: true }), variant: 'compact' },
+    // HomeQueueRow exposes Finish (✓) inline and Remove from Queue inside ⋯ menu (no Dismiss)
+    const homeQueuedRow = render(HomeQueueRow, {
+      props: {
+        entry: makeEntry({ kind: 'movie', title: 'Stalker', creators: ['Andrei Tarkovsky'] }),
+        isReader: false,
+      },
     });
-    const [, compactMenu] = compactQueuedRow.body.split('role="menu"');
-    expect(compactMenu).toContain('Remove from Queue');
-    expect(compactMenu).not.toContain('data-item-action="dismiss"');
+    const [homeBeforeMenu, homeMenu] = homeQueuedRow.body.split('role="menu"');
+    expect(homeBeforeMenu).toContain('data-queue-action="finish"');
+    expect(homeBeforeMenu).toContain('Movie');
+    expect(homeMenu).toContain('Remove from Queue');
+    expect(homeMenu).not.toContain('data-item-action="dismiss"');
 
     // Queue mode omits audio queue items once finishedRankTarget is set
     const queueRankedRow = render(ItemRow, {

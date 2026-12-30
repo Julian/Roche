@@ -387,7 +387,7 @@
                       deviceName={p.tvLink.deviceName}
                     />{/if}
                 </a>
-                <span class="badge badge-started">{item.queue_title}</span>
+                <span class="badge">{entryKindLabel(item.entry.kind)}</span>
                 {#if item.entry.creators.length > 0 || p.feedTitle || p.tvLink.canCast}
                   <div class="result-meta">
                     <CreatorLinks creators={item.entry.creators} artistLinks={data.artist_links} />

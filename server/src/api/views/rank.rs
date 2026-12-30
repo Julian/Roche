@@ -62,6 +62,9 @@ pub(in crate::api) struct RankSessionApiQuery {
     want: bool,
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
+    kind: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     focus: Option<String>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
@@ -111,6 +114,9 @@ pub(in crate::api) struct RankSessionPayload {
     collection: CollectionSummary,
     want: bool,
     is_priority_scope: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    kind_filter: Option<EntryKind>,
     comparison_count: usize,
     total_rows: usize,
     compared_rows: usize,
@@ -313,6 +319,8 @@ pub(in crate::api) async fn rank_session_get(
     let effective_min_rounds = q.min_rounds.unwrap_or(0).min(effective_max_rounds);
 
     let is_random = q.random == Some(1);
+    let parsed_kind = EntryKind::parse_optional_media_filter(q.kind.as_deref())
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
     let focus_clean = q.focus.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let (effective_covered, effective_skipped, effective_excluded) =
         resolve_rank_session_tokens(&q);
@@ -338,6 +346,7 @@ pub(in crate::api) async fn rank_session_get(
             &RankSessionRequest {
                 slug_or_id: &slug,
                 want: q.want,
+                kind: parsed_kind,
                 focus_id: focus_clean,
                 done: q.done,
                 random: is_random,
@@ -386,6 +395,7 @@ pub(in crate::api) async fn rank_session_get(
         collection: session.collection,
         want: effective_want,
         is_priority_scope: session.is_priority_scope,
+        kind_filter: session.kind_filter,
         comparison_count: session.comparison_count,
         total_rows: session.total_rows,
         compared_rows: session.compared_rows,
@@ -550,18 +560,26 @@ pub(in crate::api) async fn rank_session_submit(
         return Err(ApiError::bad_request("Invalid comparison ordering"));
     }
 
-    let (effective_want, scope_col_id) = if req.want {
-        let col = service.db().catalog().get_or_create_want_collection(&slug).await?;
-        (true, Some(col.id))
-    } else {
-        service.catalog().resolve_ranking_scope(&slug, false).await?
-    };
+    let (col_id, effective_want, scope_col_id) =
+        service.catalog().resolve_ranking_target(&slug, req.want).await?;
+    if col_id == roche_core::identity::STARRED_COLLECTION_ID {
+        return Err(ApiError::bad_request("Starred cannot be ranked"));
+    }
+    let submitted_ids: Vec<&str> =
+        req.ordering.iter().flat_map(|g| g.iter().map(String::as_str)).collect();
+    if !effective_want {
+        let submitted_owned: Vec<String> = submitted_ids.iter().map(|&id| id.to_owned()).collect();
+        let canonical_ids = service.db().catalog().resolve_canonical_ids(&submitted_owned).await?;
+        if service.db().catalog().has_multiple_distinct_kinds(&canonical_ids).await? {
+            return Err(ApiError::bad_request(
+                "Mixed-kind comparisons are only allowed in priority queues.",
+            ));
+        }
+    }
 
     let comparison =
         service.catalog().append_comparison(scope_col_id.as_deref(), &req.ordering, None).await?;
 
-    let submitted_ids: Vec<&str> =
-        req.ordering.iter().flat_map(|g| g.iter().map(String::as_str)).collect();
     let submitted_sig = cluster_signature_from_ids(&submitted_ids);
     let next_covered =
         append_cluster_signature(req.covered.as_deref(), &submitted_sig, MAX_COVERED_CLUSTERS);
@@ -1387,5 +1405,438 @@ mod tests {
                 .expect("json");
         assert_eq!(keep_json["settled"], false);
         assert_eq!(keep_json["cluster"].as_array().expect("arr").len(), 4);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn rank_session_kind_filtered_priority_legacy_aliases_starred_and_mixed_kind_guards() {
+        let db = Db::connect("sqlite::memory:").await.expect("connect sqlite");
+        let token = create_device_token(db.auth(), "rank-unified-test", 32).await.expect("token");
+        let auth = format!("Bearer {token}");
+        let app = ApiRoutes::router_with_fetcher(&db, DummyRankFetcher);
+
+        // Seed 3 movies (A, C, Z) and 3 books (B, D, E) into canonical Queue.
+        let mut movie_ids = Vec::new();
+        for title in ["Arrival", "Chinatown", "Zodiac"] {
+            let e = db
+                .catalog()
+                .upsert_entry(&UpsertEntryInput {
+                    kind: Some(EntryKind::Movie),
+                    title: title.to_owned(),
+                    parent_collection_id: Some(
+                        roche_core::identity::WANT_TO_READ_COLLECTION_ID.to_owned(),
+                    ),
+                    ..Default::default()
+                })
+                .await
+                .expect("upsert movie");
+            movie_ids.push(e.id);
+        }
+        let mut book_ids = Vec::new();
+        for title in ["Babel", "Dune", "Ender"] {
+            let e = db
+                .catalog()
+                .upsert_entry(&UpsertEntryInput {
+                    kind: Some(EntryKind::Book),
+                    title: title.to_owned(),
+                    parent_collection_id: Some(
+                        roche_core::identity::WANT_TO_READ_COLLECTION_ID.to_owned(),
+                    ),
+                    ..Default::default()
+                })
+                .await
+                .expect("upsert book");
+            book_ids.push(e.id);
+        }
+
+        // 1. Cross-type Queue priority ranking (`/rank/queue/session?want=true`).
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/catalog/rank/queue/session?want=true&k=4")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let all_json: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.expect("b"))
+                .expect("json");
+        assert_eq!(all_json["collection"]["id"], roche_core::identity::WANT_TO_READ_COLLECTION_ID);
+        assert_eq!(all_json["collection"]["title"], "Queue");
+        assert_eq!(all_json["want"], true);
+        assert_eq!(all_json["total_rows"], 6);
+        assert!(all_json.get("kind_filter").is_none());
+
+        // 2. Kind-filtered Queue priority ranking (`?want=true&kind=movie`) + focus rank calculation:
+        //    Focusing "Chinatown" (2nd movie alphabetically after "Arrival", ignoring "Babel" book!)
+        //    must yield rank == 2 within total_rows == 3.
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!(
+                        "/api/v1/catalog/rank/queue/session?want=true&kind=movie&focus={}",
+                        movie_ids[1]
+                    ))
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let movie_json: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.expect("b"))
+                .expect("json");
+        assert_eq!(movie_json["kind_filter"], "movie");
+        assert_eq!(movie_json["total_rows"], 3);
+        assert_eq!(movie_json["focus_missing"], false);
+        assert_eq!(movie_json["focus_row"]["rank"], 2);
+        for entry in movie_json["cluster"].as_array().expect("cluster") {
+            assert_eq!(entry["kind"], "movie");
+        }
+
+        // 3. Focusing a wrong-kind entry (book) under `kind=movie` must report `focus_missing: true`
+        //    and MUST NOT pull the book into the movie pool!
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!(
+                        "/api/v1/catalog/rank/queue/session?want=true&kind=movie&focus={}",
+                        book_ids[0]
+                    ))
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let wrong_focus: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.expect("b"))
+                .expect("json");
+        assert_eq!(wrong_focus["focus_missing"], true);
+        assert_eq!(wrong_focus["total_rows"], 3);
+        assert_eq!(wrong_focus["cluster"], serde_json::json!([]));
+
+        // 4. Legacy kind-specific want routes imply `kind_filter` when `?kind=` is omitted,
+        //    and unknown bogus want slugs return 404.
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/catalog/rank/movies/session?want=true")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let legacy_movies_json: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.expect("b"))
+                .expect("json");
+        assert_eq!(
+            legacy_movies_json["collection"]["id"],
+            roche_core::identity::WANT_TO_READ_COLLECTION_ID
+        );
+        assert_eq!(legacy_movies_json["kind_filter"], "movie");
+        assert_eq!(legacy_movies_json["total_rows"], 3);
+
+        let resp_want_slug = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/catalog/rank/want:books/session")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(resp_want_slug.status(), StatusCode::OK);
+        let legacy_books_json: Value = serde_json::from_slice(
+            &to_bytes(resp_want_slug.into_body(), usize::MAX).await.expect("b"),
+        )
+        .expect("json");
+        assert_eq!(legacy_books_json["kind_filter"], "book");
+        assert_eq!(legacy_books_json["want"], true);
+
+        let bogus_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/catalog/rank/nonexistent-queue/session?want=true")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(bogus_resp.status(), StatusCode::NOT_FOUND);
+
+        // 5. Submitting a priority comparison under legacy slug (`movies` + `want: true`) writes
+        //    to canonical `WANT_TO_READ_COLLECTION_ID`.
+        let submit_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/catalog/rank/movies/submit")
+                    .header(header::AUTHORIZATION, &auth)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "ordering": [[movie_ids[0]], [movie_ids[1]]],
+                            "want": true
+                        })
+                        .to_string(),
+                    ))
+                    .expect("req"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(submit_resp.status(), StatusCode::CREATED);
+        let submit_json: Value = serde_json::from_slice(
+            &to_bytes(submit_resp.into_body(), usize::MAX).await.expect("b"),
+        )
+        .expect("json");
+        assert_eq!(
+            submit_json["comparison"]["scope_collection_id"],
+            roche_core::identity::WANT_TO_READ_COLLECTION_ID
+        );
+
+        // 6. Starred ranking guard: `/lists/starred/detail` renders with `can_rank: false`, while
+        //    `/rank/starred/session` and `/rank/starred/submit` return 400 Bad Request!
+        for eid in [&movie_ids[0], &movie_ids[1], &book_ids[0]] {
+            db.catalog()
+                .add_collection_entry(roche_core::identity::STARRED_COLLECTION_ID, eid, None)
+                .await
+                .expect("star");
+        }
+        let starred_detail = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/catalog/lists/starred/detail")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(starred_detail.status(), StatusCode::OK);
+        let starred_json: Value = serde_json::from_slice(
+            &to_bytes(starred_detail.into_body(), usize::MAX).await.expect("b"),
+        )
+        .expect("json");
+        assert_eq!(starred_json["can_rank"], false);
+        assert_eq!(starred_json["full_total"], 3);
+
+        let starred_session = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/catalog/rank/starred/session")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(starred_session.status(), StatusCode::BAD_REQUEST);
+
+        let starred_submit = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/catalog/rank/starred/submit")
+                    .header(header::AUTHORIZATION, &auth)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "ordering": [[movie_ids[0]], [movie_ids[1]]],
+                            "want": false
+                        })
+                        .to_string(),
+                    ))
+                    .expect("req"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(starred_submit.status(), StatusCode::BAD_REQUEST);
+
+        // 7. Mixed-kind non-want manual list rejects unfiltered ranking (`400`), but succeeds when
+        //    filtered with `?kind=movie` (`200`)!
+        let mixed_col = db
+            .catalog()
+            .create_manual_collection(
+                "Mixed Shelf",
+                Some("mixed-shelf"),
+                CollectionRole::List,
+                None,
+                None,
+            )
+            .await
+            .expect("create mixed");
+        for eid in [&movie_ids[0], &movie_ids[1], &book_ids[0]] {
+            db.catalog().add_collection_entry(&mixed_col.id, eid, None).await.expect("add mixed");
+        }
+        let mixed_detail = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/catalog/lists/mixed-shelf/detail")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(mixed_detail.status(), StatusCode::OK);
+        let mixed_detail_json: Value = serde_json::from_slice(
+            &to_bytes(mixed_detail.into_body(), usize::MAX).await.expect("b"),
+        )
+        .expect("json");
+        assert_eq!(
+            mixed_detail_json["can_rank"], false,
+            "unfiltered mixed-kind manual list must report can_rank=false"
+        );
+
+        let mixed_detail_movies = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/catalog/lists/mixed-shelf/detail?kind=movie")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(mixed_detail_movies.status(), StatusCode::OK);
+        let mixed_detail_movies_json: Value = serde_json::from_slice(
+            &to_bytes(mixed_detail_movies.into_body(), usize::MAX).await.expect("b"),
+        )
+        .expect("json");
+        assert_eq!(
+            mixed_detail_movies_json["can_rank"], true,
+            "kind=movie on mixed-kind manual list with >=2 movies must report can_rank=true"
+        );
+
+        let mixed_detail_books = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/catalog/lists/mixed-shelf/detail?kind=book")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(mixed_detail_books.status(), StatusCode::OK);
+        let mixed_detail_books_json: Value = serde_json::from_slice(
+            &to_bytes(mixed_detail_books.into_body(), usize::MAX).await.expect("b"),
+        )
+        .expect("json");
+        assert_eq!(
+            mixed_detail_books_json["can_rank"], false,
+            "kind=book with only 1 book must report can_rank=false"
+        );
+
+        let mixed_unfiltered = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/catalog/rank/mixed-shelf/session")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(mixed_unfiltered.status(), StatusCode::BAD_REQUEST);
+
+        let mixed_filtered = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/catalog/rank/mixed-shelf/session?kind=movie")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(mixed_filtered.status(), StatusCode::OK);
+        let mixed_filtered_json: Value = serde_json::from_slice(
+            &to_bytes(mixed_filtered.into_body(), usize::MAX).await.expect("b"),
+        )
+        .expect("json");
+        assert_eq!(mixed_filtered_json["kind_filter"], "movie");
+        assert_eq!(mixed_filtered_json["total_rows"], 2);
+
+        // Cross-type global quality submit (`want: false`) on mixed-shelf MUST return 400.
+        let mixed_cross_submit = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/catalog/rank/mixed-shelf/submit")
+                    .header(header::AUTHORIZATION, &auth)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "ordering": [[&movie_ids[0]], [&book_ids[0]]],
+                            "want": false,
+                        })
+                        .to_string(),
+                    ))
+                    .expect("req"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(mixed_cross_submit.status(), StatusCode::BAD_REQUEST);
+
+        // Same-kind submit (`want: false`) on mixed-shelf succeeds (`201 Created`).
+        let mixed_same_submit = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/catalog/rank/mixed-shelf/submit")
+                    .header(header::AUTHORIZATION, &auth)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "ordering": [[&movie_ids[0]], [&movie_ids[1]]],
+                            "want": false,
+                        })
+                        .to_string(),
+                    ))
+                    .expect("req"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(mixed_same_submit.status(), StatusCode::CREATED);
     }
 }

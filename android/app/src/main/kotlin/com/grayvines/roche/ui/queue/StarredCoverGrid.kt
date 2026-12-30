@@ -149,7 +149,6 @@ internal fun buildStarredCatalogTileContentDescription(item: RankedCatalogEntry)
 @Composable
 internal fun StarredCoverGrid(
     rows: List<StarredDisplayRow>,
-    canRankInStars: Boolean,
     state: StarredUiState,
     presentation: ViewModePresentation,
     activeAudioEntryId: String?,
@@ -176,7 +175,6 @@ internal fun StarredCoverGrid(
             Box(modifier = Modifier.rocheAnimateItem(this)) {
                 StarredCoverGridTileHost(
                     row = row,
-                    canRankInStars = canRankInStars,
                     state = state,
                     presentation = presentation,
                     activeAudioEntryId = activeAudioEntryId,
@@ -196,7 +194,6 @@ internal fun StarredCoverGrid(
 @Composable
 private fun StarredCoverGridTileHost(
     row: StarredDisplayRow,
-    canRankInStars: Boolean,
     state: StarredUiState,
     presentation: ViewModePresentation,
     activeAudioEntryId: String?,
@@ -215,7 +212,6 @@ private fun StarredCoverGridTileHost(
         is StarredDisplayRow.CatalogRow ->
             StarredCatalogTileHost(
                 item = row.item,
-                canRankInStars = canRankInStars,
                 state = state,
                 presentation = presentation,
                 onAction = onAction,
@@ -282,15 +278,12 @@ private fun StarredReaderTileHost(
 @Composable
 private fun StarredCatalogTileHost(
     item: RankedCatalogEntry,
-    canRankInStars: Boolean,
     state: StarredUiState,
     presentation: ViewModePresentation,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    val onOpenContextSheet = {
-        onAction(buildStarredCatalogContextAction(item, canRankInStars))
-    }
+    val onOpenContextSheet = { onAction(buildStarredCatalogContextAction(item)) }
     val onOpen =
         resolveStarredCatalogOpenAction(item, state, onAction, onOpenExternalUrl)
             ?: onOpenContextSheet
@@ -340,17 +333,14 @@ private fun StarredCatalogTileHost(
     }
 }
 
-private fun buildStarredCatalogContextAction(
-    item: RankedCatalogEntry,
-    canRankInStars: Boolean,
-): MainAction =
+private fun buildStarredCatalogContextAction(item: RankedCatalogEntry): MainAction =
     MainAction.OpenCatalogEntryContextSheet(
         CatalogEntryContextTarget(
             entry = item.entry,
             sourceCollectionId = STARRED_COLLECTION_ID,
             sourceCollectionTitle = STARRED_COLLECTION_LABEL,
             canModifySourceList = false,
-            canRankInSourceList = canRankInStars,
+            canRankInSourceList = false,
             tier = item.tier,
         )
     )

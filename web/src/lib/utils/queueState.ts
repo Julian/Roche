@@ -5,16 +5,16 @@ export interface FinishedRowTarget {
   focusId: string;
 }
 
-export type QueuePruneScope = 'all' | 'in_progress_only' | { queueId: string };
+export type QueuePruneScope = 'all' | 'in_progress_only' | 'queue_only';
 
 function inProgressRowEntryId(row: InProgressRow): string {
   return row.source === 'item' ? row.item.id : row.entry.id;
 }
 
-function countWantOccurrences(data: QueuesPayload, entryId: string): number {
+function countQueueOccurrences(data: QueuesPayload, entryId: string): number {
   let count = 0;
-  for (const q of data.queues) {
-    if (q.rows.some((r) => r.entry.id === entryId)) {
+  for (const row of data.queue.rows) {
+    if (row.entry.id === entryId) {
       count += 1;
     }
   }
@@ -27,7 +27,7 @@ function hasInProgressEntry(data: QueuesPayload, entryId: string): boolean {
 
 /**
  * Removes an entry from a `QueuesPayload` with exact scope semantics matching
- * the server's `total_items` formula (`sum(want_queue.rows) + in_progress_only_count`).
+ * the server's `total_items` formula (`queue.rows.length + in_progress_only_count`).
  */
 export function pruneQueuePayload(
   data: QueuesPayload,
@@ -35,31 +35,29 @@ export function pruneQueuePayload(
   scope: QueuePruneScope,
 ): QueuesPayload {
   const inProgressBefore = hasInProgressEntry(data, entryId);
-  const wantOccurrencesBefore = countWantOccurrences(data, entryId);
-  const inAnyWantBefore = wantOccurrencesBefore > 0;
+  const queueOccurrencesBefore = countQueueOccurrences(data, entryId);
+  const inQueueBefore = queueOccurrencesBefore > 0;
 
   if (scope === 'all') {
     const nextInProgress = data.in_progress.filter((r) => inProgressRowEntryId(r) !== entryId);
-    const nextQueues = data.queues
-      .map((q) => {
-        const filtered = q.rows.filter((r) => r.entry.id !== entryId);
-        if (filtered.length === q.rows.length) return q;
-        const removed = q.rows.length - filtered.length;
-        return {
-          ...q,
-          collection: {
-            ...q.collection,
-            member_count: Math.max(0, q.collection.member_count - removed),
-          },
-          rows: filtered,
-        };
-      })
-      .filter((q) => q.rows.length > 0);
-    const delta = wantOccurrencesBefore + (inProgressBefore && !inAnyWantBefore ? 1 : 0);
+    const filteredRows = data.queue.rows.filter((r) => r.entry.id !== entryId);
+    const removedFromQueue = data.queue.rows.length - filteredRows.length;
+    const nextQueue =
+      removedFromQueue > 0
+        ? {
+            ...data.queue,
+            collection: {
+              ...data.queue.collection,
+              member_count: Math.max(0, data.queue.collection.member_count - removedFromQueue),
+            },
+            rows: filteredRows,
+          }
+        : data.queue;
+    const delta = queueOccurrencesBefore + (inProgressBefore && !inQueueBefore ? 1 : 0);
     return {
       ...data,
       in_progress: nextInProgress,
-      queues: nextQueues,
+      queue: nextQueue,
       total_items: Math.max(0, data.total_items - delta),
     };
   }
@@ -67,7 +65,7 @@ export function pruneQueuePayload(
   if (scope === 'in_progress_only') {
     if (!inProgressBefore) return data;
     const nextInProgress = data.in_progress.filter((r) => inProgressRowEntryId(r) !== entryId);
-    const delta = inAnyWantBefore ? 0 : 1;
+    const delta = inQueueBefore ? 0 : 1;
     return {
       ...data,
       in_progress: nextInProgress,
@@ -75,111 +73,75 @@ export function pruneQueuePayload(
     };
   }
 
-  // Remove from a single Want queue only (`DELETE /api/v1/catalog/want/{queue}/{entryId}`)
-  let removedFromTarget = 0;
-  const nextQueues = data.queues
-    .map((q) => {
-      if (q.collection.id !== scope.queueId) return q;
-      const filtered = q.rows.filter((r) => r.entry.id !== entryId);
-      removedFromTarget = q.rows.length - filtered.length;
-      if (removedFromTarget === 0) return q;
-      return {
-        ...q,
-        collection: {
-          ...q.collection,
-          member_count: Math.max(0, q.collection.member_count - removedFromTarget),
-        },
-        rows: filtered,
-      };
-    })
-    .filter((q) => q.rows.length > 0);
-
-  if (removedFromTarget === 0) return data;
-  const inAnyWantAfter = nextQueues.some((q) => q.rows.some((r) => r.entry.id === entryId));
-  // If the entry is still in `in_progress` and just left its last Want queue,
-  // `in_progress_only_count` increases by 1, offsetting the 1 removed from the Want queue.
-  const delta = inProgressBefore && !inAnyWantAfter ? 0 : removedFromTarget;
+  // Remove from Queue only (`DELETE /api/v1/catalog/want/{queue}/{entryId}`)
+  const filteredRows = data.queue.rows.filter((r) => r.entry.id !== entryId);
+  const removedFromQueue = data.queue.rows.length - filteredRows.length;
+  if (removedFromQueue === 0) return data;
+  const nextQueue = {
+    ...data.queue,
+    collection: {
+      ...data.queue.collection,
+      member_count: Math.max(0, data.queue.collection.member_count - removedFromQueue),
+    },
+    rows: filteredRows,
+  };
+  // If the entry is still in `in_progress`, `in_progress_only_count` rises by 1,
+  // offsetting 1 row removed from Queue.
+  const delta = inProgressBefore ? Math.max(0, removedFromQueue - 1) : removedFromQueue;
   return {
     ...data,
-    queues: nextQueues,
+    queue: nextQueue,
     total_items: Math.max(0, data.total_items - delta),
   };
 }
 
 /**
- * When a Want-queue row finishes and stays in place with a `Rank` button,
- * removes duplicate copies of `entryId` from `in_progress` and any other Want queues.
+ * When a Queue row finishes and stays in place with a `Rank` button,
+ * removes any duplicate copy of `entryId` from `in_progress`.
  */
 export function deduplicateFinishedWantRow(
   data: QueuesPayload,
   entryId: string,
-  keepQueueId: string,
 ): QueuesPayload {
   const nextInProgress = data.in_progress.filter((r) => inProgressRowEntryId(r) !== entryId);
-  let removedOtherWant = 0;
-  const nextQueues = data.queues
-    .map((q) => {
-      if (q.collection.id === keepQueueId) return q;
-      const filtered = q.rows.filter((r) => r.entry.id !== entryId);
-      const removed = q.rows.length - filtered.length;
-      if (removed === 0) return q;
-      removedOtherWant += removed;
-      return {
-        ...q,
-        collection: {
-          ...q.collection,
-          member_count: Math.max(0, q.collection.member_count - removed),
-        },
-        rows: filtered,
-      };
-    })
-    .filter((q) => q.rows.length > 0);
-
-  if (nextInProgress.length === data.in_progress.length && removedOtherWant === 0) {
+  if (nextInProgress.length === data.in_progress.length) {
     return data;
   }
   return {
     ...data,
     in_progress: nextInProgress,
-    queues: nextQueues,
-    total_items: Math.max(0, data.total_items - removedOtherWant),
   };
 }
 
 /**
  * When an `In Progress` row finishes and stays in place with a `Rank` button,
- * removes any duplicate copies of `entryId` from Want queues (since finishing
- * removes the entry from all Want queues on the server).
+ * removes any duplicate copy of `entryId` from `queue` (since finishing
+ * removes the entry from Queue on the server).
  */
 export function deduplicateFinishedInProgressRow(
   data: QueuesPayload,
   entryId: string,
 ): QueuesPayload {
-  const wantOccurrencesBefore = countWantOccurrences(data, entryId);
-  if (wantOccurrencesBefore === 0) return data;
+  const queueOccurrencesBefore = countQueueOccurrences(data, entryId);
+  if (queueOccurrencesBefore === 0) return data;
 
-  const nextQueues = data.queues
-    .map((q) => {
-      const filtered = q.rows.filter((r) => r.entry.id !== entryId);
-      const removed = q.rows.length - filtered.length;
-      if (removed === 0) return q;
-      return {
-        ...q,
-        collection: {
-          ...q.collection,
-          member_count: Math.max(0, q.collection.member_count - removed),
-        },
-        rows: filtered,
-      };
-    })
-    .filter((q) => q.rows.length > 0);
+  const filteredRows = data.queue.rows.filter((r) => r.entry.id !== entryId);
+  const removed = data.queue.rows.length - filteredRows.length;
+  const nextQueue = {
+    ...data.queue,
+    collection: {
+      ...data.queue.collection,
+      member_count: Math.max(0, data.queue.collection.member_count - removed),
+    },
+    rows: filteredRows,
+  };
 
   // Entry remains visible in `in_progress` (now counted in `in_progress_only_count`: +1),
-  // while `wantOccurrencesBefore` Want rows were removed (-wantOccurrencesBefore).
-  const delta = Math.max(0, wantOccurrencesBefore - 1);
+  // while `queueOccurrencesBefore` Queue rows were removed (-queueOccurrencesBefore).
+  const delta = Math.max(0, queueOccurrencesBefore - 1);
   return {
     ...data,
-    queues: nextQueues,
+    queue: nextQueue,
     total_items: Math.max(0, data.total_items - delta),
   };
 }

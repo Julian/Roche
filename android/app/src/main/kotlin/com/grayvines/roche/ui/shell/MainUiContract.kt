@@ -544,8 +544,6 @@ sealed interface MainAction {
 
     data class SelectCatalogCollection(val collectionId: String?) : CatalogUi
 
-    data class SelectWantCollection(val collectionId: String) : CatalogUi
-
     data class SetDiaryStatusFilter(val status: ConsumptionStatus?) : CatalogUi
 
     data class SetDiaryYearFilter(val year: String?) : CatalogUi
@@ -649,6 +647,7 @@ sealed interface MainAction {
     data class StartRankingSession(
         val collectionIdOrSlug: String,
         val focusEntryId: String? = null,
+        val kindFilter: EntryKind? = null,
     ) : CatalogMutation
 
     data class UpdateConsumptionLog(
@@ -947,7 +946,6 @@ internal data class TransientUiState(
     val isMutatingFeedLinks: Boolean = false,
     val isSyncing: Boolean = false,
     val selectedCatalogCollectionId: String? = null,
-    val selectedWantCollectionId: String? = null,
     val activeModal: ActiveModalSheet? = null,
     val localNetworkTier: NetworkTier = NetworkTier.WIFI,
     val undoEvent: UndoActionEvent? = null,

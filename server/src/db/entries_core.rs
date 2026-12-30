@@ -2,7 +2,7 @@ use roche_core::UtcDateTime;
 use roche_core::identity::{UP_NEXT_COLLECTION_ID, WANT_TO_READ_COLLECTION_ID};
 use sqlx::SqliteConnection;
 
-use super::{CatalogRepo, DbResult, tx::WriteTx};
+use super::{CatalogRepo, tx::WriteTx};
 use crate::domain::{
     ContentType, EntryKind, IN_PROGRESS_MIN_PROGRESS, InboxState, READER_AUTO_READ_THRESHOLD,
 };
@@ -1238,8 +1238,8 @@ macro_rules! in_any_want_queue_sql {
     };
 }
 
-/// Canonical SQL predicate checking whether `i.id` belongs to any `want` queue
-/// (`want:read`, `want:videos`, or any other `collection_role = 'want'` collection).
+/// Canonical SQL predicate checking whether `i.id` belongs to the unified `Queue`
+/// (`want:read` or any `collection_role = 'want'` collection).
 pub const IS_IN_ANY_WANT_QUEUE_SQL_I: &str = in_any_want_queue_sql!("i.id");
 /// Same as [`IS_IN_ANY_WANT_QUEUE_SQL_I`] for table alias `e`.
 pub const IS_IN_ANY_WANT_QUEUE_SQL_E: &str = in_any_want_queue_sql!("e.id");
@@ -1455,21 +1455,6 @@ pub const IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E: &str = concat!(
     )",
     ")"
 );
-
-/// Resolves the target Want queue collection ID for a reader entry, ensuring `"want:videos"`
-/// exists for `EntryKind::Video` and defaulting to `WANT_TO_READ_COLLECTION_ID` (`want:read`)
-/// for other reader entry kinds.
-pub async fn resolve_default_want_collection_id_in_tx(
-    tx: &mut WriteTx<'_>,
-    entry_kind: EntryKind,
-    now: UtcDateTime,
-) -> DbResult<String> {
-    if entry_kind == EntryKind::Video {
-        CatalogRepo::ensure_want_collection_id_in_tx(tx, "want:videos", now).await
-    } else {
-        Ok(WANT_TO_READ_COLLECTION_ID.to_owned())
-    }
-}
 
 const INSERT_ENTRY_SQL: &str = "INSERT INTO entries
     (id, kind, title, creators_json, url, url_match_key, published_at, release_year, summary,

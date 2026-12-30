@@ -226,8 +226,9 @@ export function boardsViewScopeKey(boardId?: string | null): string {
   return cleanBoardId ? `boards:${cleanBoardId}` : 'boards';
 }
 
-export function wantQueueViewScopeKey(collectionId: string): string {
-  return `queue:${collectionId}`;
+export function queueViewScopeKey(kindParam?: string | null): string {
+  const parsed = parseEntryKind(kindParam);
+  return parsed ? `queue:kind:${parsed}` : 'queue:all';
 }
 
 export function diaryViewScopeKey(kindParam?: string | null): string {

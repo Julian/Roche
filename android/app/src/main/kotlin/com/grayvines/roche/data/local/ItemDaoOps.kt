@@ -17,7 +17,6 @@ import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.core.encodeCreatorsJson
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractYearPrefix
-import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.mergeEntryMetadataJson
@@ -25,10 +24,8 @@ import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.parseMetadataJsonObject
 import com.grayvines.roche.core.resolveArticleDuration
 import com.grayvines.roche.data.boards.clearBoardDismissalsInTx
-import com.grayvines.roche.data.catalog.ensureWantCollectionInDao
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ContentType
-import com.grayvines.roche.model.EntryKind
 
 internal const val SQLITE_DELETE_CHUNK_SIZE = 500
 internal const val MAX_SQLITE_SUMMARY_CHARS = 16_384
@@ -597,21 +594,12 @@ private suspend fun RocheDao.syncNonFeedWantArchive(
             }
         }
     } else {
-        val isVideo =
-            entry?.kind.equals(EntryKind.VIDEO.wireValue, ignoreCase = true) ||
-                entry?.url?.let(::extractYoutubeVideoId) != null
-        val targetColId =
-            if (isVideo) {
-                ensureWantCollectionInDao(this, EntryKind.VIDEO, null, nowIso, nodeId).collectionId
-            } else {
-                ensureWantToReadSpecExists(markDirty = isSyncable, nodeId = nodeId)
-                WANT_TO_READ_COLLECTION_ID
-            }
-        val natKey = collectionEntryNaturalKey(targetColId, itemId)
+        ensureWantToReadSpecExists(markDirty = isSyncable, nodeId = nodeId)
+        val natKey = collectionEntryNaturalKey(WANT_TO_READ_COLLECTION_ID, itemId)
         deleteTombstone(TOMBSTONE_ENTITY_COLLECTION_ENTRY, natKey)
         upsertCollectionEntry(
             CollectionEntryEntity(
-                collectionId = targetColId,
+                collectionId = WANT_TO_READ_COLLECTION_ID,
                 entryId = itemId,
                 position = null,
                 addedAt = nowIso,

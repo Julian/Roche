@@ -124,11 +124,6 @@ class DomainStreamsReviewFixesTest {
                 )
                 env.repository.catalog.recordComparison(bookIds.map(::listOf))
 
-                val updatedHome =
-                    vm.homeState.first {
-                        it.catalog.wantToReadPreview.firstOrNull()?.entry?.id == wtr2 &&
-                            it.catalog.wantToReadPreview.firstOrNull()?.rank == 1
-                    }
                 val updatedQueue =
                     vm.queueState.first { state ->
                         state.activeWantQueue.entries.firstOrNull { it.entry.id == wtr2 }?.rank ==
@@ -141,7 +136,9 @@ class DomainStreamsReviewFixesTest {
                     vm.diaryState.first { st ->
                         st.diary.entries.firstOrNull { it.entryId == bookIds[0] }?.tier != null
                     }
-                assertEquals(wtr2, updatedHome.catalog.wantToReadPreview.first().entry.id)
+                val homePreviewIds =
+                    vm.homeState.value.catalog.wantToReadPreview.map { it.entry.id }
+                assertEquals(listOf(wtr1, wtr2), homePreviewIds)
                 assertEquals(
                     1,
                     updatedQueue.activeWantQueue.entries.first { it.entry.id == wtr2 }.rank,
@@ -181,8 +178,21 @@ class DomainStreamsReviewFixesTest {
             catalog.upsertEntry(
                 UpsertCatalogEntryInput(kind = EntryKind.ARTICLE, title = "Zeta Article")
             )
-        catalog.addCollectionEntry(WANT_TO_READ_COLLECTION_ID, wtr1)
-        catalog.addCollectionEntry(WANT_TO_READ_COLLECTION_ID, wtr2)
+        val dao = env.database.dao()
+        dao.upsertCollectionEntry(
+            CollectionEntryEntity(
+                collectionId = WANT_TO_READ_COLLECTION_ID,
+                entryId = wtr1,
+                addedAt = "2026-12-01T12:00:00Z",
+            )
+        )
+        dao.upsertCollectionEntry(
+            CollectionEntryEntity(
+                collectionId = WANT_TO_READ_COLLECTION_ID,
+                entryId = wtr2,
+                addedAt = "2026-12-01T11:00:00Z",
+            )
+        )
         val bookIds =
             (1..6).map { idx ->
                 catalog.logEntry(
@@ -460,7 +470,7 @@ class DomainStreamsReviewFixesTest {
         }
 
     @Test
-    fun `non-comparison feed poll preserves warm Home WTR order and cached global tiers with zero re-solves`() =
+    fun `non-comparison feed poll preserves Home Queue addedAt DESC order and cached global tiers with zero re-solves`() =
         runTest {
             val (wtr1, wtr2, bookIds) = seedComparisonFixture()
             val catalog = env.repository.catalog
@@ -477,10 +487,12 @@ class DomainStreamsReviewFixesTest {
             try {
                 val initialHome =
                     vm.homeState.first {
-                        !it.isInitialLoading &&
-                            it.catalog.wantToReadPreview.firstOrNull()?.entry?.id == wtr2
+                        !it.isInitialLoading && it.catalog.wantToReadPreview.size == 2
                     }
-                assertEquals(wtr2, initialHome.catalog.wantToReadPreview.first().entry.id)
+                assertEquals(
+                    listOf(wtr1, wtr2),
+                    initialHome.catalog.wantToReadPreview.map { it.entry.id },
+                )
                 vm.queueState.first { !it.isInitialLoading }
                 val solvesBeforePoll = catalog.epCacheStats.componentSolves
 
@@ -488,10 +500,9 @@ class DomainStreamsReviewFixesTest {
                 dao.upsertFeed(FeedRow("feed-poll", "Poll Feed", "https://poll.example/rss"))
                 dao.upsertItem(samplePolledItem("polled-1", "feed-poll", "Fresh Polled Story"))
                 val afterPollHome = vm.homeState.first { it.inboxUnreadCount == 1 }
-                assertEquals(wtr2, afterPollHome.catalog.wantToReadPreview.first().entry.id)
-                assertTrue(
-                    afterPollHome.catalog.wantToReadPreview[0].mean >
-                        afterPollHome.catalog.wantToReadPreview[1].mean
+                assertEquals(
+                    listOf(wtr1, wtr2),
+                    afterPollHome.catalog.wantToReadPreview.map { it.entry.id },
                 )
                 val cachedTiers = catalog.peekCachedGlobalTiers(dao.getCatalogStamp())
                 assertNotNull(cachedTiers)
@@ -528,10 +539,9 @@ class DomainStreamsReviewFixesTest {
             val loaded = loadHomeDomainDataWithStatus(dao, catalog, RecentEntryCache())
             assertEquals(false, loaded.needsOutOfTxEpRefresh)
             assertEquals(1, loaded.data.inboxUnreadCount)
-            assertEquals(wtr2, loaded.data.catalog.wantToReadPreview.first().entry.id)
-            assertTrue(
-                loaded.data.catalog.wantToReadPreview[0].mean >
-                    loaded.data.catalog.wantToReadPreview[1].mean
+            assertEquals(
+                listOf(wtr1, wtr2),
+                loaded.data.catalog.wantToReadPreview.map { it.entry.id },
             )
             val stampAfterPoll = dao.getCatalogStamp()
             val cachedTiers = catalog.peekCachedGlobalTiers(stampAfterPoll)
@@ -574,7 +584,7 @@ class DomainStreamsReviewFixesTest {
         }
 
     @Test
-    fun `Home WTR preview surfaces active ranked entry behind more than ten removed top entries`() =
+    fun `Home Queue preview strictly preserves addedAt DESC even when older entries have EP comparisons`() =
         runTest {
             val catalog = env.repository.catalog
             val dao = env.database.dao()
@@ -636,8 +646,10 @@ class DomainStreamsReviewFixesTest {
                     vm.homeState.first {
                         !it.isInitialLoading && it.catalog.wantToReadPreview.size == 10
                     }
-                assertEquals(activeRanked, loaded.catalog.wantToReadPreview.first().entry.id)
-                assertTrue(newerUnranked.size == 11)
+                assertEquals(
+                    newerUnranked.asReversed().take(10),
+                    loaded.catalog.wantToReadPreview.map { it.entry.id },
+                )
             } finally {
                 homeJob.cancel()
             }

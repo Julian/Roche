@@ -91,7 +91,7 @@ fn test_cli_parses_media_catalog_ranking_and_draw_commands() {
     .unwrap();
     assert!(matches!(
         rank_cmd.command,
-        Some(Command::Rank(RankArgs { max_k: 4, recent: Some(10), .. }))
+        Some(Command::Rank(RankArgs { max_k: 4, recent: Some(10), kind: None, .. }))
     ));
 
     let draw_finish = Cli::try_parse_from([
@@ -170,6 +170,40 @@ fn test_cli_parses_media_catalog_ranking_and_draw_commands() {
                 json: true,
             },
         })
+    );
+}
+
+#[test]
+fn test_cli_parses_kind_filter_on_rank_and_show() {
+    let rank_queue_kind =
+        Cli::try_parse_from(["roche", "rank", "queue", "--want", "--kind", "movie"]).unwrap();
+    assert!(matches!(
+        rank_queue_kind.command,
+        Some(Command::Rank(RankArgs { ref target, want: true, ref kind, .. }))
+            if target == "queue" && kind.as_deref() == Some("movie")
+    ));
+
+    let show_queue_kind =
+        Cli::try_parse_from(["roche", "show", "queue", "--want", "--kind", "book"]).unwrap();
+    assert_eq!(
+        show_queue_kind.command,
+        Some(Command::Show {
+            target: "queue".to_owned(),
+            want: true,
+            kind: Some("book".to_owned()),
+        })
+    );
+
+    let unwant_one_arg = Cli::try_parse_from(["roche", "unwant", "Dune"]).unwrap();
+    assert_eq!(
+        unwant_one_arg.command,
+        Some(Command::Unwant { first: "Dune".to_owned(), second: None })
+    );
+
+    let unwant_two_arg = Cli::try_parse_from(["roche", "unwant", "movies", "Dune"]).unwrap();
+    assert_eq!(
+        unwant_two_arg.command,
+        Some(Command::Unwant { first: "movies".to_owned(), second: Some("Dune".to_owned()) })
     );
 }
 

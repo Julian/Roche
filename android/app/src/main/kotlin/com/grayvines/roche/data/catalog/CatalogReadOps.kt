@@ -2,10 +2,16 @@ package com.grayvines.roche.data.catalog
 
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
+import com.grayvines.roche.core.WANT_SLUG_PREFIX
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
+import com.grayvines.roche.core.WANT_TO_READ_SLUG
+import com.grayvines.roche.core.isLegacyWantCollectionId
+import com.grayvines.roche.core.legacyWantSlugForCollectionId
+import com.grayvines.roche.core.legacyWantSlugs
 import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.followMergedIdInDao
+import com.grayvines.roche.data.local.isDynamic
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
@@ -15,13 +21,56 @@ import com.grayvines.roche.ranking.RankClusterCandidate
 import java.util.Locale
 import kotlin.random.Random
 
-private const val WANT_SLUG_PREFIX = "want:"
 internal const val DEFAULT_DIARY_PAGE_SIZE = 100
 internal const val DEFAULT_ENTRY_DETAIL_LOGS_LIMIT = 50
 internal const val RECENT_DIARY_PREVIEW_LIMIT = 12
 private const val MAX_ISO_TS_BOUND = "\uFFFF"
 private const val MIN_DIARY_YEAR = 1
 private const val MAX_DIARY_YEAR = 9_998
+private val CANONICAL_QUEUE_ALIASES: Set<String> = setOf("queue", "read", WANT_TO_READ_SLUG)
+private val LEGACY_VERB_WANT_SUFFIXES: Set<String> =
+    setOf("read", "queue", "watch", "listen", "play")
+
+internal fun isCanonicalQueueAlias(raw: String): Boolean {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return false
+    if (clean == WANT_TO_READ_COLLECTION_ID || isLegacyWantCollectionId(clean)) return true
+    val norm = clean.lowercase(Locale.ROOT).replace('-', '_')
+    if (norm in CANONICAL_QUEUE_ALIASES) return true
+    if (!norm.startsWith(WANT_SLUG_PREFIX)) return false
+    val suffix = norm.removePrefix(WANT_SLUG_PREFIX)
+    return norm in legacyWantSlugs() ||
+        suffix in LEGACY_VERB_WANT_SUFFIXES ||
+        suffix == "read_books" ||
+        EntryKind.fromFlexibleAlias(suffix)?.takeIf { it != EntryKind.COLLECTION } != null
+}
+
+internal fun resolveImplicitWantKindFilter(idOrSlug: String): EntryKind? {
+    val clean = idOrSlug.trim()
+    if (clean.isEmpty() || clean == WANT_TO_READ_COLLECTION_ID) return null
+    val slug =
+        legacyWantSlugForCollectionId(clean) ?: clean.lowercase(Locale.ROOT).replace('-', '_')
+    if (!slug.startsWith(WANT_SLUG_PREFIX)) return null
+    val suffix = slug.removePrefix(WANT_SLUG_PREFIX)
+    return when {
+        suffix in LEGACY_VERB_WANT_SUFFIXES -> null
+        suffix == "read_books" -> EntryKind.BOOK
+        else -> EntryKind.fromFlexibleAlias(suffix)?.takeIf { it != EntryKind.COLLECTION }
+    }
+}
+
+internal fun formatKindFilteredCollectionTitle(
+    baseTitle: String,
+    kindFilter: EntryKind?,
+): String {
+    if (kindFilter == null) return baseTitle
+    val kindTitle = kindFilter.systemListTitle
+    return if (baseTitle.equals(kindTitle, ignoreCase = true)) {
+        baseTitle
+    } else {
+        "$baseTitle · $kindTitle"
+    }
+}
 
 internal suspend fun resolveCollectionSpecInDao(
     dao: RocheDao,
@@ -31,13 +80,10 @@ internal suspend fun resolveCollectionSpecInDao(
     if (clean.isEmpty()) return null
     val direct = dao.getCollectionSpecById(clean) ?: dao.getCollectionSpecBySlug(clean)
     if (direct != null) return direct
-    val normalizedSlug =
-        if (clean.startsWith(WANT_SLUG_PREFIX, ignoreCase = true)) {
-            val base = clean.substringAfter(':')
-            EntryKind.fromFlexibleAlias(base)?.let { "$WANT_SLUG_PREFIX${it.systemListSlug}" }
-        } else {
-            EntryKind.fromFlexibleAlias(clean)?.systemListSlug
-        }
+    if (isCanonicalQueueAlias(clean)) {
+        return dao.getCollectionSpecById(WANT_TO_READ_COLLECTION_ID)
+    }
+    val normalizedSlug = EntryKind.fromFlexibleAlias(clean)?.systemListSlug
     return normalizedSlug?.let { dao.getCollectionSpecBySlug(it) }
 }
 
@@ -178,6 +224,7 @@ internal suspend fun resolveProvisionalFocusRankInStoreDao(
     epScoreCache: EpScoreCache,
     collectionIdOrSlug: String,
     focusEntryId: String,
+    kindFilter: EntryKind? = null,
 ): ProvisionalFocusRank? =
     resolveEntrySettlementInStoreDao(
             dao = dao,
@@ -185,6 +232,7 @@ internal suspend fun resolveProvisionalFocusRankInStoreDao(
             entryId = focusEntryId,
             preferredCollectionIdOrSlug = collectionIdOrSlug,
             includeNeighbors = false,
+            kindFilter = kindFilter,
         )
         ?.takeIf { it.isCompared }
         ?.let {
@@ -203,6 +251,7 @@ internal suspend fun loadRankCandidatePoolSnapshotInStoreDao(
     collectionIdOrSlug: String,
     focusEntryId: String?,
     excludedSamplePadding: Int,
+    kindFilter: EntryKind? = null,
 ): RankCandidatePoolSnapshot? =
     resolveCollectionSpecInDao(dao, collectionIdOrSlug)?.let { spec ->
         loadRankCandidatePoolSnapshot(
@@ -211,6 +260,7 @@ internal suspend fun loadRankCandidatePoolSnapshotInStoreDao(
             epScoreCache = epScoreCache,
             focusEntryId = focusEntryId,
             excludedSamplePadding = excludedSamplePadding,
+            kindFilter = kindFilter,
         )
     }
 
@@ -238,14 +288,19 @@ internal suspend fun resolveCollectionRankMetaInDao(
     epScoreCache: EpScoreCache,
     collectionIdOrSlug: String,
     includeMemberCount: Boolean,
+    kindFilter: EntryKind? = null,
 ): CollectionRankMeta? =
     resolveCollectionSpecInDao(dao, collectionIdOrSlug)?.let { spec ->
         val role = CollectionRole.fromWireValue(spec.role)
         val isPriorityScoped =
             role == CollectionRole.WANT || spec.collectionId == UP_NEXT_COLLECTION_ID
+        val isMixedKindManualList =
+            !spec.isDynamic &&
+                !isPriorityScoped &&
+                isMixedKindManualCollection(dao, spec, epScoreCache)
         val memberCount =
             if (includeMemberCount) {
-                resolveCollectionMemberCount(dao, spec, epScoreCache)
+                resolveCollectionMemberCount(dao, spec, epScoreCache, kindFilter)
             } else {
                 0
             }
@@ -255,8 +310,14 @@ internal suspend fun resolveCollectionRankMetaInDao(
             title = lookupSpecTitleInDao(dao, spec),
             scopeCollectionId = spec.collectionId.takeIf { isPriorityScoped },
             memberCount = memberCount,
+            isMixedKindManualList = isMixedKindManualList,
         )
     }
+
+internal suspend fun resolveEntryKindInDao(dao: RocheDao, entryId: String): EntryKind? {
+    val resolved = followMergedIdInDao(dao, entryId) ?: entryId.trim()
+    return dao.getEntryById(resolved)?.let { EntryKind.fromWireValue(it.kind) }
+}
 
 internal suspend fun resolveEntrySystemListSlugInDao(dao: RocheDao, entryId: String): String? {
     val resolved = followMergedIdInDao(dao, entryId) ?: entryId.trim()
@@ -269,6 +330,7 @@ internal suspend fun resolveEntrySettlementInStoreDao(
     entryId: String,
     preferredCollectionIdOrSlug: String?,
     includeNeighbors: Boolean,
+    kindFilter: EntryKind? = null,
 ): RankSettlementSummary? {
     val resolved = followMergedIdInDao(dao, entryId) ?: entryId
     val preferredSpec = preferredCollectionIdOrSlug?.let { resolveCollectionSpecInDao(dao, it) }
@@ -278,7 +340,8 @@ internal suspend fun resolveEntrySettlementInStoreDao(
     }
     val targetSpec = preferredSpec ?: fallbackSpec
     return targetSpec?.let { spec ->
-        val specTitle = lookupSpecTitleInDao(dao, spec)
+        val specTitle =
+            formatKindFilteredCollectionTitle(lookupSpecTitleInDao(dao, spec), kindFilter)
         resolveEntrySettlementFromDao(
             dao = dao,
             entryId = resolved,
@@ -286,6 +349,7 @@ internal suspend fun resolveEntrySettlementInStoreDao(
             specTitle = specTitle,
             epScoreCache = epScoreCache,
             includeNeighbors = includeNeighbors,
+            kindFilter = kindFilter,
         )
     }
 }

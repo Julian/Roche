@@ -593,4 +593,164 @@ describe('RankSessionController', () => {
       vi.useRealTimers();
     }
   });
+
+  it('threads kind param into rankSession, title, and preserves it across submit, skip, resize, and undo', async () => {
+    const wantPayload = makeSessionPayload({
+      collection: {
+        id: '2ef71101-a716-5331-9515-cb7b5ce8b3c3',
+        title: 'Queue',
+        slug: 'want:read',
+        summary: null,
+        kind: 'collection',
+        role: 'want',
+        rule_json: null,
+        color: null,
+        member_count: 6,
+        comparison_count: 0,
+        has_generator: false,
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      },
+      want: true,
+      is_priority_scope: true,
+      kind_filter: 'movie',
+      total_rows: 6,
+      cluster: [makeEntry('m1', 'Stalker'), makeEntry('m2', 'Solaris')],
+      priority_ids: ['m1', 'm2'],
+    });
+    const sessionSpy = vi.spyOn(endpoints.catalog, 'rankSession').mockResolvedValue(wantPayload);
+    const submitSpy = vi.spyOn(endpoints.catalog, 'submitRank').mockResolvedValueOnce({
+      comparison: {
+        id: 'cmp-kind-1',
+        ts: '2026-12-29T00:00:00Z',
+        scope_collection_id: '2ef71101-a716-5331-9515-cb7b5ce8b3c3',
+        ordering: [['m1'], ['m2']],
+        created_at: '2026-12-29T00:00:00Z',
+      },
+      next_covered: 'm1.m2',
+      next_excluded: '',
+      undo_excluded: null,
+      want: true,
+    });
+    vi.spyOn(endpoints.catalog, 'undoComparison').mockResolvedValueOnce(undefined);
+    const setTitleSpy = vi.spyOn(router, 'setTitle').mockImplementation(() => {});
+    const navSpy = vi.spyOn(router, 'navigate').mockImplementation((url) => {
+      const parsed = new URL(url, 'https://roche.example');
+      setRouterLocation(parsed.pathname, parsed.search);
+    });
+
+    setRouterLocation('/rank/queue', '?want=true&kind=movie');
+    const ctrl = new RankSessionController({
+      getSlug: () => 'queue',
+      afterUpdate: async () => {},
+    });
+    await ctrl.loadSession();
+
+    expect(sessionSpy).toHaveBeenCalledWith(
+      'queue',
+      expect.objectContaining({ want: true, kind: 'movie' }),
+      expect.any(AbortSignal),
+    );
+    expect(setTitleSpy).toHaveBeenCalledWith('Prioritize: Queue (Movies)');
+    expect(ctrl.buildRankUrl({ done: true })).toBe('/rank/queue?want=true&kind=movie&done=true');
+
+    // Resize > loadedMaxK preserves kind
+    ctrl.handleSelectSize(4);
+    expect(navSpy.mock.calls.at(-1)![0]).toContain('kind=movie');
+    expect(navSpy.mock.calls.at(-1)![0]).toContain('k=4');
+
+    // Reload and submit preserves kind
+    await ctrl.loadSession();
+    await ctrl.handleSubmitComparison();
+    expect(submitSpy).toHaveBeenCalledWith(
+      'queue',
+      expect.objectContaining({ want: true }),
+    );
+    const afterSubmitUrl = navSpy.mock.calls.at(-1)![0];
+    expect(afterSubmitUrl).toContain('want=true');
+    expect(afterSubmitUrl).toContain('kind=movie');
+    expect(afterSubmitUrl).toContain('undo_comp=cmp-kind-1');
+
+    // Skip preserves kind
+    await ctrl.loadSession();
+    ctrl.handleSkip();
+    const afterSkipUrl = navSpy.mock.calls.at(-1)![0];
+    expect(afterSkipUrl).toContain('want=true');
+    expect(afterSkipUrl).toContain('kind=movie');
+
+    // Undo preserves kind
+    await ctrl.loadSession();
+    await ctrl.handleUndoComparison();
+    const afterUndoUrl = navSpy.mock.calls.at(-1)![0];
+    expect(afterUndoUrl).toContain('want=true');
+    expect(afterUndoUrl).toContain('kind=movie');
+
+    // Unfiltered queue sets plain Prioritize: Queue title
+    setRouterLocation('/rank/queue', '?want=true');
+    sessionSpy.mockResolvedValueOnce({ ...wantPayload, kind_filter: null });
+    await ctrl.loadSession();
+    expect(setTitleSpy).toHaveBeenLastCalledWith('Prioritize: Queue');
+  });
+
+  it('supports kind-filtered non-want lists and sets clean error state + title on /rank/starred or mixed-kind 400', async () => {
+    const nonWantKindPayload = makeSessionPayload({
+      want: false,
+      kind_filter: 'book',
+      total_rows: 6,
+    });
+    const sessionSpy = vi
+      .spyOn(endpoints.catalog, 'rankSession')
+      .mockResolvedValueOnce(nonWantKindPayload);
+    const setTitleSpy = vi.spyOn(router, 'setTitle').mockImplementation(() => {});
+    const navSpy = vi.spyOn(router, 'navigate').mockImplementation((url) => {
+      const parsed = new URL(url, 'https://roche.example');
+      setRouterLocation(parsed.pathname, parsed.search);
+    });
+
+    setRouterLocation('/rank/design-classics', '?kind=book');
+    const ctrl = new RankSessionController({
+      getSlug: () => 'design-classics',
+      afterUpdate: async () => {},
+    });
+    await ctrl.loadSession();
+    expect(sessionSpy).toHaveBeenCalledWith(
+      'design-classics',
+      expect.objectContaining({ kind: 'book', want: undefined }),
+      expect.any(AbortSignal),
+    );
+    expect(setTitleSpy).toHaveBeenCalledWith('Rank: Design Classics (Books)');
+    ctrl.handleSkip();
+    expect(navSpy.mock.calls.at(-1)![0]).toContain('kind=book');
+
+    // /rank/starred 400 error -> exposes errorMsg and resets title to Rank
+    sessionSpy.mockRejectedValueOnce(
+      new ApiError({ status: 400, message: 'Starred cannot be ranked.' }),
+    );
+    setRouterLocation('/rank/starred', '');
+    const starredCtrl = new RankSessionController({
+      getSlug: () => 'starred',
+      afterUpdate: async () => {},
+    });
+    await starredCtrl.loadSession();
+    expect(starredCtrl.errorMsg).toBe('Starred cannot be ranked.');
+    expect(setTitleSpy).toHaveBeenLastCalledWith('Rank');
+
+    // Mixed-kind 400 error
+    sessionSpy.mockRejectedValueOnce(
+      new ApiError({
+        status: 400,
+        message: 'Mixed-kind lists cannot be ranked across types; specify a kind filter.',
+      }),
+    );
+    setRouterLocation('/rank/mixed-custom', '');
+    const mixedCtrl = new RankSessionController({
+      getSlug: () => 'mixed-custom',
+      afterUpdate: async () => {},
+    });
+    await mixedCtrl.loadSession();
+    expect(mixedCtrl.errorMsg).toBe(
+      'Mixed-kind lists cannot be ranked across types; specify a kind filter.',
+    );
+    expect(setTitleSpy).toHaveBeenLastCalledWith('Rank');
+  });
 });

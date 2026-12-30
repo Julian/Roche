@@ -50,7 +50,6 @@ import kotlinx.coroutines.test.setMain
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -71,7 +70,7 @@ class YoutubeQueueAndUiRoutingTest {
     }
 
     @Test
-    fun `addUrlToWantToRead routes videos to want videos, canonicalizes URL, and STATUS_EXPR keeps them unarchived`() =
+    fun `addUrlToWantToRead routes videos to canonical Queue, canonicalizes URL, and STATUS_EXPR keeps them unarchived`() =
         runTest {
             val env = TestRocheEnv(tempDir, "yt_queue_save.preferences_pb")
             try {
@@ -82,20 +81,18 @@ class YoutubeQueueAndUiRoutingTest {
                         inputUrl = "https://youtu.be/dQw4w9WgXcQ?si=track",
                         titleOverride = "Queued Talk",
                     )
-                assertEquals("Want: Videos", saved.queueTitle)
+                assertEquals("Queue", saved.queueTitle)
+                assertEquals(WANT_TO_READ_COLLECTION_ID, saved.queueCollectionId)
 
-                val wantVideos = dao.getCollectionSpecBySlug("want:videos")
-                assertNotNull(wantVideos)
-                val videoMembers = dao.getCollectionMemberships(wantVideos!!.collectionId)
-                assertEquals(1, videoMembers.size)
-                assertTrue(dao.getCollectionMemberships(WANT_TO_READ_COLLECTION_ID).isEmpty())
+                assertEquals(null, dao.getCollectionSpecBySlug("want:videos"))
+                val queueMembers = dao.getCollectionMemberships(WANT_TO_READ_COLLECTION_ID)
+                assertEquals(1, queueMembers.size)
 
-                val entryId = videoMembers.single().entryId
+                val entryId = queueMembers.single().entryId
                 val item = dao.getItemById(entryId)!!
                 assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", item.url)
 
-                // Even after marking readAt, STATUS_EXPR keeps queued want:videos entries
-                // unarchived.
+                // Even after marking readAt, STATUS_EXPR keeps queued video entries unarchived.
                 dao.setItemReadAt(entryId, "2026-06-01T10:00:00Z")
                 assertEquals("unread", dao.getItemById(entryId)?.status)
                 assertTrue(entryId in dao.getAllWantEntryIds())
@@ -105,58 +102,56 @@ class YoutubeQueueAndUiRoutingTest {
         }
 
     @Test
-    fun `BoardDaoOps queues YouTube video into want videos and clears it on finish`() = runTest {
-        val env = TestRocheEnv(tempDir, "yt_board_queue.preferences_pb")
-        try {
-            val dao = env.database.dao()
-            val board =
-                dao.createOrReactivateBoardInTx(
-                    adapterType = BoardAdapterType.HACKER_NEWS,
-                    sourceKey = "top",
-                    sourceUrl = "https://news.ycombinator.com/",
-                    sourceConfigJson = """{"section":"top"}""",
-                    title = "HN Top",
-                    defaultTitle = "HN Top",
-                    orderMode = "ranked",
-                    pollInterval = 30,
+    fun `BoardDaoOps queues YouTube video into canonical Queue and clears it on finish`() =
+        runTest {
+            val env = TestRocheEnv(tempDir, "yt_board_queue.preferences_pb")
+            try {
+                val dao = env.database.dao()
+                val board =
+                    dao.createOrReactivateBoardInTx(
+                        adapterType = BoardAdapterType.HACKER_NEWS,
+                        sourceKey = "top",
+                        sourceUrl = "https://news.ycombinator.com/",
+                        sourceConfigJson = """{"section":"top"}""",
+                        title = "HN Top",
+                        defaultTitle = "HN Top",
+                        orderMode = "ranked",
+                        pollInterval = 30,
+                    )
+                val boardItem = buildBoardVideoItem(board.id)
+                val queued =
+                    dao.promoteBoardItemInTx(
+                        BoardPromoteParams(
+                            board = board,
+                            item = boardItem,
+                            action = BoardPromoteAction.QUEUE,
+                        )
+                    )
+                assertEquals("Queue", queued.result.queueTitle)
+                assertEquals(null, dao.getCollectionSpecBySlug("want:videos"))
+                assertTrue(
+                    dao.hasCollectionMembership(WANT_TO_READ_COLLECTION_ID, queued.result.entryId) >
+                        0
                 )
-            val boardItem = buildBoardVideoItem(board.id)
-            val queued =
+
                 dao.promoteBoardItemInTx(
                     BoardPromoteParams(
                         board = board,
                         item = boardItem,
-                        action = BoardPromoteAction.QUEUE,
+                        action = BoardPromoteAction.FINISH,
                     )
                 )
-            assertEquals("Want: Videos", queued.result.queueTitle)
-            val wantVideos = dao.getCollectionSpecBySlug("want:videos")!!
-            assertTrue(
-                dao.hasCollectionMembership(wantVideos.collectionId, queued.result.entryId) > 0
-            )
-            assertEquals(
-                0,
-                dao.hasCollectionMembership(WANT_TO_READ_COLLECTION_ID, queued.result.entryId),
-            )
-
-            dao.promoteBoardItemInTx(
-                BoardPromoteParams(
-                    board = board,
-                    item = boardItem,
-                    action = BoardPromoteAction.FINISH,
+                assertEquals(
+                    0,
+                    dao.hasCollectionMembership(WANT_TO_READ_COLLECTION_ID, queued.result.entryId),
                 )
-            )
-            assertEquals(
-                0,
-                dao.hasCollectionMembership(wantVideos.collectionId, queued.result.entryId),
-            )
-        } finally {
-            env.close()
+            } finally {
+                env.close()
+            }
         }
-    }
 
     @Test
-    fun `MainViewModel ToggleWantToRead queues video into want videos with Want Videos snackbar`() =
+    fun `MainViewModel ToggleWantToRead queues video into canonical Queue with Queue snackbar`() =
         runTest {
             val env = TestRocheEnv(tempDir, "yt_vm_toggle.preferences_pb")
             val dao = env.database.dao()
@@ -172,13 +167,13 @@ class YoutubeQueueAndUiRoutingTest {
 
                 viewModel.dispatch(MainAction.ToggleWantToRead("yt-inbox-1"))
                 val updated =
-                    viewModel.shellState.first { state ->
-                        state.statusBanner == "Added to Want: Videos"
-                    }
+                    viewModel.shellState.first { state -> state.statusBanner == "Added to Queue" }
 
-                val wantVideos = dao.getCollectionSpecBySlug("want:videos")!!
-                assertTrue(dao.hasCollectionMembership(wantVideos.collectionId, "yt-inbox-1") > 0)
-                assertEquals("Added to Want: Videos", updated.statusBanner)
+                assertEquals(null, dao.getCollectionSpecBySlug("want:videos"))
+                assertTrue(
+                    dao.hasCollectionMembership(WANT_TO_READ_COLLECTION_ID, "yt-inbox-1") > 0
+                )
+                assertEquals("Added to Queue", updated.statusBanner)
                 inboxJob.cancel()
                 shellJob.cancel()
             } finally {

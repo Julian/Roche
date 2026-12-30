@@ -536,6 +536,12 @@ describeRocheA11y('Roche Web Accessibility — Visual Surfaces, Shortcuts & Link
     }
 
     await gotoAndAssertOk(page, baseUrl, '/lists/starred', '/lists/starred');
+    // Starred never shows cross-type global ranking controls even with 4+ mixed-kind starred items
+    await expect(page.locator('a[href^="/rank/"]')).toHaveCount(0);
+    await expect(page.locator('aside.lists-rail h3', { hasText: 'Ranking' })).toHaveCount(0);
+    await expect(
+      page.locator('aside.lists-rail h3', { hasText: 'Tier Distribution' }),
+    ).toHaveCount(0);
     const starredSwitch = page.locator('[aria-label="List view mode"]');
     await expect(starredSwitch).toHaveAttribute('data-view-mode', 'list');
     await page.locator('[aria-label="Filter by media type"] a', { hasText: /^Album/ }).click();
@@ -582,7 +588,7 @@ describeRocheA11y('Roche Web Accessibility — Visual Surfaces, Shortcuts & Link
     await expect(starredSwitch).toHaveAttribute('data-view-mode', 'list');
   });
 
-  test('QueuePage Want queues support List · Grid + Labels + Columns with Finish/Remove, touch-safe cover-wall actions, & zero overflow', async ({
+  test('Unified QueuePage supports List · Grid + Labels + Columns with Finish/Remove, touch-safe cover-wall actions, & zero overflow', async ({
     page,
   }) => {
     await ctx.authenticatePage(page);
@@ -593,18 +599,17 @@ describeRocheA11y('Roche Web Accessibility — Visual Surfaces, Shortcuts & Link
 
     await gotoAndAssertOk(page, baseUrl, '/queue', '/queue');
 
-    const wantSection = page.locator('section.queue-section[data-want-queue-id]', {
-      hasText: 'Want to Read (Books)',
-    });
-    const wantSwitch = wantSection.locator('[aria-label="Want to Read (Books) view mode"]');
-    await expect(wantSwitch).toHaveAttribute('data-view-mode', 'list');
+    await expect(page.locator('.queue-pill-strip')).toHaveCount(0);
+    await expect(page.locator('[data-want-queue-id]')).toHaveCount(0);
+    const queueSwitch = page.locator('[aria-label="Queue view mode"]');
+    await expect(queueSwitch).toHaveAttribute('data-view-mode', 'list');
     await expect(page.locator('.queue-item-row').first()).toBeVisible();
 
-    // v shortcut toggles the visible Want queue (list -> grid -> list) and ignores search input
+    // v shortcut toggles the unified Queue (list -> grid -> list) and ignores search input
     await page.keyboard.press('v');
-    await expect(wantSwitch).toHaveAttribute('data-view-mode', 'grid');
+    await expect(queueSwitch).toHaveAttribute('data-view-mode', 'grid');
     await page.keyboard.press('v');
-    await expect(wantSwitch).toHaveAttribute('data-view-mode', 'list');
+    await expect(queueSwitch).toHaveAttribute('data-view-mode', 'list');
 
     const queueSearch = page.locator('#queue-filter-input');
     await queueSearch.focus();
@@ -612,7 +617,7 @@ describeRocheA11y('Roche Web Accessibility — Visual Surfaces, Shortcuts & Link
     await expect(queueSearch).toHaveValue('v');
     await queueSearch.fill('');
     await queueSearch.blur();
-    await expect(wantSwitch).toHaveAttribute('data-view-mode', 'list');
+    await expect(queueSwitch).toHaveAttribute('data-view-mode', 'list');
 
     // Add disposable books to test Finish -> Rank & Remove inside labeled and wall Grid modes
     for (const title of [tempBookTitle, tempWallBookTitle]) {
@@ -627,15 +632,10 @@ describeRocheA11y('Roche Web Accessibility — Visual Surfaces, Shortcuts & Link
       ]);
     }
 
-    const tempQueueSection = page.locator('section.queue-section[data-want-queue-id]', {
-      hasText: 'Want: Book',
-    });
-    const tempQueueSwitch = tempQueueSection.locator('[aria-label="Want: Book view mode"]');
-    await wantSwitch.locator('[data-view-option="grid"]').click();
-    await tempQueueSwitch.locator('[data-view-option="grid"]').click();
-    await expect(page.locator('[data-queue-view="grid"][data-grid-labels="on"]').first()).toBeVisible();
-    await assertNoHorizontalOverflow(page, '/queue (want labeled grid, light)');
-    await assertAccessible(page, '/queue (want labeled grid, light)');
+    await queueSwitch.locator('[data-view-option="grid"]').click();
+    await expect(page.locator('[data-queue-view="grid"][data-grid-labels="on"]')).toBeVisible();
+    await assertNoHorizontalOverflow(page, '/queue (labeled grid, light)');
+    await assertAccessible(page, '/queue (labeled grid, light)');
 
     const tempTile = page.locator('.want-tile.is-grid', { hasText: tempBookTitle });
     await expect(tempTile).toBeVisible();
@@ -654,22 +654,21 @@ describeRocheA11y('Roche Web Accessibility — Visual Surfaces, Shortcuts & Link
 
     // Dark mode labeled Grid + cover-wall checks
     await withDarkTheme(page, async () => {
-      await assertNoHorizontalOverflow(page, '/queue (want labeled grid, dark)');
-      await assertAccessible(page, '/queue (want labeled grid, dark)');
+      await assertNoHorizontalOverflow(page, '/queue (labeled grid, dark)');
+      await assertAccessible(page, '/queue (labeled grid, dark)');
 
-      // Toggle Labels OFF on both queues -> verify touch-safe pointer-events: none until focused
-      await wantSection.locator('[data-grid-labels-toggle]').click();
-      await tempQueueSection.locator('[data-grid-labels-toggle]').click();
-      await expect(page.locator('[data-queue-view="grid"][data-grid-labels="off"]').first()).toBeVisible();
+      // Toggle Labels OFF -> verify touch-safe pointer-events: none until focused
+      await page.locator('[data-grid-labels-toggle]').click();
+      await expect(page.locator('[data-queue-view="grid"][data-grid-labels="off"]')).toBeVisible();
       const wallActions = page.locator('.want-gallery-actions').first();
       await expect(wallActions).toHaveCSS('pointer-events', 'none');
-      await assertNoHorizontalOverflow(page, '/queue (want wall, dark)');
-      await assertAccessible(page, '/queue (want wall, dark)');
+      await assertNoHorizontalOverflow(page, '/queue (wall, dark)');
+      await assertAccessible(page, '/queue (wall, dark)');
 
       await page.locator('.want-gallery-cover-link').first().focus();
       await flushCssTransitions(page);
       await expect(wallActions).toHaveCSS('pointer-events', 'auto');
-      await assertAccessible(page, '/queue (want wall focused, dark)');
+      await assertAccessible(page, '/queue (wall focused, dark)');
 
       // Finish -> Rank focus retention + visible finished scrim when Labels are OFF
       const tempWallTile = page.locator('.want-tile.is-gallery', {
@@ -697,18 +696,18 @@ describeRocheA11y('Roche Web Accessibility — Visual Surfaces, Shortcuts & Link
         'pointer-events',
         'auto',
       );
-      await assertAccessible(page, '/queue (want wall finished state, dark)');
+      await assertAccessible(page, '/queue (wall finished state, dark)');
       await tempWallTile.locator('button[data-queue-action="dismiss"]').click();
       await expect(tempWallTile).toHaveCount(0);
     });
 
     // Light mode wall check
-    await assertNoHorizontalOverflow(page, '/queue (want wall, light)');
-    await assertAccessible(page, '/queue (want wall, light)');
+    await assertNoHorizontalOverflow(page, '/queue (wall, light)');
+    await assertAccessible(page, '/queue (wall, light)');
 
-    // Restore Labels ON & return Want queue to default List
-    await wantSection.locator('[data-grid-labels-toggle]').click();
-    await wantSwitch.locator('[data-view-option="list"]').click();
+    // Restore Labels ON & return Queue to default List
+    await page.locator('[data-grid-labels-toggle]').click();
+    await queueSwitch.locator('[data-view-option="list"]').click();
     await expect(page.locator('.queue-item-row').first()).toBeVisible();
   });
 
@@ -787,7 +786,7 @@ describeRocheA11y('Roche Web Accessibility — Visual Surfaces, Shortcuts & Link
     expect(new URL(page.url()).searchParams.get('view')).toBeNull();
   });
 
-  test('Multi-queue v shortcut preserves focused-queue targeting across presses & Movie/Book hero uses true 2:3 poster aspect', async ({
+  test('Kind-scoped Queue view defaults apply per selected Type & Movie/Book hero uses true 2:3 poster aspect', async ({
     page,
   }) => {
     await ctx.authenticatePage(page);
@@ -811,75 +810,49 @@ describeRocheA11y('Roche Web Accessibility — Visual Surfaces, Shortcuts & Link
     }
 
     await gotoAndAssertOk(page, baseUrl, '/queue', '/queue');
-    const booksSection = page.locator('section.queue-section[data-want-queue-id]', {
-      hasText: 'Want to Read (Books)',
-    });
-    const podcastsSection = page.locator('section.queue-section[data-want-queue-id]', {
-      hasText: 'Architecture FM',
-    });
-    const albumsSection = page.locator('section.queue-section[data-want-queue-id]', {
-      hasText: 'In a Silent Way',
-    });
-    const artistsSection = page.locator('section.queue-section[data-want-queue-id]', {
-      hasText: 'Bill Evans',
-    });
-    await expect(booksSection).toBeVisible();
-    await expect(podcastsSection).toBeVisible();
-    await expect(albumsSection).toBeVisible();
-    await expect(artistsSection).toBeVisible();
+    const queueSwitch = page.locator('[aria-label="Queue view mode"]');
+    const kindSelect = page.locator('#queue-kind');
+    await expect(kindSelect).toBeVisible();
 
-    const booksSwitch = booksSection.locator('.view-mode-switch');
-    const podcastsSwitch = podcastsSection.locator('.view-mode-switch');
-    const albumsSwitch = albumsSection.locator('.view-mode-switch');
-    const artistsSwitch = artistsSection.locator('.view-mode-switch');
+    // Mixed All Queue defaults to List with all kinds visible in one unified list
+    await expect(queueSwitch).toHaveAttribute('data-view-mode', 'list');
+    await expect(page.locator('.queue-item-row', { hasText: 'Architecture FM' })).toBeVisible();
+    await expect(page.locator('.queue-item-row', { hasText: 'In a Silent Way' })).toBeVisible();
+    await expect(page.locator('.queue-item-row', { hasText: 'Bill Evans' })).toBeVisible();
+    await assertNoHorizontalOverflow(page, '/queue (mixed unified list, light)');
+    await assertAccessible(page, '/queue (mixed unified list, light)');
 
-    // Cross-stack defaults: want:book -> List; want:podcasts & want:albums -> Grid (labels OFF);
-    // want:artists -> Grid (labels ON) with circular artist portrait
-    await expect(booksSwitch).toHaveAttribute('data-view-mode', 'list');
-    await expect(podcastsSwitch).toHaveAttribute('data-view-mode', 'grid');
-    await expect(podcastsSection.locator('[data-queue-view="grid"][data-grid-labels="off"]')).toBeVisible();
-    await expect(podcastsSection.locator('.want-caption')).toHaveCount(0);
-    await expect(albumsSwitch).toHaveAttribute('data-view-mode', 'grid');
-    await expect(albumsSection.locator('[data-queue-view="grid"][data-grid-labels="off"]')).toBeVisible();
-    await expect(albumsSection.locator('.want-caption')).toHaveCount(0);
-    await expect(artistsSwitch).toHaveAttribute('data-view-mode', 'grid');
-    await expect(artistsSection.locator('[data-queue-view="grid"][data-grid-labels="on"]')).toBeVisible();
+    // Filtering to Podcast Show defaults to Grid (labels OFF) and v shortcut preserves labels OFF
+    await kindSelect.selectOption('podcast');
+    await expect(queueSwitch).toHaveAttribute('data-view-mode', 'grid');
+    await expect(page.locator('[data-queue-view="grid"][data-grid-labels="off"]')).toBeVisible();
+    await expect(page.locator('.want-caption')).toHaveCount(0);
+    await page.locator('.want-gallery-cover-link').first().focus();
+    await page.keyboard.press('v');
+    await expect(queueSwitch).toHaveAttribute('data-view-mode', 'list');
+    await page.keyboard.press('v');
+    await expect(queueSwitch).toHaveAttribute('data-view-mode', 'grid');
+    await expect(page.locator('[data-queue-view="grid"][data-grid-labels="off"]')).toBeVisible();
+
+    // Filtering to Album defaults to Grid (labels OFF)
+    await kindSelect.selectOption('album');
+    await expect(queueSwitch).toHaveAttribute('data-view-mode', 'grid');
+    await expect(page.locator('[data-queue-view="grid"][data-grid-labels="off"]')).toBeVisible();
+    await expect(page.locator('.want-caption')).toHaveCount(0);
+
+    // Filtering to Artist defaults to Grid (labels ON) with circular artist portrait frame
+    await kindSelect.selectOption('artist');
+    await expect(queueSwitch).toHaveAttribute('data-view-mode', 'grid');
+    await expect(page.locator('[data-queue-view="grid"][data-grid-labels="on"]')).toBeVisible();
     await expect(
-      artistsSection.locator('.want-tile.is-circular-artist .art-frame.is-circular').first(),
+      page.locator('.want-tile.is-circular-artist .art-frame.is-circular').first(),
     ).toBeVisible();
-    await assertNoHorizontalOverflow(page, '/queue (multi-queue defaults, light)');
-    await assertAccessible(page, '/queue (multi-queue defaults, light)');
+    await assertNoHorizontalOverflow(page, '/queue?kind=artist (circular grid, light)');
+    await assertAccessible(page, '/queue?kind=artist (circular grid, light)');
 
-    // Focus an item inside want:podcasts and press v TWICE:
-    // ONLY want:podcasts toggles grid -> list -> grid (preserving labels OFF!) while siblings stay untouched
-    await podcastsSection.locator('.want-gallery-cover-link').first().focus();
-    await page.keyboard.press('v');
-    await expect(podcastsSwitch).toHaveAttribute('data-view-mode', 'list');
-    await expect(booksSwitch).toHaveAttribute('data-view-mode', 'list');
-    await expect(albumsSwitch).toHaveAttribute('data-view-mode', 'grid');
-    await expect(artistsSwitch).toHaveAttribute('data-view-mode', 'grid');
-
-    const activeQueueIdAfterFirst = await page.evaluate(
-      () =>
-        document.activeElement?.closest<HTMLElement>('[data-want-queue-id]')?.dataset.wantQueueId ??
-        null,
-    );
-    const podcastsQueueId = await podcastsSection.getAttribute('data-want-queue-id');
-    expect(activeQueueIdAfterFirst).toBe(podcastsQueueId);
-
-    await page.keyboard.press('v');
-    await expect(podcastsSwitch).toHaveAttribute('data-view-mode', 'grid');
-    await expect(podcastsSection.locator('[data-queue-view="grid"][data-grid-labels="off"]')).toBeVisible();
-    await expect(booksSwitch).toHaveAttribute('data-view-mode', 'list');
-    await expect(albumsSwitch).toHaveAttribute('data-view-mode', 'grid');
-    await expect(artistsSwitch).toHaveAttribute('data-view-mode', 'grid');
-
-    const activeQueueIdAfterSecond = await page.evaluate(
-      () =>
-        document.activeElement?.closest<HTMLElement>('[data-want-queue-id]')?.dataset.wantQueueId ??
-        null,
-    );
-    expect(activeQueueIdAfterSecond).toBe(podcastsQueueId);
+    // Returning to All types restores List default
+    await kindSelect.selectOption('all');
+    await expect(queueSwitch).toHaveAttribute('data-view-mode', 'list');
 
     // 2. Movie/Book/TV/Game EntryHero renders portrait poster artwork at true 2:3 aspect (height/width ≈ 1.5)
     const posterUrl = `${baseUrl}/__test-poster-ratio.png`;

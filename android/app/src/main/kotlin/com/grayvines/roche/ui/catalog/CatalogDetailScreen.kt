@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.deriveYoutubeFeedExternalUrl
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.isLocalPdfUrl
@@ -1227,7 +1228,13 @@ internal fun buildLogExistingEntryAction(
     )
 
 internal fun canRankAppearance(appearance: CatalogListAppearance): Boolean =
-    if (appearance.rank != null) appearance.totalCount >= 2 else appearance.totalCount >= 1
+    if (appearance.collectionId == STARRED_COLLECTION_ID) {
+        false
+    } else if (appearance.rank != null) {
+        appearance.totalCount >= 2
+    } else {
+        appearance.totalCount >= 1
+    }
 
 internal fun startFocusedRank(
     appearance: CatalogListAppearance?,

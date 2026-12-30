@@ -64,10 +64,6 @@ internal class QueueDestinationController(
                             queueDomainFlow
                                 .map { it?.catalog?.wantQueues.orEmpty() }
                                 .distinctUntilChanged(),
-                        selectedWantCollectionIdFlow =
-                            env.transientState
-                                .map { it.selectedWantCollectionId }
-                                .distinctUntilChanged(),
                     )
                     .onStart { emit(catalogCollectionFeature.activeWantQueueState.value) }
                     .distinctUntilChanged(),
@@ -112,15 +108,12 @@ internal class QueueDestinationController(
         combine(
                 queueAndOptFlow,
                 env.redactedSettingsForUi,
-                env.transientState.map { it.selectedWantCollectionId }.distinctUntilChanged(),
                 activeWantQueueMetaFlow,
                 env.inboxFeedsFeature.isManualRefreshing,
-            ) { queueAndOpt, settings, selectedWantCollectionId, wantQueueMeta, isManualRefreshing
-                ->
+            ) { queueAndOpt, settings, wantQueueMeta, isManualRefreshing ->
                 assembleState(
                     queueAndOpt = queueAndOpt,
                     settings = settings,
-                    selectedWantCollectionId = selectedWantCollectionId,
                     wantQueueMeta = wantQueueMeta,
                     isManualRefreshing = isManualRefreshing,
                 ) to queueAndOpt.first.second
@@ -138,8 +131,6 @@ internal class QueueDestinationController(
                                 env.transientState.value.optimisticArchives,
                             ),
                         settings = env.currentRedactedSettings(),
-                        selectedWantCollectionId =
-                            env.transientState.value.selectedWantCollectionId,
                         wantQueueMeta =
                             ActiveWantQueueMeta(
                                 wantQueue = catalogCollectionFeature.activeWantQueueState.value
@@ -160,7 +151,6 @@ internal class QueueDestinationController(
                 Map<String, OptimisticEntryTriagePatch>,
             >,
         settings: Settings,
-        selectedWantCollectionId: String?,
         wantQueueMeta: ActiveWantQueueMeta,
         isManualRefreshing: Boolean,
     ): QueueUiState {
@@ -170,7 +160,6 @@ internal class QueueDestinationController(
         if (data == null) {
             return QueueUiState(
                 isInitialLoading = true,
-                selectedWantCollectionId = selectedWantCollectionId,
                 activeWantQueue = activeWantQueue,
                 feedTitleByEntryId = wantQueueMeta.feedTitleByEntryId,
                 isManualRefreshing = isManualRefreshing,
@@ -208,7 +197,6 @@ internal class QueueDestinationController(
             queueEntries = effectiveQueue,
             catalog = data.catalog,
             inProgressItems = computeInProgressItems(effectiveInProgressReader, effectiveStarted),
-            selectedWantCollectionId = selectedWantCollectionId,
             activeWantQueue = activeWantQueue,
             readableEntryIds = readableIds,
             feedTitleByEntryId =

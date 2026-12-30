@@ -5,7 +5,6 @@
   import { toast } from '../lib/stores/toast.svelte';
   import { normalizeUrlInput, parseCsvList } from '../lib/utils/format';
   import { isQuickSaveUrlDraftDirty } from '../lib/utils/unsavedChanges';
-  import { isVideoItem } from '../lib/utils/video';
 
   interface Props {
     variant?: 'modal' | 'rail' | 'inline';
@@ -85,11 +84,7 @@
       title = '';
       tags = '';
       const cleanSavedTitle = saved.title_plain || saved.title;
-      toast.show(
-        isVideoItem(saved)
-          ? `Saved '${cleanSavedTitle}' to Video Queue`
-          : `Saved '${cleanSavedTitle}' to Queue`,
-      );
+      toast.show(`Saved '${cleanSavedTitle}' to Queue`);
       await onSaved?.(saved);
     } catch (err) {
       const msg = apiErrorMessage(err, 'Unable to save URL.');

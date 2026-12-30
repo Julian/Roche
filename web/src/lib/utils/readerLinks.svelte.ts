@@ -31,7 +31,6 @@ import { safeHttpHref } from './urlSecurity';
 import {
   addItemToQueue,
   extractYouTubeVideoId,
-  isVideoItem,
   removeItemFromQueue,
   type VideoLikeItem,
 } from './video';
@@ -688,7 +687,6 @@ export class ReaderLinksController {
 
     const currentLookup = this.lookup;
     const origin = this.validOrigin;
-    const videoHint = this.isVideoLink;
 
     this.#abortLookup();
     const myCacheGen = this.#cacheGen;
@@ -696,7 +694,6 @@ export class ReaderLinksController {
     this.#syncActionBusy();
     try {
       let nextLookup: ItemLookupResponse;
-      let isVideoResult = videoHint;
       let wasNewlyInserted = false;
 
       if (currentLookup?.found && currentLookup.entry_id) {
@@ -706,7 +703,6 @@ export class ReaderLinksController {
             add_to_queue: true,
           });
           nextLookup = toLookupFromAttach(res, origin, currentLookup);
-          isVideoResult = isVideoResult || isVideoItem(res.detail);
         } else {
           await this.#addToQueue(currentLookup.entry_id, {
             entry_kind: currentLookup.entry_kind,
@@ -720,7 +716,6 @@ export class ReaderLinksController {
         const saved = await this.#api.save({ url: saveUrl }, origin);
         wasNewlyInserted = Boolean(saved.was_newly_inserted);
         nextLookup = toLookupFromSave(saved, origin, currentLookup);
-        isVideoResult = isVideoResult || isVideoItem(saved);
       }
 
       if (this.#destroyed) return false;
@@ -735,7 +730,7 @@ export class ReaderLinksController {
       const undoEntryId = nextLookup.entry_id ?? null;
       const undoWasNewlyInserted = wasNewlyInserted;
       this.#toast(
-        isVideoResult ? 'Added to Video Queue' : 'Added to Queue',
+        'Added to Queue',
         undoEntryId
           ? {
               onUndo: async () => {
@@ -869,7 +864,6 @@ export class ReaderLinksController {
         }
 
         let nextLookup: ItemLookupResponse;
-        let isVideo = isQueueableVideoHref(href, matched);
         if (origin) {
           const res = await this.#api.attachFoundIn(matched.entry_id, {
             found_in: origin,
@@ -877,7 +871,6 @@ export class ReaderLinksController {
           });
           if (this.#destroyed) return false;
           nextLookup = toLookupFromAttach(res, origin, matched);
-          isVideo = isVideo || isVideoItem(res.detail);
         } else {
           await this.#addToQueue(matched.entry_id, {
             entry_kind: matched.entry_kind,
@@ -893,7 +886,7 @@ export class ReaderLinksController {
         this.#syncActiveLookupIfMatches(href, nextLookup);
         const undoEntryId = nextLookup.entry_id ?? null;
         this.#toast(
-          isVideo ? 'Added to Video Queue' : 'Added to Queue',
+          'Added to Queue',
           undoEntryId
             ? {
                 onUndo: async () => {
@@ -915,10 +908,9 @@ export class ReaderLinksController {
         this.#storeCache(href, nextLookup);
       }
       this.#syncActiveLookupIfMatches(href, nextLookup);
-      const isVideo = isQueueableVideoHref(href, nextLookup) || isVideoItem(saved);
       const undoEntryId = nextLookup.entry_id ?? null;
       this.#toast(
-        isVideo ? 'Added to Video Queue' : 'Added to Queue',
+        'Added to Queue',
         undoEntryId
           ? {
               onUndo: async () => {

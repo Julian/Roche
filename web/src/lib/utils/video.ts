@@ -1,11 +1,8 @@
-import { ApiError } from '../api/client';
 import { endpoints } from '../api/endpoints';
 import {
   IN_PROGRESS_MIN_PROGRESS,
   READER_AUTO_READ_THRESHOLD,
   WANT_TO_READ_COLLECTION_ID,
-  WANT_TO_READ_SLUG,
-  WANT_TO_WATCH_VIDEOS_SLUG,
   type ContentType,
   type EntryKind,
   type Feed,
@@ -321,13 +318,13 @@ export function resolveDirectVideoUrl(
   return null;
 }
 
-export function defaultQueueCollectionIdForItem(item: VideoLikeItem | null | undefined): string {
-  return isVideoItem(item) ? WANT_TO_WATCH_VIDEOS_SLUG : WANT_TO_READ_COLLECTION_ID;
+export function defaultQueueCollectionIdForItem(_item?: VideoLikeItem | null): string {
+  return WANT_TO_READ_COLLECTION_ID;
 }
 
 export async function addItemToQueue(
   itemId: string,
-  item: VideoLikeItem | null | undefined,
+  item?: VideoLikeItem | null,
 ): Promise<string> {
   const collectionId = defaultQueueCollectionIdForItem(item);
   await endpoints.catalog.addListEntry(collectionId, { entry_id: itemId });
@@ -447,19 +444,11 @@ export async function backfillYouTubeFeed(
 
 export async function removeItemFromQueue(
   itemId: string,
-  item: VideoLikeItem | null | undefined,
+  item?: VideoLikeItem | null,
 ): Promise<string> {
-  const primaryId = defaultQueueCollectionIdForItem(item);
-  try {
-    await endpoints.catalog.removeListEntry(primaryId, itemId);
-    return primaryId;
-  } catch (err) {
-    if (err instanceof ApiError && err.status === 404 && primaryId === WANT_TO_WATCH_VIDEOS_SLUG) {
-      await endpoints.catalog.removeListEntry(WANT_TO_READ_SLUG, itemId);
-      return WANT_TO_READ_SLUG;
-    }
-    throw err;
-  }
+  const collectionId = defaultQueueCollectionIdForItem(item);
+  await endpoints.catalog.removeListEntry(collectionId, itemId);
+  return collectionId;
 }
 
 const VIDEO_EMBED_GENERIC_LABEL_RE = /^(?:watch on youtube|watch on vimeo|youtube video|vimeo video)$/i;

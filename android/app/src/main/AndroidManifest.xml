@@ -95,11 +95,11 @@
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.Roche.ShareReceiver" />
 
-        <!-- Primary Android Share target: save shared URLs & PDFs to Want to Read -->
+        <!-- Primary Android Share target: save shared URLs & PDFs to Queue -->
         <activity-alias
             android:name=".ShareWantToReadAlias"
             android:targetActivity=".ShareReceiveActivity"
-            android:label="Roche — Want to Read"
+            android:label="Roche — Queue"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

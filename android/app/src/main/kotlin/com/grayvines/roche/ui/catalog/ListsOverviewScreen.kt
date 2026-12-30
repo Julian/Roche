@@ -60,6 +60,7 @@ import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.CollectionRole
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ui.components.BackArrowIcon
 import com.grayvines.roche.ui.components.CatalogCoverThumbnail
 import com.grayvines.roche.ui.components.RocheAlertDialog
@@ -228,7 +229,7 @@ private fun MediaCompanionHeader(
         activeCollection = activeCollection,
         activePresentation = activePresentation,
         countBadge = resolveListsHeaderCount(state, activeList, activeCollection),
-        canRankActiveList = resolveDetailTotalCount(activeList, activeCollection) >= 2,
+        canRankActiveList = resolveCanRankList(activeList, activeCollection),
         showBackToHome = activeList == null && state.settings.isUnpinnedDestination(AppTab.LISTS),
         showFilterDrawer = showFilterDrawer,
         onToggleFilterDrawer = onToggleFilterDrawer,
@@ -255,11 +256,6 @@ private fun resolveListsHeaderCount(
         }
     return formatIntegerCount(count)
 }
-
-private fun resolveDetailTotalCount(
-    activeList: CatalogListSummary?,
-    activeCollection: CatalogCollectionUiState,
-): Int = if (activeCollection.isLoaded) activeCollection.totalCount else activeList?.entryCount ?: 0
 
 private fun resolveDetailHeaderCount(
     activeList: CatalogListSummary?,
@@ -356,6 +352,7 @@ private fun ListsTopHeaderBar(
                 activeList = activeList,
                 activePresentation = activePresentation,
                 canRankActiveList = canRankActiveList,
+                selectedKind = activeCollection.selectedKind,
                 hasFilters = hasFilters,
                 showFilterDrawer = showFilterDrawer,
                 activeFilterCount = activeFilterCount,
@@ -390,6 +387,7 @@ private fun ListDetailTopBarTrailingActions(
     activeList: CatalogListSummary,
     activePresentation: ViewModePresentation?,
     canRankActiveList: Boolean,
+    selectedKind: EntryKind?,
     hasFilters: Boolean,
     showFilterDrawer: Boolean,
     activeFilterCount: Int,
@@ -422,6 +420,7 @@ private fun ListDetailTopBarTrailingActions(
         list = activeList,
         canRank = canRankActiveList,
         canEditManualList = isEditableManualUserList(activeList),
+        selectedKind = selectedKind,
         onRenameList = onRenameList,
         onDeleteList = onDeleteList,
         onAction = onAction,

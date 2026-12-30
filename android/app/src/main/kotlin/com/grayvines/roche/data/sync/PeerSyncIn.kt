@@ -3,21 +3,28 @@ package com.grayvines.roche.data.sync
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_FEED
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ITEM
+import com.grayvines.roche.core.WANT_SLUG_PREFIX
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
+import com.grayvines.roche.core.WANT_TO_READ_TITLE
 import com.grayvines.roche.core.deterministicFeedId
 import com.grayvines.roche.core.deterministicTagId
+import com.grayvines.roche.core.isLegacyWantCollectionId
 import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.core.maxHlc
 import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.nowUtcIso
+import com.grayvines.roche.core.systemCollectionUuid
 import com.grayvines.roche.data.catalog.CatalogSyncPort
+import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.DbWriteLock
+import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.LocalSyncFlagEntity
 import com.grayvines.roche.data.local.MergeRedirectIndex
 import com.grayvines.roche.data.local.PersistedHlcClock
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.ensureStarredSpecExists
 import com.grayvines.roche.data.local.ensureUpNextSpecExists
+import com.grayvines.roche.data.local.ensureWantToReadSpecExists
 import com.grayvines.roche.data.local.hasOmittedUrlIdentityIdentifiers
 import com.grayvines.roche.data.local.isDynamic
 import com.grayvines.roche.data.remote.PeerSyncRequestDto
@@ -129,6 +136,7 @@ private suspend fun executeReconcileInWriteTx(
 ): Map<String, String> {
     dao.ensureStarredSpecExists()
     dao.ensureUpNextSpecExists()
+    dao.ensureWantToReadSpecExists(markDirty = false)
     PersistedHlcClock.witnessInTx(
         dao = dao,
         nodeId = args.localPeerId,
@@ -408,7 +416,10 @@ private suspend fun buildIncomingEntriesMergeCtx(
     val wantColIds = resolveWantCollectionIds(txCtx, response.entries)
     val incomingWtrEntryIds =
         response.collectionEntries
-            .filter { it.collectionId.trim() in wantColIds }
+            .filter { ce ->
+                val cid = ce.collectionId.trim()
+                cid in wantColIds || isLegacyWantCollectionId(cid)
+            }
             .mapTo(HashSet()) { it.entryId.trim() }
     val itemDetIdMap = HashMap(txCtx.itemTombstoneIndex().detIdToNaturalKey)
     return IncomingEntriesMergeCtx(
@@ -438,9 +449,11 @@ private suspend fun resolveWantCollectionIds(
     }
     for (rec in incomingEntries) {
         val spec = rec.collectionSpec ?: continue
-        if (CollectionRole.fromWireValue(spec.role) == CollectionRole.WANT) {
-            val cleanId = rec.id.trim()
-            if (cleanId.isNotEmpty()) add(cleanId)
+        val cleanId = rec.id.trim()
+        val cleanSlug = spec.slug?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+        val role = CollectionRole.fromWireValue(spec.role)
+        if (cleanId.isNotEmpty() && isIncomingWantSpec(cleanId, cleanSlug, role)) {
+            add(cleanId)
         }
     }
 }
@@ -627,17 +640,17 @@ private suspend fun upsertAcceptedSpecEntry(
             (EntryKind.fromWireValue(existingEntry.kind) != EntryKind.COLLECTION ||
                 !existingEntry.mergedIntoId.isNullOrBlank())
     if (badExistingTarget) return
-    if (rawId.isNotEmpty() && rawId != targetId) {
-        ctx.idRemap[rawId] = targetId
-    }
+    recordIncomingSpecIdRemaps(rawId, targetId, specDto, ctx)
     if (isProtectedSystemCollectionId(targetId) && existingEntry != null) return
     val prevSpec = ctx.txCtx.specsById()[targetId]
+    val effectiveCleanTitle =
+        if (targetId == WANT_TO_READ_COLLECTION_ID) WANT_TO_READ_TITLE else cleanTitle
     val outcome =
         buildMergedEntryOutcome(
             rec = rec,
             targetId = targetId,
             resolvedKind = EntryKind.COLLECTION,
-            cleanTitle = cleanTitle,
+            cleanTitle = effectiveCleanTitle,
             entryHlc = entryHlc,
             existing = existingEntry,
             txCtx = ctx.txCtx,
@@ -654,22 +667,57 @@ private suspend fun upsertAcceptedSpecEntry(
         entryIncomingWins = outcome.metadataIncomingWins,
         mergedEntryTitle = outcome.entity.title,
     )
+    recordAcceptedSpecSideEffects(
+        existingEntry = existingEntry,
+        mergedEntity = outcome.entity,
+        prevSpec = prevSpec,
+        effectiveRole = effectiveRole,
+        ctx = ctx,
+    )
+}
+
+private fun recordIncomingSpecIdRemaps(
+    rawId: String,
+    targetId: String,
+    specDto: SyncCollectionSpecDto,
+    ctx: IncomingEntriesMergeCtx,
+) {
+    if (rawId.isNotEmpty() && rawId != targetId) {
+        ctx.idRemap[rawId] = targetId
+    }
+    if (targetId != WANT_TO_READ_COLLECTION_ID) return
+    val cleanSlug = specDto.slug?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+    if (cleanSlug != null && cleanSlug.startsWith(WANT_SLUG_PREFIX)) {
+        val detId = systemCollectionUuid(cleanSlug)
+        if (detId != WANT_TO_READ_COLLECTION_ID) {
+            ctx.idRemap[detId] = WANT_TO_READ_COLLECTION_ID
+        }
+    }
+}
+
+private suspend fun recordAcceptedSpecSideEffects(
+    existingEntry: EntryEntity?,
+    mergedEntity: EntryEntity,
+    prevSpec: CollectionSpecEntity?,
+    effectiveRole: CollectionRole,
+    ctx: IncomingEntriesMergeCtx,
+) {
+    val targetId = mergedEntity.id
     val mergedSpec = ctx.txCtx.specsById()[targetId]
-    if (isUserVisibleCollectionChange(existingEntry, outcome.entity, prevSpec, mergedSpec)) {
+    if (isUserVisibleCollectionChange(existingEntry, mergedEntity, prevSpec, mergedSpec)) {
         ctx.txCtx.pullAppliedChanges?.recordCollection(targetId)
     }
-    if (effectiveRole == CollectionRole.TAG) {
-        val isLiveTagSpec =
+    val isLiveTagSpec =
+        effectiveRole == CollectionRole.TAG &&
             mergedSpec != null &&
-                !mergedSpec.isDynamic &&
-                CollectionRole.fromWireValue(mergedSpec.role) == CollectionRole.TAG
-        if (isLiveTagSpec) {
-            ctx.txCtx.onTagUpserted(
-                entryId = outcome.entity.id,
-                title = outcome.entity.title,
-                slug = mergedSpec.slug,
-            )
-        }
+            !mergedSpec.isDynamic &&
+            CollectionRole.fromWireValue(mergedSpec.role) == CollectionRole.TAG
+    if (isLiveTagSpec) {
+        ctx.txCtx.onTagUpserted(
+            entryId = targetId,
+            title = mergedEntity.title,
+            slug = mergedSpec.slug,
+        )
     }
 }
 
@@ -684,6 +732,9 @@ private suspend fun resolveCollectionSpecTargetId(
         return resolveTagTargetId(txCtx, rawId, cleanTitle)
     }
     val cleanSlug = specDto.slug?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+    if (isIncomingWantSpec(rawId, cleanSlug, effectiveRole)) {
+        return WANT_TO_READ_COLLECTION_ID
+    }
     val requestedId = rawId.ifEmpty {
         deriveManualCollectionId(cleanSlug, cleanTitle, effectiveRole)
     }
@@ -698,6 +749,16 @@ private suspend fun resolveCollectionSpecTargetId(
         else -> existingSpec.collectionId
     }
 }
+
+private fun isIncomingWantSpec(
+    rawId: String,
+    cleanSlug: String?,
+    effectiveRole: CollectionRole,
+): Boolean =
+    effectiveRole == CollectionRole.WANT ||
+        cleanSlug?.startsWith(WANT_SLUG_PREFIX) == true ||
+        rawId == WANT_TO_READ_COLLECTION_ID ||
+        rawId.isNotEmpty() && isLegacyWantCollectionId(rawId)
 
 private suspend fun resolveTagTargetId(
     txCtx: SyncTransactionContext,

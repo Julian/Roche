@@ -40,6 +40,7 @@ internal data class RankClusterQuery(
     val minConfusability: Double = EpRankingEngine.MIN_CONFUSABILITY,
     val unrestrictedRandomSeed: Boolean = false,
     val focused: FocusedRankSessionConfig = FocusedRankSessionConfig(),
+    val kindFilter: EntryKind? = null,
 )
 
 internal suspend fun loadCollectionPageFromDao(
@@ -572,9 +573,26 @@ internal suspend fun loadRankCandidatePoolSnapshot(
     epScoreCache: EpScoreCache?,
     focusEntryId: String?,
     excludedSamplePadding: Int = 0,
+    kindFilter: EntryKind? = null,
 ): RankCandidatePoolSnapshot {
     val resolvedFocus = focusEntryId?.let { followMergedIdInDao(dao, it) ?: it }
     val isPriorityScope = isPriorityScopedCollection(spec)
+    if (spec.collectionId == STARRED_COLLECTION_ID) {
+        return emptyRankCandidatePoolSnapshot(isPriorityScope, resolvedFocus)
+    }
+    val resolvedKindFilter =
+        resolveEffectiveManualKindFilter(
+            dao = dao,
+            spec = spec,
+            epScoreCache = epScoreCache,
+            isPriorityScope = isPriorityScope,
+            resolvedFocusId = resolvedFocus,
+            requestedKindFilter = kindFilter,
+        )
+    if (resolvedKindFilter.blockedMixedKind) {
+        return emptyRankCandidatePoolSnapshot(isPriorityScope, resolvedFocus)
+    }
+    val effectiveKindFilter = resolvedKindFilter.kindFilter
     val recentConsumedIds =
         if (resolvedFocus == null && !isPriorityScope) {
             loadScopedRecentConsumedIds(dao, spec)
@@ -582,7 +600,11 @@ internal suspend fun loadRankCandidatePoolSnapshot(
             emptyList()
         }
     val largeSource =
-        if (isWantQueueCollection(spec)) null else resolveLargeBandedSource(dao, spec, epScoreCache)
+        if (isWantQueueCollection(spec) || effectiveKindFilter != null) {
+            null
+        } else {
+            resolveLargeBandedSource(dao, spec, epScoreCache)
+        }
     return largeSource?.let { source ->
         BandedRankingEngine(dao, source, epScoreCache)
             .loadRankPoolSnapshot(
@@ -598,7 +620,52 @@ internal suspend fun loadRankCandidatePoolSnapshot(
             resolvedFocusId = resolvedFocus,
             isPriorityScope = isPriorityScope,
             recentConsumedIds = recentConsumedIds,
+            kindFilter = effectiveKindFilter,
         )
+}
+
+private data class ResolvedManualKindFilter(
+    val kindFilter: EntryKind?,
+    val blockedMixedKind: Boolean = false,
+)
+
+private fun emptyRankCandidatePoolSnapshot(
+    isPriorityScope: Boolean,
+    resolvedFocusId: String?,
+): RankCandidatePoolSnapshot =
+    RankCandidatePoolSnapshot(
+        memberIds = emptyList(),
+        scores = emptyMap(),
+        orderings = emptyList(),
+        isPriorityScope = isPriorityScope,
+        recentUncomparedIds = emptyList(),
+        resolvedFocusId = resolvedFocusId,
+    )
+
+private suspend fun resolveEffectiveManualKindFilter(
+    dao: RocheDao,
+    spec: CollectionSpecEntity,
+    epScoreCache: EpScoreCache?,
+    isPriorityScope: Boolean,
+    resolvedFocusId: String?,
+    requestedKindFilter: EntryKind?,
+): ResolvedManualKindFilter {
+    val needsMixedGuard =
+        requestedKindFilter == null &&
+            !spec.isDynamic &&
+            !isPriorityScope &&
+            isMixedKindManualCollection(dao, spec, epScoreCache)
+    if (!needsMixedGuard) {
+        return ResolvedManualKindFilter(requestedKindFilter)
+    }
+    val focusKind = resolvedFocusId?.let { id ->
+        dao.getEntryById(id)?.let { EntryKind.fromWireValue(it.kind) }
+    }
+    return if (focusKind != null) {
+        ResolvedManualKindFilter(focusKind)
+    } else {
+        ResolvedManualKindFilter(null, blockedMixedKind = true)
+    }
 }
 
 private suspend fun loadScopedRecentConsumedIds(
@@ -644,11 +711,12 @@ private suspend fun loadSmallRankPoolSnapshot(
     resolvedFocusId: String?,
     isPriorityScope: Boolean,
     recentConsumedIds: List<String>,
+    kindFilter: EntryKind? = null,
 ): RankCandidatePoolSnapshot {
     val hasGenerator =
         isGeneratorEligible(spec) && dao.getCollectionGenerator(spec.collectionId) != null
-    val baseIds = loadSmallMemberIds(dao, spec, hasGenerator, epScoreCache)
-    val memberIds = appendMissingFocusId(dao, spec, baseIds, resolvedFocusId)
+    val baseIds = loadSmallMemberIds(dao, spec, hasGenerator, epScoreCache, kindFilter)
+    val memberIds = appendMissingFocusId(dao, spec, baseIds, resolvedFocusId, kindFilter)
     if (memberIds.isEmpty()) {
         return RankCandidatePoolSnapshot(
             memberIds = emptyList(),
@@ -682,6 +750,7 @@ private suspend fun loadSmallMemberIds(
     spec: CollectionSpecEntity,
     hasGenerator: Boolean,
     epScoreCache: EpScoreCache?,
+    kindFilter: EntryKind? = null,
 ): List<String> {
     val defaultStatus = defaultListStatusFilter(spec, hasGenerator)
     val comparedJson =
@@ -697,23 +766,46 @@ private suspend fun loadSmallMemberIds(
         } else {
             null
         }
-    return when {
-        !spec.isDynamic ->
-            dao.getColMemberIdsByStatus(spec.collectionId, defaultStatus.wireValue, comparedJson)
-        simpleAllKind != null ->
-            dao.getKindEntryIdsByStatus(
-                kind = simpleAllKind.wireValue,
-                statusMode = ListStatusFilter.ENGAGED.wireValue,
-                comparedJson = comparedJson,
-            )
-        simpleConsumedKind != null ->
-            dao.getKindEntryIdsByStatus(
-                kind = simpleConsumedKind.wireValue,
-                statusMode = ListStatusFilter.CONSUMED.wireValue,
-                comparedJson = null,
-            )
-        else -> loadCustomDynamicEntries(dao, spec).map { it.id }
+    val baseIds =
+        when {
+            !spec.isDynamic ->
+                dao.getColMemberIdsByStatus(
+                    spec.collectionId,
+                    defaultStatus.wireValue,
+                    comparedJson,
+                )
+            simpleAllKind != null ->
+                dao.getKindEntryIdsByStatus(
+                    kind = simpleAllKind.wireValue,
+                    statusMode = ListStatusFilter.ENGAGED.wireValue,
+                    comparedJson = comparedJson,
+                )
+            simpleConsumedKind != null ->
+                dao.getKindEntryIdsByStatus(
+                    kind = simpleConsumedKind.wireValue,
+                    statusMode = ListStatusFilter.CONSUMED.wireValue,
+                    comparedJson = null,
+                )
+            else -> loadCustomDynamicEntries(dao, spec).map { it.id }
+        }
+    if (kindFilter == null || baseIds.isEmpty()) return baseIds
+    return filterEntryIdsByKindChunked(dao, baseIds, kindFilter)
+}
+
+private suspend fun filterEntryIdsByKindChunked(
+    dao: RocheDao,
+    ids: List<String>,
+    kindFilter: EntryKind,
+): List<String> {
+    val matching = HashSet<String>(ids.size)
+    for (chunk in ids.chunked(CATALOG_SQL_BIND_CHUNK_SIZE)) {
+        for (row in dao.getActiveEntryKindsByIds(chunk)) {
+            if (EntryKind.fromWireValue(row.kind) == kindFilter) {
+                matching.add(row.id)
+            }
+        }
     }
+    return ids.filter { it in matching }
 }
 
 private suspend fun appendMissingFocusId(
@@ -721,6 +813,7 @@ private suspend fun appendMissingFocusId(
     spec: CollectionSpecEntity,
     memberIds: List<String>,
     resolvedFocusId: String?,
+    kindFilter: EntryKind? = null,
 ): List<String> {
     if (resolvedFocusId == null || resolvedFocusId in memberIds) {
         return memberIds
@@ -728,6 +821,9 @@ private suspend fun appendMissingFocusId(
     val focusRaw =
         dao.getEntryById(resolvedFocusId)?.takeIf { it.mergedIntoId.isNullOrBlank() }
             ?: return memberIds
+    if (kindFilter != null && EntryKind.fromWireValue(focusRaw.kind) != kindFilter) {
+        return memberIds
+    }
     return if (entryMatchesFullCollection(dao, spec, focusRaw)) {
         memberIds + resolvedFocusId
     } else {
@@ -864,6 +960,7 @@ internal suspend fun selectNextRankClusterFromDao(
             epScoreCache = epScoreCache,
             focusEntryId = query.focusEntryId,
             excludedSamplePadding = query.excludedOpponentIds.size,
+            kindFilter = query.kindFilter,
         )
     val selected = selectClusterIdsFromSnapshot(snapshot, query, random)
     if (selected.orderedIds.size < EpRankingEngine.MIN_K) {
@@ -907,38 +1004,118 @@ internal suspend fun resolveCollectionMemberCount(
     dao: RocheDao,
     spec: CollectionSpecEntity,
     epScoreCache: EpScoreCache? = null,
-): Int {
+    kindFilter: EntryKind? = null,
+): Int =
     if (!spec.isDynamic) {
-        val hasGen =
-            isGeneratorEligible(spec) && dao.getCollectionGenerator(spec.collectionId) != null
-        val defaultStatus = defaultListStatusFilter(spec, hasGen)
-        val comparedJson =
-            if (defaultStatus == ListStatusFilter.ENGAGED) {
-                encodeOptionalSqlJsonArray(loadGlobalComparedIds(dao, epScoreCache).toList())
-            } else {
-                null
-            }
-        return dao.countColMembersByStatus(
+        countManualCollectionMembers(dao, spec, epScoreCache, kindFilter)
+    } else {
+        countDynamicCollectionMembers(dao, spec, epScoreCache, kindFilter)
+    }
+
+internal suspend fun isMixedKindManualCollection(
+    dao: RocheDao,
+    spec: CollectionSpecEntity,
+    epScoreCache: EpScoreCache? = null,
+): Boolean {
+    if (spec.isDynamic || isPriorityScopedCollection(spec)) return false
+    val (defaultStatus, comparedJson) = resolveManualStatusQueryArgs(dao, spec, epScoreCache)
+    val kindCounts =
+        dao.getColKindCountsByStatus(spec.collectionId, defaultStatus.wireValue, comparedJson)
+    return kindCounts.count { it.count > 0 } > 1
+}
+
+private suspend fun resolveManualStatusQueryArgs(
+    dao: RocheDao,
+    spec: CollectionSpecEntity,
+    epScoreCache: EpScoreCache?,
+): Pair<ListStatusFilter, String?> {
+    val hasGen = isGeneratorEligible(spec) && dao.getCollectionGenerator(spec.collectionId) != null
+    val defaultStatus = defaultListStatusFilter(spec, hasGen)
+    val comparedJson =
+        if (defaultStatus == ListStatusFilter.ENGAGED) {
+            encodeOptionalSqlJsonArray(loadGlobalComparedIds(dao, epScoreCache).toList())
+        } else {
+            null
+        }
+    return defaultStatus to comparedJson
+}
+
+private suspend fun countManualCollectionMembers(
+    dao: RocheDao,
+    spec: CollectionSpecEntity,
+    epScoreCache: EpScoreCache?,
+    kindFilter: EntryKind?,
+): Int {
+    val (defaultStatus, comparedJson) = resolveManualStatusQueryArgs(dao, spec, epScoreCache)
+    return if (kindFilter != null) {
+        val kindRow =
+            dao.getColKindCountsByStatus(spec.collectionId, defaultStatus.wireValue, comparedJson)
+                .firstOrNull { EntryKind.fromWireValue(it.kind) == kindFilter }
+        kindRow?.count ?: 0
+    } else {
+        dao.countColMembersByStatus(
             spec.collectionId,
             defaultStatus.wireValue,
             comparedJson,
         )
     }
+}
+
+private suspend fun countDynamicCollectionMembers(
+    dao: RocheDao,
+    spec: CollectionSpecEntity,
+    epScoreCache: EpScoreCache?,
+    kindFilter: EntryKind?,
+): Int {
     val simpleAllKind = parseSimpleAllKindRule(spec.ruleJson)
-    if (simpleAllKind != null) {
-        val comparedJson =
-            encodeOptionalSqlJsonArray(loadGlobalComparedIds(dao, epScoreCache).toList())
-        return dao.countKindEntriesByStatus(
-            simpleAllKind.wireValue,
-            ListStatusFilter.ENGAGED.wireValue,
-            comparedJson,
-        )
-    }
     val simpleKind = parseSimpleConsumedKindRule(spec.ruleJson)
-    if (simpleKind != null) {
-        return dao.countConsumedEntriesForKind(simpleKind.wireValue)
+    return when {
+        simpleAllKind != null ->
+            countSimpleAllKindMembers(dao, simpleAllKind, epScoreCache, kindFilter)
+        simpleKind != null -> countSimpleConsumedKindMembers(dao, simpleKind, kindFilter)
+        else -> countCustomDynamicMembers(dao, spec, kindFilter)
     }
-    return loadCustomDynamicEntries(dao, spec).size
+}
+
+private suspend fun countSimpleConsumedKindMembers(
+    dao: RocheDao,
+    simpleKind: EntryKind,
+    kindFilter: EntryKind?,
+): Int =
+    if (kindFilter != null && simpleKind != kindFilter) {
+        0
+    } else {
+        dao.countConsumedEntriesForKind(simpleKind.wireValue)
+    }
+
+private suspend fun countCustomDynamicMembers(
+    dao: RocheDao,
+    spec: CollectionSpecEntity,
+    kindFilter: EntryKind?,
+): Int {
+    val dynamicEntries = loadCustomDynamicEntries(dao, spec)
+    return if (kindFilter != null) {
+        dynamicEntries.count { it.kind == kindFilter }
+    } else {
+        dynamicEntries.size
+    }
+}
+
+private suspend fun countSimpleAllKindMembers(
+    dao: RocheDao,
+    simpleAllKind: EntryKind,
+    epScoreCache: EpScoreCache?,
+    kindFilter: EntryKind?,
+): Int {
+    if (kindFilter != null && simpleAllKind != kindFilter) {
+        return 0
+    }
+    val comparedJson = encodeOptionalSqlJsonArray(loadGlobalComparedIds(dao, epScoreCache).toList())
+    return dao.countKindEntriesByStatus(
+        simpleAllKind.wireValue,
+        ListStatusFilter.ENGAGED.wireValue,
+        comparedJson,
+    )
 }
 
 internal suspend fun resolveEntrySettlementFromDao(
@@ -949,8 +1126,10 @@ internal suspend fun resolveEntrySettlementFromDao(
     epScoreCache: EpScoreCache?,
     includeNeighbors: Boolean = true,
     preferComparedPool: Boolean = true,
+    kindFilter: EntryKind? = null,
 ): RankSettlementSummary? {
-    val largeSource = resolveLargeBandedSource(dao, targetSpec, epScoreCache)
+    val largeSource =
+        if (kindFilter != null) null else resolveLargeBandedSource(dao, targetSpec, epScoreCache)
     if (largeSource != null) {
         return BandedRankingEngine(dao, largeSource, epScoreCache)
             .resolveSettlement(
@@ -968,6 +1147,7 @@ internal suspend fun resolveEntrySettlementFromDao(
         epScoreCache = epScoreCache,
         includeNeighbors = includeNeighbors,
         preferComparedPool = preferComparedPool,
+        kindFilter = kindFilter,
     )
 }
 
@@ -979,15 +1159,22 @@ private suspend fun resolveSmallListSettlement(
     epScoreCache: EpScoreCache?,
     includeNeighbors: Boolean,
     preferComparedPool: Boolean = true,
+    kindFilter: EntryKind? = null,
 ): RankSettlementSummary? {
     val data = loadSmallCollectionEpData(dao, targetSpec, epScoreCache)
-    if (data.memberEntries.none { it.id == entryId }) return null
-    val totalCount = data.memberEntries.size
-    val comparedEntries = data.memberEntries.filter { it.id in data.comparedIdSet }
+    val scopedMembers =
+        if (kindFilter != null) {
+            data.memberEntries.filter { it.kind == kindFilter }
+        } else {
+            data.memberEntries
+        }
+    if (scopedMembers.none { it.id == entryId }) return null
+    val totalCount = scopedMembers.size
+    val comparedEntries = scopedMembers.filter { it.id in data.comparedIdSet }
     val comparedCount = comparedEntries.size
     val isCompared = entryId in data.comparedIdSet
     val useComparedPool = preferComparedPool && isCompared && comparedCount < totalCount
-    val rankingEntries = if (useComparedPool) comparedEntries else data.memberEntries
+    val rankingEntries = if (useComparedPool) comparedEntries else scopedMembers
     val precomputedScores =
         if (useComparedPool) {
             comparedEntries.associate { it.id to (data.scores[it.id] ?: EpRankingEngine.Score()) }

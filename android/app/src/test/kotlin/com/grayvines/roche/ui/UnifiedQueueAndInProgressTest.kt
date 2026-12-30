@@ -7,6 +7,7 @@ import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.insertConsumptionLogsIgnore
+import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryStateEntity
@@ -377,11 +378,27 @@ class UnifiedQueueAndInProgressTest {
     fun `toggleWantToRead removes all want memberships atomically and undo restores all of them`() =
         runTest {
             env.repository.catalog.ensureSystemSeeded()
-            val watchQueueId =
-                env.repository.catalog.createCustomList("Want to Watch", CollectionRole.WANT)
-            seedReaderProgressEntry(env.database.dao())
+            val dao = env.database.dao()
+            val legacyWantId = "legacy-want-watch-test"
+            dao.upsertEntry(
+                EntryEntity(
+                    id = legacyWantId,
+                    kind = EntryKind.COLLECTION.wireValue,
+                    title = "Legacy Watch",
+                    createdAt = "2026-05-01T00:00:00Z",
+                    updatedAt = "2026-05-01T00:00:00Z",
+                )
+            )
+            dao.upsertCollectionSpec(
+                CollectionSpecEntity(
+                    collectionId = legacyWantId,
+                    slug = "want:legacy_watch_test",
+                    role = CollectionRole.WANT.wireValue,
+                )
+            )
+            seedReaderProgressEntry(dao)
             env.repository.catalog.addCollectionEntry(WANT_TO_READ_COLLECTION_ID, "art-prog")
-            env.repository.catalog.addCollectionEntry(watchQueueId, "art-prog")
+            env.repository.catalog.addCollectionEntry(legacyWantId, "art-prog")
 
             withViewModel { vm ->
                 vm.queueState.first { "art-prog" in it.catalog.wantEntryIds }
@@ -393,7 +410,7 @@ class UnifiedQueueAndInProgressTest {
                     }
                 val undoKind = afterRemove.undoEvent?.kind as UndoActionKind.RestoreCollectionEntry
                 assertEquals(
-                    setOf(WANT_TO_READ_COLLECTION_ID, watchQueueId),
+                    setOf(WANT_TO_READ_COLLECTION_ID, legacyWantId),
                     undoKind.collectionIds.toSet(),
                 )
                 assertTrue(env.repository.catalog.findWantCollectionsForEntry("art-prog").isEmpty())
@@ -402,7 +419,7 @@ class UnifiedQueueAndInProgressTest {
                 vm.shellState.first { it.statusBanner == "Restored to Queue" }
                 vm.queueState.first { "art-prog" in it.catalog.wantEntryIds }
                 assertEquals(
-                    setOf(WANT_TO_READ_COLLECTION_ID, watchQueueId),
+                    setOf(WANT_TO_READ_COLLECTION_ID, legacyWantId),
                     env.repository.catalog.findWantCollectionsForEntry("art-prog").toSet(),
                 )
             }

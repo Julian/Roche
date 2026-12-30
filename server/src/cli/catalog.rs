@@ -12,7 +12,7 @@ use super::{
 use crate::{
     config::Config,
     db::{CatalogBatchInput, Db, DiaryKindFilter},
-    domain::ConsumptionStatus,
+    domain::{ConsumptionStatus, EntryKind},
     service::{
         CatalogService, SongDedupGroupOutcome, SongDedupMemberSummary, SongDedupProgress,
         SongDeduplicationOptions, SongDeduplicationReport, SongMatchReason,
@@ -194,7 +194,7 @@ fn print_import_docs_report(
             "  {id_label:<22} {} DOI, {} arXiv",
             report.dois_detected, report.arxiv_ids_detected
         );
-        println!("  Added to Want to Read: {}", report.added_to_want_to_read);
+        println!("  Added to Queue:        {}", report.added_to_want_to_read);
     }
     Ok(())
 }
@@ -439,8 +439,15 @@ pub(super) async fn run_lists_cmd(
     Ok(())
 }
 
-pub(super) async fn run_show_cmd(db: &Db, target: &str, want: bool) -> anyhow::Result<()> {
-    let view = CatalogService::new(db).get_ranked_collection(target, want).await?;
+pub(super) async fn run_show_cmd(
+    db: &Db,
+    target: &str,
+    want: bool,
+    kind_raw: Option<&str>,
+) -> anyhow::Result<()> {
+    let kind_filter = EntryKind::parse_optional_media_filter(kind_raw)?;
+    let view =
+        CatalogService::new(db).get_ranked_collection_filtered(target, want, kind_filter).await?;
     if view.rows.is_empty() {
         println!("{} is empty.", sanitize_terminal_text(&view.collection.title));
         return Ok(());
@@ -537,6 +544,7 @@ pub(super) async fn run_log_entry_cmd(
             let focus_args = RankArgs {
                 target: list_slug,
                 want: false,
+                kind: None,
                 max_k: 5,
                 max_iters: None,
                 focus: Some(logged.entry.id.clone()),

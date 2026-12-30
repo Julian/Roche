@@ -57,6 +57,7 @@ internal object RankSkipClusterSelector {
                 collectionIdOrSlug = session.collectionIdOrSlug,
                 focusEntryId = session.focusEntryId,
                 excludedSamplePadding = samplePadding,
+                kindFilter = session.kindFilter,
             ) ?: return null
         val resolvedFocusId = snapshot.resolvedFocusId
         val currentOpponents = currentSet.filterTo(LinkedHashSet()) { it != resolvedFocusId }

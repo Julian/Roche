@@ -77,7 +77,7 @@ class ReaderLinkActionSheetModelTest {
         assertTrue(isSubscribableFeedOrHomepageUrl("https://www.youtube.com/@3blue1brown"))
         assertFalse(isSubscribableFeedOrHomepageUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
 
-        // YouTube video + SmartTube connected -> Add to Video Queue + Cast + Queue on TV.
+        // YouTube video + SmartTube connected -> Add to Queue + Cast + Queue on TV.
         val ytVideo =
             resolveReaderLinkActionSheetPresentation(
                 tappedLink =
@@ -98,7 +98,7 @@ class ReaderLinkActionSheetModelTest {
             ),
             ytVideo.primaryActions.map { it.id },
         )
-        assertEquals("Add to Video Queue", ytVideo.primaryActions.first().label)
+        assertEquals("Add to Queue", ytVideo.primaryActions.first().label)
     }
 
     @Test

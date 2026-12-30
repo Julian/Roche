@@ -1,5 +1,6 @@
 // Lightweight History API router built with Svelte 5 runes.
 
+import { WANT_TO_READ_COLLECTION_ID } from './api/types';
 import { classifyReturnTo, safeDecodeSegment } from './returnTo';
 import { confirmDialog } from './stores/confirm.svelte';
 import { confirmDiscardBeforeNavigate, hasAnyUnsavedChanges } from './utils/unsavedChanges';
@@ -135,10 +136,15 @@ export function activeNavForRoute(route: RouteMatch): NavSection {
       return 'diary';
     case 'queue':
       return 'queue';
-    case 'rank':
-      return route.query.get('want') === 'true' || route.slug.startsWith('want:')
+    case 'rank': {
+      const slugLower = route.slug.trim().toLowerCase();
+      return route.query.get('want') === 'true' ||
+        slugLower === 'queue' ||
+        slugLower.startsWith('want:') ||
+        slugLower === WANT_TO_READ_COLLECTION_ID
         ? 'queue'
         : 'lists';
+    }
     case 'reader':
       return navSectionForReturnTo(route.query.get('return_to'), 'home');
     case 'search':

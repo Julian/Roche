@@ -41,7 +41,7 @@ import kotlin.coroutines.CoroutineContext
             RebroadcastLinkEntity::class,
             RebroadcastCueEntity::class,
         ],
-    version = 28,
+    version = 29,
     exportSchema = true,
 )
 abstract class RocheDatabase : RoomDatabase() {
@@ -120,6 +120,7 @@ abstract class RocheDatabase : RoomDatabase() {
                     MIGRATION_25_26,
                     MIGRATION_26_27,
                     MIGRATION_27_28,
+                    MIGRATION_28_29,
                 )
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()

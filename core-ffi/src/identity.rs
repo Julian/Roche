@@ -9,11 +9,13 @@ use roche_core::{
     document_meta::{normalize_doi, normalize_isbn},
     domain::{CollectionRole, EntryIdentifier, EntryKind, derive_manual_collection_slug_and_id},
     identity::{
-        board_natural_key, canonical_ordering_json, collection_entry_natural_key,
+        LEGACY_WANT_SLUGS, board_natural_key, canonical_ordering_json,
+        canonicalize_legacy_want_collection_id, collection_entry_natural_key,
         deterministic_auto_consumption_log_id, deterministic_board_id, deterministic_comparison_id,
         deterministic_consumption_log_id, deterministic_feed_id, deterministic_item_id,
         deterministic_system_collection_id, deterministic_tag_id, deterministic_title_entry_id,
-        feed_guid_identifier_value, feed_natural_key, item_natural_key, tag_natural_key,
+        feed_guid_identifier_value, feed_natural_key, is_legacy_want_collection_id,
+        item_natural_key, legacy_want_slug_for_collection_id, tag_natural_key,
     },
     identity_norm::{
         choose_deterministic_entry_id_raw, normalize_identifier_scheme, normalize_identifier_value,
@@ -93,6 +95,30 @@ pub fn entity_deterministic_tag_id(name: String) -> String {
 #[must_use]
 pub fn entity_system_collection_uuid(slug: String) -> String {
     deterministic_system_collection_id(&slug)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn entity_legacy_want_slugs() -> Vec<String> {
+    LEGACY_WANT_SLUGS.iter().map(|&slug| slug.to_owned()).collect()
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn entity_is_legacy_want_collection_id(id: String) -> bool {
+    is_legacy_want_collection_id(&id)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn entity_legacy_want_slug_for_collection_id(id: String) -> Option<String> {
+    legacy_want_slug_for_collection_id(&id).map(str::to_owned)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn entity_canonicalize_legacy_want_collection_id(id: String) -> String {
+    canonicalize_legacy_want_collection_id(&id).to_owned()
 }
 
 #[uniffi::export]
@@ -352,6 +378,42 @@ mod tests {
         assert_ne!(
             custom_kind_id,
             roche_core::identity::deterministic_catalog_entry_id("article", "bgg", "188")
+        );
+    }
+
+    #[test]
+    fn ffi_legacy_want_collection_helpers_roundtrip() {
+        let want_movies = catalog_derive_collection_identity(s("Movies"), s("want")).unwrap();
+        assert_eq!(want_movies.slug, roche_core::identity::WANT_TO_READ_SLUG);
+        assert_eq!(want_movies.collection_id, roche_core::identity::WANT_TO_READ_COLLECTION_ID);
+
+        let legacy_slugs = entity_legacy_want_slugs();
+        assert!(legacy_slugs.iter().any(|s| s == "want:videos"));
+        assert!(legacy_slugs.iter().any(|s| s == "want:movies"));
+        let legacy_videos_id = entity_system_collection_uuid(s("want:videos"));
+        assert!(entity_is_legacy_want_collection_id(legacy_videos_id.clone()));
+        assert_eq!(
+            entity_legacy_want_slug_for_collection_id(legacy_videos_id.clone()).as_deref(),
+            Some("want:videos")
+        );
+        assert_eq!(
+            entity_canonicalize_legacy_want_collection_id(legacy_videos_id),
+            roche_core::identity::WANT_TO_READ_COLLECTION_ID
+        );
+        assert!(!entity_is_legacy_want_collection_id(s(
+            roche_core::identity::WANT_TO_READ_COLLECTION_ID
+        )));
+        assert_eq!(
+            entity_legacy_want_slug_for_collection_id(s(
+                roche_core::identity::WANT_TO_READ_COLLECTION_ID
+            )),
+            None
+        );
+        assert_eq!(
+            entity_canonicalize_legacy_want_collection_id(s(
+                roche_core::identity::STARRED_COLLECTION_ID
+            )),
+            roche_core::identity::STARRED_COLLECTION_ID
         );
     }
 }

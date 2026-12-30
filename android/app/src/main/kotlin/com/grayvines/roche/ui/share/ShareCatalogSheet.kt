@@ -41,6 +41,7 @@ import com.grayvines.roche.ShareCatalogDraft
 import com.grayvines.roche.ShareCatalogSubmission
 import com.grayvines.roche.ShareCatalogUrlAnalysis
 import com.grayvines.roche.analyzeCatalogShareUrl
+import com.grayvines.roche.core.WANT_TO_READ_TITLE
 import com.grayvines.roche.model.ConsumptionStatus
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.normalizeCatalogShareUrlInput
@@ -287,8 +288,7 @@ private fun ShareCatalogHeaderAndSelectors(
     onClearError: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val headingText =
-        if (form.addToWant.value) "Add to ${selectedKind.defaultWantQueueTitle}" else "Log to Diary"
+    val headingText = if (form.addToWant.value) "Add to $WANT_TO_READ_TITLE" else "Log to Diary"
     Text(
         text = headingText,
         color = colors.textPrimary,

@@ -455,7 +455,6 @@ internal suspend fun executeCatalogQueueShareSave(
             appContext,
             formatCatalogShareSuccessToast(
                 savedTitle = outcome.savedTitle,
-                kind = submission.kind,
                 addToWant = submission.addToWant,
                 status = submission.status,
                 queueTitle = outcome.queueTitle,

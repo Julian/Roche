@@ -36,13 +36,7 @@
       ? anchorText
       : null,
   );
-  let queueLabel = $derived(
-    links.actionBusy
-      ? 'Saving…'
-      : links.isVideoLink
-        ? 'Add to Video Queue'
-        : 'Add to Queue',
-  );
+  let queueLabel = $derived(links.actionBusy ? 'Saving…' : 'Add to Queue');
 
   $effect(() => {
     modals.setReaderLinkSheetOpen(open);

@@ -6,7 +6,6 @@ import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
 
 private const val LABEL_QUEUE = "Queue"
-private const val LABEL_VIDEO_QUEUE = "Video Queue"
 
 private fun addedToQueueMessage(label: String): String = "Added to $label"
 
@@ -60,7 +59,7 @@ private suspend fun queueExistingReaderLink(
         return
     }
     val collectionId = result.queueCollectionId ?: WANT_TO_READ_COLLECTION_ID
-    val label = resolveQueueToastLabel(collectionId, result.queueTitle)
+    val label = LABEL_QUEUE
     if (result.addedToQueue) {
         host.showUndoAction(
             UndoActionEvent(
@@ -99,7 +98,7 @@ private suspend fun queueNewReaderLink(
             foundIn = foundIn,
         )
     val collectionId = saved.queueCollectionId ?: WANT_TO_READ_COLLECTION_ID
-    val label = resolveQueueToastLabel(collectionId, saved.queueTitle)
+    val label = LABEL_QUEUE
     val savedId = saved.entryId
     if (savedId != null) {
         host.showUndoAction(
@@ -165,13 +164,3 @@ internal suspend fun executeUndoQueueInlineLink(
         host.showStatusMessage("Removed from ${kind.queueTitle}")
     }
 }
-
-internal fun resolveQueueToastLabel(collectionId: String, rawQueueTitle: String?): String =
-    if (
-        collectionId != WANT_TO_READ_COLLECTION_ID &&
-            rawQueueTitle?.contains("video", ignoreCase = true) == true
-    ) {
-        LABEL_VIDEO_QUEUE
-    } else {
-        LABEL_QUEUE
-    }

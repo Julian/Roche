@@ -1,6 +1,5 @@
 package com.grayvines.roche.ui.queue
 
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -88,11 +87,9 @@ private val WANT_PROGRESS_SCRIM = Color(0xD91E3A5F)
 
 internal data class WantQueueGridParams(
     val state: QueueUiState,
-    val queues: List<CatalogListSummary>,
     val activeQueue: CatalogListSummary,
     val presentation: ViewModePresentation,
     val viewModeMenuExpanded: Boolean,
-    val pickerScrollState: ScrollState,
     val totalLoadedCount: Int,
     val visibleEntries: List<RankedCatalogEntry>,
     val visibleInProgressItems: List<InProgressItem> = state.inProgressItems,
@@ -114,53 +111,39 @@ internal data class WantQueueGridParams(
 
 internal fun defaultWantQueueViewConfig(
     queue: CatalogListSummary?,
-    kindCounts: List<Pair<EntryKind, Int>>,
     artworkCoverage: Float,
+    selectedKind: EntryKind? = null,
 ): ViewModeConfig {
     if (queue == null) return ViewModeConfig(mode = DisplayViewMode.LIST, showLabels = true)
     return modelDefaultWantQueueViewConfig(
-        collectionId = queue.collectionId,
-        slug = queue.slug,
-        title = queue.title,
-        isDynamic = queue.isDynamic,
-        kindCounts = kindCounts,
         artworkCoverage = artworkCoverage,
-        singleRuleKind = queue.singleRuleKind,
+        selectedKind = selectedKind,
     )
 }
 
 internal fun resolveWantQueueViewPresentation(
     queue: CatalogListSummary?,
     kindCounts: List<Pair<EntryKind, Int>>,
-    unfilteredArtworkCoverage: Float,
+    effectiveArtworkCoverage: Float,
     overrides: Map<String, ViewModeOverride>,
     selectedKind: EntryKind? = null,
 ): ViewModePresentation? {
     if (queue == null) return null
-    val scopeKey = wantQueueViewScopeKey(queue.collectionId)
-    val dominantKind =
-        resolveWantQueueDominantKind(
-            collectionId = queue.collectionId,
-            slug = queue.slug,
-            title = queue.title,
-            isDynamic = queue.isDynamic,
-            kindCounts = kindCounts,
-            singleRuleKind = queue.singleRuleKind,
-        )
-    val framingDominantKind = selectedKind ?: dominantKind
+    val scopeKey = wantQueueViewScopeKey(queue.collectionId, selectedKind)
+    val dominantKind = resolveWantQueueDominantKind(kindCounts, selectedKind)
     val aspectBucket =
         if (selectedKind != null) {
             aspectBucketForKind(selectedKind)
         } else {
             resolveCatalogAspectBucket(kindCounts, dominantKind)
         }
-    val defaultConfig = defaultWantQueueViewConfig(queue, kindCounts, unfilteredArtworkCoverage)
+    val defaultConfig = defaultWantQueueViewConfig(queue, effectiveArtworkCoverage, selectedKind)
     return ViewModePresentation(
         scopeKey = scopeKey,
         aspectBucket = aspectBucket,
         defaultConfig = defaultConfig,
         config = resolveViewModeConfig(defaultConfig, overrides[scopeKey]),
-        dominantKind = framingDominantKind,
+        dominantKind = dominantKind,
     )
 }
 
@@ -534,31 +517,21 @@ private fun WantQueueGridChromeBlock(
                     bottom = extraBottomPadding,
                 )
     ) {
-        if (params.queues.size > 1) {
-            WantQueuePickerRow(
-                queues = params.queues,
-                activeCollectionId = params.activeQueue.collectionId,
-                viewPresentation = params.presentation,
-                viewModeMenuExpanded = params.viewModeMenuExpanded,
-                scrollState = params.pickerScrollState,
-                onSelect = { params.onAction(MainAction.SelectWantCollection(it)) },
-                onViewModeMenuExpandedChange = params.onViewModeMenuExpandedChange,
-                onSelectViewMode = params.onSelectViewMode,
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-        }
         WantQueueSectionHeader(
             queue = params.activeQueue,
             hasEntries = params.totalLoadedCount > 0,
             prioritizeCollectionId =
                 resolvePrioritizeCollectionId(
-                    params.activeQueue,
-                    params.totalLoadedCount,
-                    params.isLoadingQueue,
+                    activeQueue = params.activeQueue,
+                    entriesCount = params.totalLoadedCount,
+                    isLoadingQueue = params.isLoadingQueue,
+                    selectedKind = params.selectedKind,
+                    kindCounts = params.kindCounts,
                 ),
+            selectedKind = params.selectedKind,
             viewPresentation = params.presentation,
             viewModeMenuExpanded = params.viewModeMenuExpanded,
-            showViewModeButton = params.queues.size <= 1,
+            showViewModeButton = true,
             onAction = params.onAction,
             onViewModeMenuExpandedChange = params.onViewModeMenuExpandedChange,
             onSelectViewMode = params.onSelectViewMode,
@@ -608,6 +581,8 @@ private fun WantQueueCoverTileHost(item: RankedCatalogEntry, params: WantQueueGr
             totalLoadedCount = params.totalLoadedCount,
             readableIds = params.state.readableEntryIds,
             onAction = params.onAction,
+            selectedKind = params.selectedKind,
+            kindCounts = params.kindCounts,
         )
     }
     val onOpen =

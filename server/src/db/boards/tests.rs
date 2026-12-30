@@ -914,15 +914,15 @@ async fn test_board_promote_video_queues_into_want_videos_and_finish_clears_it()
         .await
         .unwrap();
     assert!(queued.item.in_want_to_read);
-    assert_eq!(db.catalog().get_collection_summary("want:videos").await.unwrap().member_count, 1);
-    assert_eq!(
-        db.catalog()
-            .get_collection_summary(roche_core::identity::WANT_TO_READ_COLLECTION_ID)
-            .await
-            .unwrap()
-            .member_count,
-        0
-    );
+    let queue_summary = db
+        .catalog()
+        .get_collection_summary(roche_core::identity::WANT_TO_READ_COLLECTION_ID)
+        .await
+        .unwrap();
+    assert_eq!(queue_summary.member_count, 1);
+    let legacy_alias = db.catalog().get_collection_summary("want:videos").await.unwrap();
+    assert_eq!(legacy_alias.id, roche_core::identity::WANT_TO_READ_COLLECTION_ID);
+    assert_eq!(legacy_alias.member_count, 1);
 
     let views_queued = db
         .boards()

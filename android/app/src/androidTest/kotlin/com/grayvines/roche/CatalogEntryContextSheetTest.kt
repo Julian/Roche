@@ -164,6 +164,7 @@ class CatalogEntryContextSheetTest {
             }
         }
 
+        composeRule.onNodeWithTag("starred_rank_btn").assertDoesNotExist()
         composeRule.onNodeWithTag("starred_catalog_row_book-1").performTouchInput { longClick() }
 
         assertFalse(actions.any { it is MainAction.StartRankingSession })
@@ -171,7 +172,7 @@ class CatalogEntryContextSheetTest {
             actions.filterIsInstance<MainAction.OpenCatalogEntryContextSheet>().single()
         assertEquals(STARRED_COLLECTION_ID, openAction.target.sourceCollectionId)
         assertFalse(openAction.target.canModifySourceList)
-        assertTrue(openAction.target.canRankInSourceList)
+        assertFalse(openAction.target.canRankInSourceList)
     }
 
     @Test
@@ -404,6 +405,7 @@ class CatalogEntryContextSheetTest {
 
         composeRule.onNodeWithTag("catalog_ctx_open_reader_btn").assertExists()
         composeRule.onNodeWithTag("catalog_ctx_view_details_btn").assertExists()
+        composeRule.onNodeWithTag("catalog_ctx_rank_btn").assertDoesNotExist()
         composeRule.onNodeWithTag("catalog_ctx_reader_options_btn").performScrollTo().assertExists()
         composeRule.onNodeWithTag("catalog_ctx_move_to_list_btn").assertDoesNotExist()
         composeRule.onNodeWithTag("catalog_ctx_share_btn").performScrollTo().assertExists()

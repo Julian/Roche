@@ -1,6 +1,5 @@
 package com.grayvines.roche.ui.queue
 
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,7 +53,6 @@ import com.grayvines.roche.data.catalog.CatalogListSummary
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
 import com.grayvines.roche.data.catalog.WantQueueSort
 import com.grayvines.roche.data.catalog.computeRankedKindCounts
-import com.grayvines.roche.data.catalog.inferQuickLogKindForCollection
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.DisplayViewMode
 import com.grayvines.roche.model.EntryKind
@@ -78,13 +76,11 @@ import com.grayvines.roche.ui.components.RocheEmptyStateCard
 import com.grayvines.roche.ui.components.RocheFilterDrawerPanel
 import com.grayvines.roche.ui.components.RocheFilterFunnelButton
 import com.grayvines.roche.ui.components.RocheFilterSection
-import com.grayvines.roche.ui.components.RocheFilterStripRow
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheInlineFilterBar
 import com.grayvines.roche.ui.components.RocheMetaPill
 import com.grayvines.roche.ui.components.RocheRefreshableTabScaffold
 import com.grayvines.roche.ui.components.RocheSelectMenuItem
-import com.grayvines.roche.ui.components.RocheStripTab
 import com.grayvines.roche.ui.components.RocheTabLoadingState
 import com.grayvines.roche.ui.components.RocheTabTopHeader
 import com.grayvines.roche.ui.components.STACKED_FAB_LIST_BOTTOM_PADDING
@@ -106,9 +102,7 @@ import java.util.Locale
 
 private data class QueuePaneModel(
     val state: QueueUiState,
-    val queues: List<CatalogListSummary>,
     val activeQueue: CatalogListSummary?,
-    val pickerScrollState: ScrollState,
     val totalLoadedCount: Int,
     val visibleEntries: List<RankedCatalogEntry>,
     val visibleInProgressItems: List<InProgressItem>,
@@ -134,30 +128,27 @@ fun QueueTabContent(
     onAction: (MainAction) -> Unit,
     listState: LazyListState = rememberLazyListState(),
     gridState: LazyGridState = rememberLazyGridState(),
+    gridStateProvider: ((String?) -> LazyGridState)? = null,
     activeAudioEntryId: String? = null,
     isAudioPlaying: Boolean = false,
     onOpenExternalUrl: (String) -> Unit = {},
 ) {
     val queues = state.catalog.wantQueues
     val activeQueue =
-        remember(queues, state.selectedWantCollectionId) {
-            resolveActiveWantQueue(queues, state.selectedWantCollectionId)
+        remember(queues) {
+            queues.firstOrNull { it.collectionId == WANT_TO_READ_COLLECTION_ID }
+                ?: queues.firstOrNull()
         }
-    val pickerScrollState = rememberScrollState()
     var selectedSort by rememberSaveable { mutableStateOf(WantQueueSort.RECENTLY_ADDED) }
     var isFilterBarOpen by rememberSaveable { mutableStateOf(false) }
     var filterQuery by rememberSaveable { mutableStateOf("") }
-    var selectedKindWire by
-        rememberSaveable(activeQueue?.collectionId) { mutableStateOf<String?>(null) }
-    var viewModeMenuExpanded by
-        rememberSaveable(activeQueue?.collectionId) { mutableStateOf(false) }
+    var selectedKindWire by rememberSaveable { mutableStateOf<String?>(null) }
+    var viewModeMenuExpanded by rememberSaveable { mutableStateOf(false) }
     DisposableEffect(Unit) { onDispose { viewModeMenuExpanded = false } }
     val pane =
         rememberQueuePaneModel(
             state = state,
-            queues = queues,
             activeQueue = activeQueue,
-            pickerScrollState = pickerScrollState,
             selectedSort = selectedSort,
             filterQuery = filterQuery,
             selectedKindWire = selectedKindWire,
@@ -173,11 +164,18 @@ fun QueueTabContent(
             onAction = onAction,
             onOpenExternalUrl = onOpenExternalUrl,
         )
+    val activeGridState =
+        gridStateProvider?.invoke(pane.selectedKind?.wireValue)
+            ?: if (pane.selectedKind == null) {
+                gridState
+            } else {
+                remember(pane.selectedKind) { LazyGridState() }
+            }
     QueueTabScaffold(
         pane = pane,
         isFilterBarOpen = isFilterBarOpen,
         listState = listState,
-        gridState = gridState,
+        gridState = activeGridState,
         onSelectSort = { selectedSort = it },
         onToggleFilter = { isFilterBarOpen = !isFilterBarOpen },
         onDismissFilter = { isFilterBarOpen = false },
@@ -188,9 +186,7 @@ fun QueueTabContent(
 @Composable
 private fun rememberQueuePaneModel(
     state: QueueUiState,
-    queues: List<CatalogListSummary>,
     activeQueue: CatalogListSummary?,
-    pickerScrollState: ScrollState,
     selectedSort: WantQueueSort,
     filterQuery: String,
     selectedKindWire: String?,
@@ -214,11 +210,21 @@ private fun rememberQueuePaneModel(
         }
     val unfilteredCoverage =
         rememberStableWantQueueArtworkCoverage(activeQueue, state.activeWantQueue, entries)
+    val effectiveCoverage =
+        remember(effectiveKind, entries, unfilteredCoverage) {
+            if (effectiveKind != null) {
+                computeArtworkCoverage(
+                    entries.filter { it.entry.kind == effectiveKind }.map { it.entry.thumbnailUrl }
+                )
+            } else {
+                unfilteredCoverage
+            }
+        }
     val viewPresentation =
         rememberWantQueueViewPresentation(
             activeQueue,
             kindCounts,
-            unfilteredCoverage,
+            effectiveCoverage,
             effectiveKind,
             state.settings.viewModeOverrides,
         )
@@ -227,9 +233,7 @@ private fun rememberQueuePaneModel(
     val visibleInProgressItems = rememberVisibleInProgressItems(filterQuery, effectiveKind, state)
     return QueuePaneModel(
         state = state,
-        queues = queues,
         activeQueue = activeQueue,
-        pickerScrollState = pickerScrollState,
         totalLoadedCount = entries.size,
         visibleEntries = visibleEntries,
         visibleInProgressItems = visibleInProgressItems,
@@ -258,15 +262,15 @@ private fun rememberQueuePaneModel(
 private fun rememberWantQueueViewPresentation(
     activeQueue: CatalogListSummary?,
     kindCounts: List<Pair<EntryKind, Int>>,
-    unfilteredCoverage: Float,
+    effectiveArtworkCoverage: Float,
     effectiveKind: EntryKind?,
     overrides: Map<String, ViewModeOverride>,
 ): ViewModePresentation? =
-    remember(activeQueue, kindCounts, unfilteredCoverage, effectiveKind, overrides) {
+    remember(activeQueue, kindCounts, effectiveArtworkCoverage, effectiveKind, overrides) {
         resolveWantQueueViewPresentation(
             queue = activeQueue,
             kindCounts = kindCounts,
-            unfilteredArtworkCoverage = unfilteredCoverage,
+            effectiveArtworkCoverage = effectiveArtworkCoverage,
             overrides = overrides,
             selectedKind = effectiveKind,
         )
@@ -365,11 +369,21 @@ internal fun resolvePrioritizeCollectionId(
     activeQueue: CatalogListSummary?,
     entriesCount: Int,
     isLoadingQueue: Boolean,
-): String? =
-    activeQueue?.collectionId?.takeIf {
-        entriesCount >= MIN_RANKABLE_QUEUE_SIZE ||
-            isLoadingQueue && activeQueue.entryCount >= MIN_RANKABLE_QUEUE_SIZE
+    selectedKind: EntryKind? = null,
+    kindCounts: List<Pair<EntryKind, Int>> = emptyList(),
+): String? {
+    val queue = activeQueue ?: return null
+    val eligibleCount =
+        if (selectedKind != null) {
+            kindCounts.firstOrNull { it.first == selectedKind }?.second ?: 0
+        } else {
+            entriesCount
+        }
+    return queue.collectionId.takeIf {
+        eligibleCount >= MIN_RANKABLE_QUEUE_SIZE ||
+            selectedKind == null && isLoadingQueue && queue.entryCount >= MIN_RANKABLE_QUEUE_SIZE
     }
+}
 
 internal fun computeQueueCountBadge(state: QueueUiState): Int {
     val countedIds = HashSet<String>(state.catalog.wantEntryIds)
@@ -612,7 +626,7 @@ private fun UnifiedQueuePane(
     val isCompletelyEmpty =
         pane.state.queueEntries.isEmpty() &&
             allInProgress.isEmpty() &&
-            pane.queues.all { it.entryCount == 0 }
+            pane.state.catalog.wantQueues.all { it.entryCount == 0 }
     if (isCompletelyEmpty) {
         if (pane.state.isInitialLoading) {
             RocheTabLoadingState(label = "Loading queue…", testTag = "queue_loading_state")
@@ -678,11 +692,9 @@ private fun QueuePaneModel.toGridParams(
 ): WantQueueGridParams =
     WantQueueGridParams(
         state = state,
-        queues = queues,
         activeQueue = activeQueue,
         presentation = presentation,
         viewModeMenuExpanded = viewModeMenuExpanded,
-        pickerScrollState = pickerScrollState,
         totalLoadedCount = totalLoadedCount,
         visibleEntries = visibleEntries,
         visibleInProgressItems = visibleInProgressItems,
@@ -847,21 +859,6 @@ private fun LazyListScope.unifiedQueueBodyItems(
             subscribedFeedIds = pane.state.subscribedFeedIds,
         )
     }
-    if (pane.queues.size > 1) {
-        item(key = "want_queue_picker") {
-            WantQueuePickerRow(
-                queues = pane.queues,
-                activeCollectionId = pane.activeQueue?.collectionId,
-                viewPresentation = pane.viewPresentation,
-                viewModeMenuExpanded = pane.viewModeMenuExpanded,
-                scrollState = pane.pickerScrollState,
-                onSelect = { pane.onAction(MainAction.SelectWantCollection(it)) },
-                onViewModeMenuExpandedChange = pane.onViewModeMenuExpandedChange,
-                onSelectViewMode = pane.onSelectViewMode,
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-        }
-    }
     val activeQueue = pane.activeQueue ?: return
     activeWantQueueItems(
         pane = pane,
@@ -951,10 +948,17 @@ private fun LazyListScope.activeWantQueueItems(
             queue = activeQueue,
             hasEntries = pane.totalLoadedCount > 0,
             prioritizeCollectionId =
-                resolvePrioritizeCollectionId(activeQueue, pane.totalLoadedCount, isLoadingQueue),
+                resolvePrioritizeCollectionId(
+                    activeQueue = activeQueue,
+                    entriesCount = pane.totalLoadedCount,
+                    isLoadingQueue = isLoadingQueue,
+                    selectedKind = pane.selectedKind,
+                    kindCounts = pane.kindCounts,
+                ),
+            selectedKind = pane.selectedKind,
             viewPresentation = pane.viewPresentation,
             viewModeMenuExpanded = pane.viewModeMenuExpanded,
-            showViewModeButton = pane.queues.size <= 1,
+            showViewModeButton = true,
             onAction = pane.onAction,
             onViewModeMenuExpandedChange = pane.onViewModeMenuExpandedChange,
             onSelectViewMode = pane.onSelectViewMode,
@@ -965,6 +969,7 @@ private fun LazyListScope.activeWantQueueItems(
         activeQueue = activeQueue,
         totalLoadedCount = pane.totalLoadedCount,
         visibleEntries = pane.visibleEntries,
+        kindCounts = pane.kindCounts,
         selectedKind = pane.selectedKind,
         selectedSort = pane.selectedSort,
         filterQuery = pane.filterQuery,
@@ -985,6 +990,7 @@ private fun LazyListScope.activeWantQueueBody(
     activeQueue: CatalogListSummary,
     totalLoadedCount: Int,
     visibleEntries: List<RankedCatalogEntry>,
+    kindCounts: List<Pair<EntryKind, Int>>,
     selectedKind: EntryKind?,
     selectedSort: WantQueueSort,
     filterQuery: String,
@@ -1029,6 +1035,8 @@ private fun LazyListScope.activeWantQueueBody(
                     showRankNumber = shouldShowWantQueueRankNumber(selectedSort),
                     activeQueue = activeQueue,
                     totalLoadedCount = totalLoadedCount,
+                    selectedKind = selectedKind,
+                    kindCounts = kindCounts,
                     readableIds = readableIds,
                     inProgressBadge = inProgressBadges[item.entry.id],
                     duration = videoDuration,
@@ -1070,58 +1078,6 @@ internal fun InProgressSectionHeader(count: Int) {
     }
 }
 
-internal fun resolveActiveWantQueue(
-    queues: List<CatalogListSummary>,
-    selectedId: String?,
-): CatalogListSummary? =
-    queues.firstOrNull { it.collectionId == selectedId }
-        ?: queues.firstOrNull { it.entryCount > 0 }
-        ?: queues.firstOrNull()
-
-@Composable
-internal fun WantQueuePickerRow(
-    queues: List<CatalogListSummary>,
-    activeCollectionId: String?,
-    viewPresentation: ViewModePresentation?,
-    viewModeMenuExpanded: Boolean,
-    scrollState: ScrollState,
-    onSelect: (String) -> Unit,
-    onViewModeMenuExpandedChange: (Boolean) -> Unit,
-    onSelectViewMode: (ViewModeChange) -> Unit,
-) {
-    val colors = LocalRocheColors.current
-    Column(modifier = Modifier.fillMaxWidth()) {
-        RocheFilterStripRow(
-            startPadding = 0.dp,
-            endPadding = 0.dp,
-            scrollState = scrollState,
-            trailingAction =
-                viewPresentation?.let { presentation ->
-                    {
-                        WantQueueViewModeButton(
-                            presentation = presentation,
-                            expanded = viewModeMenuExpanded,
-                            onExpandedChange = onViewModeMenuExpandedChange,
-                            onSelectViewMode = onSelectViewMode,
-                        )
-                    }
-                },
-        ) {
-            queues.forEach { queue ->
-                val cleanQueueTitle =
-                    remember(queue.title) { stripInlineMathDelimiters(queue.title) }
-                RocheStripTab(
-                    label = "$cleanQueueTitle (${queue.entryCount})",
-                    selected = queue.collectionId == activeCollectionId,
-                    onClick = { onSelect(queue.collectionId) },
-                    modifier = Modifier.testTag("want_queue_tab_${queue.slug}"),
-                )
-            }
-        }
-        HorizontalDivider(color = colors.border, thickness = 1.dp)
-    }
-}
-
 @Composable
 internal fun WantQueueFilteredEmptySection(
     filterQuery: String,
@@ -1151,13 +1107,6 @@ internal fun WantQueueEmptySection(
     activeQueue: CatalogListSummary?,
     onAction: (MainAction) -> Unit,
 ) {
-    val isWantToRead = activeQueue?.collectionId == WANT_TO_READ_COLLECTION_ID
-    val bodyText =
-        if (isWantToRead) {
-            "Share any article or PDF from your browser, or tap + to save a URL directly to Queue."
-        } else {
-            "Save movies, books, albums, or games you want to experience next and prioritize them locally."
-        }
     val cleanQueueTitle =
         remember(activeQueue?.title) {
             activeQueue?.title?.let(::stripInlineMathDelimiters)?.takeIf { it.isNotBlank() }
@@ -1165,21 +1114,28 @@ internal fun WantQueueEmptySection(
         }
     RocheEmptyStateCard(
         title = "No entries in $cleanQueueTitle yet",
-        body = bodyText,
-        ctaLabel = if (isWantToRead) "+ Add URL to Queue" else "+ Add to Queue",
-        onCta = {
-            if (isWantToRead) {
-                onAction(MainAction.OpenAddSheet())
-            } else {
-                onAction(
-                    MainAction.OpenQuickLogSheet(
-                        defaultToWant = true,
-                        prefillKind = EntryKind.inferQuickLogKindForCollection(activeQueue),
-                    )
-                )
-            }
-        },
-    )
+        body =
+            "Save URLs, articles, papers, or videos, or add books, movies, albums, and games to your synced Queue.",
+    ) {
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            HeaderActionButton(
+                label = "+ Save URL",
+                style = RocheButtonStyle.PRIMARY,
+                onClick = { onAction(MainAction.OpenAddSheet()) },
+                modifier = Modifier.testTag("want_empty_save_url_btn"),
+            )
+            HeaderActionButton(
+                label = "+ Add Work",
+                style = RocheButtonStyle.SECONDARY,
+                onClick = { onAction(MainAction.OpenQuickLogSheet(defaultToWant = true)) },
+                modifier = Modifier.testTag("want_empty_add_work_btn"),
+            )
+        }
+    }
 }
 
 @Composable
@@ -1189,6 +1145,8 @@ private fun WantQueueLazyRowItem(
     showRankNumber: Boolean,
     activeQueue: CatalogListSummary?,
     totalLoadedCount: Int,
+    selectedKind: EntryKind?,
+    kindCounts: List<Pair<EntryKind, Int>>,
     readableIds: Set<String>,
     inProgressBadge: String?,
     duration: String?,
@@ -1213,17 +1171,24 @@ private fun WantQueueLazyRowItem(
             onOpenVideo = onOpenVideo,
         )
     val openFullContextSheet = {
-        openWantQueueContextSheet(item, activeQueue, totalLoadedCount, readableIds, onAction)
+        openWantQueueContextSheet(
+            item = item,
+            activeQueue = activeQueue,
+            totalLoadedCount = totalLoadedCount,
+            readableIds = readableIds,
+            onAction = onAction,
+            selectedKind = selectedKind,
+            kindCounts = kindCounts,
+        )
     }
+    val onOpenDetails =
+        item.entry.id
+            .takeIf { item.entry.kind == EntryKind.VIDEO && it in readableIds }
+            ?.let { id -> { onAction(MainAction.OpenReader(id, forceArticleView = true)) } }
     Column(
         modifier =
             Modifier.fillMaxWidth()
-                .lazyGroupedCardRow(
-                    isFirst = isFirst,
-                    isLast = isLast,
-                    surfaceColor = colors.surface,
-                    borderColor = colors.border,
-                )
+                .lazyGroupedCardRow(isFirst, isLast, colors.surface, colors.border)
     ) {
         if (!isFirst) HorizontalDivider(color = colors.border, thickness = 1.dp)
         WantQueueRow(
@@ -1234,12 +1199,7 @@ private fun WantQueueLazyRowItem(
             duration = duration,
             onOpen = onOpen,
             onOpenContextSheet = openFullContextSheet,
-            onOpenDetails =
-                if (item.entry.kind == EntryKind.VIDEO && item.entry.id in readableIds) {
-                    { onAction(MainAction.OpenReader(item.entry.id, forceArticleView = true)) }
-                } else {
-                    null
-                },
+            onOpenDetails = onOpenDetails,
             onFinish = {
                 onAction(MainAction.CompleteWantEntry(item.entry.id, rankImmediately = false))
             },
@@ -1287,9 +1247,10 @@ internal fun WantQueueSectionHeader(
     queue: CatalogListSummary,
     hasEntries: Boolean,
     prioritizeCollectionId: String?,
+    selectedKind: EntryKind? = null,
     viewPresentation: ViewModePresentation?,
     viewModeMenuExpanded: Boolean,
-    showViewModeButton: Boolean,
+    showViewModeButton: Boolean = true,
     onAction: (MainAction) -> Unit,
     onViewModeMenuExpandedChange: (Boolean) -> Unit,
     onSelectViewMode: (ViewModeChange) -> Unit,
@@ -1321,12 +1282,19 @@ internal fun WantQueueSectionHeader(
                     label = "Prioritize",
                     style = RocheButtonStyle.PRIMARY,
                     horizontalPadding = 10.dp,
-                    onClick = { onAction(MainAction.StartRankingSession(prioritizeCollectionId)) },
+                    onClick = {
+                        onAction(
+                            MainAction.StartRankingSession(
+                                collectionIdOrSlug = prioritizeCollectionId,
+                                kindFilter = selectedKind,
+                            )
+                        )
+                    },
                     modifier = Modifier.testTag("want_prioritize_btn"),
                 )
             }
             if (hasEntries) {
-                WantQueueAddButton(queue = queue, onAction = onAction)
+                WantQueueAddButton(selectedKind = selectedKind, onAction = onAction)
             }
             if (showViewModeButton && viewPresentation != null) {
                 WantQueueViewModeButton(
@@ -1341,30 +1309,42 @@ internal fun WantQueueSectionHeader(
 }
 
 @Composable
-private fun WantQueueAddButton(queue: CatalogListSummary, onAction: (MainAction) -> Unit) {
+private fun WantQueueAddButton(selectedKind: EntryKind?, onAction: (MainAction) -> Unit) {
     val colors = LocalRocheColors.current
-    if (queue.collectionId == WANT_TO_READ_COLLECTION_ID) {
+    var menuExpanded by rememberSaveable { mutableStateOf(false) }
+    Box {
         TextButton(
-            onClick = { onAction(MainAction.OpenAddSheet()) },
+            onClick = { menuExpanded = true },
             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-            modifier = Modifier.testTag("want_to_read_add_url_btn"),
-        ) {
-            Text(text = "+ Add URL", color = colors.accentBlue, fontSize = 12.sp)
-        }
-    } else {
-        TextButton(
-            onClick = {
-                onAction(
-                    MainAction.OpenQuickLogSheet(
-                        defaultToWant = true,
-                        prefillKind = EntryKind.inferQuickLogKindForCollection(queue),
-                    )
-                )
-            },
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-            modifier = Modifier.testTag("want_add_work_btn"),
+            modifier = Modifier.testTag("want_add_menu_btn"),
         ) {
             Text(text = "+ Add", color = colors.accentBlue, fontSize = 12.sp)
+        }
+        RocheDropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+        ) {
+            DropdownMenuItem(
+                text = { Text("Save URL", color = colors.textPrimary) },
+                onClick = {
+                    menuExpanded = false
+                    onAction(MainAction.OpenAddSheet())
+                },
+                modifier = Modifier.testTag("want_add_save_url_item"),
+            )
+            DropdownMenuItem(
+                text = { Text("Add Work", color = colors.textPrimary) },
+                onClick = {
+                    menuExpanded = false
+                    onAction(
+                        MainAction.OpenQuickLogSheet(
+                            defaultToWant = true,
+                            prefillKind = selectedKind?.takeIf { it in EntryKind.quickLogKinds },
+                        )
+                    )
+                },
+                modifier = Modifier.testTag("want_add_work_item"),
+            )
         }
     }
 }
@@ -1584,10 +1564,18 @@ internal fun openWantQueueContextSheet(
     totalLoadedCount: Int,
     readableIds: Set<String>,
     onAction: (MainAction) -> Unit,
+    selectedKind: EntryKind? = null,
+    kindCounts: List<Pair<EntryKind, Int>> = emptyList(),
 ) {
     if (item.entry.id in readableIds) {
         onAction(MainAction.OpenContextSheet(item.entry.id))
     } else {
+        val eligibleCount =
+            if (selectedKind != null) {
+                kindCounts.firstOrNull { it.first == selectedKind }?.second ?: 0
+            } else {
+                totalLoadedCount
+            }
         onAction(
             MainAction.OpenCatalogEntryContextSheet(
                 CatalogEntryContextTarget(
@@ -1595,8 +1583,9 @@ internal fun openWantQueueContextSheet(
                     sourceCollectionId = activeQueue?.collectionId,
                     sourceCollectionTitle = activeQueue?.title,
                     canModifySourceList = activeQueue != null,
-                    canRankInSourceList = totalLoadedCount >= MIN_RANKABLE_QUEUE_SIZE,
+                    canRankInSourceList = eligibleCount >= MIN_RANKABLE_QUEUE_SIZE,
                     isWantQueueSource = true,
+                    sourceKindFilter = selectedKind,
                     rank = item.rank,
                 )
             )
