@@ -1,3 +1,5 @@
+use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
+
 use crate::{
     boards::extract_hn_item_id,
     document_meta::{normalize_doi, normalize_isbn, strip_prefix_ignore_ascii_case},
@@ -305,15 +307,8 @@ pub fn normalize_isrc(raw: &str) -> Option<String> {
 }
 
 #[must_use]
-pub fn is_valid_musicbrainz_uuid(candidate: &str) -> bool {
-    let bytes = candidate.as_bytes();
-    if bytes.len() != 36 {
-        return false;
-    }
-    bytes.iter().enumerate().all(|(idx, b)| match idx {
-        8 | 13 | 18 | 23 => *b == b'-',
-        _ => b.is_ascii_hexdigit(),
-    })
+pub const fn is_valid_musicbrainz_uuid(candidate: &str) -> bool {
+    candidate.len() == uuid::fmt::Hyphenated::LENGTH && uuid::Uuid::try_parse(candidate).is_ok()
 }
 
 #[must_use]
@@ -405,15 +400,17 @@ fn push_folded_char(out: &mut String, ch: char) {
     }
 }
 
+const NFC_NORMALIZER: ComposingNormalizerBorrowed<'static> = ComposingNormalizerBorrowed::new_nfc();
+const NFD_NORMALIZER: DecomposingNormalizerBorrowed<'static> =
+    DecomposingNormalizerBorrowed::new_nfd();
+
 /// Canonically composes `raw` to Unicode Normalization Form C (NFC).
 ///
 /// Keeps decomposed diacritics (e.g. macOS/iOS NFD `"Re\u{0301}sume\u{0301}"`) composed as
 /// alphanumeric code points during search tokenization and SQL `GLOB`/`LIKE` matching.
 #[must_use]
 pub fn normalize_nfc(raw: &str) -> String {
-    use unicode_normalization::UnicodeNormalization as _;
-
-    if raw.is_ascii() { raw.to_owned() } else { raw.nfc().collect() }
+    if raw.is_ascii() { raw.to_owned() } else { NFC_NORMALIZER.normalize(raw).into_owned() }
 }
 
 /// Lowercases `raw` and folds Latin, Greek, and Cyrillic diacritics plus common Latin ligatures
@@ -435,9 +432,9 @@ pub fn fold_latin_diacritics_lowercase(raw: &str) -> String {
                 continue;
             }
             if should_decompose_diacritics(lc) {
-                unicode_normalization::char::decompose_canonical(lc, |d| {
+                for d in NFD_NORMALIZER.normalize_iter(std::iter::once(lc)) {
                     push_folded_char(&mut out, d);
-                });
+                }
             } else {
                 push_folded_char(&mut out, lc);
             }
@@ -541,8 +538,6 @@ pub fn choose_deterministic_entry_id(
 
 #[cfg(test)]
 mod tests {
-    use unicode_normalization::UnicodeNormalization;
-
     use super::*;
 
     #[test]
@@ -569,6 +564,12 @@ mod tests {
         assert_eq!(normalize_isrc("🔥USRC17607839"), None);
 
         let mbid = "b635a685-b01c-41f1-b683-2a89c7f5d8e1";
+        assert!(is_valid_musicbrainz_uuid(mbid));
+        assert!(is_valid_musicbrainz_uuid("B635A685-B01C-41F1-B683-2A89C7F5D8E1"));
+        // Reject non-hyphenated (32-char simple), braced, and URN UUID formats.
+        assert!(!is_valid_musicbrainz_uuid("b635a685b01c41f1b6832a89c7f5d8e1"));
+        assert!(!is_valid_musicbrainz_uuid("{b635a685-b01c-41f1-b683-2a89c7f5d8e1}"));
+        assert!(!is_valid_musicbrainz_uuid("urn:uuid:b635a685-b01c-41f1-b683-2a89c7f5d8e1"));
         assert_eq!(
             normalize_musicbrainz_id("B635A685-B01C-41F1-B683-2A89C7F5D8E1", "recording")
                 .as_deref(),
@@ -635,6 +636,8 @@ mod tests {
             "宇多田ヒカル (first love)"
         );
         assert_eq!(fold_latin_diacritics_lowercase("が"), "が");
+        assert_eq!(fold_latin_diacritics_lowercase("か\u{3099}"), "か\u{3099}");
+        assert_eq!(normalize_nfc("Re\u{0301}sume\u{0301}"), "Résumé");
 
         // NFC == NFD parity across Latin Extended Additional, Pinyin caron vowels, Greek, Cyrillic,
         // and Latin ligatures/stroked letters.
@@ -653,8 +656,8 @@ mod tests {
             ("Ǽ", "ae"),
             ("Ǿ", "o"),
         ] {
-            let nfc: String = input.nfc().collect();
-            let nfd: String = input.nfd().collect();
+            let nfc = NFC_NORMALIZER.normalize(input);
+            let nfd = NFD_NORMALIZER.normalize(input);
             assert_eq!(fold_latin_diacritics_lowercase(&nfc), expected, "NFC mismatch for {input}");
             assert_eq!(fold_latin_diacritics_lowercase(&nfd), expected, "NFD mismatch for {input}");
         }

@@ -14,7 +14,7 @@ use crate::{
 pub const ENTRY_FOUND_IN_META_KEY: &str = "found_in";
 
 /// Maximum number of provenance sources retained per entry inside `entries.metadata_json`.
-pub const MAX_FOUND_IN_SOURCES: usize = 20;
+pub(crate) const MAX_FOUND_IN_SOURCES: usize = 20;
 
 const MAX_FOUND_IN_TITLE_CHARS: usize = 512;
 const MAX_FOUND_IN_SOURCE_NAME_CHARS: usize = 256;
@@ -335,7 +335,7 @@ pub fn extract_found_in_from_metadata_json(metadata_json: &str) -> Vec<FoundInSo
 /// canonical URL match key and coalesce into a matching `entry_id` record iff that URL match key
 /// uniquely identifies a single `entry_id`. Backfills blank optional fields, prefers `https://`
 /// over `http://` when consolidating URL variants, retains the earliest UTC `saved_at`, orders
-/// deterministically earliest first, and bounds the result to [`MAX_FOUND_IN_SOURCES`].
+/// deterministically earliest first, and bounds the result to `MAX_FOUND_IN_SOURCES`.
 #[must_use]
 pub fn merge_found_in_lists(
     existing: &[FoundInSource],

@@ -515,15 +515,6 @@ fn read_prefix_stream<R: Read>(
     }
 }
 
-/// Decodes raw XML, HTML, or plain-text bytes into a Rust `String` without an HTTP `Content-Type`
-/// header.
-///
-/// Equivalent to `decode_xml_or_text_owned(bytes.to_vec(), None)`.
-#[must_use]
-pub fn decode_xml_or_text_bytes(bytes: &[u8]) -> String {
-    decode_xml_or_text_owned(bytes.to_vec(), None)
-}
-
 /// Decodes owned XML, HTML, JSON, or plain-text bytes into a Rust `String`, honoring an optional
 /// HTTP `Content-Type` header with MIME-aware charset precedence.
 ///
@@ -1461,7 +1452,7 @@ mod tests {
         for unit in raw_xml.encode_utf16() {
             little_endian_bom.extend_from_slice(&unit.to_le_bytes());
         }
-        let from_little_endian_bom = decode_xml_or_text_bytes(&little_endian_bom);
+        let from_little_endian_bom = decode_xml_or_text_owned(little_endian_bom.clone(), None);
         assert!(from_little_endian_bom.starts_with(r#"<?xml version="1.0" encoding="UTF-8"?>"#));
         assert!(from_little_endian_bom.contains("<title>Petzold</title>"));
 
@@ -1470,17 +1461,18 @@ mod tests {
         for unit in raw_xml.encode_utf16() {
             big_endian_bom.extend_from_slice(&unit.to_be_bytes());
         }
-        let from_big_endian_bom = decode_xml_or_text_bytes(&big_endian_bom);
+        let from_big_endian_bom = decode_xml_or_text_owned(big_endian_bom.clone(), None);
         assert!(from_big_endian_bom.starts_with(r#"<?xml version="1.0" encoding="UTF-8"?>"#));
         assert!(from_big_endian_bom.contains("<title>Petzold</title>"));
 
         // BOM-less UTF-16LE
-        let from_little_endian_raw = decode_xml_or_text_bytes(&little_endian_bom[2..]);
+        let from_little_endian_raw =
+            decode_xml_or_text_owned(little_endian_bom[2..].to_vec(), None);
         assert!(from_little_endian_raw.starts_with(r#"<?xml version="1.0" encoding="UTF-8"?>"#));
         assert!(from_little_endian_raw.contains("<title>Petzold</title>"));
 
         // BOM-less UTF-16BE
-        let from_big_endian_raw = decode_xml_or_text_bytes(&big_endian_bom[2..]);
+        let from_big_endian_raw = decode_xml_or_text_owned(big_endian_bom[2..].to_vec(), None);
         assert!(from_big_endian_raw.starts_with(r#"<?xml version="1.0" encoding="UTF-8"?>"#));
         assert!(from_big_endian_raw.contains("<title>Petzold</title>"));
     }
@@ -1494,7 +1486,7 @@ mod tests {
         latin1_xml.extend_from_slice(b" ");
         latin1_xml.push(0x97);
         latin1_xml.extend_from_slice(b" News</title></rss>");
-        let decoded_xml = decode_xml_or_text_bytes(&latin1_xml);
+        let decoded_xml = decode_xml_or_text_owned(latin1_xml, None);
         assert!(decoded_xml.starts_with(r#"<?xml version="1.0" encoding="UTF-8"?>"#));
         assert!(decoded_xml.contains("<title>Café — News</title>"), "got: {decoded_xml}");
 
@@ -1506,19 +1498,19 @@ mod tests {
         win1252_html.extend_from_slice(b" it");
         win1252_html.push(0x92);
         win1252_html.extend_from_slice(b"s live</body></html>");
-        let decoded_html = decode_xml_or_text_bytes(&win1252_html);
+        let decoded_html = decode_xml_or_text_owned(win1252_html, None);
         assert!(decoded_html.contains("Roche™ it’s live"), "got: {decoded_html}");
 
         // Undeclared non-UTF-8 bytes fall back to Windows-1252 rather than U+FFFD
         let undeclared = b"Bj\xF6rk \x97 Post";
-        assert_eq!(decode_xml_or_text_bytes(undeclared), "Björk — Post");
+        assert_eq!(decode_xml_or_text_owned(undeclared.to_vec(), None), "Björk — Post");
     }
 
     #[test]
     fn decode_xml_or_text_bytes_html_meta_prescan_hardening() {
         // 1. Valid UTF-8 HTML with charset=... inside a description meta tag stays UTF-8.
         let desc_html = "<!doctype html><html><head><meta name=\"description\" content=\"Why charset=iso-8859-1 fails\"></head><body>Café — résumé</body></html>";
-        let decoded_desc = decode_xml_or_text_bytes(desc_html.as_bytes());
+        let decoded_desc = decode_xml_or_text_owned(desc_html.as_bytes().to_vec(), None);
         assert!(decoded_desc.contains("Café — résumé"), "got: {decoded_desc}");
 
         // 2. Non-charset attrs, <metadata>, HTML comments, and body <meta> tags are ignored.
@@ -1532,12 +1524,13 @@ mod tests {
             "Café — résumé",
             "</body></html>",
         );
-        let decoded_decoys = decode_xml_or_text_bytes(decoys_html.as_bytes());
+        let decoded_decoys = decode_xml_or_text_owned(decoys_html.as_bytes().to_vec(), None);
         assert!(decoded_decoys.contains("Café — résumé"), "got: {decoded_decoys}");
 
         // 3. Valid UTF-8 HTML declaring <meta charset="utf-16"> is remapped to UTF-8.
         let utf16_meta_html = "<!doctype html><html><head><meta charset=\"utf-16\"></head><body>Café — résumé</body></html>";
-        let decoded_utf16_meta = decode_xml_or_text_bytes(utf16_meta_html.as_bytes());
+        let decoded_utf16_meta =
+            decode_xml_or_text_owned(utf16_meta_html.as_bytes().to_vec(), None);
         assert!(decoded_utf16_meta.contains("Café — résumé"), "got: {decoded_utf16_meta}");
 
         // 4. Windows-1252 HTML with http-equiv="Content-Type" decodes as Windows-1252.
@@ -1548,7 +1541,7 @@ mod tests {
         http_equiv_html.extend_from_slice(b" it");
         http_equiv_html.push(0x92);
         http_equiv_html.extend_from_slice(b"s live</body></html>");
-        let decoded_http_equiv = decode_xml_or_text_bytes(&http_equiv_html);
+        let decoded_http_equiv = decode_xml_or_text_owned(http_equiv_html, None);
         assert!(decoded_http_equiv.contains("Café Roche™ it’s live"), "got: {decoded_http_equiv}");
 
         // 5. Rawtext elements (<title>, <script>, <style>) in <head> cannot hijack UTF-8 HTML.
@@ -1602,12 +1595,12 @@ mod tests {
         // Absent Content-Type also skips HTML <meta> for <feed>, <rdf:RDF>, and <?xml ...?>.
         let atom_payload =
             "<feed><summary><meta charset='windows-1252'>Café — Atom</summary></feed>";
-        assert_eq!(decode_xml_or_text_bytes(atom_payload.as_bytes()), atom_payload);
+        assert_eq!(decode_xml_or_text_owned(atom_payload.as_bytes().to_vec(), None), atom_payload);
         let rdf_payload =
             "<rdf:RDF><description><meta charset='latin1'>Café — RDF</description></rdf:RDF>";
-        assert_eq!(decode_xml_or_text_bytes(rdf_payload.as_bytes()), rdf_payload);
+        assert_eq!(decode_xml_or_text_owned(rdf_payload.as_bytes().to_vec(), None), rdf_payload);
         let xml_no_enc = "<?xml version=\"1.0\"?><doc><meta charset='latin1'>Café — XML</doc>";
-        assert_eq!(decode_xml_or_text_bytes(xml_no_enc.as_bytes()), xml_no_enc);
+        assert_eq!(decode_xml_or_text_owned(xml_no_enc.as_bytes().to_vec(), None), xml_no_enc);
 
         // 3. text/plain preserves leading indentation/newlines AND ignores <meta> / <?xml>.
         let plain_payload = "\n    indented text\n<meta charset='latin1'>\nCafé — plain";
@@ -1633,7 +1626,10 @@ mod tests {
             ),
             stylesheet_xml
         );
-        assert_eq!(decode_xml_or_text_bytes(stylesheet_xml.as_bytes()), stylesheet_xml);
+        assert_eq!(
+            decode_xml_or_text_owned(stylesheet_xml.as_bytes().to_vec(), None),
+            stylesheet_xml
+        );
 
         // <?xml ... encoding = "ISO-8859-1" standalone="yes"?> with spaces around '=' works.
         let mut spaced_xml =
@@ -1648,7 +1644,10 @@ mod tests {
 
         // Non-encoding attribute whose name/value contains "encoding" is not corrupted.
         let decoy_attr_xml = r#"<?xml version="1.0" data-encoding="ISO-8859-1"?><rss>Café</rss>"#;
-        assert_eq!(decode_xml_or_text_bytes(decoy_attr_xml.as_bytes()), decoy_attr_xml);
+        assert_eq!(
+            decode_xml_or_text_owned(decoy_attr_xml.as_bytes().to_vec(), None),
+            decoy_attr_xml
+        );
     }
 
     #[test]
@@ -1787,10 +1786,10 @@ mod tests {
         // 7. Single-quoted XML prolog encoding normalization and empty input handling.
         let single_quoted = b"  <?xml version='1.0' encoding='ISO-8859-1'?><r>Caf\xE9</r>";
         assert_eq!(
-            decode_xml_or_text_bytes(single_quoted),
+            decode_xml_or_text_owned(single_quoted.to_vec(), None),
             "<?xml version='1.0' encoding='UTF-8'?><r>Café</r>"
         );
-        assert_eq!(decode_xml_or_text_bytes(b""), "");
+        assert_eq!(decode_xml_or_text_owned(Vec::new(), None), "");
 
         // 8. Combined gzip + Content-Type charset decode helper.
         let gzipped_sjis = gzip_compress(&sjis_bytes);

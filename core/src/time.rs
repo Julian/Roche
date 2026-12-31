@@ -68,12 +68,6 @@ impl UtcDateTime {
         Timestamp::from_second(secs).ok().map(Self)
     }
 
-    /// Constructs a UTC timestamp from Unix seconds and a nanosecond adjustment.
-    #[must_use]
-    pub fn from_unix_secs_nanos(secs: i64, nanos: i32) -> Option<Self> {
-        Timestamp::new(secs, nanos).ok().map(Self)
-    }
-
     /// Constructs a UTC timestamp from milliseconds since the Unix epoch.
     #[must_use]
     pub fn from_unix_millis(ms: i64) -> Option<Self> {
@@ -648,12 +642,8 @@ mod tests {
     #[test]
     fn parses_all_legacy_sqlite_text_formats() {
         let expected_whole = UtcDateTime::from_ymd_hms(2026, 1, 1, 0, 0, 0).unwrap();
-        let expected_millis =
-            UtcDateTime::from_unix_secs_nanos(expected_whole.timestamp_secs(), 123_000_000)
-                .unwrap();
-        let expected_micros =
-            UtcDateTime::from_unix_secs_nanos(expected_whole.timestamp_secs(), 123_456_000)
-                .unwrap();
+        let expected_millis = expected_whole + SignedDuration::from_millis(123);
+        let expected_micros = expected_whole + SignedDuration::from_micros(123_456);
 
         for raw in [
             "2026-01-01T00:00:00Z",
@@ -782,7 +772,7 @@ mod tests {
         assert_eq!(UtcDateTime::parse_sqlite_or_rfc3339("2025-01-01 00:00:00"), Some(base));
         assert_eq!(
             UtcDateTime::parse_sqlite_or_rfc3339("2025-01-01 00:00:00.500"),
-            UtcDateTime::from_unix_secs_nanos(base.timestamp_secs(), 500_000_000)
+            Some(base + SignedDuration::from_millis(500))
         );
         assert_eq!(UtcDateTime::parse_sqlite_or_rfc3339("2025-01-01T02:00:00+02:00"), Some(base));
         assert_eq!(UtcDateTime::parse_sqlite_or_rfc3339("2025-01-01T00:00:00Z"), Some(base));

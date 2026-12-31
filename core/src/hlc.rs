@@ -30,7 +30,7 @@ pub const fn max_allowed_wall_ms(now_ms: i64) -> i64 {
 /// constrained to `1..=64` ASCII alphanumeric / `-` / `_` / `.` / `:` characters) and returns
 /// `(wall_ms, counter, node_id)`.
 #[must_use]
-pub fn parse_parts(raw: &str) -> Option<(i64, u16, &str)> {
+fn parse_parts(raw: &str) -> Option<(i64, u16, &str)> {
     let trimmed = raw.trim();
     if trimmed.len() < WALL_WIDTH + 1 + COUNTER_WIDTH + 2 {
         return None;
@@ -58,7 +58,7 @@ pub fn parse_parts(raw: &str) -> Option<(i64, u16, &str)> {
     Some((wall_ms, counter, node_id))
 }
 
-/// Parses `raw` via [`parse_parts`] and returns its drift-clamped `(wall_ms, counter)`.
+/// Parses `raw` via `parse_parts` and returns its drift-clamped `(wall_ms, counter)`.
 ///
 /// Future wall-clock values exceeding `max_allowed_wall` are clamped to `(max_allowed_wall, 0)`,
 /// matching [`HlcClock::witness`] and [`HlcClock::witness_batch`].

@@ -8,7 +8,7 @@ use super::{
     COLD_START_VARIANCE, MAX_COMPARISON_WIDTH, MAX_K_DEFAULT, MIN_CONFUSABILITY, MIN_K,
     RANDOM_SEED_EVERY, Score, focused_safety_round_cap,
     history::{FocusedSessionHistory, RankingHistory},
-    math::{SQRT2, cody_erfc, inv_norm},
+    math::{SQRT2, inv_norm},
     sanitize_score, usize_to_f64,
 };
 
@@ -101,7 +101,7 @@ pub(super) fn confusability(a: Score, b: Score) -> f64 {
         return if diff <= f64::EPSILON { 0.5 } else { 0.0 };
     }
     let z = diff / diff_var.sqrt();
-    let res = 0.5 * cody_erfc(z / SQRT2);
+    let res = 0.5 * libm::erfc(z / SQRT2);
     if res.is_finite() { res } else { 0.0 }
 }
 
@@ -1411,8 +1411,8 @@ impl<'a> UnfocusedPlanner<'a> {
         let z_thresh = if self.min_conf >= 0.5 {
             0.0
         } else if self.min_conf < 1e-12 {
-            // `cody_erfc(z / sqrt(2)) == 0.0` for `z >= 26.55 * sqrt(2) ≈ 37.55`.
-            38.0
+            // `libm::erfc(z / sqrt(2)) == 0.0` for `z >= 28.0 * sqrt(2) ≈ 39.60`.
+            40.0
         } else {
             (-inv_norm(self.min_conf)).max(0.0) + 1e-6
         };

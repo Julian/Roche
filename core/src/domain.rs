@@ -856,7 +856,7 @@ impl EntryKind {
 
     /// Parses a non-`Collection` media kind filter (accepting singular/plural aliases via
     /// [`Self::parse_flexible`], rejecting `'collection'`).
-    pub fn parse_media_filter(raw: &str) -> Result<Self> {
+    fn parse_media_filter(raw: &str) -> Result<Self> {
         let parsed = Self::parse_flexible(raw)?;
         if parsed == Self::Collection {
             anyhow::bail!("Kind 'collection' cannot be used as a media filter");

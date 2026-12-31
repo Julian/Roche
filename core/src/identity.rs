@@ -61,20 +61,6 @@ const TRACKING_REF_VALUES: [&str; 18] = [
     "blog",
 ];
 
-/// Formats 16 UUID bytes into canonical lowercase hyphenated RFC 4122 representation (`8-4-4-4-12`).
-fn format_uuid_bytes(bytes: [u8; 16]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(36);
-    for (idx, b) in bytes.into_iter().enumerate() {
-        if matches!(idx, 4 | 6 | 8 | 10) {
-            out.push('-');
-        }
-        out.push(HEX[usize::from(b >> 4)] as char);
-        out.push(HEX[usize::from(b & 0x0f)] as char);
-    }
-    out
-}
-
 /// Generates a deterministic RFC 4122 v5-shaped UUID from `(kind, natural_key)` using SHA-256
 /// so every peer (Rust, Android, CLI, Web) derives the exact same UUID for the same entity.
 #[must_use]
@@ -87,9 +73,7 @@ pub fn deterministic_entity_uuid(kind: &str, natural_key: &str) -> String {
     let digest = hasher.finalize();
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
-    bytes[6] = (bytes[6] & 0x0f) | 0x50;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    format_uuid_bytes(bytes)
+    uuid::Builder::from_sha1_bytes(bytes).into_uuid().hyphenated().to_string()
 }
 
 #[must_use]
@@ -519,14 +503,7 @@ impl CollectionMembershipsDigestHasher {
 
     #[must_use]
     pub fn finalize(self) -> String {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        let digest = self.hasher.finalize();
-        let mut out = String::with_capacity(digest.len() * 2);
-        for b in digest {
-            out.push(HEX[usize::from(b >> 4)] as char);
-            out.push(HEX[usize::from(b & 0x0f)] as char);
-        }
-        out
+        hex::encode(self.hasher.finalize())
     }
 }
 
@@ -791,16 +768,7 @@ mod tests {
     }
 
     #[test]
-    fn test_format_uuid_bytes_and_deterministic_uuids() {
-        assert_eq!(
-            format_uuid_bytes([
-                0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54,
-                0x32, 0x10,
-            ]),
-            "01234567-89ab-cdef-fedc-ba9876543210"
-        );
-        assert_eq!(format_uuid_bytes([0x00; 16]), "00000000-0000-0000-0000-000000000000");
-        assert_eq!(format_uuid_bytes([0xff; 16]), "ffffffff-ffff-ffff-ffff-ffffffffffff");
+    fn test_deterministic_uuids_and_system_collections() {
         assert_eq!(deterministic_system_collection_id("starred"), STARRED_COLLECTION_ID);
         assert_eq!(deterministic_system_collection_id("up_next"), UP_NEXT_COLLECTION_ID);
         assert_eq!(

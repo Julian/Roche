@@ -4,6 +4,7 @@ use anyhow::Result;
 use url::Url;
 
 use crate::{
+    document_meta::strip_prefix_ignore_ascii_case,
     html::{
         dom::{parse_html_document, walk_elements},
         policy::{META_CLEAN_CONTENT_TAGS, resolve_thumbnail_from_img_attrs},
@@ -39,16 +40,9 @@ pub fn is_valid_arxiv_id(candidate: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'))
 }
 
-fn strip_ascii_prefix_ci<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
-    if value.len() < prefix.len() || !value.is_char_boundary(prefix.len()) {
-        return None;
-    }
-    value[..prefix.len()].eq_ignore_ascii_case(prefix).then(|| &value[prefix.len()..])
-}
-
 fn strip_arxiv_scheme_prefix(trimmed: &str) -> Option<&str> {
-    strip_ascii_prefix_ci(trimmed, "oai:arxiv.org:")
-        .or_else(|| strip_ascii_prefix_ci(trimmed, "arxiv:"))
+    strip_prefix_ignore_ascii_case(trimmed, "oai:arxiv.org:")
+        .or_else(|| strip_prefix_ignore_ascii_case(trimmed, "arxiv:"))
 }
 
 fn has_ascii_uri_scheme(candidate: &str) -> bool {

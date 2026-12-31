@@ -3,8 +3,7 @@ use std::collections::HashMap;
 use roche_core::discography::{
     canonical_release_type,
     classify_and_clean_release_title as core_classify_and_clean_release_title,
-    fold_clean_match_key, fold_clean_release_title_key, normalize_album_match_key,
-    release_type_sort_rank,
+    fold_clean_match_key, normalize_album_match_key, release_type_sort_rank,
 };
 use serde_json::Value;
 use url::Url;
@@ -684,7 +683,7 @@ fn parse_itunes_artist_discography_bundle_checked(
         }
 
         let (display_title, release_type) = classify_and_clean_release_title(raw_title);
-        let key = fold_clean_release_title_key(&display_title);
+        let key = fold_clean_match_key(&display_title);
         if key.is_empty() {
             continue;
         }

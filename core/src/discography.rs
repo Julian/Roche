@@ -210,19 +210,12 @@ pub fn fold_clean_match_key(raw: &str) -> String {
     tokens.strip_prefix("the ").unwrap_or(&tokens).trim().to_owned()
 }
 
-/// Folds an already-cleaned album display title into a diacritic-, ampersand-, punctuation-, and
-/// leading-`"the "`-normalized matching key.
-#[must_use]
-pub fn fold_clean_release_title_key(clean_title: &str) -> String {
-    fold_clean_match_key(clean_title)
-}
-
 /// Strips edition/type suffixes from `title` and folds the remaining display title into a
 /// normalized discography match key.
 #[must_use]
 pub fn normalize_album_match_key(title: &str) -> String {
     let cleaned = classify_and_clean_release_title(title);
-    fold_clean_release_title_key(&cleaned.title)
+    fold_clean_match_key(&cleaned.title)
 }
 
 #[cfg(test)]

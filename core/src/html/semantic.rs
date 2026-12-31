@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use cssparser::{Delimiter, ParseError, Parser, Token, parse_important};
 use url::Url;
 
 #[cfg(test)]
@@ -213,171 +214,149 @@ fn parse_stylesheet_typographic_rules(raw_html: &str) -> HashMap<String, Typogra
     parse_stylesheet_typographic_rules_from_dom(&doc)
 }
 
-fn strip_css_comments(css: &str) -> String {
-    let mut out = String::with_capacity(css.len());
-    let mut rest = css;
-    while let Some(start) = rest.find("/*") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 2..];
-        if let Some(end) = after.find("*/") {
-            rest = &after[end + 2..];
-        } else {
-            return out;
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
 fn parse_css_stylesheet_into(raw_css: &str, out: &mut HashMap<String, TypographicFlags>) {
-    let cleaned = strip_css_comments(raw_css);
-    parse_cleaned_css_into(&cleaned, false, 0, out);
+    parse_css_rules_into(&mut Parser::new(raw_css), false, 0, out);
 }
 
-fn parse_cleaned_css_into(
-    cleaned: &str,
+fn parse_css_rules_into(
+    input: &mut Parser<'_>,
     inside_media: bool,
     depth: usize,
     out: &mut HashMap<String, TypographicFlags>,
 ) {
+    enum Prelude {
+        Recurse(bool),
+        Selectors(Vec<(String, bool)>),
+        Skip,
+    }
     if depth >= MAX_CSS_MEDIA_DEPTH {
         return;
     }
-    let bytes = cleaned.as_bytes();
-    let mut i = 0usize;
+    let delimiters = Delimiter::Semicolon | Delimiter::CurlyBracketBlock;
+    loop {
+        // Per CSS Syntax Level 3 §5.3.3, ignore legacy HTML comment tokens (`<!--` / `-->`)
+        // between rules in `<style>` blocks.
+        loop {
+            input.skip_whitespace();
+            let before = input.state();
+            if !matches!(input.next(), Ok(Token::CDO | Token::CDC)) {
+                input.reset(&before);
+                break;
+            }
+        }
+        if input.is_exhausted() {
+            break;
+        }
+        let prelude = input
+            .parse_until_before(delimiters, |p| -> Result<Prelude, ParseError<()>> {
+                let start = p.state();
+                if let Ok(Token::AtKeyword(name)) = p.next().cloned() {
+                    let next_media = if name.eq_ignore_ascii_case("media") {
+                        let mut is_print = false;
+                        while let Ok(tok) = p.next() {
+                            is_print |= matches!(tok, Token::Ident(id) if id.to_ascii_lowercase().contains("print"));
+                        }
+                        (!is_print).then_some(true)
+                    } else {
+                        while p.next().is_ok() {}
+                        name.eq_ignore_ascii_case("layer").then_some(inside_media)
+                    };
+                    return Ok(next_media.map_or(Prelude::Skip, Prelude::Recurse));
+                }
+                p.reset(&start);
+                let mut targets = Vec::new();
+                while !p.is_exhausted() {
+                    let _ = p.parse_until_before(Delimiter::Comma, |sel| -> Result<(), ParseError<()>> {
+                        if let Some(target) = extract_target_class_from_selector(sel) {
+                            targets.push(target);
+                        }
+                        while sel.next().is_ok() {}
+                        Ok(())
+                    });
+                    let _ = p.expect_comma();
+                }
+                Ok(Prelude::Selectors(targets))
+            })
+            .unwrap_or(Prelude::Skip);
 
-    while i < bytes.len() {
-        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b';') {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        let header_start = i;
-        while i < bytes.len() && bytes[i] != b'{' && bytes[i] != b';' {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        if bytes[i] == b';' {
-            i += 1;
+        if !matches!(input.next(), Ok(Token::CurlyBracketBlock)) {
             continue;
         }
-        let header = cleaned[header_start..i].trim();
-        let body_start = i + 1;
-        let Some(body_end) = find_matching_brace(cleaned, i) else {
-            break;
-        };
-        let body = &cleaned[body_start..body_end];
-        i = body_end + 1;
-
-        if header.starts_with('@') {
-            let header_lower = header.to_ascii_lowercase();
-            if matches_css_at_rule(&header_lower, "@media") && !header_lower.contains("print") {
-                parse_cleaned_css_into(body, true, depth + 1, out);
-            } else if matches_css_at_rule(&header_lower, "@layer") {
+        match prelude {
+            Prelude::Recurse(next_media) if depth + 1 < MAX_CSS_MEDIA_DEPTH => {
                 // Lightweight source-order heuristic (does not reorder `@layer` declarations).
-                parse_cleaned_css_into(body, inside_media, depth + 1, out);
+                let _ = input.parse_nested_block(|b| -> Result<(), ParseError<()>> {
+                    parse_css_rules_into(b, next_media, depth + 1, out);
+                    Ok(())
+                });
             }
+            Prelude::Selectors(targets) if !targets.is_empty() => {
+                let _ = input.parse_nested_block(|b| -> Result<(), ParseError<()>> {
+                    let mut flags = parse_css_declarations_from_parser(b);
+                    if inside_media {
+                        if flags.display_none == Some(true) {
+                            flags.display_none = None;
+                        }
+                        if flags.visibility_hidden == Some(true) {
+                            flags.visibility_hidden = None;
+                        }
+                    }
+                    if !flags.is_empty() {
+                        merge_stylesheet_rule_flags(flags, targets, out);
+                    }
+                    Ok(())
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+fn merge_stylesheet_rule_flags(
+    flags: TypographicFlags,
+    targets: Vec<(String, bool)>,
+    out: &mut HashMap<String, TypographicFlags>,
+) {
+    for (cls, is_standalone) in targets {
+        let mut sel_flags = flags;
+        if !is_standalone {
+            sel_flags.display_none = None;
+            sel_flags.visibility_hidden = None;
+        }
+        if sel_flags.is_empty() {
             continue;
         }
-
-        let mut flags = parse_css_declarations(body);
-        if inside_media {
-            if flags.display_none == Some(true) {
-                flags.display_none = None;
+        // Stylesheet `display: <non-none>` / `visibility: visible` may cancel a prior
+        // `display: none` / `visibility: hidden` on the same standalone class (e.g.
+        // mobile-first `@media (min-width: ...) { .panel { display: flex } }`), but is never
+        // persisted as `Some(false)` in `css_rules` so unrelated classes cannot defeat HTML
+        // `hidden` or multi-class hiding.
+        let cancels_display = sel_flags.display_none == Some(false);
+        let cancels_visibility = sel_flags.visibility_hidden == Some(false);
+        if cancels_display {
+            sel_flags.display_none = None;
+        }
+        if cancels_visibility {
+            sel_flags.visibility_hidden = None;
+        }
+        if (cancels_display || cancels_visibility)
+            && let Some(existing) = out.get_mut(&cls)
+        {
+            if cancels_display && existing.display_none == Some(true) {
+                existing.display_none = None;
             }
-            if flags.visibility_hidden == Some(true) {
-                flags.visibility_hidden = None;
+            if cancels_visibility && existing.visibility_hidden == Some(true) {
+                existing.visibility_hidden = None;
             }
         }
-        if flags.is_empty() {
-            continue;
-        }
-        for selector in header.split(',') {
-            let Some((cls, is_standalone)) = extract_target_class_from_selector(selector) else {
-                continue;
-            };
-            let mut sel_flags = flags;
-            if !is_standalone {
-                sel_flags.display_none = None;
-                sel_flags.visibility_hidden = None;
-            }
-            if sel_flags.is_empty() {
-                continue;
-            }
-            // Stylesheet `display: <non-none>` / `visibility: visible` may cancel a prior
-            // `display: none` / `visibility: hidden` on the same standalone class (e.g.
-            // mobile-first `@media (min-width: ...) { .panel { display: flex } }`), but is never
-            // persisted as `Some(false)` in `css_rules` so unrelated classes cannot defeat HTML
-            // `hidden` or multi-class hiding.
-            let cancels_display = sel_flags.display_none == Some(false);
-            let cancels_visibility = sel_flags.visibility_hidden == Some(false);
-            if cancels_display {
-                sel_flags.display_none = None;
-            }
-            if cancels_visibility {
-                sel_flags.visibility_hidden = None;
-            }
-            if (cancels_display || cancels_visibility)
-                && let Some(existing) = out.get_mut(&cls)
-            {
-                if cancels_display && existing.display_none == Some(true) {
-                    existing.display_none = None;
-                }
-                if cancels_visibility && existing.visibility_hidden == Some(true) {
-                    existing.visibility_hidden = None;
-                }
-            }
-            if !sel_flags.is_empty() {
-                out.entry(cls).or_default().merge_over(sel_flags);
-            }
+        if !sel_flags.is_empty() {
+            out.entry(cls).or_default().merge_over(sel_flags);
         }
     }
 }
 
-fn matches_css_at_rule(header_lower: &str, keyword: &str) -> bool {
-    header_lower.strip_prefix(keyword).is_some_and(|rest| {
-        rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace() || c == '(')
-    })
-}
-
-const fn find_matching_brace(s: &str, open_idx: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut quote: Option<u8> = None;
-    let bytes = s.as_bytes();
-    let mut i = open_idx;
-    while i < bytes.len() {
-        let b = bytes[i];
-        match quote {
-            Some(_) if b == b'\\' => {
-                i += 2;
-                continue;
-            }
-            Some(q) if b == q => quote = None,
-            None if b == b'"' || b == b'\'' => quote = Some(b),
-            None if b == b'{' => depth += 1,
-            None if b == b'}' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return Some(i);
-                }
-            }
-            Some(_) | None => {}
-        }
-        i += 1;
-    }
-    None
-}
-
-fn extract_target_class_from_selector(raw_selector: &str) -> Option<(String, bool)> {
-    let trimmed = raw_selector.trim();
-    if trimmed.is_empty() || trimmed.contains(':') || trimmed.contains('[') {
-        return None;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    for skip_ctx in [
+fn extract_target_class_from_selector(input: &mut Parser<'_>) -> Option<(String, bool)> {
+    const SKIP_CTX: [&str; 15] = [
         ".home",
         ".page-id-",
         "header",
@@ -393,87 +372,85 @@ fn extract_target_class_from_selector(raw_selector: &str) -> Option<(String, boo
         ".pp-summary",
         ".pp-terms",
         ".pp-intro",
-    ] {
-        if lower.contains(skip_ctx) {
-            return None;
+    ];
+    let mut cleaned = String::new();
+    while let Ok(tok) = input.next_including_whitespace() {
+        match tok {
+            Token::WhiteSpace(_) => cleaned.push(' '),
+            Token::Delim(c) => cleaned.push(*c),
+            Token::Ident(s) => cleaned.push_str(s),
+            Token::IDHash(s) | Token::Hash(s) => {
+                cleaned.push('#');
+                cleaned.push_str(s);
+            }
+            _ => return None,
         }
     }
-    let is_standalone =
-        !trimmed.chars().any(|c| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'));
-    let last_compound =
-        trimmed.rsplit(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~')).next()?;
-    let dot_pos = last_compound.find('.')?;
-    let class_part = &last_compound[dot_pos + 1..];
-    // Reject multi-class compound selectors like `.a.b` so we don't over-apply `.a` alone.
-    if class_part.is_empty() || class_part.contains('.') || class_part.contains('#') {
+    let lower = cleaned.trim().to_ascii_lowercase();
+    if lower.is_empty() || SKIP_CTX.iter().any(|skip| lower.contains(skip)) {
         return None;
     }
-    let prefix = &last_compound[..dot_pos];
-    if !prefix.is_empty() && !prefix.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-        return None;
-    }
-    if !class_part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
-        return None;
-    }
-    Some((class_part.to_ascii_lowercase(), is_standalone))
-}
-
-fn apply_css_declaration(flags: &mut TypographicFlags, part: &str) {
-    let Some((raw_prop, raw_val)) = part.split_once(':') else {
-        return;
-    };
-    let prop = raw_prop.trim().to_ascii_lowercase();
-    let val = raw_val.trim().trim_end_matches("!important").trim().to_ascii_lowercase();
-    if !val.is_empty() {
-        apply_css_property(flags, &prop, &val);
-    }
+    let is_standalone = !lower.contains([' ', '>', '+', '~']);
+    let last = lower.rsplit([' ', '>', '+', '~']).next()?;
+    let (prefix, class_part) = last.split_once('.')?;
+    (!class_part.is_empty()
+        && prefix.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && class_part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+    .then(|| (class_part.to_owned(), is_standalone))
 }
 
 #[must_use]
 fn parse_css_declarations(decls: &str) -> TypographicFlags {
-    let mut flags = TypographicFlags::default();
-    let bytes = decls.as_bytes();
-    let mut stmt_start = 0usize;
-    let mut brace_depth = 0usize;
-    let mut saw_brace_in_stmt = false;
-    let mut quote: Option<u8> = None;
-    let mut i = 0usize;
+    parse_css_declarations_from_parser(&mut Parser::new(decls))
+}
 
-    while i < bytes.len() {
-        let b = bytes[i];
-        match quote {
-            Some(_) if b == b'\\' => {
-                i += 2;
-                continue;
-            }
-            Some(q) if b == q => quote = None,
-            None if b == b'"' || b == b'\'' => quote = Some(b),
-            None if b == b'{' => {
-                brace_depth += 1;
-                saw_brace_in_stmt = true;
-            }
-            None if b == b'}' => {
-                if brace_depth > 0 {
-                    brace_depth -= 1;
-                    if brace_depth == 0 {
-                        stmt_start = i + 1;
-                        saw_brace_in_stmt = false;
-                    }
-                }
-            }
-            None if b == b';' && brace_depth == 0 => {
-                if !saw_brace_in_stmt {
-                    apply_css_declaration(&mut flags, &decls[stmt_start..i]);
-                }
-                stmt_start = i + 1;
-                saw_brace_in_stmt = false;
-            }
-            Some(_) | None => {}
+fn parse_css_declarations_from_parser(input: &mut Parser<'_>) -> TypographicFlags {
+    let mut flags = TypographicFlags::default();
+    let delimiters = Delimiter::Semicolon | Delimiter::CurlyBracketBlock;
+    loop {
+        input.skip_whitespace();
+        if input.is_exhausted() {
+            break;
         }
-        i += 1;
-    }
-    if brace_depth == 0 && !saw_brace_in_stmt && stmt_start < bytes.len() {
-        apply_css_declaration(&mut flags, &decls[stmt_start..]);
+        let parsed = input
+            .parse_until_before(delimiters, |p| -> Result<(String, String), ParseError<()>> {
+                let prop = p.expect_ident()?.to_ascii_lowercase();
+                p.expect_colon()?;
+                let mut val = String::new();
+                loop {
+                    p.skip_whitespace();
+                    if p.is_exhausted() || p.try_parse(parse_important).is_ok() {
+                        p.expect_exhausted()?;
+                        return Ok((prop, val));
+                    }
+                    let start = p.position();
+                    let is_block = matches!(
+                        p.next()?,
+                        Token::Function(_)
+                            | Token::ParenthesisBlock
+                            | Token::SquareBracketBlock
+                            | Token::CurlyBracketBlock
+                    );
+                    if is_block {
+                        let _ = p.parse_nested_block(|b| -> Result<(), ParseError<()>> {
+                            while b.next().is_ok() {}
+                            Ok(())
+                        });
+                    }
+                    if !val.is_empty() {
+                        val.push(' ');
+                    }
+                    val.push_str(p.slice_from(start));
+                }
+            })
+            .ok();
+        let ended_with_block = matches!(input.next(), Ok(Token::CurlyBracketBlock));
+        if !ended_with_block
+            && let Some((prop, val)) = parsed
+            && !val.is_empty()
+        {
+            apply_css_property(&mut flags, &prop, &val.to_ascii_lowercase());
+        }
     }
     flags
 }
@@ -2141,5 +2118,50 @@ mod tests {
         ] {
             assert!(!out.contains(forbidden), "unexpected '{forbidden}' in: {out}");
         }
+    }
+
+    #[test]
+    fn test_css_comments_inside_strings_are_not_corrupted() {
+        let html = r#"<html><head><style>
+            .quoted-comment {
+                content: "/* not a comment */";
+                font-style: italic;
+            }
+            .unclosed-quoted-comment {
+                content: "/* still inside string";
+                font-weight: 700;
+            }
+            .after-quoted-comments {
+                text-decoration: underline;
+            }
+        </style></head><body></body></html>"#;
+        let rules = parse_stylesheet_typographic_rules(html);
+        assert_eq!(rules.get("quoted-comment").and_then(|f| f.italic), Some(true));
+        assert_eq!(rules.get("unclosed-quoted-comment").and_then(|f| f.bold), Some(true));
+        assert_eq!(rules.get("after-quoted-comments").and_then(|f| f.underline), Some(true));
+    }
+
+    #[test]
+    fn test_css_var_function_values_and_legacy_cdo_cdc_wrappers() {
+        let html = "<html><head><style><!--
+            .lead { font-style: italic; }
+            .code-var { font-family: var(--font-mono, ui-monospace, Menlo, monospace); }
+            .code-var-important { font-family: var(--font-mono, Menlo, monospace) !important; }
+            <!-- @media (min-width: 600px) { .media-after-cdo { font-weight: 700; } } -->
+            <!-- @layer base { .layer-after-cdo { text-decoration: underline; } } -->
+        --></style></head><body></body></html>";
+        let rules = parse_stylesheet_typographic_rules(html);
+        assert_eq!(rules.get("lead").and_then(|f| f.italic), Some(true));
+        assert_eq!(rules.get("code-var").and_then(|f| f.monospace), Some(true));
+        assert_eq!(rules.get("code-var-important").and_then(|f| f.monospace), Some(true));
+        assert_eq!(rules.get("media-after-cdo").and_then(|f| f.bold), Some(true));
+        assert_eq!(rules.get("layer-after-cdo").and_then(|f| f.underline), Some(true));
+
+        let inline_flags =
+            parse_css_declarations("font-family: var(--font-mono, Menlo, monospace)");
+        assert_eq!(inline_flags.monospace, Some(true));
+        let inline_important =
+            parse_css_declarations("font-family: var(--font-mono, Menlo, monospace) !important");
+        assert_eq!(inline_important.monospace, Some(true));
     }
 }

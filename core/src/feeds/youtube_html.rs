@@ -14,7 +14,6 @@ use crate::{
     },
 };
 
-const MAX_ISO_DURATION_DIGITS: usize = 12;
 pub(super) const MAX_JSON_SCAN_ATTEMPTS: usize = 32;
 const MAX_JSON_STRING_WINDOW_BYTES: usize = 4 * 1024;
 const MAX_JSON_OBJECT_WINDOW_BYTES: usize = 64 * 1024;
@@ -46,67 +45,37 @@ pub(super) fn clean_youtube_channel_title(raw: &str) -> Option<String> {
     Some(stripped.to_owned())
 }
 
+static ISO_DURATION_PARSER: jiff::fmt::temporal::SpanParser =
+    jiff::fmt::temporal::SpanParser::new();
+
 /// Parses an ISO-8601 duration string (`PT1H2M3S`, `PT15M`, `PT45S`, `P1DT2H3M4S`,
 /// case-insensitive) into whole seconds, returning `None` for zero, negative, malformed, or
 /// overflowing inputs.
 #[must_use]
 fn parse_iso8601_duration_secs(raw: &str) -> Option<i64> {
     let trimmed = raw.trim();
-    let bytes = trimmed.as_bytes();
-    if bytes.len() < 3 || !bytes[0].eq_ignore_ascii_case(&b'P') {
+    if !trimmed.as_bytes().first().is_some_and(|b| b.eq_ignore_ascii_case(&b'P'))
+        || trimmed.contains(['.', ','])
+    {
         return None;
     }
-    let mut pos = 1usize;
-    let mut in_time = false;
-    let mut total: i64 = 0;
-    let mut saw_component = false;
-    // Stage enforces strict ordering: 0=before D, 1=after D, 2=after H, 3=after M, 4=after S.
-    let mut stage: u8 = 0;
-
-    while pos < bytes.len() {
-        if bytes[pos].eq_ignore_ascii_case(&b'T') {
-            if in_time {
-                return None;
-            }
-            in_time = true;
-            pos += 1;
-            continue;
-        }
-        let start = pos;
-        while pos < bytes.len() && bytes[pos].is_ascii_digit() {
-            pos += 1;
-        }
-        let digit_count = pos - start;
-        if digit_count == 0 || digit_count > MAX_ISO_DURATION_DIGITS || pos >= bytes.len() {
-            return None;
-        }
-        let val: i64 = trimmed[start..pos].parse().ok()?;
-        let unit = bytes[pos].to_ascii_uppercase();
-        pos += 1;
-        let mult: i64 = match (in_time, unit) {
-            (false, b'D') if stage < 1 => {
-                stage = 1;
-                86_400
-            }
-            (true, b'H') if stage < 2 => {
-                stage = 2;
-                3_600
-            }
-            (true, b'M') if stage < 3 => {
-                stage = 3;
-                60
-            }
-            (true, b'S') if stage < 4 => {
-                stage = 4;
-                1
-            }
-            _ => return None,
-        };
-        total = total.checked_add(val.checked_mul(mult)?)?;
-        saw_component = true;
+    let span = ISO_DURATION_PARSER.parse_span(trimmed).ok()?;
+    if span.is_negative()
+        || span.get_years() != 0
+        || span.get_months() != 0
+        || span.get_weeks() != 0
+        || span.get_milliseconds() != 0
+        || span.get_microseconds() != 0
+        || span.get_nanoseconds() != 0
+    {
+        return None;
     }
-
-    (saw_component && total > 0).then_some(total)
+    let total = i64::from(span.get_days())
+        .checked_mul(86_400)?
+        .checked_add(i64::from(span.get_hours()).checked_mul(3_600)?)?
+        .checked_add(span.get_minutes().checked_mul(60)?)?
+        .checked_add(span.get_seconds())?;
+    (total > 0).then_some(total)
 }
 
 /// Extracts a video's duration in whole seconds from a `YouTube` watch page HTML document.
@@ -641,6 +610,13 @@ mod tests {
         assert_eq!(parse_iso8601_duration_secs("PT"), None);
         assert_eq!(parse_iso8601_duration_secs("P"), None);
         assert_eq!(parse_iso8601_duration_secs("PT1S2M"), None);
+        assert_eq!(parse_iso8601_duration_secs("-PT15M"), None);
+        assert_eq!(parse_iso8601_duration_secs("+PT15M"), None);
+        assert_eq!(parse_iso8601_duration_secs("P1Y"), None);
+        assert_eq!(parse_iso8601_duration_secs("P1M"), None);
+        assert_eq!(parse_iso8601_duration_secs("P1W"), None);
+        assert_eq!(parse_iso8601_duration_secs("PT1.5S"), None);
+        assert_eq!(parse_iso8601_duration_secs("PT999999999999999999S"), None);
     }
 
     #[test]

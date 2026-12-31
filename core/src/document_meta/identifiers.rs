@@ -2,7 +2,10 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use url::Url;
 
 use super::strip_prefix_ignore_ascii_case;
-use crate::{media_urls::extract_arxiv_id, url_guard::decode_percent_utf8};
+use crate::{
+    media_urls::extract_arxiv_id,
+    url_guard::{decode_percent_utf8, trim_trailing_url_punctuation},
+};
 
 const DOI_PATH_ENCODE_SET: &AsciiSet =
     &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~').remove(b'/');
@@ -33,30 +36,8 @@ pub fn normalize_doi(raw: &str) -> Option<String> {
 }
 
 fn trim_doi_token(raw: &str) -> &str {
-    let mut cur = raw.trim().trim_start_matches(['(', '[', '{', '<', '"', '\'']);
-    while let Some(last) = cur.chars().last() {
-        let strip = match last {
-            '.' | ',' | ';' | ':' | '>' | '"' | '\'' | '!' | '?' => true,
-            ')' => {
-                cur.chars().filter(|&c| c == ')').count()
-                    > cur.chars().filter(|&c| c == '(').count()
-            }
-            ']' => {
-                cur.chars().filter(|&c| c == ']').count()
-                    > cur.chars().filter(|&c| c == '[').count()
-            }
-            '}' => {
-                cur.chars().filter(|&c| c == '}').count()
-                    > cur.chars().filter(|&c| c == '{').count()
-            }
-            _ => false,
-        };
-        if !strip {
-            break;
-        }
-        cur = &cur[..cur.len() - last.len_utf8()];
-    }
-    cur.trim()
+    let start_trimmed = raw.trim().trim_start_matches(['(', '[', '{', '<', '"', '\'']);
+    trim_trailing_url_punctuation(start_trimmed).trim()
 }
 
 fn is_valid_doi(candidate: &str) -> bool {

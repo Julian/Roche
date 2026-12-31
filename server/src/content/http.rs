@@ -905,12 +905,6 @@ impl SafeHttpClient {
         })
     }
 
-    #[cfg(test)]
-    #[must_use]
-    pub fn decode_xml_or_text_bytes(bytes: &[u8]) -> String {
-        roche_core::http_body::decode_xml_or_text_bytes(bytes)
-    }
-
     pub async fn fetch_html_text(
         &self,
         url: &Url,
@@ -1496,7 +1490,7 @@ mod tests {
         for unit in raw_xml.encode_utf16() {
             utf16le.extend_from_slice(&unit.to_le_bytes());
         }
-        let decoded = SafeHttpClient::decode_xml_or_text_bytes(&utf16le);
+        let decoded = roche_core::http_body::decode_xml_or_text_owned(utf16le, None);
         assert!(decoded.starts_with(r#"<?xml version="1.0" encoding="UTF-8"?>"#));
         assert!(decoded.contains("<title>Petzold</title>"));
     }
@@ -1510,7 +1504,7 @@ mod tests {
         latin1_xml.extend_from_slice(b" ");
         latin1_xml.push(0x97);
         latin1_xml.extend_from_slice(b" News</title></rss>");
-        let decoded_xml = SafeHttpClient::decode_xml_or_text_bytes(&latin1_xml);
+        let decoded_xml = roche_core::http_body::decode_xml_or_text_owned(latin1_xml, None);
         assert!(decoded_xml.starts_with(r#"<?xml version="1.0" encoding="UTF-8"?>"#));
         assert!(decoded_xml.contains("<title>Café — News</title>"), "got: {decoded_xml}");
 
@@ -1522,19 +1516,23 @@ mod tests {
         win1252_html.extend_from_slice(b" it");
         win1252_html.push(0x92);
         win1252_html.extend_from_slice(b"s live</body></html>");
-        let decoded_html = SafeHttpClient::decode_xml_or_text_bytes(&win1252_html);
+        let decoded_html = roche_core::http_body::decode_xml_or_text_owned(win1252_html, None);
         assert!(decoded_html.contains("Roche™ it’s live"), "got: {decoded_html}");
 
         // Undeclared non-UTF-8 bytes fall back to Windows-1252 rather than U+FFFD
         let undeclared = b"Bj\xF6rk \x97 Post";
-        assert_eq!(SafeHttpClient::decode_xml_or_text_bytes(undeclared), "Björk — Post");
+        assert_eq!(
+            roche_core::http_body::decode_xml_or_text_owned(undeclared.to_vec(), None),
+            "Björk — Post"
+        );
     }
 
     #[test]
     fn test_decode_xml_or_text_bytes_html_meta_prescan_hardening() {
         // 1. Valid UTF-8 HTML with charset=... inside a description meta tag stays UTF-8.
         let desc_html = "<!doctype html><html><head><meta name=\"description\" content=\"Why charset=iso-8859-1 fails\"></head><body>Café — résumé</body></html>";
-        let decoded_desc = SafeHttpClient::decode_xml_or_text_bytes(desc_html.as_bytes());
+        let decoded_desc =
+            roche_core::http_body::decode_xml_or_text_owned(desc_html.as_bytes().to_vec(), None);
         assert!(decoded_desc.contains("Café — résumé"), "got: {decoded_desc}");
 
         // 2. Non-charset attrs, <metadata>, HTML comments, and body <meta> tags are ignored.
@@ -1548,13 +1546,16 @@ mod tests {
             "Café — résumé",
             "</body></html>",
         );
-        let decoded_decoys = SafeHttpClient::decode_xml_or_text_bytes(decoys_html.as_bytes());
+        let decoded_decoys =
+            roche_core::http_body::decode_xml_or_text_owned(decoys_html.as_bytes().to_vec(), None);
         assert!(decoded_decoys.contains("Café — résumé"), "got: {decoded_decoys}");
 
         // 3. Valid UTF-8 HTML declaring <meta charset="utf-16"> is remapped to UTF-8.
         let utf16_meta_html = "<!doctype html><html><head><meta charset=\"utf-16\"></head><body>Café — résumé</body></html>";
-        let decoded_utf16_meta =
-            SafeHttpClient::decode_xml_or_text_bytes(utf16_meta_html.as_bytes());
+        let decoded_utf16_meta = roche_core::http_body::decode_xml_or_text_owned(
+            utf16_meta_html.as_bytes().to_vec(),
+            None,
+        );
         assert!(decoded_utf16_meta.contains("Café — résumé"), "got: {decoded_utf16_meta}");
 
         // 4. Windows-1252 HTML with http-equiv="Content-Type" decodes as Windows-1252.
@@ -1565,7 +1566,8 @@ mod tests {
         http_equiv_html.extend_from_slice(b" it");
         http_equiv_html.push(0x92);
         http_equiv_html.extend_from_slice(b"s live</body></html>");
-        let decoded_http_equiv = SafeHttpClient::decode_xml_or_text_bytes(&http_equiv_html);
+        let decoded_http_equiv =
+            roche_core::http_body::decode_xml_or_text_owned(http_equiv_html, None);
         assert!(decoded_http_equiv.contains("Café Roche™ it’s live"), "got: {decoded_http_equiv}");
     }
 

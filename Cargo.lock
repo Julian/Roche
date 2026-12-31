@@ -3046,12 +3046,16 @@ dependencies = [
  "ammonia",
  "anyhow",
  "brotli-decompressor",
+ "cssparser",
  "encoding_rs",
  "flate2",
  "hayro-syntax",
+ "hex",
  "html-escape",
  "html5ever",
+ "icu_normalizer",
  "jiff",
+ "libm",
  "memchr",
  "percent-encoding",
  "quick-xml",
@@ -3061,9 +3065,9 @@ dependencies = [
  "sqlx",
  "thiserror 2.0.24",
  "ts-rs",
- "unicode-normalization",
  "uniffi",
  "url",
+ "uuid",
 ]
 
 [[package]]

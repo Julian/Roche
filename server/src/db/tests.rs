@@ -753,7 +753,7 @@ async fn test_utc_datetime_sqlite_encode_decode_legacy_formats_and_ordering() {
             .fetch_one(pool)
             .await
             .unwrap();
-    let expected_post = UtcDateTime::from_unix_secs_nanos(1, 500_000_000).unwrap();
+    let expected_post = UtcDateTime::from_unix_millis(1_500).unwrap();
     assert!((post_julian - expected_post).as_millis().abs() <= 1);
 
     let pre_julian: UtcDateTime =
@@ -761,7 +761,7 @@ async fn test_utc_datetime_sqlite_encode_decode_legacy_formats_and_ordering() {
             .fetch_one(pool)
             .await
             .unwrap();
-    let expected_pre = UtcDateTime::from_unix_secs_nanos(-1, 500_000_000).unwrap();
+    let expected_pre = UtcDateTime::from_unix_millis(-500).unwrap();
     assert!((pre_julian - expected_pre).as_millis().abs() <= 1);
 
     // 4. Rejects out-of-range INTEGER, non-finite/huge REAL, BLOB, NULL, invalid text, and
