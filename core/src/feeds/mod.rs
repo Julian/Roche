@@ -51,8 +51,7 @@ pub use podcast::{
 };
 pub use podcast_filter::matches_podcast_episode_filter;
 pub use subscription_url::{
-    is_feed_subscription_wrapper_url, is_google_podcasts_feed_wrapper_url,
-    is_subscribe_on_android_host, unwrap_feed_subscription_url,
+    is_feed_subscription_wrapper_url, is_subscribe_on_android_host, unwrap_feed_subscription_url,
 };
 use url::Url;
 pub use xml_feed::parse_duration_secs;
@@ -80,7 +79,8 @@ use crate::{
     url_guard::{parse_public_url, starts_with_http_scheme_ci},
 };
 use subscription_url::{
-    FeedSubscriptionSchemeKind, is_google_podcasts_host, unwrap_feed_subscription_url_with_kind,
+    FeedSubscriptionSchemeKind, is_google_podcasts_feed_wrapper_url, is_google_podcasts_host,
+    unwrap_feed_subscription_url_with_kind,
 };
 
 pub(crate) const MAX_PARSED_FEED_ENTRIES: usize = 1_000;
@@ -498,7 +498,7 @@ pub fn resolve_subscribed_feed_title(
     if should_upgrade { clean_fallback.to_owned() } else { existing_title.to_owned() }
 }
 
-/// Normalized item returned by [`parse_feed_document`] / [`parse_feed_xml`] across RSS, Atom,
+/// Normalized item returned by [`parse_feed_xml`] across RSS, Atom,
 /// RDF, Podcast, JSON Feed, arXiv, and `YouTube` Atom feeds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -559,7 +559,7 @@ impl ParsedFeedItem {
     }
 }
 
-/// Normalized feed batch returned by [`parse_feed_document`] / [`parse_feed_xml`].
+/// Normalized feed batch returned by [`parse_feed_xml`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ParsedFeedBatch {
@@ -581,8 +581,8 @@ pub(super) fn non_empty_opt(s: String) -> Option<String> {
 
 /// Dispatches feed parsing across `YouTube` Atom, arXiv, JSON Feed 1.0/1.1, and
 /// RSS/Atom/RDF/Podcast feeds based on the requested [`FeedType`] and optional HTTP(S) `feed_url`.
-pub fn parse_feed_document(
-    content: &str,
+pub fn parse_feed_xml(
+    xml: &str,
     feed_url: Option<&Url>,
     feed_type: FeedType,
 ) -> Result<ParsedFeedBatch> {
@@ -590,28 +590,16 @@ pub fn parse_feed_document(
         matches!(u.scheme(), "http" | "https") && u.host_str().is_some_and(|h| !h.is_empty())
     });
     if feed_type == FeedType::Youtube || http_feed_url.is_some_and(is_youtube_feed_url) {
-        return youtube::parse_youtube_feed_batch(content);
+        return youtube::parse_youtube_feed_batch(xml);
     }
     if feed_type == FeedType::Arxiv || http_feed_url.is_some_and(|u| is_arxiv_host(u.host_str())) {
-        return arxiv::parse_arxiv_feed_batch(content, feed_url);
+        return arxiv::parse_arxiv_feed_batch(xml, feed_url);
     }
-    let trimmed = content.strip_prefix('\u{FEFF}').unwrap_or(content).trim_start();
+    let trimmed = xml.strip_prefix('\u{FEFF}').unwrap_or(xml).trim_start();
     if trimmed.starts_with('{') {
         return json_feed::parse_json_feed_batch(trimmed, feed_url, feed_type == FeedType::Podcast);
     }
-    rss::parse_rss_feed_batch(content, feed_url, feed_type == FeedType::Podcast)
-}
-
-/// Dispatches feed parsing across `YouTube` Atom, arXiv, JSON Feed 1.0/1.1, and
-/// RSS/Atom/RDF/Podcast feeds based on the requested [`FeedType`] and optional HTTP(S) `feed_url`.
-///
-/// Delegates to [`parse_feed_document`].
-pub fn parse_feed_xml(
-    xml: &str,
-    feed_url: Option<&Url>,
-    feed_type: FeedType,
-) -> Result<ParsedFeedBatch> {
-    parse_feed_document(xml, feed_url, feed_type)
+    rss::parse_rss_feed_batch(xml, feed_url, feed_type == FeedType::Podcast)
 }
 
 #[cfg(test)]
@@ -1013,7 +1001,7 @@ Abstract: We study attention.</description>
             "<!DOCTYPE html><html><head><title>404 Not Found</title></head><body>Missing</body></html>",
         ] {
             assert!(
-                parse_feed_document(bad, None, FeedType::Rss).is_err(),
+                parse_feed_xml(bad, None, FeedType::Rss).is_err(),
                 "expected Err for non-feed document: {bad}"
             );
         }

@@ -1,5 +1,9 @@
 use std::borrow::Cow;
 
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
+};
 use url::{Host, Url};
 
 use crate::{
@@ -48,7 +52,7 @@ pub fn is_google_podcasts_host(host: Option<&str>) -> bool {
 
 /// Returns `true` when `url` is a Google Podcasts `/feed` or `/feed/...` wrapper URL.
 #[must_use]
-pub fn is_google_podcasts_feed_wrapper_url(url: &Url) -> bool {
+pub(super) fn is_google_podcasts_feed_wrapper_url(url: &Url) -> bool {
     if !matches!(url.scheme(), "http" | "https") || !is_google_podcasts_host(url.host_str()) {
         return false;
     }
@@ -313,81 +317,17 @@ fn decode_google_podcasts_base64(raw_encoded: &str) -> Option<String> {
         }
     }
 
-    let pad_count = normalized.iter().rev().take_while(|&&b| b == b'=').count();
-    if pad_count > 2 || (pad_count > 0 && !normalized.len().is_multiple_of(4)) {
-        return None;
-    }
-    let data = &normalized[..normalized.len() - pad_count];
-    if data.is_empty() || data.len() % 4 == 1 {
-        return None;
-    }
-
-    let remainder_bytes = match data.len() % 4 {
-        0 => 0,
-        2 => 1,
-        3 => 2,
-        _ => return None,
+    let is_url_safe = normalized.iter().any(|&b| matches!(b, b'-' | b'_'));
+    let has_padding = normalized.contains(&b'=');
+    let engine = match (is_url_safe, has_padding) {
+        (true, true) => &URL_SAFE,
+        (true, false) => &URL_SAFE_NO_PAD,
+        (false, true) => &STANDARD,
+        (false, false) => &STANDARD_NO_PAD,
     };
-    let decoded_len = (data.len() / 4) * 3 + remainder_bytes;
-    if decoded_len == 0 || decoded_len > MAX_SYNC_URL_LEN {
+    let out = engine.decode(&normalized).ok()?;
+    if out.is_empty() || out.len() > MAX_SYNC_URL_LEN {
         return None;
-    }
-
-    let mut saw_std = false;
-    let mut saw_url_safe = false;
-    let mut vals = Vec::with_capacity(data.len());
-    for &b in data {
-        let v = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' => {
-                saw_std = true;
-                62
-            }
-            b'/' => {
-                saw_std = true;
-                63
-            }
-            b'-' => {
-                saw_url_safe = true;
-                62
-            }
-            b'_' => {
-                saw_url_safe = true;
-                63
-            }
-            _ => return None,
-        };
-        vals.push(v);
-    }
-    if saw_std && saw_url_safe {
-        return None;
-    }
-
-    let mut out = Vec::with_capacity(decoded_len);
-    let (chunks, remainder) = vals.as_chunks::<4>();
-    for chunk in chunks {
-        out.push((chunk[0] << 2) | (chunk[1] >> 4));
-        out.push((chunk[1] << 4) | (chunk[2] >> 2));
-        out.push((chunk[2] << 6) | chunk[3]);
-    }
-    match remainder {
-        [] => {}
-        [a, b] => {
-            if (b & 0x0F) != 0 {
-                return None;
-            }
-            out.push((a << 2) | (b >> 4));
-        }
-        [a, b, c] => {
-            if (c & 0x03) != 0 {
-                return None;
-            }
-            out.push((a << 2) | (b >> 4));
-            out.push((b << 4) | (c >> 2));
-        }
-        _ => return None,
     }
 
     String::from_utf8(out).ok()
@@ -719,42 +659,12 @@ mod tests {
     }
 
     fn encode_b64(input: &[u8], url_safe: bool, padded: bool) -> String {
-        let table: &[u8; 64] = if url_safe {
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-        } else {
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-        };
-        let mut out = String::new();
-        let (chunks, remainder) = input.as_chunks::<3>();
-        for chunk in chunks {
-            let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
-            out.push(table[((n >> 18) & 0x3F) as usize] as char);
-            out.push(table[((n >> 12) & 0x3F) as usize] as char);
-            out.push(table[((n >> 6) & 0x3F) as usize] as char);
-            out.push(table[(n & 0x3F) as usize] as char);
+        match (url_safe, padded) {
+            (true, true) => URL_SAFE.encode(input),
+            (true, false) => URL_SAFE_NO_PAD.encode(input),
+            (false, true) => STANDARD.encode(input),
+            (false, false) => STANDARD_NO_PAD.encode(input),
         }
-        match remainder {
-            [] => {}
-            [a] => {
-                let n = u32::from(*a) << 16;
-                out.push(table[((n >> 18) & 0x3F) as usize] as char);
-                out.push(table[((n >> 12) & 0x3F) as usize] as char);
-                if padded {
-                    out.push_str("==");
-                }
-            }
-            [a, b] => {
-                let n = (u32::from(*a) << 16) | (u32::from(*b) << 8);
-                out.push(table[((n >> 18) & 0x3F) as usize] as char);
-                out.push(table[((n >> 12) & 0x3F) as usize] as char);
-                out.push(table[((n >> 6) & 0x3F) as usize] as char);
-                if padded {
-                    out.push('=');
-                }
-            }
-            _ => unreachable!(),
-        }
-        out
     }
 
     const VSI_B64: &str = "aHR0cHM6Ly9veGZvcmRhY2FkZW1pYy5ibHVicnJ5Lm5ldC9mZWVkL3RoZS12ZXJ5LXNob3J0LWludHJvZHVjdGlvbnMtcG9kY2FzdC8";
@@ -916,10 +826,15 @@ mod tests {
             gpod_b64(b"https://evil.com\\@good.com/feed"),
             gpod_b64(b"https://@example.com/feed.xml"),
             gpod_b64(b"https://0x7f000001/feed.xml"),
+            "https://podcasts.google.com/feed/=".to_owned(),
+            "https://podcasts.google.com/feed/====".to_owned(),
             "https://podcasts.google.com/feed/aHR0cHM6Ly9hLmNvLx".to_owned(),
+            "https://podcasts.google.com/feed/aHR0cHM6Ly9hLmNvLx==".to_owned(),
             // 3-char remainder with non-zero trailing bits (`https://a.co/x` -> `...L3g`, `h` sets low bit)
             "https://podcasts.google.com/feed/aHR0cHM6Ly9hLmNvL3h".to_owned(),
+            "https://podcasts.google.com/feed/aHR0cHM6Ly9hLmNvL3h=".to_owned(),
             format!("https://podcasts.google.com/feed/{mixed_alphabet}"),
+            format!("https://podcasts.google.com/feed/{}", mixed_alphabet.replace('+', "%2B")),
             format!("https://podcasts.google.com/feed/{oversized_b64}"),
             format!("https://podcasts.google.com/feed/{huge_encoded}"),
             nested_invalid,

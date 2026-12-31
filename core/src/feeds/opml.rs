@@ -162,37 +162,6 @@ impl OpmlDocument {
         })
     }
 
-    /// Parses `<outline>` elements from an OPML XML document using `quick-xml`, stripping any
-    /// leading UTF-8 BOM and tolerating minor HTML/XML quirks such as unclosed `<meta>` tags or
-    /// mismatched end-tag casing.
-    #[must_use]
-    pub fn parse(opml: &str) -> Vec<OpmlOutline> {
-        let clean = opml.strip_prefix('\u{FEFF}').unwrap_or(opml);
-        let mut reader = Reader::from_str(clean);
-        reader.config_mut().trim_text(true);
-        reader.config_mut().check_end_names = false;
-        let mut results = Vec::new();
-
-        loop {
-            if results.len() >= MAX_OPML_OUTLINES {
-                break;
-            }
-            match reader.read_event() {
-                Ok(Event::Start(tag) | Event::Empty(tag))
-                    if tag.local_name().as_ref().eq_ignore_ascii_case("outline") =>
-                {
-                    if let Some(outline) = Self::parse_outline_tag(&tag) {
-                        results.push(outline);
-                    }
-                }
-                Ok(Event::Eof) | Err(_) => break,
-                _ => {}
-            }
-        }
-
-        results
-    }
-
     /// Validates and parses an OPML XML document in a single pass.
     ///
     /// Rejects empty documents, non-XML/plain-text/JSON payloads, malformed XML, non-`<opml>`
@@ -337,7 +306,7 @@ mod tests {
           </body>
         </opml>"#;
 
-        let outlines = OpmlDocument::parse(opml);
+        let outlines = OpmlDocument::parse_strict(opml).unwrap();
         assert_eq!(outlines.len(), 1);
         assert_eq!(outlines[0].xml_url.as_str(), "https://blog.rust-lang.org/feed.xml?a=1&b=2");
         assert_eq!(outlines[0].title.as_deref(), Some("Rust & Friends & &"));
@@ -357,7 +326,7 @@ mod tests {
           </body>
         </opml>"#;
 
-        let outlines = OpmlDocument::parse(opml);
+        let outlines = OpmlDocument::parse_strict(opml).unwrap();
         assert_eq!(outlines.len(), 3);
         assert_eq!(outlines[0].feed_type, FeedType::Rss);
         assert_eq!(outlines[0].xml_url.as_str(), "https://blog.rust-lang.org/feed.xml");
@@ -397,7 +366,7 @@ mod tests {
         assert!(!exported.contains(r#"rocheShowInInbox="true""#));
         assert_eq!(exported.matches("rocheShowInInbox").count(), 1);
 
-        let reparsed = OpmlDocument::parse(&exported);
+        let reparsed = OpmlDocument::parse_strict(&exported).unwrap();
         assert_eq!(reparsed.len(), 2);
         assert_eq!(reparsed[0].feed_type, FeedType::Rss);
         assert_eq!(reparsed[0].html_url.as_deref(), Some("https://blog.example.com/"));
@@ -410,7 +379,7 @@ mod tests {
         let ssrf_html = r#"<opml version="2.0"><body>
           <outline type="rss" title="Safe Feed" xmlUrl="https://safe.example.com/rss.xml" htmlUrl="http://127.0.0.1/admin" />
         </body></opml>"#;
-        let parsed_ssrf = OpmlDocument::parse(ssrf_html);
+        let parsed_ssrf = OpmlDocument::parse_strict(ssrf_html).unwrap();
         assert_eq!(parsed_ssrf.len(), 1);
         assert_eq!(parsed_ssrf[0].html_url, None);
 
@@ -418,7 +387,7 @@ mod tests {
         <opml version="2.0"><body>
           <outline type="podcast" text="Third-Party Pod" xmlUrl="https://casts.example.com/rss" />
         </body></opml>"#;
-        let parsed_podcatcher = OpmlDocument::parse(podcatcher);
+        let parsed_podcatcher = OpmlDocument::parse_strict(podcatcher).unwrap();
         assert_eq!(parsed_podcatcher.len(), 1);
         assert_eq!(parsed_podcatcher[0].feed_type, FeedType::Podcast);
     }
@@ -457,7 +426,7 @@ mod tests {
             <outline type="rss" title="Garbage" rocheShowInInbox="maybe" xmlUrl="https://garbage.example.com/feed.xml" />
           </body>
         </opml>"#;
-        let outlines = OpmlDocument::parse(opml);
+        let outlines = OpmlDocument::parse_strict(opml).unwrap();
         assert_eq!(outlines.len(), 7);
         assert!(outlines[0].show_in_inbox);
         assert!(!outlines[1].show_in_inbox);
@@ -478,7 +447,7 @@ mod tests {
                 <outline type=\"podcast\" text=\"Pod\" xmlUrl=\"https://pod.example.com/feed.xml\" />\
               </BODY>\
             </opml>";
-        let outlines = OpmlDocument::parse(quirky);
+        let outlines = OpmlDocument::parse_strict(quirky).unwrap();
         assert_eq!(outlines.len(), 2);
         assert_eq!(outlines[0].xml_url.as_str(), "https://first.example.com/rss.xml");
         assert_eq!(outlines[0].title.as_deref(), Some("First"));
@@ -490,7 +459,7 @@ mod tests {
             <outline type="rss" title="&lt;i&gt;Nature&lt;/i&gt; &mdash; Briefing" xmlUrl="https://nature.example.com/rss.xml" />
             <outline type="rss" title="  " text="Caf&eacute; Notes" xmlUrl="https://cafe.example.com/rss.xml" />
         </body></opml>"#;
-        let entity_outlines = OpmlDocument::parse(with_entities);
+        let entity_outlines = OpmlDocument::parse_strict(with_entities).unwrap();
         assert_eq!(entity_outlines.len(), 2);
         assert_eq!(entity_outlines[0].title.as_deref(), Some("Nature — Briefing"));
         assert_eq!(entity_outlines[1].title.as_deref(), Some("Café Notes"));
@@ -518,7 +487,7 @@ mod tests {
             <outline type="rss" title="SSRF Pcast" xmlUrl="pcast://127.0.0.1/feed.xml" />
           </body>
         </opml>"#;
-        let outlines = OpmlDocument::parse(opml);
+        let outlines = OpmlDocument::parse_strict(opml).unwrap();
         assert_eq!(outlines.len(), 7);
         assert_eq!(outlines[0].feed_type, FeedType::Podcast);
         assert_eq!(
@@ -581,7 +550,7 @@ mod tests {
           </body>
         </opml>"#;
 
-        let outlines = OpmlDocument::parse(opml);
+        let outlines = OpmlDocument::parse_strict(opml).unwrap();
         assert_eq!(outlines.len(), 16);
 
         // First 12 are inferred as Podcast from known hosts & podcast paths with explicit_feed_type = false
@@ -634,7 +603,7 @@ mod tests {
             },
         ]);
         assert_eq!(exported.matches(r#"rocheFeedType="rss""#).count(), 2);
-        let reparsed = OpmlDocument::parse(&exported);
+        let reparsed = OpmlDocument::parse_strict(&exported).unwrap();
         assert_eq!(reparsed.len(), 2);
         assert_eq!(reparsed[0].feed_type, FeedType::Rss);
         assert!(reparsed[0].explicit_feed_type);
@@ -646,7 +615,7 @@ mod tests {
             <outline type="rss" rocheFeedType="rss" feedType="podcast" xmlUrl="https://a.example.org/feed.xml" />
             <outline type="rss" feedType="podcast" rocheFeedType="rss" xmlUrl="https://b.example.org/feed.xml" />
         </body></opml>"#;
-        let ordered = OpmlDocument::parse(attr_order_opml);
+        let ordered = OpmlDocument::parse_strict(attr_order_opml).unwrap();
         assert_eq!(ordered.len(), 2);
         assert_eq!(ordered[0].feed_type, FeedType::Rss);
         assert!(ordered[0].explicit_feed_type);

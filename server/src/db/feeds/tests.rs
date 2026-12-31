@@ -2705,7 +2705,7 @@ async fn test_opml_reactivation_honors_explicit_roche_rss_while_preserving_gener
         <outline type="rss" rocheFeedType="rss" text="Explicit Pod" xmlUrl="https://custom-pod-2.example.com/feed.xml" />
       </body>
     </opml>"#;
-    let outlines = roche_core::feeds::OpmlDocument::parse(opml);
+    let outlines = roche_core::feeds::OpmlDocument::parse_strict(opml).unwrap();
     assert_eq!(outlines.len(), 2);
     assert!(!outlines[0].explicit_feed_type);
     assert!(outlines[1].explicit_feed_type);
