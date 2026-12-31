@@ -3,7 +3,7 @@ use url::Url;
 use crate::{
     domain::{ContentType, FeedType},
     feeds::subscription_url::{
-        FeedSubscriptionSchemeKind, unwrap_feed_subscription_url,
+        FeedSubscriptionSchemeKind, is_feed_subscription_wrapper_url, unwrap_feed_subscription_url,
         unwrap_feed_subscription_url_with_kind,
     },
     media_urls::{
@@ -259,9 +259,27 @@ fn is_direct_feed_path(clean_path: &str) -> bool {
         || (clean_path.starts_with("/feeds/") && !has_non_feed_web_extension(clean_path))
 }
 
+fn is_blubrry_hosted_podcast_feed_path(host: &str, clean_path: &str) -> bool {
+    let is_blubrry_subdomain = host
+        .strip_suffix(".blubrry.net")
+        .is_some_and(|sub| !sub.is_empty() && !sub.starts_with('.') && !sub.ends_with('.'));
+    if !is_blubrry_subdomain || has_non_feed_web_extension(clean_path) {
+        return false;
+    }
+    let Some(slug) = clean_path.strip_prefix("/feed/") else {
+        return false;
+    };
+    !slug.is_empty()
+        && !slug.contains('/')
+        && !matches!(slug, "rss" | "rss2" | "atom" | "rdf" | "json" | "comments")
+}
+
 #[must_use]
 pub(crate) fn is_podcast_feed_url(url: &Url) -> bool {
-    if is_youtube_any_host(url.host_str()) || is_arxiv_host(url.host_str()) {
+    if is_youtube_any_host(url.host_str())
+        || is_arxiv_host(url.host_str())
+        || is_feed_subscription_wrapper_url(url)
+    {
         return false;
     }
     let Some(raw_host) = url.host_str() else {
@@ -273,6 +291,9 @@ pub(crate) fn is_podcast_feed_url(url: &Url) -> bool {
         && !clean_path.starts_with("/~")
         && (!has_non_feed_web_extension(&clean_path) || is_json_feed_path(&clean_path));
     if KNOWN_PODCAST_FEED_HOSTS.contains(&host.as_str()) && has_clean_feed_path {
+        return true;
+    }
+    if is_blubrry_hosted_podcast_feed_path(&host, &clean_path) {
         return true;
     }
     if host == "anchor.fm" && clean_path.starts_with("/s/") && clean_path.ends_with("/podcast/rss")
@@ -299,6 +320,9 @@ pub(crate) fn is_podcast_feed_url(url: &Url) -> bool {
 }
 
 fn is_direct_http_feed_url(url: &Url) -> bool {
+    if is_feed_subscription_wrapper_url(url) {
+        return false;
+    }
     if is_youtube_any_host(url.host_str()) {
         return is_youtube_feed_url(url);
     }
@@ -442,6 +466,14 @@ pub fn is_direct_feed_url(raw_url: &str) -> bool {
     }
     if let Some(parsed) = parse_http_url(trimmed) {
         return is_direct_http_feed_url(&parsed);
+    }
+    if !trimmed.contains("://")
+        && !trimmed.starts_with('/')
+        && !trimmed.chars().any(char::is_whitespace)
+        && let Some(parsed) = parse_http_url(&format!("https://{trimmed}"))
+        && is_feed_subscription_wrapper_url(&parsed)
+    {
+        return false;
     }
     let clean_path = fallback_clean_path(trimmed);
     is_direct_feed_path(&clean_path)
@@ -644,6 +676,68 @@ mod tests {
         );
         assert_eq!(
             extract_host_title("pcast://oxfordacademic.blubrry.net/feed/podcast/"),
+            "oxfordacademic.blubrry.net"
+        );
+    }
+
+    #[test]
+    fn test_blubrry_hosted_channels_and_google_podcasts_classification() {
+        for (url, expected_type) in [
+            (
+                "https://podcasts.google.com/feed/aHR0cHM6Ly9veGZvcmRhY2FkZW1pYy5ibHVicnJ5Lm5ldC9mZWVkL3RoZS12ZXJ5LXNob3J0LWludHJvZHVjdGlvbnMtcG9kY2FzdC8",
+                FeedType::Podcast,
+            ),
+            (
+                "https://podcasts.google.com/feed/aHR0cHM6Ly9veGZvcmRhY2FkZW1pYy5ibHVicnJ5Lm5ldC9mZWVkL3RoZS12ZXJ5LXNob3J0LWludHJvZHVjdGlvbnMtcG9kY2FzdC8/?sa=X&ved=1",
+                FeedType::Podcast,
+            ),
+            (
+                "https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/",
+                FeedType::Podcast,
+            ),
+            (
+                "https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast",
+                FeedType::Podcast,
+            ),
+            ("https://oxfordacademic.blubrry.net/feed/", FeedType::Rss),
+            ("https://oxfordacademic.blubrry.net/feed/rss", FeedType::Rss),
+            ("https://oxfordacademic.blubrry.net/feed/json", FeedType::Rss),
+        ] {
+            assert!(is_direct_feed_url(url), "expected direct feed for {url}");
+            assert!(is_likely_feed_url(url), "expected likely feed for {url}");
+            assert_eq!(infer_feed_type_str(url), expected_type, "feed type mismatch for {url}");
+        }
+
+        for non_feed in [
+            "https://podcasts.google.com/",
+            "https://podcasts.google.com/feed",
+            "https://podcasts.google.com/feed/",
+            "https://podcasts.google.com/feed/podcast",
+            "https://podcasts.google.com/feed/!!!",
+            "https://podcasts.google.com/feed/aGVsbG8=",
+            "podcasts.google.com/feed/",
+            "podcasts.google.com/feed/podcast",
+            "subscribeonandroid.com/feed/podcast",
+            "https://oxfordacademic.blubrry.net/",
+            "https://oxfordacademic.blubrry.net/about-us/",
+            "https://oxfordacademic.blubrry.net/subscribe-to-the-vsi-podcast/",
+            "https://oxfordacademic.blubrry.net/wp-json/wp/v2/posts",
+            "https://oxfordacademic.blubrry.net/feed/logo.png",
+            "https://oxfordacademic.blubrry.net/feed/ep1.mp3",
+            "https://oxfordacademic.blubrry.net/feed/comments/",
+            "https://oxfordacademic.blubrry.net/feed/the-show/comments/",
+            "https://oxfordacademic.blubrry.net/feed/a/b",
+            "https://blubrry.net/feed/some-show/",
+        ] {
+            assert!(!is_direct_feed_url(non_feed), "unexpected direct feed for {non_feed}");
+            assert!(!is_likely_feed_url(non_feed), "unexpected likely feed for {non_feed}");
+            assert_eq!(infer_feed_type_str(non_feed), FeedType::Rss, "type for {non_feed}");
+        }
+
+        assert_eq!(
+            extract_host_title(
+                "https://podcasts.google.com/feed/aHR0cHM6Ly9veGZvcmRhY2FkZW1pYy5ibHVicnJ5Lm5ldC9mZWVkL3RoZS12ZXJ5LXNob3J0LWludHJvZHVjdGlvbnMtcG9kY2FzdC8"
+            ),
             "oxfordacademic.blubrry.net"
         );
     }

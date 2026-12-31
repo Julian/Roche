@@ -35,6 +35,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewModelScope
 import com.grayvines.roche.core.PDF_MAGIC_BYTES
 import com.grayvines.roche.core.WANT_TO_READ_TITLE
 import com.grayvines.roche.core.formatInlineMathAnnotated
@@ -177,7 +178,62 @@ internal data class ShareConfirmUiState(
 internal class ShareConfirmActivityViewModel : ViewModel() {
     private val mutableUiState = MutableStateFlow(ShareConfirmUiState())
     val uiState: StateFlow<ShareConfirmUiState> = mutableUiState.asStateFlow()
+    private val mutableLocalDocumentState = MutableStateFlow<LocalFeedDocumentLoadState?>(null)
+    val localDocumentState: StateFlow<LocalFeedDocumentLoadState?> =
+        mutableLocalDocumentState.asStateFlow()
     private var isCleared: Boolean = false
+
+    fun loadLocalFeedDocument(
+        appContext: Context,
+        uri: Uri,
+        mimeType: String?,
+    ) {
+        loadLocalFeedDocument(
+            scope = viewModelScope,
+            workerDispatcher = Dispatchers.IO,
+            load = { loadLocalFeedDocumentPayload(appContext, uri, mimeType) },
+        )
+    }
+
+    internal fun loadLocalFeedDocument(
+        scope: CoroutineScope = viewModelScope,
+        workerDispatcher: CoroutineDispatcher,
+        load: suspend () -> Result<SharedContentPayload>,
+    ) {
+        if (mutableLocalDocumentState.value != null) return
+        mutableLocalDocumentState.value = LocalFeedDocumentLoadState.Loading
+        scope.launch(workerDispatcher) {
+            val nextState = runSuspendCatching {
+                load().getOrThrow()
+            }
+                .fold(
+                    onSuccess = { LocalFeedDocumentLoadState.Ready(it) },
+                    onFailure = { err ->
+                        LocalFeedDocumentLoadState.Failed(err.message ?: ERROR_NO_FEED_URL_IN_FILE)
+                    },
+                )
+            withContext(Dispatchers.Main) {
+                if (!isCleared) {
+                    mutableLocalDocumentState.value = nextState
+                }
+            }
+        }
+    }
+
+    fun consumeLocalDocumentFailure(): String? {
+        while (true) {
+            val current = mutableLocalDocumentState.value
+            if (current !is LocalFeedDocumentLoadState.Failed) return null
+            if (
+                mutableLocalDocumentState.compareAndSet(
+                    current,
+                    LocalFeedDocumentLoadState.ConsumedFailure,
+                )
+            ) {
+                return current.message
+            }
+        }
+    }
 
     fun confirm(
         appContext: Context,
@@ -276,15 +332,41 @@ class ShareReceiveActivity : ComponentActivity() {
         when (target) {
             ShareTarget.CATALOG_QUEUE -> handleCatalogQueueShare(appContext, graph, incomingIntent)
             ShareTarget.IMPORT_OPML -> handleOpmlViewImport(appContext, graph, incomingIntent)
-            ShareTarget.WANT_TO_READ,
             ShareTarget.SUBSCRIBE_FEED ->
+                handleSubscribeFeedTarget(
+                    appContext = appContext,
+                    graph = graph,
+                    incomingIntent = incomingIntent,
+                    isRecreated = savedInstanceState != null,
+                )
+            ShareTarget.WANT_TO_READ ->
                 handleStandardShare(
                     appContext = appContext,
                     graph = graph,
                     incomingIntent = incomingIntent,
-                    isSubscribeFeedTarget = target == ShareTarget.SUBSCRIBE_FEED,
+                    isSubscribeFeedTarget = false,
                     isRecreated = savedInstanceState != null,
                 )
+        }
+    }
+
+    private fun handleSubscribeFeedTarget(
+        appContext: Context,
+        graph: AppGraph,
+        incomingIntent: Intent?,
+        isRecreated: Boolean,
+    ) {
+        val localFeedRequest = extractLocalFeedDocumentViewRequest(incomingIntent)
+        if (localFeedRequest != null) {
+            handleLocalFeedDocumentView(appContext, graph, localFeedRequest)
+        } else {
+            handleStandardShare(
+                appContext = appContext,
+                graph = graph,
+                incomingIntent = incomingIntent,
+                isSubscribeFeedTarget = true,
+                isRecreated = isRecreated,
+            )
         }
     }
 
@@ -373,6 +455,63 @@ class ShareReceiveActivity : ComponentActivity() {
         }
     }
 
+    private fun observeConfirmOutcome(appContext: Context) {
+        lifecycleScope.launch {
+            val outcome = confirmShareViewModel.uiState.mapNotNull { it.outcome }.first()
+            if (!hasStartedOnce) {
+                lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
+            }
+            deliverShareConfirmOutcome(appContext, outcome)
+            finishQuietly()
+        }
+    }
+
+    private fun observeLocalDocumentFailure(appContext: Context) {
+        lifecycleScope.launch {
+            confirmShareViewModel.localDocumentState.first {
+                it is LocalFeedDocumentLoadState.Failed
+            }
+            val message = confirmShareViewModel.consumeLocalDocumentFailure()
+            if (message != null) {
+                Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
+                finishQuietly()
+            }
+        }
+    }
+
+    private fun handleLocalFeedDocumentView(
+        appContext: Context,
+        graph: AppGraph,
+        request: LocalFeedDocumentRequest,
+    ) {
+        confirmShareViewModel.loadLocalFeedDocument(
+            appContext = appContext,
+            uri = request.uri,
+            mimeType = request.mimeType,
+        )
+        observeLocalDocumentFailure(appContext)
+        observeConfirmOutcome(appContext)
+        setThemedContent(graph) {
+            val docState by confirmShareViewModel.localDocumentState.collectAsStateWithLifecycle()
+            val uiState by confirmShareViewModel.uiState.collectAsStateWithLifecycle()
+            if (uiState.outcome == null) {
+                LocalFeedDocumentDialogHost(
+                    docState = docState,
+                    isBusy = uiState.isBusy,
+                    onDismiss = ::finishQuietly,
+                    onConfirm = { payload ->
+                        confirmShareViewModel.confirm(
+                            appContext = appContext,
+                            graph = graph,
+                            payload = payload,
+                            isSubscribeFeedTarget = true,
+                        )
+                    },
+                )
+            }
+        }
+    }
+
     private fun handleOpmlViewImport(
         appContext: Context,
         graph: AppGraph,
@@ -384,14 +523,7 @@ class ShareReceiveActivity : ComponentActivity() {
             finishQuietly()
             return
         }
-        lifecycleScope.launch {
-            val outcome = confirmShareViewModel.uiState.mapNotNull { it.outcome }.first()
-            if (!hasStartedOnce) {
-                lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
-            }
-            deliverShareConfirmOutcome(appContext, outcome)
-            finishQuietly()
-        }
+        observeConfirmOutcome(appContext)
         setThemedContent(graph) {
             val uiState by confirmShareViewModel.uiState.collectAsStateWithLifecycle()
             if (uiState.outcome == null) {
@@ -421,14 +553,7 @@ class ShareReceiveActivity : ComponentActivity() {
         payload: SharedContentPayload,
         isSubscribeFeedTarget: Boolean,
     ) {
-        lifecycleScope.launch {
-            val outcome = confirmShareViewModel.uiState.mapNotNull { it.outcome }.first()
-            if (!hasStartedOnce) {
-                lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
-            }
-            deliverShareConfirmOutcome(appContext, outcome)
-            finishQuietly()
-        }
+        observeConfirmOutcome(appContext)
         setThemedContent(graph) {
             val uiState by confirmShareViewModel.uiState.collectAsStateWithLifecycle()
             if (uiState.outcome == null) {

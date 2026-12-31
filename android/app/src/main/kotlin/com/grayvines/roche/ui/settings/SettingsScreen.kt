@@ -188,7 +188,7 @@ private fun SettingsPreferencesIndexCard(
             }
         }
     val appearanceSummary = buildAppearanceSummary(state)
-    val dataSummary = "${state.feeds.size} feeds · OPML & AntennaPod"
+    val dataSummary = "${state.feeds.size} feeds · OPML, AntennaPod & links"
 
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         RocheSectionHeader(label = "Preferences")
@@ -572,6 +572,9 @@ internal fun SettingsDataPage(
                     DownloadTrayIcon(tint = colors.textSecondary, size = 17.dp)
                 }
             }
+            Spacer(modifier = Modifier.height(6.dp))
+            SettingsSupportedLinksSection()
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 }

@@ -1,6 +1,7 @@
 mod antennapod;
 mod arxiv;
 pub(crate) mod date;
+mod document_target;
 mod favicon;
 mod html_discovery;
 mod json_feed;
@@ -27,6 +28,10 @@ pub use antennapod::{
     validate_antennapod_db_header,
 };
 use anyhow::Result;
+pub use document_target::{
+    FeedDocumentSubscriptionTarget, MAX_FEED_DOCUMENT_TARGET_BYTES,
+    extract_feed_document_subscription_target,
+};
 pub use favicon::{
     build_favicon_probe_candidates, extract_html_favicon_urls, is_feed_proxy_host,
     is_svg_favicon_url, is_valid_favicon_response, resolve_and_validate_favicon_url,
@@ -45,7 +50,10 @@ pub use podcast::{
     sanitize_entry_metadata_podcast_fields, sanitize_entry_metadata_podcast_json_str,
 };
 pub use podcast_filter::matches_podcast_episode_filter;
-pub use subscription_url::{is_subscribe_on_android_host, unwrap_feed_subscription_url};
+pub use subscription_url::{
+    is_feed_subscription_wrapper_url, is_google_podcasts_feed_wrapper_url,
+    is_subscribe_on_android_host, unwrap_feed_subscription_url,
+};
 use url::Url;
 pub use xml_feed::parse_duration_secs;
 pub use youtube_browse::{
@@ -71,7 +79,9 @@ use crate::{
     },
     url_guard::{parse_public_url, starts_with_http_scheme_ci},
 };
-use subscription_url::{FeedSubscriptionSchemeKind, unwrap_feed_subscription_url_with_kind};
+use subscription_url::{
+    FeedSubscriptionSchemeKind, is_google_podcasts_host, unwrap_feed_subscription_url_with_kind,
+};
 
 pub(crate) const MAX_PARSED_FEED_ENTRIES: usize = 1_000;
 
@@ -121,6 +131,12 @@ impl FeedSource {
         let url = parse_public_url(&normalized_url_str)?;
         if is_subscribe_on_android_host(url.host_str()) {
             anyhow::bail!("Invalid Subscribe on Android feed URL");
+        }
+        if is_google_podcasts_feed_wrapper_url(&url) {
+            anyhow::bail!("Invalid Google Podcasts feed URL");
+        }
+        if is_feed_subscription_wrapper_url(&url) {
+            anyhow::bail!("Invalid feed subscription wrapper URL");
         }
         Ok(Self::Url(url))
     }
@@ -301,6 +317,7 @@ fn is_generic_placeholder_label(trimmed: &str) -> bool {
         "youtube channel"
             | "youtube playlist"
             | "subscribe on android"
+            | "google podcasts"
             | "share"
             | "share link"
             | "shared link"
@@ -329,6 +346,7 @@ pub fn is_url_placeholder_feed_title(title: &str, feed_url: &str) -> bool {
     if trimmed.is_empty()
         || is_generic_placeholder_label(trimmed)
         || is_subscribe_on_android_host(Some(trimmed))
+        || is_google_podcasts_host(Some(trimmed))
     {
         return true;
     }
@@ -811,13 +829,37 @@ Abstract: We study attention.</description>
         assert_eq!(yt_type, FeedType::Youtube);
         assert_eq!(yt_url.as_str(), "https://www.youtube.com/@3Blue1Brown");
 
-        // Bare subscribeonandroid.com and SSRF / credentialed targets MUST be rejected
+        let gpod = FeedSource::parse(
+            "https://podcasts.google.com/feed/aHR0cHM6Ly9veGZvcmRhY2FkZW1pYy5ibHVicnJ5Lm5ldC9mZWVkL3RoZS12ZXJ5LXNob3J0LWludHJvZHVjdGlvbnMtcG9kY2FzdC8",
+        )
+        .unwrap();
+        let (gpod_type, gpod_url) = gpod.resolve_feed_url(None).unwrap();
+        assert_eq!(gpod_type, FeedType::Podcast);
+        assert_eq!(
+            gpod_url.as_str(),
+            "https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/"
+        );
+
+        let blubrry_direct = FeedSource::parse(
+            "https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/",
+        )
+        .unwrap();
+        let (blubrry_type, _) = blubrry_direct.resolve_feed_url(None).unwrap();
+        assert_eq!(blubrry_type, FeedType::Podcast);
+
+        // Bare/malformed wrappers and SSRF / credentialed targets MUST be rejected
         for rejected in [
             "https://subscribeonandroid.com/",
             "https://subscribeonandroid.com/about",
             "https://subscribeonandroid.com/127.0.0.1/feed.xml",
             "https://subscribeonandroid.com/localhost/feed.xml",
             "https://subscribeonandroid.com/user:pass@example.com/feed.xml",
+            "https://podcasts.google.com/feed",
+            "https://podcasts.google.com/feed/",
+            "https://podcasts.google.com/feed/!!!",
+            "https://podcasts.google.com/feed/aGVsbG8=",
+            "https://podcasts.google.com/feed/aHR0cDovLzEyNy4wLjAuMS9mZWVkLnhtbA",
+            "https://podcasts.google.com/feed/aHR0cHM6Ly91c2VyOnBhc3NAZXhhbXBsZS5jb20vZmVlZC54bWw=",
             "pcast://127.0.0.1/feed.xml",
             "pcast://nas.tail123.ts.net/feed.xml",
             "pcast://user:pass@example.com/feed.xml",
@@ -844,9 +886,12 @@ Abstract: We study attention.</description>
             "Untitled",
             "Untitled feed",
             "Subscribe on Android",
+            "Google Podcasts",
             "subscribeonandroid.com",
             "www.subscribeonandroid.com",
+            "podcasts.google.com",
             "https://subscribeonandroid.com/oxfordacademic.blubrry.net/feed/podcast/",
+            "https://podcasts.google.com/feed/aHR0cHM6Ly9veGZvcmRhY2FkZW1pYy5ibHVicnJ5Lm5ldC9mZWVkL3BvZGNhc3Qv",
             "pcast://oxfordacademic.blubrry.net/feed/podcast/",
         ] {
             assert!(

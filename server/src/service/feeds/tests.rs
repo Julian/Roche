@@ -3132,3 +3132,98 @@ async fn test_podcast_directory_resolution_apple_overcast_pocketcasts_spotify_an
     };
     assert!(msg.contains("No RSS, Atom, or JSON feed found"), "got: {msg}");
 }
+
+#[tokio::test]
+async fn test_google_podcasts_wrapper_create_update_and_itunes_lookup_rejection() {
+    let vsi_url = "https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/";
+    let vsi_gpod = "https://podcasts.google.com/feed/aHR0cHM6Ly9veGZvcmRhY2FkZW1pYy5ibHVicnJ5Lm5ldC9mZWVkL3RoZS12ZXJ5LXNob3J0LWludHJvZHVjdGlvbnMtcG9kY2FzdC8?sa=X&ved=1";
+    let moved_url = "https://moved.example.com/feed/podcast/";
+    let moved_gpod =
+        "https://podcasts.google.com/feed/aHR0cHM6Ly9tb3ZlZC5leGFtcGxlLmNvbS9mZWVkL3BvZGNhc3Qv";
+    let vsi_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <channel>
+            <title>Very Short Introductions</title>
+            <link>https://oxfordacademic.blubrry.net/</link>
+            <itunes:category text="Education"/>
+          </channel>
+        </rss>"#;
+    let itunes_wrapper_json = format!(
+        r#"{{"resultCount":1,"results":[{{"kind":"podcast","collectionId":777777,"collectionName":"Wrapped Show","feedUrl":"{vsi_gpod}"}}]}}"#
+    );
+
+    let fetcher = MapFeedFetcher(HashMap::from([
+        (vsi_url.to_owned(), vsi_xml.to_owned()),
+        (moved_url.to_owned(), vsi_xml.to_owned()),
+        (
+            "https://itunes.apple.com/lookup?id=777777&entity=podcast".to_owned(),
+            itunes_wrapper_json,
+        ),
+    ]));
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let svc = RocheService::new(db, fetcher, Config::default());
+
+    // 1. FeedService::create unwraps podcasts.google.com/feed/<b64> and auto-detects Podcast
+    let created = svc
+        .feeds()
+        .create(FeedService::parse_source(vsi_gpod).unwrap(), CreateFeedInput::default())
+        .await
+        .unwrap();
+    assert_eq!(created.feed_type, FeedType::Podcast);
+    assert_eq!(created.url.as_str(), vsi_url);
+
+    // 2. FeedService::update unwraps Google Podcasts wrapper and blocks malformed / SSRF targets
+    let updated = svc
+        .feeds()
+        .update(
+            &created.id,
+            UpdateFeedInput { url: Some(moved_gpod.to_owned()), ..UpdateFeedInput::default() },
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.url.as_str(), moved_url);
+
+    let malformed_err = svc
+        .feeds()
+        .update(
+            &created.id,
+            UpdateFeedInput {
+                url: Some("https://podcasts.google.com/feed/!!!".to_owned()),
+                ..UpdateFeedInput::default()
+            },
+            false,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(malformed_err, AppError::BadRequest(_)), "got: {malformed_err:?}");
+
+    let ssrf_err = svc
+        .feeds()
+        .update(
+            &created.id,
+            UpdateFeedInput {
+                url: Some(
+                    "https://podcasts.google.com/feed/aHR0cDovLzEyNy4wLjAuMS9mZWVkLnhtbA"
+                        .to_owned(),
+                ),
+                ..UpdateFeedInput::default()
+            },
+            false,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(ssrf_err, AppError::SsrfBlocked(_)), "got: {ssrf_err:?}");
+
+    // 3. iTunes Lookup returning a podcasts.google.com/feed/... wrapper URL is rejected cleanly
+    let wrapper_lookup_err = svc
+        .feeds()
+        .create(
+            FeedService::parse_source("https://podcasts.apple.com/us/podcast/wrapped/id777777")
+                .unwrap(),
+            CreateFeedInput::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(wrapper_lookup_err, AppError::BadRequest(_)), "got: {wrapper_lookup_err:?}");
+}

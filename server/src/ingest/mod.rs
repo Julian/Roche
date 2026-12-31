@@ -1514,7 +1514,7 @@ impl FeedIngester {
         if parsed.as_str().len() > roche_core::url_guard::MAX_SYNC_URL_LEN {
             return None;
         }
-        if roche_core::feeds::is_subscribe_on_android_host(parsed.host_str()) {
+        if roche_core::feeds::is_feed_subscription_wrapper_url(&parsed) {
             return None;
         }
         match feed.feed_type {

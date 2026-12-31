@@ -236,7 +236,7 @@ fn parse_itunes_lookup_response(raw_json: &str, expected_apple_id: &str) -> Itun
             }
         };
         if parsed_url.as_str().len() > roche_core::url_guard::MAX_SYNC_URL_LEN
-            || roche_core::feeds::is_subscribe_on_android_host(parsed_url.host_str())
+            || roche_core::feeds::is_feed_subscription_wrapper_url(&parsed_url)
         {
             return ItunesLookupOutcome::NotFound;
         }

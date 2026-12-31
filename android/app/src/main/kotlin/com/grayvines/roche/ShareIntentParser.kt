@@ -5,10 +5,11 @@ import android.net.Uri
 import com.grayvines.roche.core.LOCAL_PDF_SCHEME
 import com.grayvines.roche.core.cleanNonPlaceholderTitle
 import com.grayvines.roche.core.inferFeedTypeWireValue
-import com.grayvines.roche.core.isSubscribeOnAndroidUrl
+import com.grayvines.roche.core.isSubscriptionWrapperUrl
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.unwrapFeedSubscriptionUrl
+import com.grayvines.roche.data.feeds.isSubscribablePodcastDirectoryUrl
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.FeedType
 import java.net.URI
@@ -342,12 +343,13 @@ private fun isUriSchemeChar(ch: Char): Boolean =
 
 private fun resolveHintedFeedType(rawToken: String): FeedType? {
     val cleaned = cleanUrlToken(rawToken)
-    if (unwrapFeedSubscriptionUrl(cleaned) == null) return null
-    return if (inferFeedTypeWireValue(cleaned) == FeedType.PODCAST.wireValue) {
-        FeedType.PODCAST
-    } else {
-        null
-    }
+    val isPodcastHint =
+        if (unwrapFeedSubscriptionUrl(cleaned) != null) {
+            inferFeedTypeWireValue(cleaned) == FeedType.PODCAST.wireValue
+        } else {
+            isSubscribablePodcastDirectoryUrl(cleaned)
+        }
+    return FeedType.PODCAST.takeIf { isPodcastHint }
 }
 
 internal fun resolveValidatedShareUrl(
@@ -359,7 +361,7 @@ internal fun resolveValidatedShareUrl(
     val unwrapped = unwrapFeedSubscriptionUrl(cleaned)
     return when {
         unwrapped != null -> unwrapped.takeIf(::isSyncablePublicUrl)
-        requirePublicFeedUrl && isSubscribeOnAndroidUrl(cleaned) -> null
+        requirePublicFeedUrl && isSubscriptionWrapperUrl(cleaned) -> null
         !isValidHttpUrl(cleaned) -> null
         requirePublicFeedUrl -> cleaned.takeIf(::isSyncablePublicUrl)
         else -> cleaned.takeIf(::isSyncableItemUrl)

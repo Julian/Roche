@@ -29,6 +29,8 @@ import com.grayvines.roche.ui.theme.LocalRocheColors
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import uniffi.roche_core_ffi.httpDecodeTextBytes
 
 internal const val MAX_OPML_IMPORT_BYTES = MAX_OPML_INPUT_CHARS
@@ -45,29 +47,49 @@ internal data class OpmlImportRequest(
     val displayName: String,
 )
 
-internal fun readBoundedOpmlText(
+internal fun readBoundedDocumentText(
     input: InputStream,
-    maxBytes: Int = MAX_OPML_IMPORT_BYTES,
+    maxBytes: Int,
+    contentTypeHint: String = OPML_CONTENT_TYPE_HINT,
+    tooLargeMessage: String = "File is too large",
+    emptyMessage: String = "File is empty",
 ): Result<String> = runCatching {
     val out = ByteArrayOutputStream()
     val copied =
         input.use { stream -> copyStreamBounded(stream, out, maxBytes.toLong()) }
-            ?: throw IllegalArgumentException("OPML file is too large")
-    require(copied > 0L) { "OPML file is empty" }
-    val decoded = httpDecodeTextBytes(out.toByteArray(), OPML_CONTENT_TYPE_HINT)
-    require(decoded.isNotBlank()) { "OPML file is empty" }
+            ?: throw IllegalArgumentException(tooLargeMessage)
+    require(copied > 0L) { emptyMessage }
+    val decoded = httpDecodeTextBytes(out.toByteArray(), contentTypeHint)
+    require(decoded.isNotBlank()) { emptyMessage }
     decoded
 }
+
+internal fun readBoundedOpmlText(
+    input: InputStream,
+    maxBytes: Int = MAX_OPML_IMPORT_BYTES,
+): Result<String> =
+    readBoundedDocumentText(
+        input = input,
+        maxBytes = maxBytes,
+        contentTypeHint = OPML_CONTENT_TYPE_HINT,
+        tooLargeMessage = "OPML file is too large",
+        emptyMessage = "OPML file is empty",
+    )
+
+internal fun extractLocalDocumentUri(intent: Intent?): Uri? {
+    val current = intent ?: return null
+    return current.data ?: current.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+}
+
+internal fun isLocalDocumentScheme(scheme: String?): Boolean =
+    scheme.equals(ContentResolver.SCHEME_CONTENT, ignoreCase = true) ||
+        scheme.equals(SCHEME_FILE, ignoreCase = true)
 
 internal fun extractOpmlImportRequest(
     intent: Intent?,
     displayNameResolver: (Uri) -> String? = { null },
 ): OpmlImportRequest? {
-    val current = intent ?: return null
-    val uri =
-        current.data
-            ?: current.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
-            ?: return null
+    val uri = extractLocalDocumentUri(intent) ?: return null
     val queriedName = displayNameResolver(uri)?.trim()?.takeIf { it.isNotEmpty() }
     val fallbackName =
         uri.lastPathSegment?.substringAfterLast('/')?.trim()?.takeIf { it.isNotEmpty() }
@@ -77,39 +99,58 @@ internal fun extractOpmlImportRequest(
     )
 }
 
-internal fun isAllowedOpmlImportUri(appContext: Context, uri: Uri): Boolean =
+internal fun isAllowedLocalDocumentUri(appContext: Context, uri: Uri): Boolean =
     when {
         uri.scheme.equals(ContentResolver.SCHEME_CONTENT, ignoreCase = true) ->
             isAllowedSharedUri(appContext, uri)
-        uri.scheme.equals(SCHEME_FILE, ignoreCase = true) -> isAllowedOpmlFileUri(appContext, uri)
+        uri.scheme.equals(SCHEME_FILE, ignoreCase = true) ->
+            resolveAllowedLocalFile(appContext, uri) != null
         else -> false
     }
 
-private fun isAllowedOpmlFileUri(appContext: Context, uri: Uri): Boolean {
-    if (!uri.authority.isNullOrEmpty() || uri.userInfo != null || uri.port != -1) return false
-    val rawPath = uri.path?.trim()?.takeIf { it.isNotEmpty() } ?: return false
-    val canonicalPath = runCatching { File(rawPath).canonicalPath }.getOrNull() ?: return false
-    val blockedDirs =
-        listOfNotNull(
-                appContext.applicationInfo?.dataDir?.let(::File),
-                appContext.filesDir,
-                appContext.cacheDir,
-                appContext.noBackupFilesDir,
-                appContext.codeCacheDir,
-                appContext.getDatabasePath("roche.db").parentFile,
-            )
-            .mapNotNull { dir -> runCatching { dir.canonicalPath }.getOrNull() }
-    return isAllowedOpmlFilePath(canonicalPath, blockedDirs)
+internal fun isAllowedOpmlImportUri(appContext: Context, uri: Uri): Boolean =
+    isAllowedLocalDocumentUri(appContext, uri)
+
+private fun collectBlockedPrivateDirs(appContext: Context): List<String> =
+    listOfNotNull(
+            appContext.applicationInfo?.dataDir?.let(::File),
+            runCatching { appContext.createDeviceProtectedStorageContext().dataDir }.getOrNull(),
+            appContext.filesDir,
+            appContext.cacheDir,
+            appContext.noBackupFilesDir,
+            appContext.codeCacheDir,
+            appContext.externalCacheDir,
+            appContext.getExternalFilesDir(null),
+            appContext.getDatabasePath("roche.db").parentFile,
+        )
+        .mapNotNull { dir -> runCatching { dir.canonicalPath }.getOrNull() }
+
+private fun resolveAllowedLocalFile(appContext: Context, uri: Uri): File? {
+    if (!uri.authority.isNullOrEmpty() || uri.userInfo != null || uri.port != -1) return null
+    val rawPath = uri.path?.takeIf { it.isNotEmpty() } ?: return null
+    val canonicalFile = runCatching { File(rawPath).canonicalFile }.getOrNull() ?: return null
+    val blockedDirs = collectBlockedPrivateDirs(appContext)
+    return canonicalFile.takeIf {
+        isAllowedLocalFile(canonicalFile = it, blockedPrivateDirs = blockedDirs)
+    }
 }
 
-private val BLOCKED_SYSTEM_OPML_DIRS = listOf("/proc", "/sys")
+private val BLOCKED_SYSTEM_LOCAL_DIRS = listOf("/proc", "/sys", "/dev")
+
+internal fun isAllowedLocalFile(
+    canonicalFile: File,
+    blockedPrivateDirs: List<String>,
+): Boolean =
+    isAllowedOpmlFilePath(canonicalFile.path, blockedPrivateDirs) &&
+        runCatching { Files.isRegularFile(canonicalFile.toPath(), LinkOption.NOFOLLOW_LINKS) }
+            .getOrDefault(false)
 
 internal fun isAllowedOpmlFilePath(
     canonicalPath: String,
     blockedPrivateDirs: List<String>,
 ): Boolean {
     if (canonicalPath.isBlank()) return false
-    val allBlocked = blockedPrivateDirs + BLOCKED_SYSTEM_OPML_DIRS
+    val allBlocked = blockedPrivateDirs + BLOCKED_SYSTEM_LOCAL_DIRS
     return allBlocked.none { dir -> isPathInsideBlockedDir(canonicalPath, dir) }
 }
 
@@ -131,7 +172,7 @@ internal suspend fun executeConfirmedOpmlImport(
     }
     val xmlResult = runSuspendCatching {
         val stream =
-            openOpmlInputStream(appContext, uri)
+            openLocalDocumentInputStream(appContext, uri)
                 ?: throw IllegalStateException("Could not open OPML file")
         readBoundedOpmlText(stream).getOrThrow()
     }
@@ -169,16 +210,18 @@ internal fun formatOpmlViewImportMessage(importedCount: Int): String =
         else -> "Imported $importedCount feeds from OPML"
     }
 
-private fun openOpmlInputStream(appContext: Context, uri: Uri): InputStream? =
+internal fun openLocalDocumentInputStream(appContext: Context, uri: Uri): InputStream? =
     when {
         uri.scheme.equals(ContentResolver.SCHEME_CONTENT, ignoreCase = true) ->
-            runCatching { appContext.contentResolver.openInputStream(uri) }.getOrNull()
+            if (isAllowedSharedUri(appContext, uri)) {
+                runCatching { appContext.contentResolver.openInputStream(uri) }.getOrNull()
+            } else {
+                null
+            }
         uri.scheme.equals(SCHEME_FILE, ignoreCase = true) ->
-            uri.path
-                ?.takeIf { it.isNotBlank() }
-                ?.let { path ->
-                    runCatching { File(path).inputStream() }.getOrNull()
-                }
+            resolveAllowedLocalFile(appContext, uri)?.let { canonicalFile ->
+                runCatching { canonicalFile.inputStream() }.getOrNull()
+            }
         else -> null
     }
 

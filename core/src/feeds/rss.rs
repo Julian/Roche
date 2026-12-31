@@ -8,7 +8,7 @@ use super::{
     favicon::{is_svg_favicon_url, resolve_and_validate_favicon_url},
     non_empty_opt,
     podcast::{PodcastChapter, normalize_podcast_chapters},
-    subscription_url::{is_subscribe_on_android_host, unwrap_feed_subscription_url},
+    subscription_url::{is_feed_subscription_wrapper_url, unwrap_feed_subscription_url},
     xml_feed::{
         RawXmlEntry, RawXmlFeed, RawXmlTranscript, RawXmlUrl, parse_xml_feed,
         select_feed_base_link, select_preferred_link,
@@ -179,7 +179,7 @@ fn validate_new_feed_url(raw: &str, current_feed_url: Option<&Url>) -> Option<St
     let effective = unwrapped.as_deref().unwrap_or(trimmed);
     let mut parsed = parse_public_url(effective).ok()?;
     parsed.set_fragment(None);
-    if parsed.as_str().len() > MAX_SYNC_URL_LEN || is_subscribe_on_android_host(parsed.host_str()) {
+    if parsed.as_str().len() > MAX_SYNC_URL_LEN || is_feed_subscription_wrapper_url(&parsed) {
         return None;
     }
     if let Some(current) = current_feed_url {
@@ -193,7 +193,7 @@ fn validate_new_feed_url(raw: &str, current_feed_url: Option<&Url>) -> Option<St
     Some(parsed.into())
 }
 
-fn analyze_podcast_feed_signals(
+pub(super) fn analyze_podcast_feed_signals(
     raw_feed: &RawXmlFeed,
     extracted_media: &[(Option<ExtractedEnclosure>, Option<ExtractedEnclosure>)],
 ) -> (bool, bool) {
@@ -561,7 +561,7 @@ fn resolve_entry_authors(
     Vec::new()
 }
 
-fn extract_entry_media(
+pub(super) fn extract_entry_media(
     entry: &RawXmlEntry,
     entry_base: Option<&Url>,
 ) -> (Option<ExtractedEnclosure>, Option<ExtractedEnclosure>) {
@@ -2299,6 +2299,9 @@ mod tests {
             "https://subscribeonandroid.com/",
             "https://subscribeonandroid.com/about",
             "https://subscribeonandroid.com/127.0.0.1/evil.xml",
+            "https://podcasts.google.com/feed/",
+            "https://podcasts.google.com/feed/!!!",
+            "https://podcasts.google.com/feed/aHR0cDovLzEyNy4wLjAuMS9ldmlsLnhtbA",
             "pcast://127.0.0.1/evil.xml",
         ] {
             let xml = format!(

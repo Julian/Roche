@@ -6,7 +6,7 @@ import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.feedNaturalKey
 import com.grayvines.roche.core.isArxivPaperUrl
 import com.grayvines.roche.core.isArxivUrl
-import com.grayvines.roche.core.isSubscribeOnAndroidUrl
+import com.grayvines.roche.core.isSubscriptionWrapperUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.data.local.DbWriteLock
 import com.grayvines.roche.data.local.FeedPollMigrationResult
@@ -121,7 +121,7 @@ internal fun validateFeedMigrationTargetUrl(feed: FeedRow, rawUrl: String): Stri
             candidate.length <= SYNC_MAX_URL_LEN &&
             candidate.none(Char::isWhitespace) &&
             isSyncablePublicUrl(candidate) &&
-            !isSubscribeOnAndroidUrl(candidate)
+            !isSubscriptionWrapperUrl(candidate)
     if (!basicValid) return null
     val typeAllowed =
         when {

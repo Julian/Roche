@@ -35,8 +35,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.inferFeedTypeWireValue
 import com.grayvines.roche.core.isArxivUrl
-import com.grayvines.roche.core.isSubscribeOnAndroidUrl
+import com.grayvines.roche.core.isSubscriptionWrapperUrl
 import com.grayvines.roche.data.feeds.isLikelyAddFeedInput
+import com.grayvines.roche.data.feeds.isSubscribablePodcastDirectoryUrl
 import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
 import com.grayvines.roche.data.isYoutubeFeedInput
 import com.grayvines.roche.model.FeedType
@@ -241,8 +242,11 @@ internal fun detectAutoSubscribeFeedType(rawUrl: String): FeedType? {
 internal fun detectAutoPodcastHint(rawUrl: String): Boolean {
     val trimmed = rawUrl.trim()
     if (trimmed.isEmpty() || detectAutoSubscribeFeedType(trimmed) != null) return false
+    val normalized = normalizeUserSubmittedUrl(trimmed)
     return inferFeedTypeWireValue(trimmed) == FeedType.PODCAST.wireValue ||
-        inferFeedTypeWireValue(normalizeUserSubmittedUrl(trimmed)) == FeedType.PODCAST.wireValue
+        inferFeedTypeWireValue(normalized) == FeedType.PODCAST.wireValue ||
+        isSubscribablePodcastDirectoryUrl(trimmed) ||
+        isSubscribablePodcastDirectoryUrl(normalized)
 }
 
 internal fun resolveSubmittedAddFeedType(
@@ -591,7 +595,7 @@ private fun isBareHomepageCandidate(rawInput: String): Boolean {
     val trimmed = rawInput.trim()
     if (trimmed.isEmpty() || isLikelyAddFeedInput(trimmed)) return false
     val normalized = normalizeUserSubmittedUrl(trimmed)
-    if (isSubscribeOnAndroidUrl(normalized)) return false
+    if (isSubscriptionWrapperUrl(normalized)) return false
     val parsed = runCatching { URI.create(normalized) }.getOrNull() ?: return false
     val host = parsed.host.orEmpty()
     val hasValidHost = '.' in host && !host.startsWith('.') && !host.endsWith('.')

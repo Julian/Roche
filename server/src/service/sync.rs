@@ -361,10 +361,10 @@ fn sanitize_sync_feed_source(
             return None;
         }
     };
-    if roche_core::feeds::is_subscribe_on_android_host(parsed_feed_url.host_str()) {
+    if roche_core::feeds::is_feed_subscription_wrapper_url(&parsed_feed_url) {
         tracing::warn!(
             id = %entry_id,
-            "Skipping bare Subscribe on Android feed URL in peer_sync"
+            "Skipping un-unwrappable subscription wrapper feed URL in peer_sync"
         );
         record_skipped_feed(skipped_feed_ids, entry_id, raw_feed_url);
         return None;
@@ -1528,11 +1528,26 @@ mod tests {
         assert!(pcast_urls.server_modified);
         assert_eq!(pcast_rec.feed_source.as_ref().unwrap().feed_url, unwrapped_pcast);
 
-        // 2. Bare subscribeonandroid.com root and SSRF/credentialed wrapped targets are rejected
+        let wrapped_gpod = "https://podcasts.google.com/feed/aHR0cHM6Ly9veGZvcmRhY2FkZW1pYy5ibHVicnJ5Lm5ldC9mZWVkL3RoZS12ZXJ5LXNob3J0LWludHJvZHVjdGlvbnMtcG9kY2FzdC8?sa=X&ved=1";
+        let unwrapped_gpod =
+            "https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/";
+        let mut gpod_rec = make_feed_entry(&deterministic_feed_id(wrapped_gpod), wrapped_gpod);
+        let gpod_urls =
+            super::sanitize_sync_entry_urls_parsed(&mut gpod_rec, &mut skipped).expect("kept");
+        assert!(gpod_urls.server_modified);
+        assert_eq!(gpod_rec.feed_source.as_ref().unwrap().feed_url, unwrapped_gpod);
+
+        // 2. Bare/malformed wrappers and SSRF/credentialed wrapped targets are rejected
         for bad_url in [
             "https://subscribeonandroid.com/",
             "https://www.subscribeonandroid.com",
             "https://subscribeonandroid.com/127.0.0.1/feed.xml",
+            "https://podcasts.google.com/feed",
+            "https://podcasts.google.com/feed/",
+            "https://podcasts.google.com/feed/!!!",
+            "https://podcasts.google.com/feed/aGVsbG8=",
+            "https://podcasts.google.com/feed/aHR0cDovLzEyNy4wLjAuMS9mZWVkLnhtbA",
+            "https://podcasts.google.com/feed/aHR0cHM6Ly91c2VyOnBhc3NAZXhhbXBsZS5jb20vZmVlZC54bWw=",
             "pcast://127.0.0.1/feed.xml",
             "pcast://user:pass@example.com/feed.xml",
         ] {

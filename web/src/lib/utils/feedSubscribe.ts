@@ -140,6 +140,17 @@ const NON_FEED_JSON_FILENAMES = new Set<string>([
 ]);
 
 const MAX_APPLE_PODCAST_ID_DIGITS = 20;
+const MAX_UNWRAP_DEPTH = 2;
+const MAX_GOOGLE_PODCASTS_BASE64_LEN = 4096;
+const MAX_SYNC_URL_LEN = 2048;
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+
+type FeedSubscriptionSchemeKind = 'podcast' | 'generic';
+
+interface UnwrappedFeedSubscription {
+  url: URL;
+  kind: FeedSubscriptionSchemeKind;
+}
 
 function stripPrefixIgnoreAsciiCase(raw: string, prefix: string): string | null {
   if (raw.length < prefix.length) return null;
@@ -155,6 +166,31 @@ function hasControlOrBackslashOrSpace(raw: string): boolean {
   return /[\x00-\x1f\x7f\\\s]/.test(raw);
 }
 
+function normalizedSingleDotHost(rawHost: string): string {
+  const trimmed = rawHost.trim().toLowerCase();
+  return trimmed.endsWith('.') ? trimmed.slice(0, -1) : trimmed;
+}
+
+function extractRawHostFromAuthority(authority: string): string | null {
+  const atIdx = authority.lastIndexOf('@');
+  const hostPort = atIdx === -1 ? authority : authority.slice(atIdx + 1);
+  if (!hostPort) return null;
+  if (hostPort.startsWith('[')) {
+    const closeIdx = hostPort.indexOf(']');
+    return closeIdx === -1 ? null : hostPort.slice(0, closeIdx + 1);
+  }
+  const colonIdx = hostPort.indexOf(':');
+  const rawHost = colonIdx === -1 ? hostPort : hostPort.slice(0, colonIdx);
+  return rawHost || null;
+}
+
+function isStrictDecimalIpv4(rawHost: string): boolean {
+  const stripped = normalizedSingleDotHost(rawHost);
+  const octets = stripped.split('.');
+  if (octets.length !== 4) return false;
+  return octets.every((octet) => /^(?:0|[1-9]\d{0,2})$/.test(octet) && Number(octet) <= 255);
+}
+
 function parseValidatedHttpUrl(candidate: string): URL | null {
   if (hasControlOrBackslashOrSpace(candidate)) return null;
   const afterScheme = stripHttpSchemeCi(candidate);
@@ -162,49 +198,64 @@ function parseValidatedHttpUrl(candidate: string): URL | null {
   const authorityEnd = afterScheme.search(/[/?#]/);
   const authority = authorityEnd === -1 ? afterScheme : afterScheme.slice(0, authorityEnd);
   if (!authority) return null;
+  const rawHost = extractRawHostFromAuthority(authority);
+  if (!rawHost) return null;
   try {
     const parsed = new URL(candidate);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
     if (!parsed.hostname) return null;
     // Reject empty-userinfo `@` / `:@` parser differentials (mirrors Rust `subscription_url.rs`).
     if (authority.includes('@') && !parsed.username && !parsed.password) return null;
+    // Reject non-canonical IPv4 literals (hex/octal/integer) before WHATWG canonicalizes them.
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(parsed.hostname) && !isStrictDecimalIpv4(rawHost)) {
+      return null;
+    }
     return parsed;
   } catch {
     return null;
   }
 }
 
-function unwrapCustomSchemeCandidate(
-  raw: string,
-  schemes: ReadonlyArray<string>,
-): URL | null {
+function unwrapCustomSchemeOnce(raw: string): UnwrappedFeedSubscription | null {
   let rest: string | null = null;
-  for (const prefix of schemes) {
+  let kind: FeedSubscriptionSchemeKind = 'generic';
+  for (const prefix of PODCAST_URI_SCHEMES) {
     const stripped = stripPrefixIgnoreAsciiCase(raw, prefix);
     if (stripped !== null) {
       rest = stripped;
+      kind = 'podcast';
       break;
+    }
+  }
+  if (rest === null) {
+    for (const prefix of GENERIC_FEED_URI_SCHEMES) {
+      const stripped = stripPrefixIgnoreAsciiCase(raw, prefix);
+      if (stripped !== null) {
+        rest = stripped;
+        kind = 'generic';
+        break;
+      }
     }
   }
   if (rest === null) return null;
 
+  let unwrapped: URL | null = null;
   if (rest.startsWith('//')) {
     const afterSlashes = rest.slice(2);
     if (!afterSlashes || afterSlashes.startsWith('/') || afterSlashes.startsWith('\\')) {
       return null;
     }
     if (stripHttpSchemeCi(afterSlashes) !== null) {
-      return parseValidatedHttpUrl(afterSlashes);
+      unwrapped = parseValidatedHttpUrl(afterSlashes);
+    } else {
+      const beforeQuery = afterSlashes.split(/[?#]/, 1)[0] ?? afterSlashes;
+      if (beforeQuery.includes('://')) return null;
+      unwrapped = parseValidatedHttpUrl(`https://${afterSlashes}`);
     }
-    const beforeQuery = afterSlashes.split(/[?#]/, 1)[0] ?? afterSlashes;
-    if (beforeQuery.includes('://')) return null;
-    return parseValidatedHttpUrl(`https://${afterSlashes}`);
+  } else if (stripHttpSchemeCi(rest) !== null) {
+    unwrapped = parseValidatedHttpUrl(rest);
   }
-
-  if (stripHttpSchemeCi(rest) !== null) {
-    return parseValidatedHttpUrl(rest);
-  }
-  return null;
+  return unwrapped ? { url: unwrapped, kind } : null;
 }
 
 function isDotSegment(segment: string): boolean {
@@ -219,8 +270,48 @@ function isDotSegment(segment: string): boolean {
   );
 }
 
+function isSubscribeOnAndroidHost(host: string): boolean {
+  const normalized = normalizedSingleDotHost(host);
+  return normalized === 'subscribeonandroid.com' || normalized === 'www.subscribeonandroid.com';
+}
+
+function isGooglePodcastsHost(host: string): boolean {
+  return normalizedSingleDotHost(host) === 'podcasts.google.com';
+}
+
+function isGooglePodcastsFeedWrapper(parsed: URL, host: string): boolean {
+  if (!isGooglePodcastsHost(host)) return false;
+  const trimmedPath = parsed.pathname.replace(/^\/+/, '').toLowerCase();
+  return trimmedPath === 'feed' || trimmedPath.startsWith('feed/');
+}
+
+function isFeedSubscriptionWrapper(parsed: URL, host: string): boolean {
+  return isSubscribeOnAndroidHost(host) || isGooglePodcastsFeedWrapper(parsed, host);
+}
+
+function extractVerifiedWrapperRawTail(
+  outerStr: string,
+  matchesHost: (host: string) => boolean,
+): string | null {
+  const afterOuterScheme = stripHttpSchemeCi(outerStr);
+  if (!afterOuterScheme || afterOuterScheme.startsWith('/') || afterOuterScheme.startsWith('\\')) {
+    return null;
+  }
+  const authorityEnd = afterOuterScheme.search(/[/?#]/);
+  if (authorityEnd === -1 || afterOuterScheme[authorityEnd] !== '/') return null;
+  const outerAuthority = afterOuterScheme.slice(0, authorityEnd);
+  if (outerAuthority.includes('@') || outerAuthority.includes(':') || !matchesHost(outerAuthority)) {
+    return null;
+  }
+  const outer = parseValidatedHttpUrl(outerStr);
+  if (!outer || !matchesHost(outer.hostname) || outer.username || outer.password || outer.port) {
+    return null;
+  }
+  return afterOuterScheme.slice(authorityEnd + 1);
+}
+
 function isValidSubscribeOnAndroidTargetHost(parsed: URL): boolean {
-  const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+  const host = normalizedSingleDotHost(parsed.hostname);
   if (!host) return false;
   if (host === 'localhost') return true;
   if (host.startsWith('[') && host.endsWith(']')) return true;
@@ -232,7 +323,7 @@ function isValidSubscribeOnAndroidTargetHost(parsed: URL): boolean {
   return !NON_FEED_WEB_AND_MEDIA_EXTENSIONS.has(tld) && !NON_HOST_EXTRA_EXTENSIONS.has(tld);
 }
 
-function isSubscribeOnAndroidPodcastUrl(rawInput: string): boolean {
+function unwrapSubscribeOnAndroidOnce(rawInput: string): UnwrappedFeedSubscription | null {
   let outerStr: string | null = null;
   if (stripHttpSchemeCi(rawInput) !== null) {
     outerStr = rawInput;
@@ -242,29 +333,13 @@ function isSubscribeOnAndroidPodcastUrl(rawInput: string): boolean {
   ) {
     outerStr = `https://${rawInput}`;
   } else {
-    return false;
+    return null;
   }
 
-  const afterOuterScheme = stripHttpSchemeCi(outerStr);
-  if (!afterOuterScheme || afterOuterScheme.startsWith('/') || afterOuterScheme.startsWith('\\')) {
-    return false;
-  }
-  const authorityEnd = afterOuterScheme.search(/[/?#]/);
-  if (authorityEnd === -1 || afterOuterScheme[authorityEnd] !== '/') return false;
-  const outerAuthority = afterOuterScheme.slice(0, authorityEnd);
-  if (outerAuthority.includes('@') || outerAuthority.includes(':')) return false;
-  const outerHost = outerAuthority.toLowerCase().replace(/\.+$/, '');
-  if (outerHost !== 'subscribeonandroid.com' && outerHost !== 'www.subscribeonandroid.com') {
-    return false;
-  }
-
-  const outer = parseValidatedHttpUrl(outerStr);
-  if (!outer || outer.username || outer.password || outer.port) return false;
-
-  const rawTail = afterOuterScheme.slice(authorityEnd + 1);
-  if (!rawTail || /^[/\\?#]/.test(rawTail)) return false;
+  const rawTail = extractVerifiedWrapperRawTail(outerStr, isSubscribeOnAndroidHost);
+  if (!rawTail || /^[/\\?#]/.test(rawTail)) return null;
   const rawPathPart = rawTail.split(/[?#]/, 1)[0] ?? rawTail;
-  if (rawPathPart.split('/').some(isDotSegment)) return false;
+  if (rawPathPart.split('/').some(isDotSegment)) return null;
 
   let candidate: string;
   let isSchemeless = false;
@@ -279,17 +354,184 @@ function isSubscribeOnAndroidPodcastUrl(rawInput: string): boolean {
       candidate = `http://${collapsedHttp}`;
     } else {
       const hasQuery = rawTail.includes('?');
-      if (!rawPathPart.includes('/') && !hasQuery) return false;
-      if (rawPathPart.includes('://')) return false;
+      if (!rawPathPart.includes('/') && !hasQuery) return null;
+      if (rawPathPart.includes('://')) return null;
       candidate = `https://${rawTail}`;
       isSchemeless = true;
     }
   }
 
   const unwrapped = parseValidatedHttpUrl(candidate);
-  if (!unwrapped) return false;
-  if (isSchemeless && !isValidSubscribeOnAndroidTargetHost(unwrapped)) return false;
-  return true;
+  if (!unwrapped) return null;
+  if (isSchemeless && !isValidSubscribeOnAndroidTargetHost(unwrapped)) return null;
+  return { url: unwrapped, kind: 'podcast' };
+}
+
+function base64CharValue(ch: string): number {
+  const code = ch.charCodeAt(0);
+  if (code >= 65 && code <= 90) return code - 65; // A-Z
+  if (code >= 97 && code <= 122) return code - 71; // a-z
+  if (code >= 48 && code <= 57) return code + 4; // 0-9
+  if (ch === '+' || ch === '-') return 62;
+  if (ch === '/' || ch === '_') return 63;
+  return -1;
+}
+
+function decodeGooglePodcastsBase64(rawEncoded: string): string | null {
+  if (!rawEncoded || rawEncoded.length > MAX_GOOGLE_PODCASTS_BASE64_LEN) return null;
+
+  let normalized = '';
+  for (let i = 0; i < rawEncoded.length; ) {
+    const ch = rawEncoded[i]!;
+    if (ch === '%') {
+      if (i + 2 >= rawEncoded.length) return null;
+      const hex = rawEncoded.slice(i + 1, i + 3).toUpperCase();
+      if (hex === '3D') {
+        normalized += '=';
+      } else if (hex === '2B') {
+        normalized += '+';
+      } else if (hex === '2F') {
+        normalized += '/';
+      } else {
+        return null;
+      }
+      i += 3;
+    } else {
+      normalized += ch;
+      i += 1;
+    }
+  }
+
+  let padCount = 0;
+  while (padCount < normalized.length && normalized[normalized.length - 1 - padCount] === '=') {
+    padCount += 1;
+  }
+  if (padCount > 2 || (padCount > 0 && normalized.length % 4 !== 0)) return null;
+
+  const data = normalized.slice(0, normalized.length - padCount);
+  if (!data || data.length % 4 === 1) return null;
+
+  const remainderBytes = data.length % 4 === 0 ? 0 : data.length % 4 === 2 ? 1 : 2;
+  const decodedLen = Math.floor(data.length / 4) * 3 + remainderBytes;
+  if (decodedLen === 0 || decodedLen > MAX_SYNC_URL_LEN) return null;
+
+  let sawStd = false;
+  let sawUrlSafe = false;
+  let stdB64 = '';
+  for (let i = 0; i < data.length; i += 1) {
+    const ch = data[i]!;
+    if (ch === '+' || ch === '/') {
+      sawStd = true;
+      stdB64 += ch;
+    } else if (ch === '-') {
+      sawUrlSafe = true;
+      stdB64 += '+';
+    } else if (ch === '_') {
+      sawUrlSafe = true;
+      stdB64 += '/';
+    } else if (base64CharValue(ch) >= 0) {
+      stdB64 += ch;
+    } else {
+      return null;
+    }
+  }
+  if (sawStd && sawUrlSafe) return null;
+
+  const lastVal = base64CharValue(data[data.length - 1]!);
+  if (data.length % 4 === 2 && (lastVal & 0x0f) !== 0) return null;
+  if (data.length % 4 === 3 && (lastVal & 0x03) !== 0) return null;
+
+  const paddedStd = stdB64 + '='.repeat((4 - (stdB64.length % 4)) % 4);
+  try {
+    const binary = atob(paddedStd);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return UTF8_FATAL_DECODER.decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function unwrapGooglePodcastsOnce(rawInput: string): UnwrappedFeedSubscription | null {
+  let outerStr: string | null = null;
+  if (stripHttpSchemeCi(rawInput) !== null) {
+    outerStr = rawInput;
+  } else if (stripPrefixIgnoreAsciiCase(rawInput, 'podcasts.google.com/') !== null) {
+    outerStr = `https://${rawInput}`;
+  } else {
+    return null;
+  }
+
+  const rawTail = extractVerifiedWrapperRawTail(outerStr, isGooglePodcastsHost);
+  if (!rawTail) return null;
+  const rawPathPart = rawTail.split(/[?#]/, 1)[0] ?? rawTail;
+  if (
+    !rawPathPart ||
+    rawPathPart.startsWith('/') ||
+    rawPathPart.startsWith('\\') ||
+    rawPathPart.includes('//') ||
+    rawPathPart.includes('\\') ||
+    rawPathPart.split('/').some(isDotSegment)
+  ) {
+    return null;
+  }
+
+  const afterFeed = stripPrefixIgnoreAsciiCase(rawPathPart, 'feed/');
+  if (afterFeed === null) return null;
+  const rawEncoded = afterFeed.endsWith('/') ? afterFeed.slice(0, -1) : afterFeed;
+  const decoded = decodeGooglePodcastsBase64(rawEncoded);
+  if (decoded === null) return null;
+
+  const unwrapped = parseValidatedHttpUrl(decoded);
+  if (!unwrapped || unwrapped.href.length > MAX_SYNC_URL_LEN) return null;
+  return { url: unwrapped, kind: 'podcast' };
+}
+
+function unwrapOnce(raw: string): UnwrappedFeedSubscription | null {
+  return (
+    unwrapCustomSchemeOnce(raw) ??
+    unwrapSubscribeOnAndroidOnce(raw) ??
+    unwrapGooglePodcastsOnce(raw)
+  );
+}
+
+function unwrapFeedSubscriptionUrlWithKind(rawInput: string): UnwrappedFeedSubscription | null {
+  const first = unwrapOnce(rawInput);
+  if (!first) return null;
+  let currentUrl = first.url;
+  let kind: FeedSubscriptionSchemeKind = first.kind;
+  for (let depth = 1; depth < MAX_UNWRAP_DEPTH; depth += 1) {
+    const next = unwrapOnce(currentUrl.href);
+    if (!next) break;
+    currentUrl = next.url;
+    if (next.kind === 'podcast') {
+      kind = 'podcast';
+    }
+  }
+  const finalHost = normalizedSingleDotHost(currentUrl.hostname);
+  if (isFeedSubscriptionWrapper(currentUrl, finalHost)) return null;
+  return { url: currentUrl, kind };
+}
+
+function isBlubrryHostedPodcastFeedPath(host: string, cleanPath: string): boolean {
+  if (!host.endsWith('.blubrry.net') || host.length <= '.blubrry.net'.length) return false;
+  const sub = host.slice(0, -'.blubrry.net'.length);
+  if (!sub || sub.startsWith('.') || sub.endsWith('.')) return false;
+  if (hasNonFeedWebOrMediaExtension(cleanPath)) return false;
+  if (!cleanPath.startsWith('/feed/')) return false;
+  const slug = cleanPath.slice('/feed/'.length);
+  return (
+    slug.length > 0 &&
+    !slug.includes('/') &&
+    slug !== 'rss' &&
+    slug !== 'rss2' &&
+    slug !== 'atom' &&
+    slug !== 'rdf' &&
+    slug !== 'json' &&
+    slug !== 'comments'
+  );
 }
 
 function isValidNumericPodcastId(digits: string): boolean {
@@ -409,26 +651,30 @@ export function isPodcastSubscribeInput(raw: string | null | undefined): boolean
   const trimmed = raw.trim();
   if (!trimmed || hasControlOrBackslashOrSpace(trimmed)) return false;
 
-  if (unwrapCustomSchemeCandidate(trimmed, PODCAST_URI_SCHEMES) !== null) {
-    return true;
-  }
-
-  const genericUnwrapped = unwrapCustomSchemeCandidate(trimmed, GENERIC_FEED_URI_SCHEMES);
-  const effectiveRaw = genericUnwrapped ? genericUnwrapped.href : trimmed;
-
-  if (isSubscribeOnAndroidPodcastUrl(effectiveRaw)) return true;
-
-  let parsed: URL | null = genericUnwrapped;
-  if (!parsed) {
-    const candidate = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(effectiveRaw)
-      ? effectiveRaw
-      : `https://${effectiveRaw}`;
+  const unwrapped = unwrapFeedSubscriptionUrlWithKind(trimmed);
+  let parsed: URL | null;
+  if (unwrapped) {
+    const unwrappedHost = normalizedSingleDotHost(unwrapped.url.hostname);
+    if (!unwrappedHost || isArxivHost(unwrappedHost) || isYouTubeChannelInput(unwrapped.url.href)) {
+      return false;
+    }
+    if (unwrapped.kind === 'podcast') return true;
+    parsed = unwrapped.url;
+  } else {
+    const candidate = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) ? trimmed : `https://${trimmed}`;
     parsed = parseValidatedHttpUrl(candidate);
   }
   if (!parsed) return false;
 
-  const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
-  if (!host || isArxivHost(host) || isYouTubeChannelInput(parsed.href)) return false;
+  const host = normalizedSingleDotHost(parsed.hostname);
+  if (
+    !host ||
+    isFeedSubscriptionWrapper(parsed, host) ||
+    isArxivHost(host) ||
+    isYouTubeChannelInput(parsed.href)
+  ) {
+    return false;
+  }
 
   if (isPodcastDirectoryUrl(parsed, host)) return true;
 
@@ -439,6 +685,7 @@ export function isPodcastSubscribeInput(raw: string | null | undefined): boolean
     (!hasNonFeedWebOrMediaExtension(cleanPath) || isJsonFeedPath(cleanPath));
 
   if (KNOWN_PODCAST_FEED_HOSTS.has(host) && hasCleanFeedPath) return true;
+  if (isBlubrryHostedPodcastFeedPath(host, cleanPath)) return true;
   if ((host === 'omnycontent.com' || host.endsWith('.omnycontent.com')) && cleanPath.endsWith('.rss')) {
     return true;
   }

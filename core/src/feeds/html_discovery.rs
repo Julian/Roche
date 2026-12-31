@@ -8,7 +8,7 @@ use super::{
         rank_favicon_candidates, resolve_public_base_href,
     },
     subscription_url::{
-        FeedSubscriptionSchemeKind, is_subscribe_on_android_host,
+        FeedSubscriptionSchemeKind, is_feed_subscription_wrapper_url,
         unwrap_feed_subscription_url_with_kind,
     },
     youtube_html::{
@@ -166,10 +166,12 @@ fn discovery_candidate_dedup_key(url: &Url) -> String {
 }
 
 fn is_comments_feed_url(url: &Url, title_lower: Option<&str>) -> bool {
-    let path_lower = url.path().to_ascii_lowercase();
+    let path_lower = url.path().trim_end_matches('/').to_ascii_lowercase();
     let url_lower = url.as_str().to_ascii_lowercase();
     path_lower.contains("/comments/feed")
         || path_lower.contains("/feeds/comments/")
+        || path_lower.ends_with("/feed/comments")
+        || path_lower.contains("/feed/comments/")
         || url_lower.contains("comments-rss")
         || title_lower.is_some_and(|t| t.contains("comments"))
 }
@@ -207,7 +209,7 @@ fn collect_ranked_feed_candidates(
     let mut push_valid = |mut u: Url| {
         u.set_fragment(None);
         if u.as_str().eq_ignore_ascii_case(base_url.as_str())
-            || is_subscribe_on_android_host(u.host_str())
+            || is_feed_subscription_wrapper_url(&u)
             || validate_public_url(&u).is_err()
         {
             return;
@@ -508,7 +510,7 @@ fn handle_link_element(
     let Some((resolved, wrapper_kind)) = resolve_and_unwrap_candidate_href(raw_href, base) else {
         return;
     };
-    if is_subscribe_on_android_host(resolved.host_str()) {
+    if is_feed_subscription_wrapper_url(&resolved) {
         return;
     }
 
@@ -717,7 +719,7 @@ fn handle_anchor_element(el: &DomElement, base: Option<&Url>, out: &mut Discover
     let Some((resolved, wrapper_kind)) = resolve_and_unwrap_candidate_href(raw_href, base) else {
         return;
     };
-    if is_subscribe_on_android_host(resolved.host_str()) || is_comments_feed_url(&resolved, None) {
+    if is_feed_subscription_wrapper_url(&resolved) || is_comments_feed_url(&resolved, None) {
         return;
     }
     if wrapper_kind == Some(FeedSubscriptionSchemeKind::Podcast) || is_podcast_feed_url(&resolved) {
@@ -1596,6 +1598,70 @@ mod tests {
                 "must not treat {excluded} as JSON feed: {fp_urls:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_discover_live_oxford_blubrry_vsi_subscribe_page_ranks_slug_channel_first_and_dedups() {
+        let base =
+            Url::parse("https://oxfordacademic.blubrry.net/subscribe-to-the-vsi-podcast/").unwrap();
+        let html = r#"<!DOCTYPE html><html><head>
+            <title>Subscribe to the VSI Podcast — Oxford Academic</title>
+            <link rel="alternate" type="application/rss+xml"
+                  title="Oxford Academic » Feed"
+                  href="https://oxfordacademic.blubrry.net/feed/">
+            <link rel="alternate" type="application/rss+xml"
+                  title="Oxford Academic » Comments Feed"
+                  href="https://oxfordacademic.blubrry.net/comments/feed/">
+            <link rel="alternate" type="application/json"
+                  href="https://oxfordacademic.blubrry.net/wp-json/wp/v2/pages/123">
+        </head><body>
+            <main>
+                <article>
+                    <h1>Subscribe to the Very Short Introductions Podcast</h1>
+                    <a href="https://subscribeonandroid.com/oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/">Subscribe on Android</a>
+                    <a href="https://podcasts.google.com/feed/aHR0cHM6Ly9veGZvcmRhY2FkZW1pYy5ibHVicnJ5Lm5ldC9mZWVkL3RoZS12ZXJ5LXNob3J0LWludHJvZHVjdGlvbnMtcG9kY2FzdC8">Google Podcasts</a>
+                    <a href="https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/">RSS Feed</a>
+                    <a href="https://podcasts.google.com/feed/">Broken Empty Google Podcasts</a>
+                    <a href="https://podcasts.google.com/feed/!!!">Broken Invalid Google Podcasts</a>
+                    <a href="https://podcasts.google.com/feed/aHR0cDovLzEyNy4wLjAuMS9mZWVkLnhtbA">SSRF Google Podcasts</a>
+                </article>
+            </main>
+            <aside class="sidebar">
+                <a href="https://oxfordacademic.blubrry.net/feed/podcast/">Oxford Academic All Podcasts RSS</a>
+                <a href="https://subscribeonandroid.com/oxfordacademic.blubrry.net/feed/podcast/">Subscribe on Android (All)</a>
+            </aside>
+        </body></html>"#;
+
+        let meta = discover_feed_metadata(html, &base);
+        let urls: Vec<&str> = meta.candidates.iter().map(Url::as_str).collect();
+        let expected_vsi =
+            "https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/";
+        let expected_sidebar = "https://oxfordacademic.blubrry.net/feed/podcast/";
+        assert_eq!(
+            urls.first().copied(),
+            Some(expected_vsi),
+            "VSI PowerPress channel must rank #1 ahead of sidebar /feed/podcast/ and /feed/: {urls:?}"
+        );
+        assert_eq!(
+            urls.iter().filter(|&&u| u == expected_vsi).count(),
+            1,
+            "subscribeonandroid, podcasts.google.com, and direct VSI link must deduplicate: {urls:?}"
+        );
+        assert_eq!(
+            urls.get(1).copied(),
+            Some(expected_sidebar),
+            "sidebar /feed/podcast/ should appear once after primary channel: {urls:?}"
+        );
+        assert_eq!(
+            urls.iter().filter(|&&u| u == expected_sidebar).count(),
+            1,
+            "sidebar direct + subscribeonandroid links must deduplicate: {urls:?}"
+        );
+        assert!(urls.contains(&"https://oxfordacademic.blubrry.net/feed/"));
+        assert!(!urls.iter().any(|u| u.contains("podcasts.google.com")));
+        assert!(!urls.iter().any(|u| u.contains("subscribeonandroid.com")));
+        assert!(!urls.iter().any(|u| u.contains("127.0.0.1")));
+        assert!(!urls.iter().any(|u| u.contains("wp-json")));
     }
 
     #[test]

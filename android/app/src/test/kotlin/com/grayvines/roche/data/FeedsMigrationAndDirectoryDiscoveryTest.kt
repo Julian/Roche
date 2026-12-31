@@ -11,6 +11,7 @@ import com.grayvines.roche.data.feeds.discoverFeedFromUrl
 import com.grayvines.roche.data.feeds.extractOvercastItunesIdFromHtml
 import com.grayvines.roche.data.feeds.isValidArxivMigrationPath
 import com.grayvines.roche.data.feeds.parseItunesLookupResponse
+import com.grayvines.roche.data.feeds.validateEditedFeedUrl
 import com.grayvines.roche.data.feeds.validateFeedMigrationTargetUrl
 import com.grayvines.roche.data.feeds.verifyItunesNewFeedUrl
 import com.grayvines.roche.data.local.FeedPollMigrationResult
@@ -533,6 +534,135 @@ class FeedsMigrationAndDirectoryDiscoveryTest {
                     .isFailure
             )
             assertFalse(probedUrls.any { it.endsWith("/feed.xml") || it.endsWith("/rss.xml") })
+        }
+
+    @Test
+    fun `Google Podcasts base64 links unwrap or reject cleanly and Firefox podcast directory intents resolve end to end`() =
+        runTest {
+            val vsiFeedUrl =
+                "https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/"
+            val vsiGoogleUrl =
+                "https://podcasts.google.com/feed/aHR0cHM6Ly9veGZvcmRhY2FkZW1pYy5ibHVicnJ5Lm5ldC9mZWVkL3RoZS12ZXJ5LXNob3J0LWludHJvZHVjdGlvbnMtcG9kY2FzdC8?sa=X&ved=1"
+            val vsiAppleUrl =
+                "https://podcasts.apple.com/us/podcast/the-very-short-introductions-podcast/id1535255752"
+            val vsiOvercastItunesUrl = "https://overcast.fm/itunes1535255752"
+            val vsiOvercastShareUrl = "https://overcast.fm/+ABC"
+            val vsiPocketCastsWebUrl = "https://pocketcasts.com/podcast/show/abc"
+            val vsiPocketCastsShortUrl = "https://pca.st/abc123"
+
+            assertNull(classifyPodcastDirectoryUrl("https://pocketcasts.com/podcast/"))
+            assertNull(classifyPodcastDirectoryUrl("https://pocketcasts.com/podcasts"))
+            assertNull(
+                classifyPodcastDirectoryUrl("ftp://podcasts.apple.com/us/podcast/show/id1535255752")
+            )
+            assertEquals(
+                PodcastDirectoryUrl.PocketCasts,
+                classifyPodcastDirectoryUrl(vsiPocketCastsWebUrl),
+            )
+
+            val fetcher =
+                PublicWebFetcher(
+                    transport =
+                        HttpTransport { req ->
+                            when (req.url) {
+                                vsiFeedUrl ->
+                                    HttpResponse(
+                                        statusCode = 200,
+                                        body =
+                                            podcastXmlWithNewFeedUrl(
+                                                "Very Short Introductions",
+                                                null,
+                                            ),
+                                    )
+                                "https://itunes.apple.com/lookup?id=1535255752&entity=podcast" ->
+                                    HttpResponse(
+                                        statusCode = 200,
+                                        body =
+                                            """{"resultCount":1,"results":[{"kind":"podcast","collectionId":1535255752,"collectionName":"Very Short Introductions","feedUrl":"$vsiFeedUrl"}]}""",
+                                    )
+                                vsiOvercastShareUrl ->
+                                    HttpResponse(
+                                        statusCode = 200,
+                                        body =
+                                            """<html><body><a href="/itunes1535255752">Show</a></body></html>""",
+                                    )
+                                vsiPocketCastsWebUrl,
+                                vsiPocketCastsShortUrl ->
+                                    HttpResponse(
+                                        statusCode = 200,
+                                        body =
+                                            """<html><head><link rel="alternate" type="application/rss+xml" href="$vsiFeedUrl"/></head><body>Pocket Casts</body></html>""",
+                                    )
+                                else -> HttpResponse(statusCode = 404, body = "not found")
+                            }
+                        }
+                )
+
+            // 1. Valid Google Podcasts base64 URL unwraps to Blubrry feed and auto-detects PODCAST
+            val gpodDiscovered =
+                discoverFeedFromUrl(fetcher, vsiGoogleUrl, hintedFeedType = FeedType.PODCAST)
+                    .getOrThrow()
+            assertEquals(vsiFeedUrl, gpodDiscovered.feedUrl)
+            assertEquals(FeedType.PODCAST, gpodDiscovered.resolvedFeedType)
+            assertEquals(vsiFeedUrl, validateEditedFeedUrl(vsiGoogleUrl, FeedType.PODCAST))
+
+            // 2. Malformed, bare, and SSRF Google Podcasts URLs are rejected in discovery, edit,
+            //    migration, and iTunes lookup validation
+            val podRow =
+                FeedRow(id = "pod-vsi", title = "VSI", url = vsiFeedUrl, feedType = "podcast")
+            for (badGpod in
+                listOf(
+                    "https://podcasts.google.com/feed",
+                    "https://podcasts.google.com/feed/",
+                    "https://podcasts.google.com/feed/not-base64",
+                    "https://podcasts.google.com/feed/!!!",
+                    "https://podcasts.google.com/feed/aGVsbG8=",
+                    "https://podcasts.google.com/feed/aHR0cDovLzEyNy4wLjAuMS9mZWVkLnhtbA",
+                )) {
+                assertTrue(
+                    discoverFeedFromUrl(fetcher, badGpod).isFailure,
+                    "discoverFeedFromUrl must reject $badGpod",
+                )
+                assertThrows(IllegalArgumentException::class.java) {
+                    validateEditedFeedUrl(badGpod, FeedType.PODCAST)
+                }
+                assertNull(validateFeedMigrationTargetUrl(podRow, badGpod))
+            }
+            assertNull(validateFeedMigrationTargetUrl(podRow, vsiGoogleUrl))
+            assertEquals(
+                ItunesLookupOutcome.NotFound,
+                parseItunesLookupResponse(
+                    """{"results":[{"kind":"podcast","collectionId":1535255752,"feedUrl":"$vsiGoogleUrl"}]}""",
+                    expectedAppleId = "1535255752",
+                ),
+            )
+
+            // 3. Direct Blubrry VSI RSS and Firefox-intercepted podcast directory links resolve
+            //    cleanly to PODCAST both with hintedFeedType=PODCAST and with hintedFeedType=null
+            val directBlubrryNoHint =
+                discoverFeedFromUrl(fetcher, vsiFeedUrl, hintedFeedType = null).getOrThrow()
+            assertEquals(vsiFeedUrl, directBlubrryNoHint.feedUrl)
+            assertEquals(FeedType.PODCAST, directBlubrryNoHint.resolvedFeedType)
+
+            for (directoryUrl in
+                listOf(
+                    vsiAppleUrl,
+                    vsiOvercastItunesUrl,
+                    vsiOvercastShareUrl,
+                    vsiPocketCastsWebUrl,
+                    vsiPocketCastsShortUrl,
+                )) {
+                val resolvedWithHint =
+                    discoverFeedFromUrl(fetcher, directoryUrl, hintedFeedType = FeedType.PODCAST)
+                        .getOrThrow()
+                assertEquals(vsiFeedUrl, resolvedWithHint.feedUrl, directoryUrl)
+                assertEquals(FeedType.PODCAST, resolvedWithHint.resolvedFeedType, directoryUrl)
+
+                val resolvedNoHint =
+                    discoverFeedFromUrl(fetcher, directoryUrl, hintedFeedType = null).getOrThrow()
+                assertEquals(vsiFeedUrl, resolvedNoHint.feedUrl, directoryUrl)
+                assertEquals(FeedType.PODCAST, resolvedNoHint.resolvedFeedType, directoryUrl)
+            }
         }
 
     @Test

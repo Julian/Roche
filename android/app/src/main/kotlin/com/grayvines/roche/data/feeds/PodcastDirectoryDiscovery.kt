@@ -2,7 +2,7 @@ package com.grayvines.roche.data.feeds
 
 import com.grayvines.roche.core.SYNC_MAX_URL_LEN
 import com.grayvines.roche.core.isPlaceholderFeedTitle
-import com.grayvines.roche.core.isSubscribeOnAndroidUrl
+import com.grayvines.roche.core.isSubscriptionWrapperUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.selectRasterHttpsFaviconUrl
 import com.grayvines.roche.data.remote.PublicWebFetcher
@@ -94,8 +94,13 @@ internal fun normalizedDirectoryHost(rawUrl: String): String? = runCatching {
 internal fun isPodcastDirectoryHost(host: String?): Boolean =
     host?.trim()?.trimEnd('.')?.lowercase(Locale.ROOT) in PODCAST_DIRECTORY_HOSTS
 
+internal fun isSubscribablePodcastDirectoryUrl(rawUrl: String): Boolean =
+    classifyPodcastDirectoryUrl(rawUrl)?.let { it != PodcastDirectoryUrl.Spotify } == true
+
 internal fun classifyPodcastDirectoryUrl(rawUrl: String): PodcastDirectoryUrl? {
     val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase(Locale.ROOT)
+    if (scheme != "http" && scheme != "https") return null
     val host = uri.host?.trim()?.trimEnd('.')?.lowercase(Locale.ROOT) ?: return null
     return if (isSpotifyPodcastUrl(uri, host)) {
         PodcastDirectoryUrl.Spotify
@@ -184,9 +189,10 @@ private fun isOvercastShareUrl(uri: URI, host: String): Boolean {
 
 private fun isPocketCastsPodcastUrl(uri: URI, host: String): Boolean {
     val segments = nonEmptyPathSegments(uri)
-    return when {
-        host in POCKET_CASTS_SHORT_HOSTS -> segments.isNotEmpty()
-        host in POCKET_CASTS_WEB_HOSTS -> segments.any(::isPodcastPathSegment)
+    return when (host) {
+        in POCKET_CASTS_SHORT_HOSTS -> segments.isNotEmpty()
+        in POCKET_CASTS_WEB_HOSTS ->
+            segments.indexOfFirst(::isPodcastPathSegment).let { it != -1 && it + 1 < segments.size }
         else -> false
     }
 }
@@ -227,7 +233,7 @@ private fun parseSingleItunesLookupItem(
             "Apple Podcasts directory returned a disallowed feed URL"
         )
     }
-    if (isSubscribeOnAndroidUrl(rawFeedUrl)) return ItunesLookupOutcome.NotFound
+    if (isSubscriptionWrapperUrl(rawFeedUrl)) return ItunesLookupOutcome.NotFound
     val collectionName =
         item.optString("collectionName")?.takeUnless { isPlaceholderFeedTitle(it, rawFeedUrl) }
     val rawArtwork = item.optString("artworkUrl600") ?: item.optString("artworkUrl100")

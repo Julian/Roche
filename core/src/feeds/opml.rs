@@ -7,7 +7,7 @@ use quick_xml::{
 use url::Url;
 
 use super::subscription_url::{
-    FeedSubscriptionSchemeKind, is_subscribe_on_android_host,
+    FeedSubscriptionSchemeKind, is_feed_subscription_wrapper_url,
     unwrap_feed_subscription_url_with_kind,
 };
 use crate::{
@@ -304,7 +304,7 @@ impl OpmlDocument {
             None => (Cow::Borrowed(raw_url), None),
         };
         let url = parse_public_url(&candidate).ok()?;
-        if is_subscribe_on_android_host(url.host_str()) {
+        if is_feed_subscription_wrapper_url(&url) {
             return None;
         }
         let source = if wrapper_kind == Some(FeedSubscriptionSchemeKind::Podcast) {
@@ -502,36 +502,54 @@ mod tests {
         <opml version="2.0">
           <body>
             <outline type="rss" title="VSI Pod" xmlUrl="https://subscribeonandroid.com/oxfordacademic.blubrry.net/feed/podcast/" />
+            <outline type="rss" title="Google Podcasts VSI" xmlUrl="https://podcasts.google.com/feed/aHR0cHM6Ly9veGZvcmRhY2FkZW1pYy5ibHVicnJ5Lm5ldC9mZWVkL3RoZS12ZXJ5LXNob3J0LWludHJvZHVjdGlvbnMtcG9kY2FzdC8?sa=X&amp;ved=1" />
+            <outline type="rss" title="Blubrry Direct VSI" xmlUrl="https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/" />
             <outline type="rss" title="Pcast Pod" xmlUrl="pcast://shows.example.com/feed.xml" />
             <outline type="rss" title="Feed Scheme Blog" xmlUrl="feed://blog.example.com/rss.xml" />
             <outline type="podcast" title="Explicit Feed Pod" xmlUrl="feed://audio.example.com/rss.xml" />
             <outline type="rss" title="Pcast YouTube Handle" xmlUrl="pcast://www.youtube.com/@3Blue1Brown" />
             <outline type="rss" title="Bare SoA" xmlUrl="https://subscribeonandroid.com/" />
             <outline type="rss" title="SoA About" xmlUrl="https://subscribeonandroid.com/about/" />
+            <outline type="rss" title="Bare Google Podcasts" xmlUrl="https://podcasts.google.com/feed/" />
+            <outline type="rss" title="Bad Google Podcasts" xmlUrl="https://podcasts.google.com/feed/!!!" />
+            <outline type="rss" title="Non-URL Google Podcasts" xmlUrl="https://podcasts.google.com/feed/aGVsbG8=" />
+            <outline type="rss" title="SSRF Google Podcasts" xmlUrl="https://podcasts.google.com/feed/aHR0cDovLzEyNy4wLjAuMS9mZWVkLnhtbA" />
             <outline type="rss" title="SSRF SoA" xmlUrl="https://subscribeonandroid.com/127.0.0.1/feed.xml" />
             <outline type="rss" title="SSRF Pcast" xmlUrl="pcast://127.0.0.1/feed.xml" />
           </body>
         </opml>"#;
         let outlines = OpmlDocument::parse(opml);
-        assert_eq!(outlines.len(), 5);
+        assert_eq!(outlines.len(), 7);
         assert_eq!(outlines[0].feed_type, FeedType::Podcast);
         assert_eq!(
             outlines[0].xml_url.as_str(),
             "https://oxfordacademic.blubrry.net/feed/podcast/"
         );
         assert_eq!(outlines[1].feed_type, FeedType::Podcast);
-        assert_eq!(outlines[1].xml_url.as_str(), "https://shows.example.com/feed.xml");
-        assert_eq!(outlines[2].feed_type, FeedType::Rss);
-        assert_eq!(outlines[2].xml_url.as_str(), "https://blog.example.com/rss.xml");
+        assert_eq!(
+            outlines[1].xml_url.as_str(),
+            "https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/"
+        );
+        assert_eq!(outlines[2].feed_type, FeedType::Podcast);
+        assert_eq!(
+            outlines[2].xml_url.as_str(),
+            "https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/"
+        );
         assert_eq!(outlines[3].feed_type, FeedType::Podcast);
-        assert_eq!(outlines[3].xml_url.as_str(), "https://audio.example.com/rss.xml");
-        assert_eq!(outlines[4].feed_type, FeedType::Youtube);
-        assert_eq!(outlines[4].xml_url.as_str(), "https://www.youtube.com/@3Blue1Brown");
+        assert_eq!(outlines[3].xml_url.as_str(), "https://shows.example.com/feed.xml");
+        assert_eq!(outlines[4].feed_type, FeedType::Rss);
+        assert_eq!(outlines[4].xml_url.as_str(), "https://blog.example.com/rss.xml");
+        assert_eq!(outlines[5].feed_type, FeedType::Podcast);
+        assert_eq!(outlines[5].xml_url.as_str(), "https://audio.example.com/rss.xml");
+        assert_eq!(outlines[6].feed_type, FeedType::Youtube);
+        assert_eq!(outlines[6].xml_url.as_str(), "https://www.youtube.com/@3Blue1Brown");
         assert!(outlines[0].explicit_feed_type);
         assert!(outlines[1].explicit_feed_type);
         assert!(!outlines[2].explicit_feed_type);
         assert!(outlines[3].explicit_feed_type);
-        assert!(outlines[4].explicit_feed_type);
+        assert!(!outlines[4].explicit_feed_type);
+        assert!(outlines[5].explicit_feed_type);
+        assert!(outlines[6].explicit_feed_type);
     }
 
     #[test]

@@ -16,7 +16,7 @@ use roche_core::{
         strip_youtube_playlist_prefix, validate_branded_https_url_for_scheme,
     },
     feeds::{
-        build_favicon_probe_candidates, is_subscribe_on_android_host, is_svg_favicon_url,
+        build_favicon_probe_candidates, is_feed_subscription_wrapper_url, is_svg_favicon_url,
         is_valid_favicon_response, resolve_and_validate_favicon_url, resolve_favicon_candidates,
         resolve_favicon_homepage_url, unwrap_feed_subscription_url,
     },
@@ -273,11 +273,11 @@ pub fn url_unwrap_feed_subscription(raw_url: String) -> Option<String> {
 
 #[uniffi::export]
 #[must_use]
-pub fn url_is_subscribe_on_android(raw_url: String) -> bool {
+pub fn url_is_subscription_wrapper(raw_url: String) -> bool {
     let Ok(parsed) = Url::parse(raw_url.trim()) else {
         return false;
     };
-    matches!(parsed.scheme(), "http" | "https") && is_subscribe_on_android_host(parsed.host_str())
+    is_feed_subscription_wrapper_url(&parsed)
 }
 
 #[uniffi::export]
@@ -835,25 +835,62 @@ mod tests {
             url_unwrap_feed_subscription(s("feed:http://blog.example.com/rss.xml")).as_deref(),
             Some("http://blog.example.com/rss.xml")
         );
+        assert_eq!(
+            url_unwrap_feed_subscription(s(
+                "https://podcasts.google.com/feed/aHR0cHM6Ly9veGZvcmRhY2FkZW1pYy5ibHVicnJ5Lm5ldC9mZWVkL3RoZS12ZXJ5LXNob3J0LWludHJvZHVjdGlvbnMtcG9kY2FzdC8"
+            ))
+            .as_deref(),
+            Some("https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/")
+        );
+        assert_eq!(url_unwrap_feed_subscription(s("https://podcasts.google.com/feed/")), None);
+        assert_eq!(url_unwrap_feed_subscription(s("https://podcasts.google.com/feed/!!!")), None);
         assert_eq!(url_unwrap_feed_subscription(s("https://subscribeonandroid.com/")), None);
         assert_eq!(url_unwrap_feed_subscription(s("https://example.com/feed.xml")), None);
-        assert!(url_is_subscribe_on_android(s("https://subscribeonandroid.com/")));
-        assert!(url_is_subscribe_on_android(s("http://www.subscribeonandroid.com./about")));
-        assert!(!url_is_subscribe_on_android(s("https://subscribeonandroid.com../about")));
-        assert!(!url_is_subscribe_on_android(s("ftp://subscribeonandroid.com/about")));
-        assert!(!url_is_subscribe_on_android(s("https://example.com/feed.xml")));
+
+        assert!(url_is_subscription_wrapper(s("https://subscribeonandroid.com/")));
+        assert!(url_is_subscription_wrapper(s("http://www.subscribeonandroid.com./about")));
+        assert!(!url_is_subscription_wrapper(s("https://subscribeonandroid.com../about")));
+        assert!(!url_is_subscription_wrapper(s("ftp://subscribeonandroid.com/about")));
+        assert!(url_is_subscription_wrapper(s("https://podcasts.google.com/feed/")));
+        assert!(url_is_subscription_wrapper(s("https://podcasts.google.com./feed/")));
+        assert!(!url_is_subscription_wrapper(s("https://podcasts.google.com../feed/")));
+        assert!(url_is_subscription_wrapper(s("https://podcasts.google.com/feed/!!!")));
+        assert!(url_is_subscription_wrapper(s("https://podcasts.google.com/feed")));
+        assert!(!url_is_subscription_wrapper(s("https://podcasts.google.com/about")));
+        assert!(!url_is_subscription_wrapper(s("https://example.com/feed.xml")));
 
         // Unwrapped SSRF/credentialed targets stay rejected by syncable security checks
         let unwrapped_local =
             url_unwrap_feed_subscription(s("https://subscribeonandroid.com/127.0.0.1/feed.xml"))
                 .unwrap();
         assert!(!url_is_syncable_public(unwrapped_local));
+        let unwrapped_gpod_local = url_unwrap_feed_subscription(s(
+            "https://podcasts.google.com/feed/aHR0cDovLzEyNy4wLjAuMS9mZWVkLnhtbA",
+        ))
+        .unwrap();
+        assert!(!url_is_syncable_public(unwrapped_gpod_local));
         let unwrapped_creds =
             url_unwrap_feed_subscription(s("pcast://user:pass@example.com/feed.xml")).unwrap();
         assert!(!url_is_syncable_public(unwrapped_creds.clone()));
         assert!(!url_is_syncable_item(unwrapped_creds));
 
         assert!(url_is_direct_feed(s("https://oxfordacademic.blubrry.net/feed/podcast/")));
+        assert!(url_is_direct_feed(s(
+            "https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/"
+        )));
+        assert_eq!(
+            url_infer_feed_type(s(
+                "https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/"
+            )),
+            "podcast"
+        );
+        assert!(url_is_likely_feed(s(
+            "https://podcasts.google.com/feed/aHR0cHM6Ly9veGZvcmRhY2FkZW1pYy5ibHVicnJ5Lm5ldC9mZWVkL3RoZS12ZXJ5LXNob3J0LWludHJvZHVjdGlvbnMtcG9kY2FzdC8"
+        )));
+        assert!(!url_is_direct_feed(s("https://podcasts.google.com/feed/")));
+        assert!(!url_is_direct_feed(s(
+            "https://oxfordacademic.blubrry.net/subscribe-to-the-vsi-podcast/"
+        )));
         assert!(url_is_likely_feed(s(
             "https://subscribeonandroid.com/oxfordacademic.blubrry.net/feed/podcast/"
         )));

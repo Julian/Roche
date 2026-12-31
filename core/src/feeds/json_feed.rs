@@ -1011,12 +1011,24 @@ fn build_json_item(
     }
 }
 
-/// Parses a JSON Feed 1.0 or 1.1 document into a normalized [`ParsedFeedBatch`].
-pub(super) fn parse_json_feed_batch(
-    content: &str,
-    feed_url: Option<&Url>,
-    is_podcast: bool,
-) -> Result<ParsedFeedBatch> {
+pub(super) struct JsonFeedDocumentInfo {
+    pub(super) raw_feed_url: Option<String>,
+    pub(super) raw_home_page_url: Option<String>,
+    pub(super) title: Option<String>,
+    pub(super) detected_podcast: bool,
+}
+
+struct ValidatedJsonFeed {
+    raw: RawJsonFeed,
+    declared_feed_url: Option<Url>,
+    site_url: Option<Url>,
+    extracted_media: Vec<ExtractedJsonAttachments>,
+    detected_podcast: bool,
+    has_any_media: bool,
+    title: Option<String>,
+}
+
+fn parse_validated_json_feed(content: &str, feed_url: Option<&Url>) -> Result<ValidatedJsonFeed> {
     let clean = content.strip_prefix('\u{FEFF}').unwrap_or(content).trim();
     if clean.is_empty() {
         bail!("JSON Feed document is empty");
@@ -1046,6 +1058,45 @@ pub(super) fn parse_json_feed_batch(
         .map(|item| extract_json_attachments(&item.attachments, feed_base_url))
         .collect();
     let (detected_podcast, has_any_media) = detect_json_podcast(&extracted_media);
+    let title = raw.title.as_deref().map(normalize_plain_text).and_then(non_empty_opt);
+
+    Ok(ValidatedJsonFeed {
+        raw,
+        declared_feed_url,
+        site_url,
+        extracted_media,
+        detected_podcast,
+        has_any_media,
+        title,
+    })
+}
+
+pub(super) fn extract_json_feed_document_info(clean: &str) -> Option<JsonFeedDocumentInfo> {
+    let parsed = parse_validated_json_feed(clean, None).ok()?;
+    Some(JsonFeedDocumentInfo {
+        raw_feed_url: parsed.raw.feed_url,
+        raw_home_page_url: parsed.raw.home_page_url,
+        title: parsed.title,
+        detected_podcast: parsed.detected_podcast,
+    })
+}
+
+/// Parses a JSON Feed 1.0 or 1.1 document into a normalized [`ParsedFeedBatch`].
+pub(super) fn parse_json_feed_batch(
+    content: &str,
+    feed_url: Option<&Url>,
+    is_podcast: bool,
+) -> Result<ParsedFeedBatch> {
+    let ValidatedJsonFeed {
+        raw,
+        declared_feed_url,
+        site_url,
+        extracted_media,
+        detected_podcast,
+        has_any_media,
+        title,
+    } = parse_validated_json_feed(content, feed_url)?;
+    let feed_base_url = site_url.as_ref().or(feed_url).or(declared_feed_url.as_ref());
     let effective_is_podcast = is_podcast || detected_podcast;
 
     let icon_candidates = [raw.icon.as_deref(), raw.favicon.as_deref()]
@@ -1095,7 +1146,6 @@ pub(super) fn parse_json_feed_batch(
         })
         .collect();
 
-    let title = raw.title.as_deref().map(normalize_plain_text).and_then(non_empty_opt);
     let description = raw.description.as_deref().map(normalize_plain_text).and_then(non_empty_opt);
     let language = raw.language.as_deref().map(|s| s.trim().to_owned()).and_then(non_empty_opt);
 

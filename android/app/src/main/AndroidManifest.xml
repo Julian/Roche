@@ -153,6 +153,82 @@
                 <data android:pathPattern="/.*\\..*/.*" />
             </intent-filter>
 
+            <!-- Blubrry PowerPress hosted podcast channel feeds -->
+            <intent-filter android:autoVerify="false">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="*.blubrry.net" />
+                <data android:pathPrefix="/feed/" />
+            </intent-filter>
+
+            <!-- Google Podcasts base64 feed links (non-empty token after /feed/) -->
+            <intent-filter android:autoVerify="false">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="podcasts.google.com" />
+                <data android:pathPattern="/feed/..*" />
+            </intent-filter>
+
+            <!-- Apple Podcasts show & episode links (non-empty path after /podcast(s)/) -->
+            <intent-filter android:autoVerify="false">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="podcasts.apple.com" />
+                <data android:host="itunes.apple.com" />
+                <data android:pathPattern="/podcast/..*" />
+                <data android:pathPattern="/.*/podcast/..*" />
+                <data android:pathPattern="/podcasts/..*" />
+                <data android:pathPattern="/.*/podcasts/..*" />
+            </intent-filter>
+
+            <!-- Overcast podcast show & episode share links (non-empty ID/token) -->
+            <intent-filter android:autoVerify="false">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="overcast.fm" />
+                <data android:host="www.overcast.fm" />
+                <data android:pathPattern="/itunes..*" />
+                <data android:pathPattern="/+..*" />
+            </intent-filter>
+
+            <!-- Pocket Casts web podcast links (non-empty path after /podcast(s)/) -->
+            <intent-filter android:autoVerify="false">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="pocketcasts.com" />
+                <data android:host="www.pocketcasts.com" />
+                <data android:host="play.pocketcasts.com" />
+                <data android:pathPattern="/podcast/..*" />
+                <data android:pathPattern="/podcasts/..*" />
+            </intent-filter>
+
+            <!-- Pocket Casts shortlinks (non-root paths only) -->
+            <intent-filter android:autoVerify="false">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="pca.st" />
+                <data android:host="www.pca.st" />
+                <data android:pathPattern="/..*" />
+            </intent-filter>
+
             <!-- Custom podcast & feed URI schemes -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -177,6 +253,43 @@
                 <data android:mimeType="application/atom+xml" />
                 <data android:mimeType="application/xml" />
                 <data android:mimeType="text/xml" />
+            </intent-filter>
+
+            <!-- Downloaded/local RSS, Atom, RDF, & JSON Feed documents (e.g. Firefox download open) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/rss+xml" />
+                <data android:mimeType="application/atom+xml" />
+                <data android:mimeType="application/rdf+xml" />
+                <data android:mimeType="application/feed+json" />
+                <data android:mimeType="text/rss+xml" />
+                <data android:mimeType="text/atom+xml" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathSuffix=".rss" />
+                <data android:pathSuffix=".RSS" />
+                <data android:pathSuffix=".atom" />
+                <data android:pathSuffix=".ATOM" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathSuffix=".rss" />
+                <data android:pathSuffix=".RSS" />
+                <data android:pathSuffix=".atom" />
+                <data android:pathSuffix=".ATOM" />
             </intent-filter>
 
             <!-- Direct HTTP(S) feed paths & suffixes on any host -->

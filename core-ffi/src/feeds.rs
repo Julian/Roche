@@ -4,23 +4,24 @@ use roche_core::{
     UtcDateTime,
     domain::{FeedType, OpmlOutline, PodcastFeedSettings},
     feeds::{
-        DiscoveredFeedMetadata, MappedAntennaPodEpisodeOutcome, MappedAntennaPodFeed,
-        MappedAntennaPodFeedOutcome, OpmlDocument, OpmlExportEntry, ParsedFeedBatch,
-        PodcastChapter, PodcastEpisodeMeta, RawAntennaPodEpisode, RawAntennaPodFeed,
-        YouTubeBrowsePage, backfill_podcast_metadata_json_with_progress,
+        DiscoveredFeedMetadata, FeedDocumentSubscriptionTarget, MappedAntennaPodEpisodeOutcome,
+        MappedAntennaPodFeed, MappedAntennaPodFeedOutcome, OpmlDocument, OpmlExportEntry,
+        ParsedFeedBatch, PodcastChapter, PodcastEpisodeMeta, RawAntennaPodEpisode,
+        RawAntennaPodFeed, YouTubeBrowsePage, backfill_podcast_metadata_json_with_progress,
         build_youtube_browse_continuation_url, build_youtube_browse_post_body,
         clean_non_placeholder_title, count_antennapod_queue_changes, discover_feed_metadata,
-        export_opml_xml, extract_html_favicon_urls, extract_overcast_itunes_id_from_html,
-        extract_podcast_metadata_from_json_str, extract_youtube_html_channel_avatar,
-        extract_youtube_video_duration_secs, format_plain_text_description_html,
-        is_placeholder_feed_title, is_url_placeholder_feed_title, is_valid_youtube_api_key,
-        is_valid_youtube_client_version, is_valid_youtube_continuation_token,
-        map_antennapod_episode, map_antennapod_feed, matches_podcast_episode_filter,
-        merge_antennapod_feed_settings, merge_antennapod_queue_order,
-        parse_chapters_from_episode_notes, parse_duration_secs, parse_feed_xml,
-        parse_podcast_json_chapters, parse_youtube_browse_continuation_with_options,
-        parse_youtube_browse_html_with_options, resolve_subscribed_feed_title,
-        sanitize_entry_metadata_podcast_json_str, validate_antennapod_db_header,
+        export_opml_xml, extract_feed_document_subscription_target, extract_html_favicon_urls,
+        extract_overcast_itunes_id_from_html, extract_podcast_metadata_from_json_str,
+        extract_youtube_html_channel_avatar, extract_youtube_video_duration_secs,
+        format_plain_text_description_html, is_placeholder_feed_title,
+        is_url_placeholder_feed_title, is_valid_youtube_api_key, is_valid_youtube_client_version,
+        is_valid_youtube_continuation_token, map_antennapod_episode, map_antennapod_feed,
+        matches_podcast_episode_filter, merge_antennapod_feed_settings,
+        merge_antennapod_queue_order, parse_chapters_from_episode_notes, parse_duration_secs,
+        parse_feed_xml, parse_podcast_json_chapters,
+        parse_youtube_browse_continuation_with_options, parse_youtube_browse_html_with_options,
+        resolve_subscribed_feed_title, sanitize_entry_metadata_podcast_json_str,
+        validate_antennapod_db_header,
     },
 };
 use url::Url;
@@ -175,6 +176,14 @@ pub fn feed_discover_metadata(raw_html: String, base_url: String) -> DiscoveredF
         return DiscoveredFeedMetadata::default();
     };
     discover_feed_metadata(&raw_html, &parsed_url)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn feed_extract_document_subscription_target(
+    content: String,
+) -> Option<FeedDocumentSubscriptionTarget> {
+    extract_feed_document_subscription_target(&content)
 }
 
 #[uniffi::export]
@@ -912,6 +921,39 @@ mod tests {
                 "https://overcast.fm/+AbCdEf".to_owned()
             ),
             Some("123456".to_owned())
+        );
+    }
+
+    #[test]
+    fn ffi_extract_document_subscription_target() {
+        let downloaded_vsi = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"
+             xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <channel>
+            <title>The Very Short Introductions Podcast</title>
+            <atom:link rel="self" type="application/rss+xml"
+                       href="https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/"/>
+            <link>https://oxfordacademic.blubrry.net/subscribe-to-the-vsi-podcast/</link>
+            <itunes:category text="Education"/>
+            <itunes:explicit>false</itunes:explicit>
+          </channel>
+        </rss>"#;
+        assert_eq!(
+            feed_extract_document_subscription_target(downloaded_vsi.to_owned()),
+            Some(FeedDocumentSubscriptionTarget {
+                url:
+                    "https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/"
+                        .to_owned(),
+                is_direct_feed_url: true,
+                title: Some("The Very Short Introductions Podcast".to_owned()),
+                feed_type: FeedType::Podcast,
+            })
+        );
+        assert_eq!(
+            feed_extract_document_subscription_target(
+                "<html><body>Not a feed</body></html>".to_owned()
+            ),
+            None
         );
     }
 }

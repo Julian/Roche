@@ -43,6 +43,61 @@ class ShareViewAndSubscriptionIntentTest {
                     null,
                 ),
                 Triple(
+                    "https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/",
+                    "https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/",
+                    null,
+                ),
+                Triple(
+                    "https://podcasts.google.com/feed/aHR0cHM6Ly9veGZvcmRhY2FkZW1pYy5ibHVicnJ5Lm5ldC9mZWVkL3RoZS12ZXJ5LXNob3J0LWludHJvZHVjdGlvbnMtcG9kY2FzdC8",
+                    "https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/",
+                    FeedType.PODCAST,
+                ),
+                Triple(
+                    "https://podcasts.google.com/feed/aHR0cHM6Ly9veGZvcmRhY2FkZW1pYy5ibHVicnJ5Lm5ldC9mZWVkL3RoZS12ZXJ5LXNob3J0LWludHJvZHVjdGlvbnMtcG9kY2FzdC8%3D/?sa=X&ved=1",
+                    "https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/",
+                    FeedType.PODCAST,
+                ),
+                Triple(
+                    "https://podcasts.apple.com/us/podcast/the-very-short-introductions-podcast/id1535255752",
+                    "https://podcasts.apple.com/us/podcast/the-very-short-introductions-podcast/id1535255752",
+                    FeedType.PODCAST,
+                ),
+                Triple(
+                    "https://podcasts.apple.com/us/podcast/the-very-short-introductions-podcast/id1535255752?i=1000654321",
+                    "https://podcasts.apple.com/us/podcast/the-very-short-introductions-podcast/id1535255752?i=1000654321",
+                    FeedType.PODCAST,
+                ),
+                Triple(
+                    "https://itunes.apple.com/us/podcast/the-oxford-comment/id1455375847",
+                    "https://itunes.apple.com/us/podcast/the-oxford-comment/id1455375847",
+                    FeedType.PODCAST,
+                ),
+                Triple(
+                    "https://open.spotify.com/show/4rOoJ6Egrf8K2IrywzwOMk",
+                    "https://open.spotify.com/show/4rOoJ6Egrf8K2IrywzwOMk",
+                    null,
+                ),
+                Triple(
+                    "https://overcast.fm/itunes1535255752",
+                    "https://overcast.fm/itunes1535255752",
+                    FeedType.PODCAST,
+                ),
+                Triple(
+                    "https://overcast.fm/+ABC",
+                    "https://overcast.fm/+ABC",
+                    FeedType.PODCAST,
+                ),
+                Triple(
+                    "https://pca.st/abc123",
+                    "https://pca.st/abc123",
+                    FeedType.PODCAST,
+                ),
+                Triple(
+                    "https://pocketcasts.com/podcast/show/abc",
+                    "https://pocketcasts.com/podcast/show/abc",
+                    FeedType.PODCAST,
+                ),
+                Triple(
                     "pcast://oxfordacademic.blubrry.net/feed/podcast/",
                     "https://oxfordacademic.blubrry.net/feed/podcast/",
                     FeedType.PODCAST,
@@ -186,6 +241,26 @@ class ShareViewAndSubscriptionIntentTest {
             ),
             itpcInClipUri,
         )
+
+        val googlePodcastsShare =
+            extractSharedContent(
+                action = Intent.ACTION_SEND,
+                mimeType = "text/plain",
+                extraText =
+                    "https://podcasts.google.com/feed/aHR0cHM6Ly9veGZvcmRhY2FkZW1pYy5ibHVicnJ5Lm5ldC9mZWVkL3RoZS12ZXJ5LXNob3J0LWludHJvZHVjdGlvbnMtcG9kY2FzdC8",
+                extraSubject = "Google Podcasts",
+                extraTitle = "podcasts.google.com",
+                requirePublicFeedUrl = true,
+            )
+        assertEquals(
+            SharedContentPayload(
+                url =
+                    "https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/",
+                title = null,
+                hintedFeedType = FeedType.PODCAST,
+            ),
+            googlePodcastsShare,
+        )
     }
 
     @Test
@@ -201,6 +276,13 @@ class ShareViewAndSubscriptionIntentTest {
                 "https://subscribeonandroid.com/100.64.0.1/feed.xml",
                 "https://subscribeonandroid.com/[::1]/feed.xml",
                 "https://subscribeonandroid.com/user:pass@example.com/feed.xml",
+                "https://podcasts.google.com/feed",
+                "https://podcasts.google.com/feed/",
+                "https://podcasts.google.com/feed/not-base64",
+                "https://podcasts.google.com/feed/!!!",
+                "https://podcasts.google.com/feed/aGVsbG8=",
+                "https://podcasts.google.com/feed/aHR0cDovLzEyNy4wLjAuMS9mZWVkLnhtbA",
+                "https://podcasts.google.com/feed/aHR0cHM6Ly91c2VyOnBhc3NAZXhhbXBsZS5jb20vZmVlZC54bWw=",
                 "pcast://127.0.0.1/feed.xml",
                 "pcast://localhost/feed.xml",
                 "pcast://nas.tail123.ts.net/feed.xml",
@@ -229,6 +311,8 @@ class ShareViewAndSubscriptionIntentTest {
             listOf(
                 "https://subscribeonandroid.com/127.0.0.1/feed.xml",
                 "https://subscribeonandroid.com/user:pass@example.com/feed.xml",
+                "https://podcasts.google.com/feed/aHR0cDovLzEyNy4wLjAuMS9mZWVkLnhtbA",
+                "https://podcasts.google.com/feed/aHR0cHM6Ly91c2VyOnBhc3NAZXhhbXBsZS5jb20vZmVlZC54bWw=",
                 "pcast://127.0.0.1/feed.xml",
                 "pcast://user:pass@example.com/feed.xml",
                 "feed:http://127.0.0.1/rss.xml",
@@ -256,6 +340,9 @@ class ShareViewAndSubscriptionIntentTest {
                 "https://localhost/rss.xml",
                 "https://subscribeonandroid.com/",
                 "https://subscribeonandroid.com/about",
+                "https://podcasts.google.com/feed/",
+                "https://podcasts.google.com/feed/not-base64",
+                "https://podcasts.google.com/feed/aGVsbG8=",
             )
         for (rawText in blockedPublicFeedSends) {
             assertNull(

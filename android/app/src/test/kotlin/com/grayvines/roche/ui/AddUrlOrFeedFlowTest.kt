@@ -601,6 +601,81 @@ class AddUrlOrFeedFlowTest {
         }
     }
 
+    @Test
+    fun `AddUrlOrFeed auto-detects podcast directory, Blubrry channel, and Google Podcasts URLs while excluding Spotify and invalid inputs`() {
+        val vsiGpodB64 =
+            "aHR0cHM6Ly9veGZvcmRhY2FkZW1pYy5ibHVicnJ5Lm5ldC9mZWVkL3RoZS12ZXJ5LXNob3J0LWludHJvZHVjdGlvbnMtcG9kY2FzdC8"
+        val podcastAutoInputs =
+            listOf(
+                "https://oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/",
+                "oxfordacademic.blubrry.net/feed/the-very-short-introductions-podcast/",
+                "https://podcasts.google.com/feed/$vsiGpodB64",
+                "podcasts.google.com/feed/$vsiGpodB64",
+                "https://podcasts.apple.com/us/podcast/the-very-short-introductions-podcast/id1535255752",
+                "podcasts.apple.com/us/podcast/the-very-short-introductions-podcast/id1535255752",
+                "https://itunes.apple.com/us/podcast/the-oxford-comment/id1455375847",
+                "https://overcast.fm/itunes1535255752",
+                "overcast.fm/itunes1535255752",
+                "https://overcast.fm/+ABC",
+                "https://pca.st/abc123",
+                "pca.st/abc123",
+                "https://pocketcasts.com/podcast/show/abc",
+                "https://play.pocketcasts.com/podcasts/show/abc",
+            )
+        for (input in podcastAutoInputs) {
+            assertTrue(isLikelyAddFeedInput(input), "Expected isLikelyAddFeedInput=true for $input")
+            assertTrue(
+                detectAutoPodcastHint(input),
+                "Expected detectAutoPodcastHint=true for $input",
+            )
+            assertEquals(
+                AddSheetMode.SUBSCRIBE_FEED,
+                resolveAddSheetModeForUrl(
+                    nextUrl = input,
+                    currentMode = AddSheetMode.WANT_TO_READ,
+                    initialMode = AddSheetMode.WANT_TO_READ,
+                    modeManuallyPicked = false,
+                ),
+                input,
+            )
+        }
+
+        val nonAutoInputs =
+            listOf(
+                "https://open.spotify.com/show/4rOoJ6Egrf8K2IrywzwOMk",
+                "https://open.spotify.com/episode/512ojhOuo1ktJprKbVcKyQ",
+                "https://pocketcasts.com/podcast/",
+                "https://pocketcasts.com/podcasts",
+                "https://podcasts.apple.com/us/podcast/",
+                "https://overcast.fm/login",
+                "ftp://podcasts.apple.com/us/podcast/show/id1535255752",
+                "https://podcasts.google.com/feed/",
+                "https://podcasts.google.com/feed/!!!",
+                "podcasts.google.com/feed/",
+                "podcasts.google.com/feed/podcast",
+            )
+        for (input in nonAutoInputs) {
+            assertFalse(
+                isLikelyAddFeedInput(input),
+                "Expected isLikelyAddFeedInput=false for $input",
+            )
+            assertFalse(
+                detectAutoPodcastHint(input),
+                "Expected detectAutoPodcastHint=false for $input",
+            )
+            assertEquals(
+                AddSheetMode.WANT_TO_READ,
+                resolveAddSheetModeForUrl(
+                    nextUrl = input,
+                    currentMode = AddSheetMode.WANT_TO_READ,
+                    initialMode = AddSheetMode.WANT_TO_READ,
+                    modeManuallyPicked = false,
+                ),
+                input,
+            )
+        }
+    }
+
     private companion object {
         private const val VSI_FEED_URL = "https://oxfordacademic.blubrry.net/feed/podcast/"
         private const val PODCAST_XML =

@@ -30,7 +30,7 @@ import com.grayvines.roche.core.isLikelyFeedUrl
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isPlaceholderEntryTitle
 import com.grayvines.roche.core.isPlaceholderFeedTitle
-import com.grayvines.roche.core.isSubscribeOnAndroidUrl
+import com.grayvines.roche.core.isSubscriptionWrapperUrl
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isValidArxivId
@@ -92,7 +92,11 @@ internal const val DEFAULT_FEED_DISCOVERY_TIMEOUT_MS = 15_000L
 internal fun isLikelyAddFeedInput(rawUrl: String): Boolean {
     val trimmed = rawUrl.trim()
     if (trimmed.isEmpty()) return false
-    return isLikelyFeedUrl(trimmed) || isLikelyFeedUrl(normalizeUserSubmittedUrl(trimmed))
+    val normalized = normalizeUserSubmittedUrl(trimmed)
+    return isLikelyFeedUrl(trimmed) ||
+        isLikelyFeedUrl(normalized) ||
+        isSubscribablePodcastDirectoryUrl(trimmed) ||
+        isSubscribablePodcastDirectoryUrl(normalized)
 }
 
 internal fun normalizeUserSubmittedUrl(
@@ -125,7 +129,7 @@ internal fun validateEditedFeedUrl(rawInput: String, currentFeedType: FeedType):
     require(trimmed.isNotEmpty()) { "Feed URL cannot be empty" }
     val preCanonical = canonicalizeFeedUrl(normalizeUserSubmittedUrl(trimmed))
     val normalized = canonicalizeSyncUrl(preCanonical)
-    require(!isSubscribeOnAndroidUrl(normalized)) { INVALID_SUBSCRIBE_ON_ANDROID_ERROR }
+    require(!isSubscriptionWrapperUrl(normalized)) { INVALID_SUBSCRIPTION_WRAPPER_ERROR }
     require(normalized.none(Char::isWhitespace) && isSyncablePublicUrl(normalized)) {
         "Enter a valid public http:// or https:// feed URL"
     }
@@ -181,7 +185,7 @@ internal suspend fun discoverFeedFromUrl(
                     ?: hintedFeedType?.wireValue
             val normalizedUrl = canonicalizeFeedUrl(normalizeUserSubmittedUrl(trimmed))
             check(normalizedUrl.isNotBlank()) { "Enter a valid site or feed URL" }
-            require(!isSubscribeOnAndroidUrl(normalizedUrl)) { INVALID_SUBSCRIBE_ON_ANDROID_ERROR }
+            require(!isSubscriptionWrapperUrl(normalizedUrl)) { INVALID_SUBSCRIPTION_WRAPPER_ERROR }
             require(isSyncablePublicUrl(normalizedUrl)) {
                 "Enter a valid public http:// or https:// site or feed URL"
             }
@@ -942,5 +946,5 @@ internal fun extractWebPageSnapshot(
 }
 
 private const val MAX_DISCOVERY_PROBES = 6
-private const val INVALID_SUBSCRIBE_ON_ANDROID_ERROR = "Invalid Subscribe on Android feed URL"
+private const val INVALID_SUBSCRIPTION_WRAPPER_ERROR = "Invalid podcast subscription URL"
 private val WHITESPACE_SPLIT_REGEX = Regex("""\s+""")
