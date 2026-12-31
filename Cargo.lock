@@ -2324,7 +2324,9 @@ dependencies = [
 
 [[package]]
 name = "mel-suite"
-version = "0.0.0-dev"
+version = "2026.12.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2386c75e03136ac1be99aba0fe3e79811220b9e34a84ad9000b5148c50ec6e85"
 
 [[package]]
 name = "memchr"

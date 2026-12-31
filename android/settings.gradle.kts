@@ -39,25 +39,12 @@ val explicitMelSuiteDir =
         ?.trim()
         ?.takeIf { it.isNotBlank() }
         ?.let { settingsDir.resolve(it).normalize() }
-val localMelSuiteDir =
-    when {
-        explicitMelSuiteDir != null -> {
-            require(explicitMelSuiteDir.isDirectory) {
-                "Configured -PmelSuiteDir does not exist: ${explicitMelSuiteDir.absolutePath}"
-            }
-            explicitMelSuiteDir
-        }
-        else ->
-            listOf(
-                    "../../Melpomene/adapters/kotlin",
-                    "../../../../../Melpomene/adapters/kotlin",
-                )
-                .map { settingsDir.resolve(it).normalize() }
-                .firstOrNull { it.isDirectory }
-    }
 
-if (localMelSuiteDir != null) {
-    includeBuild(localMelSuiteDir)
+if (explicitMelSuiteDir != null) {
+    require(explicitMelSuiteDir.isDirectory) {
+        "Configured -PmelSuiteDir does not exist: ${explicitMelSuiteDir.absolutePath}"
+    }
+    includeBuild(explicitMelSuiteDir)
 }
 
 include(":core-ffi")
