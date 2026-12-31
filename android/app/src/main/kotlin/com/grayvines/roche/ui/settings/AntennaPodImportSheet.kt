@@ -498,8 +498,8 @@ private fun resolvePreviewNoticeText(
 ): String =
     when {
         hasChanges ->
-            "Safe to re-import: customized podcast speeds, forward progress, and finished " +
-                "episodes are never overwritten."
+            "Safe to re-import: Roche feed settings, Up Next order, un-starred/removed items, " +
+                "unfinished status, and forward progress are preserved."
         report.feedsMatched > 0 -> "Everything in this backup is already up to date in Roche."
         else -> "No podcasts or episodes were found in this backup."
     }

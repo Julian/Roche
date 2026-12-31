@@ -24,12 +24,14 @@ import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractDiscussionsForEntry
 import com.grayvines.roche.core.extractEntryEditedHlc
 import com.grayvines.roche.core.extractFoundInSources
+import com.grayvines.roche.core.extractUserEditedFeedSettings
 import com.grayvines.roche.core.extractYearPrefix
 import com.grayvines.roche.core.formatDurationSecondsLabel
 import com.grayvines.roche.core.hasDiscussionsInMetadata
 import com.grayvines.roche.core.isLegacyWantCollectionId
 import com.grayvines.roche.core.mayContainDiscussionsKey
 import com.grayvines.roche.core.mayContainFoundInKey
+import com.grayvines.roche.core.mayContainUserEditedFeedSettingsKey
 import com.grayvines.roche.core.mergeEntryMetadataJson
 import com.grayvines.roche.core.normalizeIdentifierScheme
 import com.grayvines.roche.core.normalizePlainParagraphs
@@ -519,12 +521,27 @@ private fun growOnlyMetadataExtendsIncoming(
 ): Boolean {
     val checkFoundIn = mayContainFoundInKey(existingMetadataJson)
     val checkDiscussions = mayContainDiscussionsKey(existingMetadataJson)
-    if (!checkFoundIn && !checkDiscussions) return false
+    val checkEditedFeedSettings = mayContainUserEditedFeedSettingsKey(existingMetadataJson)
+    if (!checkFoundIn && !checkDiscussions && !checkEditedFeedSettings) return false
     val incomingMetaJson = incomingMeta?.toString()
     val foundInExtends =
         checkFoundIn && foundInExtendsIncoming(mergedMetadataJson, incomingMetaJson)
-    return foundInExtends ||
+    val discussionsExtend =
         checkDiscussions && discussionsExtendIncoming(mergedMetadataJson, incomingMetaJson)
+    val editedFeedSettingsExtend =
+        checkEditedFeedSettings &&
+            userEditedFeedSettingsExtendIncoming(mergedMetadataJson, incomingMetaJson)
+    return foundInExtends || discussionsExtend || editedFeedSettingsExtend
+}
+
+private fun userEditedFeedSettingsExtendIncoming(
+    mergedMetadataJson: String,
+    incomingMetaJson: String?,
+): Boolean {
+    val mergedFields = extractUserEditedFeedSettings(mergedMetadataJson)
+    if (mergedFields.isEmpty()) return false
+    val incomingFields = extractUserEditedFeedSettings(incomingMetaJson)
+    return mergedFields != incomingFields
 }
 
 private fun foundInExtendsIncoming(

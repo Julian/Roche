@@ -7,6 +7,7 @@ import com.grayvines.roche.core.ENTRY_KIND_PODCAST
 import com.grayvines.roche.core.ENTRY_KIND_PODCAST_EPISODE
 import com.grayvines.roche.core.ENTRY_KIND_PUBLICATION
 import com.grayvines.roche.core.ENTRY_KIND_VIDEO
+import com.grayvines.roche.core.FeedSettingKeys
 import com.grayvines.roche.core.HlcTimestamp
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_FEED
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ITEM
@@ -15,6 +16,7 @@ import com.grayvines.roche.core.buildYoutubePlaylistUrl
 import com.grayvines.roche.core.canonicalizeSyncUrl
 import com.grayvines.roche.core.compareHlc
 import com.grayvines.roche.core.extractHostTitle
+import com.grayvines.roche.core.extractUserEditedFeedSettings
 import com.grayvines.roche.core.extractYoutubeFeedChannelId
 import com.grayvines.roche.core.extractYoutubePlaylistId
 import com.grayvines.roche.core.feedNaturalKey
@@ -27,6 +29,7 @@ import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
 import com.grayvines.roche.core.normalizeConsecutiveFailures
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.resolveAndValidateFaviconUrl
+import com.grayvines.roche.core.stampUserEditedFeedSettings
 import com.grayvines.roche.model.NewEpisodesAction
 import com.grayvines.roche.model.PodcastFeedSettings
 import com.grayvines.roche.model.VolumeBoost
@@ -540,25 +543,105 @@ internal suspend fun RocheDao.updateFeedTitleGraph(
     cleanTitle: String,
     markDirty: Boolean = true,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
+    recordUserEdit: Boolean = true,
 ) {
     executeInTransaction {
         val nowIso = nowUtcIso()
         val hlc = PersistedHlcClock.tickInTx(this, nodeId)
-        getEntryById(feedId)?.let { entry ->
+        val existingSource = getFeedSourceById(feedId)
+        val existingEntry = getEntryById(feedId)
+        val titleChanged =
+            existingSource?.feedTitle != cleanTitle || existingEntry?.title != cleanTitle
+        existingEntry?.let { entry ->
+            val nextMeta =
+                if (recordUserEdit && titleChanged) {
+                    stampUserEditedFeedSettings(
+                        entry.metadataJson,
+                        listOf(FeedSettingKeys.FEED_TITLE),
+                    )
+                } else {
+                    entry.metadataJson
+                }
             upsertEntry(
                 entry.copy(
                     title = cleanTitle,
+                    metadataJson = nextMeta,
                     updatedAt = nowIso,
                     hlc = hlc,
                     isLocalDirty = markDirty || entry.isLocalDirty,
                 )
             )
         }
-        getFeedSourceById(feedId)?.let { source ->
+        existingSource?.let { source ->
             applyFeedSourceUpdateInTx(source, source.copy(feedTitle = cleanTitle), markDirty, hlc)
         }
         clearFallbackFeedTitleForFeed(feedId)
     }
+}
+
+internal suspend fun RocheDao.stampFeedUserEditedSettingsInTx(
+    feedId: String,
+    fields: List<String>,
+    markDirty: Boolean,
+    nodeId: String,
+): Boolean {
+    val entry = if (fields.isNotEmpty()) getEntryById(feedId) else null
+    val nextMeta = entry?.let { stampUserEditedFeedSettings(it.metadataJson, fields) }
+    val changed =
+        entry != null &&
+            nextMeta != null &&
+            extractUserEditedFeedSettings(nextMeta) !=
+                extractUserEditedFeedSettings(entry.metadataJson)
+    if (changed) {
+        val hlc = PersistedHlcClock.tickInTx(this, nodeId)
+        upsertEntry(
+            entry.copy(
+                metadataJson = nextMeta,
+                updatedAt = nowUtcIso(),
+                hlc = hlc,
+                isLocalDirty = markDirty || entry.isLocalDirty,
+            )
+        )
+    }
+    return changed
+}
+
+internal fun FeedSourceEntity.toPodcastFeedSettings(): PodcastFeedSettings =
+    PodcastFeedSettings(
+        autoDownloadEpisodes = autoDownloadEpisodes,
+        customPlaybackSpeed = sanitizePodcastPlaybackSpeed(customPlaybackSpeed),
+        skipIntroSecs = sanitizePodcastSkipSeconds(skipIntroSecs),
+        skipEndingSecs = sanitizePodcastSkipSeconds(skipEndingSecs),
+        skipSilence = skipSilence,
+        volumeBoost = VolumeBoost.fromWireValueOrNull(volumeBoost),
+        newEpisodesAction = NewEpisodesAction.fromWireValue(newEpisodesAction),
+        includeFilter = sanitizePodcastFilter(includeFilter),
+        excludeFilter = sanitizePodcastFilter(excludeFilter),
+        minDurationSecs = sanitizePodcastMinDuration(minDurationSecs),
+    )
+
+private fun diffChangedPodcastSettingFields(
+    source: FeedSourceEntity,
+    clean: PodcastFeedSettings,
+): List<String> {
+    val existing = source.toPodcastFeedSettings()
+    return listOf(
+            FeedSettingKeys.AUTO_DOWNLOAD_EPISODES to
+                (existing.autoDownloadEpisodes != clean.autoDownloadEpisodes),
+            FeedSettingKeys.CUSTOM_PLAYBACK_SPEED to
+                (existing.customPlaybackSpeed != clean.customPlaybackSpeed),
+            FeedSettingKeys.SKIP_INTRO_SECS to (existing.skipIntroSecs != clean.skipIntroSecs),
+            FeedSettingKeys.SKIP_ENDING_SECS to (existing.skipEndingSecs != clean.skipEndingSecs),
+            FeedSettingKeys.SKIP_SILENCE to (existing.skipSilence != clean.skipSilence),
+            FeedSettingKeys.VOLUME_BOOST to (existing.volumeBoost != clean.volumeBoost),
+            FeedSettingKeys.NEW_EPISODES_ACTION to
+                (existing.newEpisodesAction != clean.newEpisodesAction),
+            FeedSettingKeys.INCLUDE_FILTER to (existing.includeFilter != clean.includeFilter),
+            FeedSettingKeys.EXCLUDE_FILTER to (existing.excludeFilter != clean.excludeFilter),
+            FeedSettingKeys.MIN_DURATION_SECS to
+                (existing.minDurationSecs != clean.minDurationSecs),
+        )
+        .mapNotNull { (key, changed) -> key.takeIf { changed } }
 }
 
 internal suspend fun RocheDao.updateFeedThumbnailIfMissingInTx(
@@ -667,8 +750,29 @@ internal suspend fun RocheDao.updateFeedFullContentGraph(
     fetchFullContent: Boolean,
     markDirty: Boolean = true,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
-): Boolean =
-    updateFeedSourceInTx(feedId, markDirty, nodeId) { it.copy(fetchFullContent = fetchFullContent) }
+): Boolean = executeInTransaction {
+    val source = getFeedSourceById(feedId)
+    if (source == null) {
+        false
+    } else {
+        val updated =
+            applyFeedSourceTransformInTx(source, markDirty, nodeId, skipIfUnchanged = true) {
+                it.copy(fetchFullContent = fetchFullContent)
+            }
+        val stamped =
+            if (fetchFullContent && source.sourceType.equals(FEED_TYPE_RSS, ignoreCase = true)) {
+                stampFeedUserEditedSettingsInTx(
+                    feedId,
+                    listOf(FeedSettingKeys.FEED_TYPE),
+                    markDirty,
+                    nodeId,
+                )
+            } else {
+                false
+            }
+        updated || stamped
+    }
+}
 
 internal suspend fun RocheDao.updateFeedShowInInboxGraph(
     feedId: String,
@@ -682,21 +786,35 @@ internal suspend fun RocheDao.updateFeedPodcastSettingsGraph(
     settings: PodcastFeedSettings,
     markDirty: Boolean = true,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
+    recordUserEdit: Boolean = true,
 ): Boolean {
     val clean = settings.normalized()
-    return updateFeedSourceInTx(feedId, markDirty, nodeId) { source ->
-        source.copy(
-            autoDownloadEpisodes = clean.autoDownloadEpisodes,
-            customPlaybackSpeed = clean.customPlaybackSpeed,
-            skipIntroSecs = clean.skipIntroSecs,
-            skipEndingSecs = clean.skipEndingSecs,
-            skipSilence = clean.skipSilence,
-            volumeBoost = clean.volumeBoost?.wireValue,
-            newEpisodesAction = clean.newEpisodesAction.wireValue,
-            includeFilter = clean.includeFilter,
-            excludeFilter = clean.excludeFilter,
-            minDurationSecs = clean.minDurationSecs,
-        )
+    return executeInTransaction {
+        val source = getFeedSourceById(feedId)
+        if (source == null) {
+            false
+        } else {
+            val changedFields = diffChangedPodcastSettingFields(source, clean)
+            val updated =
+                applyFeedSourceTransformInTx(source, markDirty, nodeId, skipIfUnchanged = true) {
+                    it.copy(
+                        autoDownloadEpisodes = clean.autoDownloadEpisodes,
+                        customPlaybackSpeed = clean.customPlaybackSpeed,
+                        skipIntroSecs = clean.skipIntroSecs,
+                        skipEndingSecs = clean.skipEndingSecs,
+                        skipSilence = clean.skipSilence,
+                        volumeBoost = clean.volumeBoost?.wireValue,
+                        newEpisodesAction = clean.newEpisodesAction.wireValue,
+                        includeFilter = clean.includeFilter,
+                        excludeFilter = clean.excludeFilter,
+                        minDurationSecs = clean.minDurationSecs,
+                    )
+                }
+            if (updated && recordUserEdit && changedFields.isNotEmpty()) {
+                stampFeedUserEditedSettingsInTx(feedId, changedFields, markDirty, nodeId)
+            }
+            updated
+        }
     }
 }
 
@@ -725,6 +843,7 @@ internal suspend fun RocheDao.updateFeedTypeGraph(
     targetFeedType: String,
     markDirty: Boolean = true,
     nodeId: String = DEFAULT_LOCAL_HLC_NODE,
+    recordUserEdit: Boolean = true,
 ) {
     val normalizedTarget = targetFeedType.trim().lowercase()
     if (normalizedTarget != FEED_TYPE_RSS && normalizedTarget != FEED_TYPE_PODCAST) return
@@ -742,6 +861,14 @@ internal suspend fun RocheDao.updateFeedTypeGraph(
                 markDirty = markDirty,
                 nodeId = nodeId,
             )
+            if (recordUserEdit && currentType != normalizedTarget) {
+                stampFeedUserEditedSettingsInTx(
+                    feedId,
+                    listOf(FeedSettingKeys.FEED_TYPE),
+                    markDirty,
+                    nodeId,
+                )
+            }
         }
     }
 }

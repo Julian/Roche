@@ -1107,18 +1107,25 @@ fn select_primary_feed_guid(
     linked_feeds: &[String],
     feed_urls_by_id: &HashMap<String, String>,
 ) -> (String, bool) {
-    if let Some(exact) = guids.iter().find(|g| {
+    // Always prefer real RSS GUIDs over synthetic AntennaPod `ap-fallback:` identifiers when any
+    // non-fallback GUID is present.
+    let real_guids: Vec<&String> =
+        guids.iter().filter(|g| !roche_core::feeds::is_antennapod_fallback_feed_guid(g)).collect();
+    let candidates: Vec<&String> =
+        if real_guids.is_empty() { guids.iter().collect() } else { real_guids };
+
+    if let Some(exact) = candidates.iter().find(|g| {
         g.split_once(':').is_some_and(|(fid, raw_guid)| {
             feed_urls_by_id
                 .get(fid)
                 .is_some_and(|fu| deterministic_feed_guid_item_id(fu, raw_guid) == entry_id)
         })
     }) {
-        return (exact.clone(), true);
+        return ((*exact).clone(), true);
     }
 
     let canon_entry_url = entry_url.map(canonicalize_sync_url);
-    if let Some(by_url_or_media) = guids.iter().find(|g| {
+    if let Some(by_url_or_media) = candidates.iter().find(|g| {
         g.split_once(':').is_some_and(|(_, raw_guid)| {
             let raw = raw_guid.trim();
             if raw.len() < 8 {
@@ -1134,14 +1141,14 @@ fn select_primary_feed_guid(
             matches_entry_url || matches_media
         })
     }) {
-        return (by_url_or_media.clone(), true);
+        return ((*by_url_or_media).clone(), true);
     }
 
     if let Some(primary_feed) = linked_feeds.first() {
         let prefix = format!("{primary_feed}:");
-        if let Some(by_feed) = guids.iter().find(|g| g.starts_with(&prefix)) {
-            return (by_feed.clone(), true);
+        if let Some(by_feed) = candidates.iter().find(|g| g.starts_with(&prefix)) {
+            return ((*by_feed).clone(), true);
         }
     }
-    (guids[0].clone(), false)
+    (candidates[0].clone(), false)
 }

@@ -147,6 +147,7 @@ private suspend fun reactivateArchivedOpmlFeed(
             cleanTitle = titleToFill,
             markDirty = true,
             nodeId = nodeId,
+            recordUserEdit = false,
         )
     }
     val existingType = FeedType.fromWireValue(existing.feedType)
@@ -164,6 +165,7 @@ private suspend fun reactivateArchivedOpmlFeed(
             targetFeedType = targetFeedType.wireValue,
             markDirty = true,
             nodeId = nodeId,
+            recordUserEdit = outline.explicitFeedType,
         )
     }
     val siteUrlToFill = applyReactivatedOpmlSiteAndVisibility(dao, existing, outline, nodeId)

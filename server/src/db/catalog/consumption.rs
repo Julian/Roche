@@ -386,6 +386,21 @@ impl CatalogRepo<'_> {
         .map(|(id, _)| id))
     }
 
+    /// Same as [`Self::ensure_auto_consumed_with_parents_in_tx`], also reporting whether a new
+    /// `'consumed'` row was actually inserted (`(log_id, inserted_new)`).
+    pub(crate) async fn ensure_auto_consumed_with_parents_checked_in_tx(
+        tx: &mut WriteTx<'_>,
+        entry_id: &str,
+        notes: Option<&str>,
+        event_ts: UtcDateTime,
+        now: UtcDateTime,
+    ) -> DbResult<Option<(String, bool)>> {
+        Self::ensure_auto_consumed_with_parents_inner_in_tx(
+            tx, entry_id, notes, event_ts, now, true, None,
+        )
+        .await
+    }
+
     async fn ensure_auto_consumed_with_parents_inner_in_tx(
         tx: &mut WriteTx<'_>,
         entry_id: &str,
@@ -1129,15 +1144,79 @@ impl CatalogRepo<'_> {
             )
             .await?;
             Self::engage_consumed_parents_in_tx(&mut tx, &row.entry_id, next_ts, now).await?;
+        } else if row.status == ConsumptionStatus::Consumed
+            && next_status != ConsumptionStatus::Consumed
+        {
+            let _ = Self::record_auto_unfinish_tombstone_if_no_consumed_in_tx(
+                &mut tx,
+                &row.entry_id,
+                &[row.id.as_str()],
+                now,
+            )
+            .await?;
         }
         tx.commit().await?;
         self.load_consumption_log_view(&row.id, &row.entry_id).await
+    }
+
+    async fn record_auto_unfinish_tombstone_if_no_consumed_in_tx(
+        tx: &mut WriteTx<'_>,
+        entry_id: &str,
+        already_tombstoned_ids: &[&str],
+        now: UtcDateTime,
+    ) -> DbResult<bool> {
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM consumption_log WHERE entry_id = ? AND status = 'consumed'",
+        )
+        .bind(entry_id)
+        .fetch_one(tx.conn())
+        .await?;
+        if remaining == 0 {
+            Self::record_auto_unfinish_tombstone_if_safe_in_tx(
+                tx,
+                entry_id,
+                already_tombstoned_ids,
+                now,
+            )
+            .await?;
+        }
+        Ok(remaining > 0)
+    }
+
+    async fn record_auto_unfinish_tombstone_if_safe_in_tx(
+        tx: &mut WriteTx<'_>,
+        entry_id: &str,
+        already_tombstoned_ids: &[&str],
+        now: UtcDateTime,
+    ) -> DbResult<()> {
+        let auto_id = deterministic_auto_consumption_log_id(entry_id);
+        if already_tombstoned_ids.iter().any(|id| *id == auto_id) {
+            return Ok(());
+        }
+        let live_auto_exists: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM consumption_log WHERE id = ? LIMIT 1")
+                .bind(&auto_id)
+                .fetch_optional(tx.conn())
+                .await?;
+        if live_auto_exists.is_none() {
+            SyncRepo::record_tombstone(tx, ActivityEntityType::ConsumptionLog, &auto_id, now)
+                .await?;
+        }
+        Ok(())
     }
 
     /// Deletes a single diary log by ID, recording a sync tombstone.
     pub async fn delete_consumption_log(&self, log_id: &str) -> DbResult<bool> {
         let now = crate::util::clock::now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        let existing: Option<(String, ConsumptionStatus)> =
+            sqlx::query_as("SELECT entry_id, status FROM consumption_log WHERE id = ?")
+                .bind(log_id)
+                .fetch_optional(tx.conn())
+                .await?;
+        let Some((entry_id, status)) = existing else {
+            return Ok(false);
+        };
         let res = sqlx::query("DELETE FROM consumption_log WHERE id = ?")
             .bind(log_id)
             .execute(tx.conn())
@@ -1147,6 +1226,15 @@ impl CatalogRepo<'_> {
         }
         SyncRepo::record_tombstone(&mut tx, ActivityEntityType::ConsumptionLog, log_id, now)
             .await?;
+        if status == ConsumptionStatus::Consumed {
+            let _ = Self::record_auto_unfinish_tombstone_if_no_consumed_in_tx(
+                &mut tx,
+                &entry_id,
+                &[log_id],
+                now,
+            )
+            .await?;
+        }
         tx.commit().await?;
         Ok(true)
     }
@@ -1171,6 +1259,11 @@ impl CatalogRepo<'_> {
                 .execute(tx.conn())
                 .await?;
             SyncRepo::record_tombstone(tx, ActivityEntityType::ConsumptionLog, log_id, now).await?;
+        }
+        if !log_ids.is_empty() {
+            let deleted_refs: Vec<&str> = log_ids.iter().map(String::as_str).collect();
+            Self::record_auto_unfinish_tombstone_if_safe_in_tx(tx, &canon_id, &deleted_refs, now)
+                .await?;
         }
         Ok(log_ids.len())
     }
@@ -1219,13 +1312,14 @@ impl CatalogRepo<'_> {
             .await?;
         SyncRepo::record_tombstone(tx, ActivityEntityType::ConsumptionLog, &log_id, now).await?;
 
-        let remaining: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM consumption_log WHERE entry_id = ? AND status = 'consumed'",
+        let has_remaining = Self::record_auto_unfinish_tombstone_if_no_consumed_in_tx(
+            tx,
+            &canon_id,
+            &[log_id.as_str()],
+            now,
         )
-        .bind(&canon_id)
-        .fetch_one(tx.conn())
         .await?;
-        Ok((true, remaining > 0))
+        Ok((true, has_remaining))
     }
 
     /// Computes exact per-month diary counts (`(month_1_to_12, count)`) for `year` in SQL so

@@ -245,7 +245,7 @@
             <dd>
               <strong>{preview.feeds_created}</strong> new ·
               <strong>{preview.feeds_matched}</strong> matched{#if preview.feeds_updated > 0}
-                ({preview.feeds_updated} settings updated){/if}{#if preview.feeds_skipped > 0}
+                ({preview.feeds_updated} updated){/if}{#if preview.feeds_skipped > 0}
                 · {preview.feeds_skipped} skipped{/if}
             </dd>
           </div>
@@ -305,9 +305,12 @@
           </details>
         {/if}
 
-        <p class="ap-hint">
-          Existing Roche progress, finished status, and custom feed settings are preserved.
-        </p>
+        {#if previewHasChanges}
+          <p class="ap-hint">
+            Safe to re-import: Roche feed settings, Up Next order, un-starred/removed items,
+            unfinished status, and forward progress are preserved.
+          </p>
+        {/if}
 
         {#if previewHasChanges && preview.feeds_created > 0}
           <div class="field field-check">

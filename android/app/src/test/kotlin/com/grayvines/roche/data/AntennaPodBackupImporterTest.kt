@@ -219,11 +219,11 @@ class AntennaPodBackupImporterTest {
                 assertEquals(1, dao.hasCollectionMembership(STARRED_COLLECTION_ID, ep102Id))
                 assertEquals(1, dao.hasCollectionMembership(STARRED_COLLECTION_ID, ep104Id))
 
-                // Verify exact Up Next queue order merged ahead of existing Roche queue (excluding
-                // finished ep104)
+                // Verify exact Up Next queue order preserves existing Roche queue and appends
+                // newly imported episodes (excluding finished ep104)
                 val queueIds =
                     dao.getCollectionMemberships(UP_NEXT_COLLECTION_ID).map { it.entryId }
-                assertEquals(listOf(ep102Id, ep105Id, ep701Id, "existing-q-1"), queueIds)
+                assertEquals(listOf("existing-q-1", ep102Id, ep105Id, ep701Id), queueIds)
             } finally {
                 env.close()
             }

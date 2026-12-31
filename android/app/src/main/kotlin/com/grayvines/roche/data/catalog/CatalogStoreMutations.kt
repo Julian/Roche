@@ -328,49 +328,94 @@ private suspend fun applyConsumptionLogUpdateLocked(
                 isLocalDirty = true,
             )
         )
-        if (nextStatus == ConsumptionStatus.CONSUMED) {
-            removeFromWantQueuesInDao(dao, existing.entryId, ctx.nowIso, ctx.nodeId)
-            for (satId in dao.listSatisfiedRebroadcastIds(existing.entryId)) {
-                removeFromWantQueuesInDao(dao, satId, ctx.nowIso, ctx.nodeId)
-            }
-            dao.getEntryStateById(existing.entryId)
-                ?.takeIf { it.readAt == null }
-                ?.let { st ->
-                    dao.upsertEntryState(
-                        st.copy(
-                            readAt = nextTs,
-                            interactionUpdatedAt = ctx.nowIso,
-                            updatedAt = ctx.nowIso,
-                            hlc = hlc,
-                            isLocalDirty = true,
-                        )
+        applyConsumptionStatusTransitionInTx(exec, existing, nextStatus, nextTs, hlc, ctx)
+    }
+}
+
+private suspend fun applyConsumptionStatusTransitionInTx(
+    exec: CatalogWriteExecutor,
+    existing: ConsumptionLogEntity,
+    nextStatus: ConsumptionStatus,
+    nextTs: String,
+    hlc: String,
+    ctx: CatalogWriteTxContext,
+) {
+    val dao = exec.dao
+    val wasConsumed = ConsumptionStatus.fromWireValue(existing.status) == ConsumptionStatus.CONSUMED
+    if (
+        wasConsumed &&
+            nextStatus != ConsumptionStatus.CONSUMED &&
+            !dao.hasConsumedLogForEntry(existing.entryId)
+    ) {
+        recordAutoUnfinishTombstoneIfSafeInTx(
+            dao = dao,
+            entryId = existing.entryId,
+            alreadyTombstonedIds = setOf(existing.id),
+            nowIso = ctx.nowIso,
+            nodeId = ctx.nodeId,
+        )
+    }
+    if (nextStatus == ConsumptionStatus.CONSUMED) {
+        removeFromWantQueuesInDao(dao, existing.entryId, ctx.nowIso, ctx.nodeId)
+        for (satId in dao.listSatisfiedRebroadcastIds(existing.entryId)) {
+            removeFromWantQueuesInDao(dao, satId, ctx.nowIso, ctx.nodeId)
+        }
+        dao.getEntryStateById(existing.entryId)
+            ?.takeIf { it.readAt == null }
+            ?.let { st ->
+                dao.upsertEntryState(
+                    st.copy(
+                        readAt = nextTs,
+                        interactionUpdatedAt = ctx.nowIso,
+                        updatedAt = ctx.nowIso,
+                        hlc = hlc,
+                        isLocalDirty = true,
                     )
-                }
-            engageParentArtistsInDao(
-                dao = dao,
-                entryId = existing.entryId,
-                tsIso = nextTs,
-                nowIso = ctx.nowIso,
-                markDirty = true,
-                nodeId = ctx.nodeId,
-            )
-        }
-        if (nextStatus == ConsumptionStatus.CONSUMED || nextStatus == ConsumptionStatus.ABANDONED) {
-            exec.advanceActiveDrawsLocked(existing.entryId, nextStatus, ctx.nowIso, ctx.nodeId)
-        }
+                )
+            }
+        engageParentArtistsInDao(
+            dao = dao,
+            entryId = existing.entryId,
+            tsIso = nextTs,
+            nowIso = ctx.nowIso,
+            markDirty = true,
+            nodeId = ctx.nodeId,
+        )
+    }
+    if (nextStatus == ConsumptionStatus.CONSUMED || nextStatus == ConsumptionStatus.ABANDONED) {
+        exec.advanceActiveDrawsLocked(existing.entryId, nextStatus, ctx.nowIso, ctx.nodeId)
     }
 }
 
 internal suspend fun deleteConsumptionLogInStore(
     exec: CatalogWriteExecutor,
     logId: String,
-): Boolean =
-    exec.deleteEntityWithTombstone(
-        rawId = logId,
-        entityType = TOMBSTONE_ENTITY_CONSUMPTION_LOG,
-        exists = { exec.dao.getConsumptionLogById(it) != null },
-        deleteInTx = { exec.dao.deleteConsumptionLogById(it) },
-    )
+): Boolean {
+    val cleanId = logId.trim()
+    if (cleanId.isEmpty()) return false
+    return exec.runWriteTx(shouldNotify = { it }) { ctx ->
+        val existing = exec.dao.getConsumptionLogById(cleanId)
+        if (existing == null) {
+            false
+        } else {
+            exec.dao.deleteConsumptionLogById(cleanId)
+            val hlc = PersistedHlcClock.tickInTx(exec.dao, ctx.nodeId)
+            exec.upsertTombstoneInTx(TOMBSTONE_ENTITY_CONSUMPTION_LOG, cleanId, ctx.nowIso, hlc)
+            val wasConsumed =
+                ConsumptionStatus.fromWireValue(existing.status) == ConsumptionStatus.CONSUMED
+            if (wasConsumed && !exec.dao.hasConsumedLogForEntry(existing.entryId)) {
+                recordAutoUnfinishTombstoneIfSafeInTx(
+                    dao = exec.dao,
+                    entryId = existing.entryId,
+                    alreadyTombstonedIds = setOf(cleanId),
+                    nowIso = ctx.nowIso,
+                    nodeId = ctx.nodeId,
+                )
+            }
+            true
+        }
+    }
+}
 
 internal suspend fun wantEntryInStore(
     exec: CatalogWriteExecutor,

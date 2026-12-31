@@ -39,7 +39,9 @@ pub use crate::domain::{
 };
 #[cfg(test)]
 pub use crate::domain::{ArchiveBatchOptions, ArchiveBatchScope};
-pub use antennapod::{PreparedAntennaPodImport, apply_antennapod_import};
+pub use antennapod::{
+    PreparedAntennaPodEpisode, PreparedAntennaPodImport, apply_antennapod_import,
+};
 pub use audio_queue::AudioQueueRepo;
 #[cfg(test)]
 pub use audio_queue::MAX_AUDIO_QUEUE_REORDER_IDS;

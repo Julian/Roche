@@ -443,10 +443,12 @@ async fn read_backup_tables(
     let mut touched_feed_ids: HashSet<i64> = HashSet::new();
 
     let favorite_item_ids =
-        read_favorites(pool, &fav_schema.cols, &mut touched_feed_ids, budget).await?;
+        read_favorites(pool, &fav_schema.cols, &mut touched_feed_ids, &mut warnings, budget)
+            .await?;
     let queue_item_ids =
         read_queue(pool, &queue_schema, &mut touched_feed_ids, &mut warnings, budget).await?;
-    let (media_by_item, media_by_id) = read_feed_media(pool, &media_schema.cols, budget).await?;
+    let (media_by_item, media_by_id) =
+        read_feed_media(pool, &media_schema, &mut warnings, budget).await?;
     let mut chapters_by_item =
         read_simple_chapters(pool, &chapter_schema, &mut warnings, budget).await?;
     let items = read_feed_items(
@@ -492,6 +494,7 @@ async fn read_favorites(
     pool: &sqlx::SqlitePool,
     fav_cols: &HashSet<String>,
     touched_feed_ids: &mut HashSet<i64>,
+    warnings: &mut Vec<String>,
     budget: &mut ReadBudget,
 ) -> Result<Vec<i64>, ImportAntennaPodError> {
     if !fav_cols.contains("feeditem") {
@@ -510,6 +513,9 @@ async fn read_favorites(
         budget.check_row()?;
         seen += 1;
         if seen > MAX_ANTENNAPOD_ITEMS {
+            warnings.push(format!(
+                "Favorites exceeded maximum of {MAX_ANTENNAPOD_ITEMS} rows and were truncated"
+            ));
             break;
         }
         if let Some(fi) = get_opt_i64(&row, "feeditem") {
@@ -569,18 +575,22 @@ async fn read_queue(
 
 async fn read_feed_media(
     pool: &sqlx::SqlitePool,
-    media_cols: &HashSet<String>,
+    media_schema: &TableSchema,
+    warnings: &mut Vec<String>,
     budget: &mut ReadBudget,
 ) -> Result<(HashMap<i64, RawFeedMediaRow>, HashMap<i64, RawFeedMediaRow>), ImportAntennaPodError> {
     let mut media_by_item = HashMap::new();
     let mut media_by_id = HashMap::new();
+    let media_cols = &media_schema.cols;
     if media_cols.is_empty() {
         return Ok((media_by_item, media_by_id));
     }
+    let media_order = media_schema.order_by_id_clause("FeedMedia");
     let media_sql = format!(
         "SELECT {id}, {feeditem}, {download_url}, {duration}, {position}, {filesize},
                 {mime_type}, {completion}, {last_played}, {played_dur}
          FROM FeedMedia NOT INDEXED
+         {media_order}
          LIMIT {limit}",
         id = default_int_col(media_cols, "id", 0),
         feeditem = opt_int_col(media_cols, "feeditem"),
@@ -600,6 +610,9 @@ async fn read_feed_media(
         budget.check_row()?;
         seen += 1;
         if seen > MAX_ANTENNAPOD_ITEMS {
+            warnings.push(format!(
+                "FeedMedia exceeded maximum of {MAX_ANTENNAPOD_ITEMS} rows and was truncated"
+            ));
             break;
         }
         let m = RawFeedMediaRow {
@@ -625,7 +638,12 @@ async fn read_feed_media(
 }
 
 fn compact_item_chapters(chapters: &mut Vec<IndexedChapter>) {
+    chapters.retain(|c| {
+        (0..=roche_core::feeds::MAX_CHAPTER_START_MS).contains(&c.chapter.start_ms)
+            && c.chapter.title.chars().any(|ch| !ch.is_control() && !ch.is_whitespace())
+    });
     chapters.sort_by_key(|c| (c.chapter.start_ms, c.chapter_id));
+    chapters.dedup_by_key(|c| c.chapter.start_ms);
     chapters.truncate(MAX_ANTENNAPOD_CHAPTERS_PER_ITEM);
 }
 
@@ -755,7 +773,7 @@ async fn read_feed_items(
         let read = get_opt_i64(&row, "read").unwrap_or(0);
         let media_fk = get_opt_i64(&row, "media");
         let media =
-            media_by_item.get(&item_id).or_else(|| media_fk.and_then(|mid| media_by_id.get(&mid)));
+            media_fk.and_then(|mid| media_by_id.get(&mid)).or_else(|| media_by_item.get(&item_id));
 
         let has_progress = media.and_then(|m| m.position).is_some_and(|p| p > 0);
         if read == 1 || has_progress || fav_set.contains(&item_id) || queue_set.contains(&item_id) {

@@ -487,10 +487,10 @@ async fn test_antennapod_dry_run_commit_idempotency_and_monotonic_reimport() {
     assert!(ep105.read_at.is_none());
     assert!((ep105.read_progress - 0.0).abs() < 1e-6);
 
-    // Queue order: imported [ep102, ep104] followed by pre-existing [ex_ep_id]
+    // Queue order: pre-existing [ex_ep_id] preserved, newly imported [ep102, ep104] appended
     let queue_ids: Vec<String> =
         db.audio_queue().list_audio_queue().await.unwrap().into_iter().map(|i| i.id).collect();
-    assert_eq!(queue_ids, vec![ep102.id.clone(), ep104.id.clone(), ex_ep_id.clone()]);
+    assert_eq!(queue_ids, vec![ex_ep_id.clone(), ep102.id.clone(), ep104.id.clone()]);
 
     // 3. Re-import is 100% idempotent
     let rerun = import_antennapod_db(&db, fixture.path(), false).await.unwrap();
@@ -1840,4 +1840,1366 @@ async fn test_antennapod_import_promotes_existing_rss_feed_and_reclassifies_epis
         seq_after_second, seq_after_first,
         "re-importing the same AntennaPod backup must leave sync_clock unchanged"
     );
+}
+
+#[tokio::test]
+async fn test_antennapod_reimport_preserves_all_roche_settings_and_activity_changes_while_importing_new_activity()
+ {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+
+    let build_backup = |include_v2_activity: bool, now_ms: i64| async move {
+        let tmp = NamedTempFile::new().unwrap();
+        let opts = SqliteConnectOptions::new().filename(tmp.path()).create_if_missing(true);
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE Feeds (
+                id INTEGER PRIMARY KEY, title TEXT, custom_title TEXT, download_url TEXT,
+                link TEXT, description TEXT, language TEXT, author TEXT, image_url TEXT,
+                auto_download INTEGER DEFAULT 0, include_filter TEXT, exclude_filter TEXT,
+                minimal_duration_filter INTEGER DEFAULT -1, keep_updated INTEGER DEFAULT 1,
+                feed_playback_speed REAL DEFAULT -1.0, feed_volume_adaption INTEGER DEFAULT 0,
+                feed_skip_intro INTEGER DEFAULT 0, feed_skip_ending INTEGER DEFAULT 0,
+                new_episodes_action INTEGER DEFAULT 0, feed_skip_silence INTEGER,
+                state INTEGER DEFAULT 0
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedItems (
+                id INTEGER PRIMARY KEY, title TEXT, pubDate INTEGER, read INTEGER,
+                link TEXT, description TEXT, media INTEGER, feed INTEGER, item_identifier TEXT
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedMedia (
+                id INTEGER PRIMARY KEY, feeditem INTEGER, download_url TEXT, duration INTEGER,
+                position INTEGER, filesize INTEGER, mime_type TEXT,
+                playback_completion_date INTEGER, last_played_time INTEGER, played_duration INTEGER
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE Favorites (id INTEGER PRIMARY KEY, feeditem INTEGER, feed INTEGER)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("CREATE TABLE Queue (id INTEGER PRIMARY KEY, feeditem INTEGER, feed INTEGER)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // Feed 1: rich non-default podcast settings
+        sqlx::query(
+            "INSERT INTO Feeds VALUES (
+                1, 'Pod One Raw', 'Pod One Custom', 'https://pod1.example.com/rss.xml',
+                'https://pod1.example.com', 'Show 1', 'en', 'Host 1', NULL,
+                1, 'deep', 'trailer', 600, 1, 1.35, 3, 30, 45, 3, 2, 0
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Feed 2: podcast we will switch to RSS inside Roche
+        sqlx::query(
+            "INSERT INTO Feeds VALUES (
+                2, 'Pod Two', NULL, 'https://pod2.example.com/rss.xml',
+                'https://pod2.example.com', 'Show 2', 'en', 'Host 2', NULL,
+                0, '', '', -1, 1, -1.0, 0, 0, 0, 0, NULL, 0
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Feed 3: paused inside Roche later, backup has auto_download=1
+        sqlx::query(
+            "INSERT INTO Feeds VALUES (
+                3, 'Pod Three', NULL, 'https://pod3.example.com/rss.xml',
+                'https://pod3.example.com', 'Show 3', 'en', 'Host 3', NULL,
+                1, '', '', -1, 1, -1.0, 0, 0, 0, 0, NULL, 0
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Ep 101: finished in backup #1 (old completion time); will be unfinished in Roche
+        let old_fin_ms = 1_700_000_100_000_i64;
+        sqlx::query(
+            "INSERT INTO FeedItems VALUES (101, 'Ep 101 Auto Fin', 1700000000000, 1, 'https://pod1.example.com/ep101', '<p>101</p>', 1001, 1, 'g-101')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO FeedMedia VALUES (1001, 101, 'https://cdn.pod1.example.com/ep101.mp3', 600000, 600000, 5000000, 'audio/mpeg', ?, ?, 590000)",
+        )
+        .bind(old_fin_ms)
+        .bind(old_fin_ms)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Ep 101b: finished in backup #1, unfinished in Roche, then RE-FINISHED in backup #2 with newer ts!
+        let ep101b_fin_ms = if include_v2_activity { now_ms + 3_600_000 } else { old_fin_ms };
+        sqlx::query(
+            "INSERT INTO FeedItems VALUES (111, 'Ep 101b ReFin', 1700000005000, 1, 'https://pod1.example.com/ep101b', '<p>101b</p>', 1011, 1, 'g-101b')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO FeedMedia VALUES (1011, 111, 'https://cdn.pod1.example.com/ep101b.mp3', 600000, 600000, 5000000, 'audio/mpeg', ?, ?, 600000)",
+        )
+        .bind(ep101b_fin_ms)
+        .bind(ep101b_fin_ms)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Ep 102: unplayed in backup #1 (will be manually finished via finish_reader_item then unfinished in Roche);
+        // in backup #2 has an OLD finish timestamp before Roche's unfinish -> must stay unfinished!
+        let ep102_read = if include_v2_activity { 1 } else { -1 };
+        let ep102_fin = if include_v2_activity { old_fin_ms } else { 0 };
+        sqlx::query(
+            "INSERT INTO FeedItems VALUES (102, 'Ep 102 Manual Fin', 1700000010000, ?, 'https://pod1.example.com/ep102', '<p>102</p>', 1002, 1, 'g-102')",
+        )
+        .bind(ep102_read)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO FeedMedia VALUES (1002, 102, 'https://cdn.pod1.example.com/ep102.mp3', 600000, ?, 5000000, 'audio/mpeg', ?, ?, ?)",
+        )
+        .bind(if include_v2_activity { 600_000 } else { 0 })
+        .bind(ep102_fin)
+        .bind(ep102_fin)
+        .bind(if include_v2_activity { 580_000 } else { 0 })
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Ep 103: starred + queued #1 in both backups; user un-stars & removes from Up Next in Roche
+        sqlx::query(
+            "INSERT INTO FeedItems VALUES (103, 'Ep 103 Star Queue', 1700000020000, -1, 'https://pod1.example.com/ep103', '<p>103</p>', 1003, 1, 'g-103')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO FeedMedia VALUES (1003, 103, 'https://cdn.pod1.example.com/ep103.mp3', 600000, 0, 5000000, 'audio/mpeg', 0, 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Ep 104: queued #2 in both backups
+        sqlx::query(
+            "INSERT INTO FeedItems VALUES (104, 'Ep 104 Queued', 1700000030000, -1, 'https://pod1.example.com/ep104', '<p>104</p>', 1004, 1, 'g-104')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO FeedMedia VALUES (1004, 104, 'https://cdn.pod1.example.com/ep104.mp3', 600000, 0, 5000000, 'audio/mpeg', 0, 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Ep 105: unplayed in backup #1, forward progress 50% in backup #2
+        sqlx::query(
+            "INSERT INTO FeedItems VALUES (105, 'Ep 105 Forward', 1700000040000, -1, 'https://pod1.example.com/ep105', '<p>105</p>', 1005, 1, 'g-105')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO FeedMedia VALUES (1005, 105, 'https://cdn.pod1.example.com/ep105.mp3', 600000, ?, 5000000, 'audio/mpeg', 0, ?, ?)",
+        )
+        .bind(if include_v2_activity { 300_000 } else { 0 })
+        .bind(if include_v2_activity { now_ms + 1_000_000 } else { 0 })
+        .bind(if include_v2_activity { 300_000 } else { 0 })
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Feed 2 item
+        sqlx::query(
+            "INSERT INTO FeedItems VALUES (201, 'Pod2 Ep1', 1700000050000, -1, 'https://pod2.example.com/ep1', '<p>p2</p>', 2001, 2, 'g-201')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO FeedMedia VALUES (2001, 201, 'https://cdn.pod2.example.com/ep1.mp3', 600000, 0, 5000000, 'audio/mpeg', 0, 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        sqlx::query("INSERT INTO Favorites VALUES (1, 103, 1)").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO Queue VALUES (1, 103, 1), (2, 104, 1)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        if include_v2_activity {
+            // NEW Ep 106 (starred + queued), NEW Ep 107 (finished), NEW Ep 202 (on RSS-switched Feed 2), NEW Feed 4 + Ep 401
+            sqlx::query(
+                "INSERT INTO FeedItems VALUES (106, 'Ep 106 New Star Queue', 1700000060000, -1, 'https://pod1.example.com/ep106', '<p>106</p>', 1006, 1, 'g-106')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO FeedMedia VALUES (1006, 106, 'https://cdn.pod1.example.com/ep106.mp3', 600000, 0, 5000000, 'audio/mpeg', 0, 0, 0)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            sqlx::query(
+                "INSERT INTO FeedItems VALUES (107, 'Ep 107 New Fin', 1700000070000, 1, 'https://pod1.example.com/ep107', '<p>107</p>', 1007, 1, 'g-107')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO FeedMedia VALUES (1007, 107, 'https://cdn.pod1.example.com/ep107.mp3', 600000, 600000, 5000000, 'audio/mpeg', ?, ?, 600000)",
+            )
+            .bind(now_ms + 2_000_000)
+            .bind(now_ms + 2_000_000)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            sqlx::query(
+                "INSERT INTO FeedItems VALUES (202, 'Pod2 Ep2 After Rss', 1700000080000, -1, 'https://pod2.example.com/ep2', '<p>p2-2</p>', 2002, 2, 'g-202')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO FeedMedia VALUES (2002, 202, 'https://cdn.pod2.example.com/ep2.mp3', 600000, 0, 5000000, 'audio/mpeg', 0, 0, 0)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            sqlx::query(
+                "INSERT INTO Feeds VALUES (
+                    4, 'Brand New Show', NULL, 'https://pod4.example.com/rss.xml',
+                    'https://pod4.example.com', 'Show 4', 'en', 'Host 4', NULL,
+                    0, '', '', -1, 1, 1.25, 0, 15, 0, 0, NULL, 0
+                )",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO FeedItems VALUES (401, 'New Show Ep1', 1700000090000, -1, 'https://pod4.example.com/ep1', '<p>401</p>', 4001, 4, 'g-401')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO FeedMedia VALUES (4001, 401, 'https://cdn.pod4.example.com/ep1.mp3', 600000, 0, 5000000, 'audio/mpeg', 0, 0, 0)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            sqlx::query("INSERT INTO Favorites VALUES (2, 106, 1)").execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO Queue VALUES (3, 106, 1)").execute(&pool).await.unwrap();
+        }
+
+        pool.close().await;
+        tmp
+    };
+
+    let base_now_ms = crate::util::clock::now_utc().timestamp_millis();
+    let backup1 = build_backup(false, base_now_ms).await;
+    let first = import_antennapod_db(&db, backup1.path(), false).await.unwrap();
+    assert_eq!(first.feeds_created, 3);
+    assert_eq!(first.episodes_created, 7);
+
+    let feeds = db.feeds().list().await.unwrap();
+    let f1 = feeds.iter().find(|f| f.url.as_str() == "https://pod1.example.com/rss.xml").unwrap();
+    let f2 = feeds.iter().find(|f| f.url.as_str() == "https://pod2.example.com/rss.xml").unwrap();
+    let f3 = feeds.iter().find(|f| f.url.as_str() == "https://pod3.example.com/rss.xml").unwrap();
+
+    let f1_items = db.items().list(None, Some(&f1.id), None).await.unwrap();
+    let ep101 = f1_items.iter().find(|i| i.title == "Ep 101 Auto Fin").unwrap();
+    let ep101b = f1_items.iter().find(|i| i.title == "Ep 101b ReFin").unwrap();
+    let ep102 = f1_items.iter().find(|i| i.title == "Ep 102 Manual Fin").unwrap();
+    let ep103 = f1_items.iter().find(|i| i.title == "Ep 103 Star Queue").unwrap();
+    let ep104 = f1_items.iter().find(|i| i.title == "Ep 104 Queued").unwrap();
+    let ep105 = f1_items.iter().find(|i| i.title == "Ep 105 Forward").unwrap();
+
+    // User edits ALL 10 podcast settings on Feed 1 back to defaults + renames title
+    let reset_all_patch = PodcastFeedSettingsPatch {
+        auto_download_episodes: Some(false),
+        custom_playback_speed: Some(None),
+        skip_intro_secs: Some(0),
+        skip_ending_secs: Some(0),
+        skip_silence: Some(None),
+        volume_boost: Some(None),
+        new_episodes_action: Some(NewEpisodesAction::Inbox),
+        include_filter: Some(String::new()),
+        exclude_filter: Some(String::new()),
+        min_duration_secs: Some(None),
+    };
+    db.feeds()
+        .update_with_options(
+            &f1.id,
+            crate::db::UpdateFeedParams {
+                title: Some("pod1.example.com"),
+                podcast_settings: Some(&reset_all_patch),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    // User switches Feed 2 from Podcast -> RSS
+    db.feeds()
+        .update_with_options(
+            &f2.id,
+            crate::db::UpdateFeedParams { feed_type: Some(FeedType::Rss), ..Default::default() },
+        )
+        .await
+        .unwrap();
+
+    // User pauses Feed 3 and turns off auto_download on Feed 3 by archiving without editing podcast_settings
+    // (First reset auto_download=false via raw SQL to simulate a paused feed that never enabled auto_download)
+    db.feeds().archive(&f3.id).await.unwrap();
+    sqlx::query("UPDATE feed_sources SET auto_download_episodes = 0 WHERE collection_id = ?")
+        .bind(&f3.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    // User un-stars Ep 103, removes Ep 103 from Up Next, and reorders Up Next to [Ep 105, Ep 104]
+    assert_eq!(db.items().toggle_star(&ep103.id).await.unwrap(), Some(false));
+    db.audio_queue().remove_from_audio_queue(&ep103.id).await.unwrap();
+    db.audio_queue().add_to_audio_queue(&ep105.id, AudioQueuePlacement::Next, None).await.unwrap();
+    let roche_queue: Vec<String> =
+        db.audio_queue().list_audio_queue().await.unwrap().into_iter().map(|i| i.id).collect();
+    assert_eq!(roche_queue, vec![ep105.id.clone(), ep104.id.clone()]);
+
+    // User unfinishes auto-logged Ep 101 & Ep 101b
+    assert!(db.items().unfinish_reader_item(&ep101.id).await.unwrap());
+    assert!(db.items().unfinish_reader_item(&ep101b.id).await.unwrap());
+
+    // User manually finishes Ep 102 (timestamp-based log ID), then unfinishes Ep 102
+    assert!(db.items().finish_reader_item(&ep102.id, None).await.unwrap().is_some());
+    assert!(db.items().unfinish_reader_item(&ep102.id).await.unwrap());
+
+    // Build Backup #2 with all old state PLUS new activity
+    let after_roche_edits_ms = crate::util::clock::now_utc().timestamp_millis();
+    let backup2 = build_backup(true, after_roche_edits_ms).await;
+
+    let preview2 = import_antennapod_db(&db, backup2.path(), true).await.unwrap();
+    let commit2 = import_antennapod_db(&db, backup2.path(), false).await.unwrap();
+    assert_eq!(preview2.feeds_created, commit2.feeds_created);
+    assert_eq!(preview2.feeds_updated, commit2.feeds_updated);
+    assert_eq!(preview2.episodes_created, commit2.episodes_created);
+    assert_eq!(preview2.episodes_updated, commit2.episodes_updated);
+    assert_eq!(preview2.finished_logged, commit2.finished_logged);
+    assert_eq!(preview2.favorites_added, commit2.favorites_added);
+    assert_eq!(preview2.queue_items_restored, commit2.queue_items_restored);
+
+    // 1. ALL Roche feed setting changes preserved (0 existing feeds updated!)
+    assert_eq!(commit2.feeds_created, 1);
+    assert_eq!(commit2.feeds_matched, 3);
+    assert_eq!(commit2.feeds_updated, 0);
+
+    let f1_after = db.feeds().get(&f1.id).await.unwrap().unwrap();
+    assert_eq!(f1_after.title.as_deref(), Some("pod1.example.com"));
+    assert!(!f1_after.podcast_settings.auto_download_episodes);
+    assert_eq!(f1_after.podcast_settings.custom_playback_speed, None);
+    assert_eq!(f1_after.podcast_settings.skip_intro_secs, 0);
+    assert_eq!(f1_after.podcast_settings.skip_ending_secs, 0);
+    assert_eq!(f1_after.podcast_settings.skip_silence, None);
+    assert_eq!(f1_after.podcast_settings.volume_boost, None);
+    assert_eq!(f1_after.podcast_settings.new_episodes_action, NewEpisodesAction::Inbox);
+    assert_eq!(f1_after.podcast_settings.include_filter, "");
+    assert_eq!(f1_after.podcast_settings.exclude_filter, "");
+    assert_eq!(f1_after.podcast_settings.min_duration_secs, None);
+
+    // 2. Feed 2 stayed RSS and its new item imported as Article, NOT PodcastEpisode
+    let f2_after = db.feeds().get(&f2.id).await.unwrap().unwrap();
+    assert_eq!(f2_after.feed_type, FeedType::Rss);
+    let f2_items_after = db.items().list(None, Some(&f2.id), None).await.unwrap();
+    let ep202 = f2_items_after.iter().find(|i| i.title == "Pod2 Ep2 After Rss").unwrap();
+    assert_eq!(ep202.entry_kind, EntryKind::Article);
+    assert_eq!(ep202.content_type, ContentType::Article);
+
+    // 3. Paused Feed 3 kept auto_download_episodes = false
+    let f3_after = db.feeds().get(&f3.id).await.unwrap().unwrap();
+    assert!(!f3_after.is_active);
+    assert!(!f3_after.podcast_settings.auto_download_episodes);
+
+    // 4. Unfinished Ep 101 and Ep 102 stayed unfinished, while newer re-finish Ep 101b IS finished
+    let ep101_after = db.items().get(&ep101.id).await.unwrap().unwrap();
+    assert!(!ep101_after.is_finished);
+    assert_eq!(ep101_after.inbox_state, InboxState::Unread);
+    assert!((ep101_after.read_progress - 0.0).abs() < 1e-6);
+
+    let ep102_after = db.items().get(&ep102.id).await.unwrap().unwrap();
+    assert!(!ep102_after.is_finished);
+    assert_eq!(ep102_after.inbox_state, InboxState::Unread);
+    assert!((ep102_after.read_progress - 0.0).abs() < 1e-6);
+
+    let refinished_after = db.items().get(&ep101b.id).await.unwrap().unwrap();
+    assert!(refinished_after.is_finished);
+    assert_eq!(refinished_after.inbox_state, InboxState::Dismissed);
+
+    // 5. Ep 103 stayed un-starred and out of Up Next; Ep 105 got forward progress; Ep 106/107 + Feed 4 imported
+    let ep103_after = db.items().get(&ep103.id).await.unwrap().unwrap();
+    assert!(!ep103_after.is_favorite);
+    let ep105_after = db.items().get(&ep105.id).await.unwrap().unwrap();
+    assert!((ep105_after.read_progress - 0.5).abs() < 1e-6);
+
+    let f1_items_after = db.items().list(None, Some(&f1.id), None).await.unwrap();
+    let ep106 = f1_items_after.iter().find(|i| i.title == "Ep 106 New Star Queue").unwrap();
+    let ep107 = f1_items_after.iter().find(|i| i.title == "Ep 107 New Fin").unwrap();
+    assert!(ep106.is_favorite);
+    assert!(ep107.is_finished);
+
+    // Up Next preserves Roche's [Ep 105, Ep 104] order and appends NEW Ep 106 (excluding tombstoned Ep 103)
+    let queue_after: Vec<String> =
+        db.audio_queue().list_audio_queue().await.unwrap().into_iter().map(|i| i.id).collect();
+    assert_eq!(queue_after, vec![ep105.id.clone(), ep104.id.clone(), ep106.id.clone()]);
+
+    // 6. Re-importing Backup #2 a second time is 100% idempotent with 0 sync_clock advance
+    let seq_before: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let rerun2 = import_antennapod_db(&db, backup2.path(), false).await.unwrap();
+    assert_eq!(rerun2.feeds_created, 0);
+    assert_eq!(rerun2.feeds_updated, 0);
+    assert_eq!(rerun2.episodes_created, 0);
+    assert_eq!(rerun2.episodes_updated, 0);
+    assert_eq!(rerun2.finished_logged, 0);
+    assert_eq!(rerun2.favorites_added, 0);
+    assert_eq!(rerun2.chapters_imported, 0);
+    assert_eq!(rerun2.queue_items_restored, 0);
+    let seq_after: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(seq_after, seq_before);
+}
+
+#[tokio::test]
+async fn test_antennapod_shared_url_guidless_duplicate_rows_chapters_and_consumed_parent_idempotency()
+ {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+
+    // Seed Feed A owning a shared cross-feed URL with an explicit feed_guid
+    let feed_a_url = Url::parse("https://feeda.example.com/rss.xml").unwrap();
+    let feed_a =
+        db.feeds().create(FeedType::Podcast, &feed_a_url, Some("Feed A"), None).await.unwrap();
+    db.feeds()
+        .record_poll_batch(
+            &feed_a.id,
+            &crate::db::PollBatch {
+                title: Some("Feed A".to_owned()),
+                description: None,
+                language: None,
+                site_url: None,
+                feed_thumbnail_url: None,
+                items: vec![crate::db::PollItemCandidate {
+                    title: "Cross-feed Colliding Ep".to_owned(),
+                    url: Url::parse("https://shared.example.com/post").unwrap(),
+                    guid: Some("feed-a-guid".to_owned()),
+                    creators: vec![],
+                    published_at: None,
+                    summary: "Feed A item".to_owned(),
+                    content_html: None,
+                    thumbnail_url: None,
+                    audio_url: None,
+                    video_url: None,
+                    duration: None,
+                    podcast_meta: None,
+                    content_type: ContentType::Article,
+                    has_shared_url: false,
+                }],
+            },
+        )
+        .await
+        .unwrap();
+
+    let tmp = NamedTempFile::new().unwrap();
+    {
+        let opts = SqliteConnectOptions::new().filename(tmp.path()).create_if_missing(true);
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE Feeds (
+                id INTEGER PRIMARY KEY, title TEXT, download_url TEXT, link TEXT,
+                keep_updated INTEGER DEFAULT 1, state INTEGER DEFAULT 0
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedItems (
+                id INTEGER PRIMARY KEY, title TEXT, pubDate INTEGER, read INTEGER,
+                link TEXT, description TEXT, media INTEGER, feed INTEGER, item_identifier TEXT
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedMedia (
+                id INTEGER PRIMARY KEY, feeditem INTEGER, download_url TEXT, duration INTEGER,
+                position INTEGER, filesize INTEGER, mime_type TEXT,
+                playback_completion_date INTEGER, last_played_time INTEGER, played_duration INTEGER
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE SimpleChapters (
+                id INTEGER PRIMARY KEY, feeditem INTEGER, title TEXT, start INTEGER,
+                link TEXT, image_url TEXT
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("CREATE TABLE Queue (id INTEGER PRIMARY KEY, feeditem INTEGER, feed INTEGER)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        sqlx::query(
+            "INSERT INTO Feeds VALUES (1, 'Edge Pod', 'https://edge.example.com/rss.xml', 'https://edge.example.com/', 1, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // 1. Two GUID-less text-only episodes sharing the feed homepage URL
+        sqlx::query(
+            "INSERT INTO FeedItems VALUES
+             (1, 'Text Ep One', 1700000000000, -1, 'https://edge.example.com/', '<p>1</p>', NULL, 1, NULL),
+             (2, 'Text Ep Two', 1700000010000, -1, 'https://edge.example.com/', '<p>2</p>', NULL, 1, NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // 2. Two GUID-less episodes sharing the same media_url
+        sqlx::query(
+            "INSERT INTO FeedItems VALUES
+             (3, 'Shared Media One', 1700000020000, -1, NULL, '<p>m1</p>', 301, 1, NULL),
+             (4, 'Shared Media Two', 1700000030000, -1, NULL, '<p>m2</p>', 302, 1, NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO FeedMedia VALUES
+             (301, 3, 'https://cdn.edge.example.com/shared.mp3', 600000, 0, 1000, 'audio/mpeg', 0, 0, 0),
+             (302, 4, 'https://cdn.edge.example.com/shared.mp3', 600000, 0, 1000, 'audio/mpeg', 0, 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // 3. Cross-feed URL collision with conflicting feed_guid (GUID-less text-only item)
+        sqlx::query(
+            "INSERT INTO FeedItems VALUES
+             (5, 'Cross Feed Guidless', 1700000040000, -1, 'https://shared.example.com/post', '<p>cf</p>', NULL, 1, NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // 4. Duplicate backup rows resolving to the SAME Roche entry (same item_identifier):
+        // row 6 is unplayed & in Queue, row 7 is finished -> must NOT leave zombie UP_NEXT row!
+        sqlx::query(
+            "INSERT INTO FeedItems VALUES
+             (6, 'Dup Ep', 1700000050000, -1, 'https://edge.example.com/dup', '<p>d</p>', 306, 1, 'dup-guid'),
+             (7, 'Dup Ep', 1700000050000, 1, 'https://edge.example.com/dup', '<p>d</p>', 307, 1, 'dup-guid')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO FeedMedia VALUES
+             (306, 6, 'https://cdn.edge.example.com/dup.mp3', 600000, 0, 1000, 'audio/mpeg', 0, 0, 0),
+             (307, 7, 'https://cdn.edge.example.com/dup.mp3', 600000, 600000, 1000, 'audio/mpeg', 1700000060000, 1700000060000, 600000)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO Queue VALUES (1, 6, 1)").execute(&pool).await.unwrap();
+
+        // 5. Episode with ONLY malformed/blank/negative chapters -> chapters_imported MUST be 0
+        sqlx::query(
+            "INSERT INTO FeedItems VALUES
+             (8, 'Bad Chapters Ep', 1700000070000, -1, 'https://edge.example.com/ch', '<p>ch</p>', 308, 1, 'ch-guid')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO FeedMedia VALUES
+             (308, 8, 'https://cdn.edge.example.com/ch.mp3', 600000, 0, 1000, 'audio/mpeg', 0, 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO SimpleChapters VALUES
+             (1, 8, '   ', 1000, NULL, NULL),
+             (2, 8, 'Negative Start', -500, NULL, NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        pool.close().await;
+    }
+
+    let preview1 = import_antennapod_db(&db, tmp.path(), true).await.unwrap();
+    let run1 = import_antennapod_db(&db, tmp.path(), false).await.unwrap();
+    assert_eq!(preview1.episodes_created, run1.episodes_created);
+    assert_eq!(preview1.episodes_updated, run1.episodes_updated);
+    assert_eq!(preview1.chapters_imported, run1.chapters_imported);
+    assert_eq!(preview1.queue_items_restored, run1.queue_items_restored);
+
+    assert_eq!(run1.episodes_created, 7);
+    assert_eq!(run1.chapters_imported, 0, "malformed chapters must not inflate chapters_imported");
+    assert_eq!(
+        run1.queue_items_restored, 0,
+        "duplicate finished row must suppress zombie UP_NEXT row"
+    );
+    let raw_up_next: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM collection_entries WHERE collection_id = ?")
+            .bind(roche_core::identity::UP_NEXT_COLLECTION_ID)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(raw_up_next, 0);
+
+    // Manually delete the parent podcast's auto-consumed log (from Dup Ep finishing)
+    let edge_feed = db
+        .feeds()
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|f| f.url.as_str() == "https://edge.example.com/rss.xml")
+        .unwrap();
+    let parent_logs =
+        db.catalog().get_entry_detail(&edge_feed.id).await.unwrap().unwrap().log_history;
+    for log in parent_logs {
+        assert!(db.catalog().delete_consumption_log(&log.id).await.unwrap());
+    }
+
+    // Run 2 must create 0 duplicates, update 0 episodes, NOT re-create deleted parent podcast log,
+    // and leave sync_clock completely unchanged!
+    let seq_before: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let run2 = import_antennapod_db(&db, tmp.path(), false).await.unwrap();
+    assert_eq!(run2.feeds_created, 0);
+    assert_eq!(run2.feeds_updated, 0);
+    assert_eq!(run2.episodes_created, 0);
+    assert_eq!(run2.episodes_updated, 0);
+    assert_eq!(run2.finished_logged, 0);
+    assert_eq!(run2.chapters_imported, 0);
+    assert_eq!(run2.queue_items_restored, 0);
+    let seq_after: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(seq_after, seq_before);
+    let parent_logs_after =
+        db.catalog().get_entry_detail(&edge_feed.id).await.unwrap().unwrap().log_history;
+    assert!(
+        parent_logs_after.is_empty(),
+        "already-consumed episode re-import must not re-engage deleted parent podcast log"
+    );
+}
+
+#[tokio::test]
+async fn test_antennapod_review_regressions_abandoned_log_rewind_user_edit_reactivate_and_guidless_transition()
+ {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+
+    let build_v = |v2: bool, now_ms: i64| async move {
+        let tmp = NamedTempFile::new().unwrap();
+        let opts = SqliteConnectOptions::new().filename(tmp.path()).create_if_missing(true);
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE Feeds (
+                id INTEGER PRIMARY KEY, title TEXT, download_url TEXT, link TEXT,
+                feed_skip_intro INTEGER DEFAULT 0, keep_updated INTEGER DEFAULT 1, state INTEGER DEFAULT 0
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedItems (
+                id INTEGER PRIMARY KEY, title TEXT, pubDate INTEGER, read INTEGER,
+                link TEXT, description TEXT, media INTEGER, feed INTEGER, item_identifier TEXT
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedMedia (
+                id INTEGER PRIMARY KEY, feeditem INTEGER, download_url TEXT, duration INTEGER,
+                position INTEGER, filesize INTEGER, mime_type TEXT,
+                playback_completion_date INTEGER, last_played_time INTEGER, played_duration INTEGER
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "INSERT INTO Feeds VALUES
+             (1, 'Rev Pod', 'https://rev.example.com/rss.xml', 'https://rev.example.com/', 25, 1, 0),
+             (2, 'Arch Pod', 'https://archrev.example.com/rss.xml', 'https://archrev.example.com/', 40, 1, 2)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let t1 = 1_700_000_100_000_i64;
+        // Ep 1: finished in both backups -> user edits auto-consumed log to Abandoned
+        sqlx::query(
+            "INSERT INTO FeedItems VALUES (1, 'Ep Abandoned Auto', 1700000000000, 1, 'https://rev.example.com/ep1', '<p>1</p>', 101, 1, 'rg-1')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO FeedMedia VALUES (101, 1, 'https://cdn.rev.example.com/ep1.mp3', 600000, 600000, 1000, 'audio/mpeg', ?, ?, 600000)",
+        )
+        .bind(t1)
+        .bind(t1)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Ep 2: audio episode whose kind/content_type user edits to Video
+        sqlx::query(
+            "INSERT INTO FeedItems VALUES (2, 'Ep User Edited', 1700000010000, -1, 'https://rev.example.com/ep2', '<p>2</p>', 102, 1, 'rg-2')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO FeedMedia VALUES (102, 2, 'https://cdn.rev.example.com/ep2.mp3', 600000, 0, 1000, 'audio/mpeg', 0, 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Ep 3: in progress (0.5 at t1) -> user rewinds to 0.1 at t2; in v2 advances to 0.7 at t3 > t2
+        let (ep3_pos, ep3_last) = if v2 { (420_000, now_ms + 600_000) } else { (300_000, t1) };
+        sqlx::query(
+            "INSERT INTO FeedItems VALUES (3, 'Ep Rewind', 1700000020000, 0, 'https://rev.example.com/ep3', '<p>3</p>', 103, 1, 'rg-3')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO FeedMedia VALUES (103, 3, 'https://cdn.rev.example.com/ep3.mp3', 600000, ?, 1000, 'audio/mpeg', 0, ?, ?)",
+        )
+        .bind(ep3_pos)
+        .bind(ep3_last)
+        .bind(ep3_pos)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Ep 4 (GUID-less single URL in v1, becomes shared URL in v2 when Ep 5 arrives with same link!)
+        sqlx::query(
+            "INSERT INTO FeedItems VALUES (4, 'Guidless Single', 1700000030000, -1, 'https://rev.example.com/episodes', '<p>4</p>', NULL, 1, NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        if v2 {
+            sqlx::query(
+                "INSERT INTO FeedItems VALUES (5, 'Guidless Second', 1700000040000, -1, 'https://rev.example.com/episodes', '<p>5</p>', NULL, 1, NULL)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        pool.close().await;
+        tmp
+    };
+
+    let now_ms = crate::util::clock::now_utc().timestamp_millis();
+    let v1 = build_v(false, now_ms).await;
+    let r1 = import_antennapod_db(&db, v1.path(), false).await.unwrap();
+    assert_eq!(r1.feeds_created, 2);
+    assert_eq!(r1.episodes_created, 4);
+
+    let feeds = db.feeds().list().await.unwrap();
+    let f1 = feeds.iter().find(|f| f.url.as_str() == "https://rev.example.com/rss.xml").unwrap();
+    let f2 =
+        feeds.iter().find(|f| f.url.as_str() == "https://archrev.example.com/rss.xml").unwrap();
+    let items = db.items().list(None, Some(&f1.id), None).await.unwrap();
+    let ep1 = items.iter().find(|i| i.title == "Ep Abandoned Auto").unwrap();
+    let ep2 = items.iter().find(|i| i.title == "Ep User Edited").unwrap();
+    let ep3 = items.iter().find(|i| i.title == "Ep Rewind").unwrap();
+
+    // 1. Edit Ep 1's auto-consumed log from Consumed -> Abandoned
+    let auto_id = roche_core::identity::deterministic_auto_consumption_log_id(&ep1.id);
+    db.catalog()
+        .update_consumption_log(
+            &auto_id,
+            Some(ConsumptionStatus::Abandoned),
+            crate::util::Patch::Unchanged,
+            None,
+        )
+        .await
+        .unwrap();
+    let auto_tomb: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sync_tombstones WHERE entity_type = 'consumption_log' AND natural_key = ?",
+    )
+    .bind(&auto_id)
+    .fetch_optional(db.pool())
+    .await
+    .unwrap();
+    assert!(auto_tomb.is_none(), "live abandoned auto-consumed row must NEVER be tombstoned");
+
+    // 2. User-edit Ep 2 kind -> Video (stamps edited_hlc & content_type = video)
+    db.catalog()
+        .update_entry(
+            &ep2.id,
+            &crate::db::UpdateEntryInput { kind: Some(EntryKind::Video), ..Default::default() },
+        )
+        .await
+        .unwrap();
+
+    // 3. Rewind Ep 3 from 0.5 -> 0.1 inside Roche
+    assert!(
+        db.items()
+            .update_with_source(
+                &ep3.id,
+                None,
+                None,
+                Some(0.1),
+                ReadAtPatch::Unchanged,
+                Some(ProgressSource::Audio),
+            )
+            .await
+            .unwrap()
+    );
+
+    // 4. Reactivate archived Feed 2 as RSS via create_with_params (must stamp feed_type!)
+    let arch_url = Url::parse("https://archrev.example.com/rss.xml").unwrap();
+    let _ = db
+        .feeds()
+        .create_with_params(
+            FeedType::Rss,
+            &arch_url,
+            crate::db::CreateFeedParams {
+                explicit_feed_type: Some(FeedType::Rss),
+                fetch_full_content: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    // Re-import V1 -> MUST be 0 mutations and 0 sync_clock advance!
+    let seq_before: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let r1_again = import_antennapod_db(&db, v1.path(), false).await.unwrap();
+    assert_eq!(r1_again.feeds_updated, 0);
+    assert_eq!(r1_again.episodes_created, 0);
+    assert_eq!(r1_again.episodes_updated, 0);
+    assert_eq!(r1_again.finished_logged, 0);
+    let seq_after: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(seq_after, seq_before, "re-import after edits must not advance sync_clock");
+
+    assert!(!db.items().get(&ep1.id).await.unwrap().unwrap().is_finished);
+    let ep2_after = db.items().get(&ep2.id).await.unwrap().unwrap();
+    assert_eq!(ep2_after.entry_kind, EntryKind::Video);
+    assert_eq!(ep2_after.content_type, ContentType::Video);
+    assert!((db.items().get(&ep3.id).await.unwrap().unwrap().read_progress - 0.1).abs() < 1e-6);
+    assert_eq!(db.feeds().get(&f2.id).await.unwrap().unwrap().feed_type, FeedType::Rss);
+
+    // Import V2 -> Ep 3 advances to 0.7 (newer ts), Ep 5 is created WITHOUT duplicating Ep 4!
+    let v2_now_ms = crate::util::clock::now_utc().timestamp_millis();
+    let v2 = build_v(true, v2_now_ms).await;
+    let r2 = import_antennapod_db(&db, v2.path(), false).await.unwrap();
+    assert_eq!(r2.feeds_updated, 0);
+    assert_eq!(r2.episodes_created, 1, "single-to-shared GUID-less Ep 4 must not duplicate");
+    assert_eq!(r2.episodes_updated, 1, "only Ep 3 newer progress should update");
+    assert_eq!(r2.finished_logged, 0);
+    assert!((db.items().get(&ep3.id).await.unwrap().unwrap().read_progress - 0.7).abs() < 1e-6);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_antennapod_final_gate_regressions() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url_str = "https://gate.example.com/rss.xml";
+    let feed_url = Url::parse(feed_url_str).unwrap();
+
+    let build_backup = |ep1_progress_mode: bool, newer_ts_ms: i64| async move {
+        let tmp = NamedTempFile::new().unwrap();
+        let opts = SqliteConnectOptions::new().filename(tmp.path()).create_if_missing(true);
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE Feeds (
+                id INTEGER PRIMARY KEY, title TEXT, download_url TEXT, link TEXT,
+                keep_updated INTEGER DEFAULT 1, state INTEGER DEFAULT 0
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedItems (
+                id INTEGER PRIMARY KEY, title TEXT, pubDate INTEGER, read INTEGER,
+                link TEXT, description TEXT, media INTEGER, feed INTEGER, item_identifier TEXT
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE FeedMedia (
+                id INTEGER PRIMARY KEY, feeditem INTEGER, download_url TEXT, duration INTEGER,
+                position INTEGER, filesize INTEGER, mime_type TEXT,
+                playback_completion_date INTEGER, last_played_time INTEGER, played_duration INTEGER
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO Feeds (id, title, download_url, link, keep_updated, state) VALUES (1, 'Gate Pod', ?, 'https://gate.example.com/', 1, 0)")
+            .bind(feed_url_str)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let t1: i64 = 1_700_000_100_000;
+        let (ep1_read, ep1_pos, ep1_comp, ep1_last) = if ep1_progress_mode {
+            (0_i64, 420_000_i64, 0_i64, newer_ts_ms)
+        } else {
+            (1_i64, 600_000_i64, t1, t1)
+        };
+        // Ep 1: Finished in V1 (edited to Abandoned in Roche), then newer partial progress in V2
+        // Ep 2: GUID-less episode (gets ap-fallback:), then polled via live RSS with a real <guid>
+        // Ep 3: RSS-native rewound episode with no played_duration_ms yet
+        sqlx::query(
+            "INSERT INTO FeedItems (id, title, pubDate, read, link, description, media, feed, item_identifier) VALUES
+             (1, 'Gate Ep 1', 1700000000000, ?, 'https://gate.example.com/ep1', '<p>1</p>', 101, 1, 'gate-g1'),
+             (2, 'Gate Ep 2 Guidless', 1700000010000, -1, 'https://gate.example.com/ep2', '<p>2</p>', 102, 1, NULL),
+             (3, 'Gate Ep 3 Rewound', 1700000020000, 0, 'https://gate.example.com/ep3', '<p>3</p>', 103, 1, 'gate-g3')",
+        )
+        .bind(ep1_read)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO FeedMedia (id, feeditem, download_url, duration, position, filesize, mime_type, playback_completion_date, last_played_time, played_duration) VALUES
+             (101, 1, 'https://cdn.gate.example.com/ep1.mp3', 600000, ?, 1000, 'audio/mpeg', ?, ?, ?),
+             (102, 2, 'https://cdn.gate.example.com/ep2.mp3', 600000, 0, 1000, 'audio/mpeg', 0, 0, 0),
+             (103, 3, 'https://cdn.gate.example.com/ep3.mp3', 600000, 300000, 1000, 'audio/mpeg', 0, ?, 300000)",
+        )
+        .bind(ep1_pos)
+        .bind(ep1_comp)
+        .bind(ep1_last)
+        .bind(ep1_pos)
+        .bind(t1)
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+        tmp
+    };
+
+    // Pre-seed feed + Ep 3 as an RSS-native episode rewound in Roche (no played_duration_ms yet)
+    let seeded_feed =
+        db.feeds().create(FeedType::Podcast, &feed_url, Some("Gate Pod"), None).await.unwrap();
+    let seed_rss = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Gate Pod</title><link>https://gate.example.com/</link>
+      <item>
+        <title>Gate Ep 3 Rewound</title>
+        <guid isPermaLink="false">gate-g3</guid>
+        <link>https://gate.example.com/ep3</link>
+        <description>&lt;p&gt;3&lt;/p&gt;</description>
+        <pubDate>Tue, 14 Nov 2023 22:13:40 GMT</pubDate>
+        <itunes:duration>600</itunes:duration>
+        <enclosure url="https://cdn.gate.example.com/ep3.mp3" length="1000" type="audio/mpeg"/>
+      </item>
+    </channel></rss>"#;
+    let seed_batch = crate::ingest::FeedIngester::parse_feed_content_for_url(
+        FeedType::Podcast,
+        seed_rss,
+        Some(&seeded_feed.url),
+        false,
+    )
+    .unwrap();
+    let ep3_id =
+        db.feeds().record_poll_batch(&seeded_feed.id, &seed_batch).await.unwrap()[0].0.clone();
+    assert!(
+        db.items()
+            .update_with_source(
+                &ep3_id,
+                None,
+                None,
+                Some(0.2),
+                ReadAtPatch::Unchanged,
+                Some(ProgressSource::Audio),
+            )
+            .await
+            .unwrap()
+    );
+
+    // Import V1 -> Ep 3 rewound in Roche must NOT get stale played_duration_ms backfilled!
+    let v1 = build_backup(false, 0).await;
+    let r1 = import_antennapod_db(&db, v1.path(), false).await.unwrap();
+    assert_eq!(r1.episodes_created, 2);
+    assert_eq!(
+        r1.episodes_updated, 0,
+        "rewound RSS-native Ep 3 must not backfill stale played_duration_ms"
+    );
+    let ep3_meta: String = sqlx::query_scalar("SELECT metadata_json FROM entries WHERE id = ?")
+        .bind(&ep3_id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert!(
+        !ep3_meta.contains("played_duration_ms"),
+        "unexpected stale played_duration_ms: {ep3_meta}"
+    );
+
+    // 1. Live RSS poll brings a real <guid> for GUID-less Ep 2 -> deduplicates & prunes ap-fallback:
+    let items_before = db.items().list(None, Some(&seeded_feed.id), None).await.unwrap();
+    let ep2 = items_before.iter().find(|i| i.title == "Gate Ep 2 Guidless").unwrap().clone();
+    let live_rss = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel><title>Gate Pod</title><link>https://gate.example.com/</link>
+      <item>
+        <title>Gate Ep 2 Guidless</title>
+        <guid isPermaLink="false">real-rss-guid-2</guid>
+        <link>https://gate.example.com/ep2</link>
+        <enclosure url="https://cdn.gate.example.com/ep2.mp3" length="1000" type="audio/mpeg"/>
+      </item>
+    </channel></rss>"#;
+    let live_batch = crate::ingest::FeedIngester::parse_feed_content_for_url(
+        FeedType::Podcast,
+        live_rss,
+        Some(&seeded_feed.url),
+        false,
+    )
+    .unwrap();
+    let polled = db.feeds().record_poll_batch(&seeded_feed.id, &live_batch).await.unwrap();
+    assert!(polled.is_empty(), "live RSS poll must deduplicate ap-fallback episode");
+    assert_eq!(db.items().list(None, Some(&seeded_feed.id), None).await.unwrap().len(), 3);
+    let ep2_guids: Vec<String> = sqlx::query_scalar(
+        "SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = 'feed_guid'",
+    )
+    .bind(&ep2.id)
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(ep2_guids, vec![format!("{}:real-rss-guid-2", seeded_feed.id)]);
+
+    // 2. Edit Ep 1 auto-consumed log to Abandoned and rewind progress to 0.1, then import V2 with
+    //    newer partial progress -> newer progress MUST advance 0.1 -> 0.7 while staying un-finished!
+    let ep1 = items_before.iter().find(|i| i.title == "Gate Ep 1").unwrap().clone();
+    let auto_log_id = roche_core::identity::deterministic_auto_consumption_log_id(&ep1.id);
+    db.catalog()
+        .update_consumption_log(
+            &auto_log_id,
+            Some(ConsumptionStatus::Abandoned),
+            crate::util::Patch::Unchanged,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        db.items()
+            .update_with_source(
+                &ep1.id,
+                None,
+                None,
+                Some(0.1),
+                ReadAtPatch::Unchanged,
+                Some(ProgressSource::Audio),
+            )
+            .await
+            .unwrap()
+    );
+    let newer_ms = crate::util::clock::now_utc().timestamp_millis() + 600_000;
+    let v2 = build_backup(true, newer_ms).await;
+    let r2 = import_antennapod_db(&db, v2.path(), false).await.unwrap();
+    assert_eq!(r2.episodes_updated, 1, "newer playback after Abandoned edit must import");
+    let ep1_after = db.items().get(&ep1.id).await.unwrap().unwrap();
+    assert!(!ep1_after.is_finished);
+    assert!((ep1_after.read_progress - 0.7).abs() < 1e-6);
+
+    // 3. Delete feed preserving catalog history, re-import V2 twice -> Run 2 has 0 mutations & 0 clock advance!
+    assert!(db.feeds().delete(&seeded_feed.id).await.unwrap());
+    let re1 = import_antennapod_db(&db, v2.path(), false).await.unwrap();
+    assert_eq!(re1.feeds_created, 1);
+    let seq_before: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let re2 = import_antennapod_db(&db, v2.path(), false).await.unwrap();
+    let seq_after: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(re2.feeds_created, 0);
+    assert_eq!(re2.feeds_updated, 0);
+    assert_eq!(re2.episodes_created, 0);
+    assert_eq!(re2.episodes_updated, 0);
+    assert_eq!(seq_after, seq_before);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_antennapod_precommit_audit_regressions() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+
+    // 1. Cross-feed shared URL: Feed A already owns the URL with a real GUID, Feed B imports a
+    //    GUID-less AntennaPod episode with the same URL, then live RSS polls Feed B with a real
+    //    <guid> -> must upgrade Feed B's episode cleanly (not drop it!) and prune ap-fallback:.
+    let feed_a_url = Url::parse("https://audit-a.example.com/rss.xml").unwrap();
+    let feed_a =
+        db.feeds().create(FeedType::Podcast, &feed_a_url, Some("Audit A"), None).await.unwrap();
+    let rss_a = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel><title>Audit A</title><link>https://audit-a.example.com/</link>
+      <item>
+        <title>Shared Ep A</title>
+        <guid isPermaLink="false">guid-a-1</guid>
+        <link>https://shared-audit.example.com/post</link>
+        <enclosure url="https://cdn.audit-a.example.com/ep1.mp3" length="1000" type="audio/mpeg"/>
+      </item>
+    </channel></rss>"#;
+    let batch_a = crate::ingest::FeedIngester::parse_feed_content_for_url(
+        FeedType::Podcast,
+        rss_a,
+        Some(&feed_a.url),
+        false,
+    )
+    .unwrap();
+    let first_ep_id =
+        db.feeds().record_poll_batch(&feed_a.id, &batch_a).await.unwrap()[0].0.clone();
+
+    let build_single_feed_backup = |feed_url: &str, title: &str, ep_url: &str, finished: bool| {
+        let feed_url = feed_url.to_owned();
+        let title = title.to_owned();
+        let ep_url = ep_url.to_owned();
+        async move {
+            let tmp = NamedTempFile::new().unwrap();
+            let opts = SqliteConnectOptions::new().filename(tmp.path()).create_if_missing(true);
+            let pool =
+                SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+            sqlx::query(
+                "CREATE TABLE Feeds (id INTEGER PRIMARY KEY, title TEXT, download_url TEXT, keep_updated INTEGER DEFAULT 1, state INTEGER DEFAULT 0)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "CREATE TABLE FeedItems (id INTEGER PRIMARY KEY, title TEXT, pubDate INTEGER, read INTEGER, link TEXT, description TEXT, media INTEGER, feed INTEGER, item_identifier TEXT)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "CREATE TABLE FeedMedia (id INTEGER PRIMARY KEY, feeditem INTEGER, download_url TEXT, duration INTEGER, position INTEGER, filesize INTEGER, mime_type TEXT, playback_completion_date INTEGER, last_played_time INTEGER, played_duration INTEGER)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO Feeds VALUES (1, ?, ?, 1, 0)")
+                .bind(&title)
+                .bind(&feed_url)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let (read_val, pos, comp) = if finished {
+                (1_i64, 600_000_i64, 1_700_000_100_000_i64)
+            } else {
+                (-1_i64, 0_i64, 0_i64)
+            };
+            sqlx::query(
+                "INSERT INTO FeedItems VALUES (1, 'Shared Ep B', 1700000000000, ?, ?, '<p>B</p>', 101, 1, NULL)",
+            )
+            .bind(read_val)
+            .bind(&ep_url)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO FeedMedia VALUES (101, 1, 'https://cdn.audit-b.example.com/ep1.mp3', 600000, ?, 1000, 'audio/mpeg', ?, ?, ?)",
+            )
+            .bind(pos)
+            .bind(comp)
+            .bind(comp)
+            .bind(pos)
+            .execute(&pool)
+            .await
+            .unwrap();
+            pool.close().await;
+            tmp
+        }
+    };
+
+    let backup_b = build_single_feed_backup(
+        "https://audit-b.example.com/rss.xml",
+        "Audit B",
+        "https://shared-audit.example.com/post",
+        false,
+    )
+    .await;
+    let rb = import_antennapod_db(&db, backup_b.path(), false).await.unwrap();
+    assert_eq!(rb.feeds_created, 1);
+    assert_eq!(rb.episodes_created, 1);
+    let feed_b = db
+        .feeds()
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|f| f.url.as_str() == "https://audit-b.example.com/rss.xml")
+        .unwrap();
+    let second_ep_id = db.items().list(None, Some(&feed_b.id), None).await.unwrap()[0].id.clone();
+
+    let rss_b_real = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel><title>Audit B</title><link>https://audit-b.example.com/</link>
+      <item>
+        <title>Shared Ep B</title>
+        <guid isPermaLink="false">real-guid-b-1</guid>
+        <link>https://shared-audit.example.com/post</link>
+        <enclosure url="https://cdn.audit-b.example.com/ep1.mp3" length="1000" type="audio/mpeg"/>
+      </item>
+    </channel></rss>"#;
+    let batch_b = crate::ingest::FeedIngester::parse_feed_content_for_url(
+        FeedType::Podcast,
+        rss_b_real,
+        Some(&feed_b.url),
+        false,
+    )
+    .unwrap();
+    let polled_b = db.feeds().record_poll_batch(&feed_b.id, &batch_b).await.unwrap();
+    assert!(
+        polled_b.is_empty(),
+        "live RSS poll must match and upgrade Feed B's ap-fallback episode"
+    );
+    let ep_b_guids: Vec<String> = sqlx::query_scalar(
+        "SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = 'feed_guid'",
+    )
+    .bind(&second_ep_id)
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(ep_b_guids, vec![format!("{}:real-guid-b-1", feed_b.id)]);
+
+    // 2. Simulcast sibling consumed in Roche + unplayed AntennaPod re-import -> untouched sibling
+    //    (second_ep_id) MUST stay Unread with progress 0.0 and zero mutations!
+    db.simulcast()
+        .link_entries(
+            &first_ep_id,
+            &second_ep_id,
+            roche_core::simulcast::EntryLinkOrigin::Manual,
+            None,
+        )
+        .await
+        .unwrap();
+    db.catalog()
+        .log_consumption(&first_ep_id, ConsumptionStatus::Consumed, None, None)
+        .await
+        .unwrap();
+    let rb_again = import_antennapod_db(&db, backup_b.path(), false).await.unwrap();
+    assert_eq!(rb_again.episodes_updated, 0);
+    let ep_b_after = db.items().get(&second_ep_id).await.unwrap().unwrap();
+    assert_eq!(ep_b_after.inbox_state, InboxState::Unread);
+    assert!(ep_b_after.read_progress.abs() < 1e-6);
+
+    // 3. Non-deterministic-ID feed (URL migrated) deleted preserving history, then re-imported
+    //    twice -> must reuse the preserved feed ID with 0 duplicated episodes and 0 Run 2 mutations!
+    let old_c_url = Url::parse("https://old-c.example.com/rss.xml").unwrap();
+    let new_c_url = Url::parse("https://new-c.example.com/rss.xml").unwrap();
+    let feed_c =
+        db.feeds().create(FeedType::Podcast, &old_c_url, Some("Migrated C"), None).await.unwrap();
+    db.feeds()
+        .update_with_options(
+            &feed_c.id,
+            crate::db::UpdateFeedParams { url: Some(&new_c_url), ..Default::default() },
+        )
+        .await
+        .unwrap();
+    assert_ne!(feed_c.id, roche_core::identity::deterministic_feed_id(new_c_url.as_str()));
+
+    let backup_c = build_single_feed_backup(
+        new_c_url.as_str(),
+        "Migrated C",
+        "https://new-c.example.com/ep1",
+        true,
+    )
+    .await;
+    let rc1 = import_antennapod_db(&db, backup_c.path(), false).await.unwrap();
+    assert_eq!(rc1.feeds_matched, 1);
+    assert_eq!(rc1.episodes_created, 1);
+    assert!(db.feeds().delete(&feed_c.id).await.unwrap());
+
+    let rc_re1 = import_antennapod_db(&db, backup_c.path(), false).await.unwrap();
+    assert_eq!(rc_re1.feeds_created, 1);
+    assert_eq!(rc_re1.episodes_created, 0, "history-preserved episode must not duplicate");
+    let reattached_c = db
+        .feeds()
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|f| f.url.as_str() == new_c_url.as_str())
+        .unwrap();
+    assert_eq!(reattached_c.id, feed_c.id, "must reuse preserved non-deterministic feed ID");
+    let seq_before_c: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let rc_re2 = import_antennapod_db(&db, backup_c.path(), false).await.unwrap();
+    let seq_after_c: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(rc_re2.feeds_created, 0);
+    assert_eq!(rc_re2.feeds_updated, 0);
+    assert_eq!(rc_re2.episodes_created, 0);
+    assert_eq!(rc_re2.episodes_updated, 0);
+    assert_eq!(seq_after_c, seq_before_c);
 }

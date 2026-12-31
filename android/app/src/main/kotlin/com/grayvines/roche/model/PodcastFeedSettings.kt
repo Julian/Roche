@@ -148,10 +148,16 @@ internal fun CoreVolumeBoost.toDomain(): VolumeBoost =
         CoreVolumeBoost.HEAVY_BOOST -> VolumeBoost.HEAVY_BOOST
     }
 
+internal fun roundPlaybackSpeedForFfi(raw: Float?): Double? {
+    val value = raw?.toDouble()?.takeIf(Double::isFinite) ?: return null
+    val clamped = value.coerceIn(MIN_PODCAST_PLAYBACK_SPEED, MAX_PODCAST_PLAYBACK_SPEED)
+    return (clamped * PLAYBACK_SPEED_ROUND_SCALE).roundToLong() / PLAYBACK_SPEED_ROUND_SCALE
+}
+
 internal fun PodcastFeedSettings.toCore(): CorePodcastFeedSettings =
     CorePodcastFeedSettings(
         autoDownloadEpisodes = autoDownloadEpisodes,
-        customPlaybackSpeed = customPlaybackSpeed?.toDouble(),
+        customPlaybackSpeed = roundPlaybackSpeedForFfi(customPlaybackSpeed),
         skipIntroSecs = skipIntroSecs.toLong(),
         skipEndingSecs = skipEndingSecs.toLong(),
         skipSilence = skipSilence,
@@ -179,12 +185,8 @@ internal fun CorePodcastFeedSettings.toDomain(): PodcastFeedSettings =
 fun PodcastFeedSettings.normalized(): PodcastFeedSettings =
     podcastSanitizeFeedSettings(toCore()).toDomain()
 
-internal fun sanitizePodcastPlaybackSpeed(raw: Float?): Float? {
-    val value = raw?.toDouble()?.takeIf(Double::isFinite) ?: return null
-    val clamped = value.coerceIn(MIN_PODCAST_PLAYBACK_SPEED, MAX_PODCAST_PLAYBACK_SPEED)
-    return ((clamped * PLAYBACK_SPEED_ROUND_SCALE).roundToLong() / PLAYBACK_SPEED_ROUND_SCALE)
-        .toFloat()
-}
+internal fun sanitizePodcastPlaybackSpeed(raw: Float?): Float? =
+    roundPlaybackSpeedForFfi(raw)?.toFloat()
 
 internal fun sanitizePodcastSkipSeconds(raw: Int): Int = raw.coerceIn(0, MAX_PODCAST_SKIP_SECONDS)
 

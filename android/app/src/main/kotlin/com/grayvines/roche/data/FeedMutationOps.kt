@@ -1,6 +1,7 @@
 package com.grayvines.roche.data
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
+import com.grayvines.roche.core.FeedSettingKeys
 import com.grayvines.roche.core.LocalMutationNotifier
 import com.grayvines.roche.core.RocheLog
 import com.grayvines.roche.core.canonicalizeSyncUrl
@@ -30,6 +31,7 @@ import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.TombstoneEntity
 import com.grayvines.roche.data.local.deleteFeedPreservingHistory
+import com.grayvines.roche.data.local.stampFeedUserEditedSettingsInTx
 import com.grayvines.roche.data.local.updateFeedActiveGraph
 import com.grayvines.roche.data.local.updateFeedShowInInboxGraph
 import com.grayvines.roche.data.local.updateFeedSiteUrlIfMissingInTx
@@ -359,6 +361,15 @@ private suspend fun upsertActiveSubscriptionLocked(
             hlcOverride = hlc,
             nodeId = spec.nodeId,
         )
+        val stampedFields = collectSubscriptionEditedSettingFields(existingLocal, entity, spec)
+        if (stampedFields.isNotEmpty()) {
+            dao.stampFeedUserEditedSettingsInTx(
+                feedId = entity.id,
+                fields = stampedFields,
+                markDirty = isPublic,
+                nodeId = spec.nodeId,
+            )
+        }
     }
     val outcome =
         if (existingLocal == null) {
@@ -372,6 +383,27 @@ private suspend fun upsertActiveSubscriptionLocked(
         entityToPoll = if (existingLocal == null || spec.hasPrefetchedBatch) entity else null,
         outcome = outcome,
     )
+}
+
+private fun collectSubscriptionEditedSettingFields(
+    existingLocal: FeedRow?,
+    entity: FeedRow,
+    spec: FeedSubscriptionSpec,
+): List<String> = buildList {
+    if (
+        existingLocal != null &&
+            spec.explicitTitleOverride != null &&
+            entity.title != existingLocal.title
+    ) {
+        add(FeedSettingKeys.FEED_TITLE)
+    }
+    if (
+        existingLocal == null &&
+            spec.explicitFeedType == FeedType.RSS &&
+            entity.feedType == FeedType.RSS.wireValue
+    ) {
+        add(FeedSettingKeys.FEED_TYPE)
+    }
 }
 
 private suspend fun resolveFeedSubscriptionTarget(
@@ -532,6 +564,7 @@ private suspend fun applyReactivatedTitleInTx(
             cleanTitle = nextTitle,
             markDirty = syncable,
             nodeId = spec.nodeId,
+            recordUserEdit = spec.explicitTitleOverride != null,
         )
     }
     return nextTitle

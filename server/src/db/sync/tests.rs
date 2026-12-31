@@ -13182,3 +13182,387 @@ async fn test_peer_sync_feed_type_reclassification_and_created_at_convergence() 
         "same-batch explicit item update clearing audio_url must not be clobbered by deferred reclassification"
     );
 }
+
+#[tokio::test]
+async fn test_peer_sync_user_edited_feed_settings_converges_without_echo_and_protects_antennapod_reimport()
+ {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://sync-protected.example.com/rss.xml").unwrap();
+    let feed =
+        db.feeds().create(FeedType::Podcast, &feed_url, Some("Sync Pod"), None).await.unwrap();
+
+    // Server edits custom_playback_speed -> stamps user_edited_feed_settings: ["custom_playback_speed"]
+    let speed_patch = roche_core::domain::PodcastFeedSettingsPatch {
+        custom_playback_speed: Some(Some(1.75)),
+        ..Default::default()
+    };
+    db.feeds()
+        .update_with_options(
+            &feed.id,
+            UpdateFeedParams { podcast_settings: Some(&speed_patch), ..Default::default() },
+        )
+        .await
+        .unwrap();
+
+    let now = crate::util::clock::now_utc();
+    let newer_hlc =
+        HlcTimestamp::from_datetime(now + SignedDuration::from_secs(10), "peer-b").encode();
+
+    // Peer B concurrently edited skip_intro_secs (higher HLC, only knows ["skip_intro_secs"])
+    let mut incoming_entry = make_feed_sync_entry(
+        &feed.id,
+        feed_url.as_str(),
+        FeedType::Podcast,
+        Some("Sync Pod"),
+        None,
+        true,
+        None,
+        None,
+        &newer_hlc,
+    );
+    incoming_entry.metadata = Some(serde_json::json!({
+        "user_edited_feed_settings": ["skip_intro_secs", "unknown_ignored_field", "skip_intro_secs"]
+    }));
+    if let Some(ref mut fs) = incoming_entry.feed_source {
+        fs.skip_intro_secs = Some(0);
+        fs.custom_playback_speed = Some(1.75);
+    }
+
+    let (resp1, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            since_seq: 0,
+            client_hlc: Some(newer_hlc.clone()),
+            entries: vec![incoming_entry],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+
+    // Server's entry metadata must now hold the sorted, sanitized union of BOTH peers' edits,
+    // AND resp1 must echo that converged union back to Peer B.
+    let raw_meta: String = sqlx::query_scalar("SELECT metadata_json FROM entries WHERE id = ?")
+        .bind(&feed.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let protected = roche_core::crdt::extract_user_edited_feed_settings(&raw_meta);
+    assert_eq!(protected, vec!["custom_playback_speed", "skip_intro_secs"]);
+    let resp1_feed = resp1
+        .entries
+        .iter()
+        .find(|e| e.id == feed.id)
+        .expect("resp1 must carry converged union back to Peer B");
+    let resp1_meta =
+        serde_json::to_string(resp1_feed.metadata.as_ref().expect("feed metadata")).unwrap();
+    assert_eq!(
+        roche_core::crdt::extract_user_edited_feed_settings(&resp1_meta),
+        vec!["custom_playback_speed", "skip_intro_secs"]
+    );
+
+    // 1. Same-HLC echo must NOT advance sync_clock and must NOT re-emit entries.
+    let seq_before_echo: i64 =
+        sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    let make_full_converged = |hlc: &str, protected_fields: &[&str]| {
+        let mut entry = make_feed_sync_entry(
+            &feed.id,
+            feed_url.as_str(),
+            FeedType::Podcast,
+            Some("Sync Pod"),
+            None,
+            true,
+            None,
+            None,
+            hlc,
+        );
+        entry.metadata = Some(serde_json::json!({
+            "user_edited_feed_settings": protected_fields
+        }));
+        if let Some(ref mut fs) = entry.feed_source {
+            fs.show_in_inbox = Some(true);
+            fs.auto_download_episodes = Some(false);
+            fs.custom_playback_speed = Some(1.75);
+            fs.skip_intro_secs = Some(0);
+            fs.skip_ending_secs = Some(0);
+            fs.volume_boost = Some("default".to_owned());
+            fs.new_episodes_action = Some(roche_core::domain::NewEpisodesAction::Inbox);
+            fs.include_filter = Some(String::new());
+            fs.exclude_filter = Some(String::new());
+        }
+        entry
+    };
+
+    let (resp_same, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            since_seq: resp1.sync_seq,
+            client_hlc: Some(newer_hlc.clone()),
+            entries: vec![make_full_converged(
+                &newer_hlc,
+                &["custom_playback_speed", "skip_intro_secs"],
+            )],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let seq_after_same: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(seq_after_same, seq_before_echo, "same-HLC echo must not advance sync_clock");
+    assert!(resp_same.entries.is_empty());
+
+    // 2. Strictly newer clean HLC with converged union exercises is_clean_echo /
+    //    feed_echo_fields_match -> accepted for other peers, NOT echoed back to sender!
+    let even_newer_hlc =
+        HlcTimestamp::from_datetime(now + SignedDuration::from_secs(20), "peer-b").encode();
+    let (resp_newer_clean, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            since_seq: resp_same.sync_seq,
+            omit_unchanged_echo: true,
+            client_hlc: Some(even_newer_hlc.clone()),
+            entries: vec![make_full_converged(
+                &even_newer_hlc,
+                &["custom_playback_speed", "skip_intro_secs"],
+            )],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        resp_newer_clean.entries.is_empty(),
+        "strictly newer clean converged echo must be suppressed"
+    );
+
+    // 3. Strictly newer HLC missing a protected field from the server union must NOT be treated
+    //    as a clean echo — server must echo the converged union back even with omit_unchanged_echo!
+    let stale_subset_hlc =
+        HlcTimestamp::from_datetime(now + SignedDuration::from_secs(30), "peer-b").encode();
+    let (resp_subset, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            since_seq: resp_newer_clean.sync_seq,
+            omit_unchanged_echo: true,
+            client_hlc: Some(stale_subset_hlc.clone()),
+            entries: vec![make_full_converged(&stale_subset_hlc, &["skip_intro_secs"])],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+    let echoed_feed = resp_subset
+        .entries
+        .iter()
+        .find(|e| e.id == feed.id)
+        .expect("subset metadata push must echo converged union back");
+    let echoed_meta =
+        serde_json::to_string(echoed_feed.metadata.as_ref().expect("echoed metadata")).unwrap();
+    assert_eq!(
+        roche_core::crdt::extract_user_edited_feed_settings(&echoed_meta),
+        vec!["custom_playback_speed", "skip_intro_secs"]
+    );
+
+    // Now import an AntennaPod backup containing non-default speed=1.25 and skip_intro=45 ->
+    // NEITHER protected field may be overwritten (while non-protected skip_ending=30 CAN be backfilled)!
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    {
+        let opts =
+            sqlx::sqlite::SqliteConnectOptions::new().filename(tmp.path()).create_if_missing(true);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE Feeds (
+                id INTEGER PRIMARY KEY, title TEXT, download_url TEXT,
+                feed_playback_speed REAL, feed_skip_intro INTEGER, feed_skip_ending INTEGER,
+                keep_updated INTEGER DEFAULT 1, state INTEGER DEFAULT 0
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("CREATE TABLE FeedItems (id INTEGER PRIMARY KEY, feed INTEGER, title TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO Feeds VALUES (1, 'Sync Pod', ?, 1.25, 45, 30, 1, 0)")
+            .bind(feed_url.as_str())
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+
+    let report =
+        crate::import_antennapod::import_antennapod_db(&db, tmp.path(), false).await.unwrap();
+    assert_eq!(report.feeds_matched, 1);
+    assert_eq!(report.feeds_updated, 1);
+    let after = db.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(after.podcast_settings.custom_playback_speed, Some(1.75));
+    assert_eq!(after.podcast_settings.skip_intro_secs, 0);
+    assert_eq!(after.podcast_settings.skip_ending_secs, 30);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_peer_sync_antennapod_fallback_guid_upgrade_and_no_resurrection() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let feed_url = Url::parse("https://fb-sync.example.com/rss.xml").unwrap();
+    let feed = db.feeds().create(FeedType::Podcast, &feed_url, Some("FB Pod"), None).await.unwrap();
+
+    // Seed E1 with a real RSS <guid> and E2 via AntennaPod without a GUID (ap-fallback:).
+    let rss = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel><title>FB Pod</title><link>https://fb-sync.example.com/</link>
+      <item>
+        <title>Ep Real</title>
+        <guid isPermaLink="false">real-guid-1</guid>
+        <link>https://fb-sync.example.com/ep1</link>
+        <enclosure url="https://cdn.fb-sync.example.com/ep1.mp3" length="1000" type="audio/mpeg"/>
+      </item>
+    </channel></rss>"#;
+    let batch = crate::ingest::FeedIngester::parse_feed_content_for_url(
+        FeedType::Podcast,
+        rss,
+        Some(&feed.url),
+        false,
+    )
+    .unwrap();
+    let ep1_id = db.feeds().record_poll_batch(&feed.id, &batch).await.unwrap()[0].0.clone();
+
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    {
+        let opts =
+            sqlx::sqlite::SqliteConnectOptions::new().filename(tmp.path()).create_if_missing(true);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE Feeds (id INTEGER PRIMARY KEY, title TEXT, download_url TEXT, keep_updated INTEGER DEFAULT 1, state INTEGER DEFAULT 0)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE FeedItems (id INTEGER PRIMARY KEY, title TEXT, pubDate INTEGER, read INTEGER, link TEXT, description TEXT, media INTEGER, feed INTEGER, item_identifier TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO Feeds VALUES (1, 'FB Pod', ?, 1, 0)")
+            .bind(feed_url.as_str())
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO FeedItems VALUES (1, 'Ep Fallback', 1700000000000, -1, 'https://fb-sync.example.com/ep2', '<p>2</p>', NULL, 1, NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+    crate::import_antennapod::import_antennapod_db(&db, tmp.path(), false).await.unwrap();
+    let items = db.items().list(None, Some(&feed.id), None).await.unwrap();
+    let ep2 = items.iter().find(|i| i.title == "Ep Fallback").unwrap().clone();
+
+    let now = crate::util::clock::now_utc();
+    let hlc1 = HlcTimestamp::from_datetime(now + SignedDuration::from_secs(10), "peer-b").encode();
+    let seq_before: i64 = sqlx::query_scalar("SELECT current_seq FROM sync_clock WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+
+    // Direction 1: Peer pushes stale ap-fallback: onto E1 (which already owns real-guid-1) with
+    // omit_unchanged_echo=true -> ap-fallback: MUST be rejected AND server must echo E1 back!
+    let stale_ep1 = SyncEntryRecord {
+        id: ep1_id.clone(),
+        kind: EntryKind::PodcastEpisode,
+        title: "Ep Real".to_owned(),
+        creators: Vec::new(),
+        url: Some("https://fb-sync.example.com/ep1".to_owned()),
+        published_at: None,
+        release_year: None,
+        summary: None,
+        thumbnail_url: None,
+        metadata: None,
+        identifiers: vec![crate::db::EntryIdentifier {
+            scheme: roche_core::identity::SCHEME_FEED_GUID.to_owned(),
+            value: format!("{}:ap-fallback:0000111122223333", feed.id),
+        }],
+        merged_into_id: None,
+        created_at: None,
+        updated_at: Some(now + SignedDuration::from_secs(10)),
+        hlc: hlc1.clone(),
+        content: None,
+        state: None,
+        collection_spec: None,
+        feed_source: None,
+    };
+
+    // Direction 2: Peer pushes real-guid-2 onto E2 (which currently owns ap-fallback:) ->
+    // real-guid-2 MUST replace & prune ap-fallback: in DB and Pass1bCache!
+    let upgraded_ep2 = SyncEntryRecord {
+        id: ep2.id.clone(),
+        kind: EntryKind::PodcastEpisode,
+        title: "Ep Fallback".to_owned(),
+        creators: Vec::new(),
+        url: Some("https://fb-sync.example.com/ep2".to_owned()),
+        published_at: None,
+        release_year: None,
+        summary: None,
+        thumbnail_url: None,
+        metadata: None,
+        identifiers: vec![crate::db::EntryIdentifier {
+            scheme: roche_core::identity::SCHEME_FEED_GUID.to_owned(),
+            value: format!("{}:real-guid-2", feed.id),
+        }],
+        merged_into_id: None,
+        created_at: None,
+        updated_at: Some(now + SignedDuration::from_secs(10)),
+        hlc: hlc1.clone(),
+        content: None,
+        state: None,
+        collection_spec: None,
+        feed_source: None,
+    };
+
+    let (resp, _) = db
+        .sync()
+        .merge_peer_state(&PeerSyncRequest {
+            peer_id: "peer-b".to_owned(),
+            since_seq: seq_before,
+            omit_unchanged_echo: true,
+            client_hlc: Some(hlc1),
+            entries: vec![stale_ep1, upgraded_ep2],
+            ..PeerSyncRequest::default()
+        })
+        .await
+        .unwrap();
+
+    let ep1_guids: Vec<String> = sqlx::query_scalar(
+        "SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = 'feed_guid'",
+    )
+    .bind(&ep1_id)
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(ep1_guids, vec![format!("{}:real-guid-1", feed.id)]);
+    assert!(
+        resp.entries.iter().any(|e| e.id == ep1_id),
+        "rejected stale ap-fallback: push must echo clean real GUID back"
+    );
+
+    let ep2_guids: Vec<String> = sqlx::query_scalar(
+        "SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = 'feed_guid'",
+    )
+    .bind(&ep2.id)
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(ep2_guids, vec![format!("{}:real-guid-2", feed.id)]);
+}

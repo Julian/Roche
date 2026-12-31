@@ -439,6 +439,13 @@ impl Pass1bCache {
         scheme: String,
         val: String,
     ) {
+        if scheme == roche_core::identity::SCHEME_FEED_GUID
+            && !roche_core::feeds::is_antennapod_fallback_feed_guid(&val)
+            && let Some((feed_id, _)) = val.split_once(':')
+            && !feed_id.is_empty()
+        {
+            self.evict_fallback_feed_guids(entry_id, feed_id);
+        }
         self.prefetched_ident_lookups.entry(scheme.clone()).or_default().insert(val.clone());
         self.ident_owners
             .entry(scheme.clone())
@@ -451,6 +458,35 @@ impl Pass1bCache {
                 .entry(scheme)
                 .or_default()
                 .insert(val);
+        }
+    }
+
+    fn evict_fallback_feed_guids(&mut self, entry_id: &str, feed_id: &str) {
+        let scheme = roche_core::identity::SCHEME_FEED_GUID;
+        let prefix = format!("{feed_id}:ap-fallback:");
+        let mut evicted: Vec<String> = Vec::new();
+        if let Some(vals) = self.owned_idents.get_mut(entry_id).and_then(|m| m.get_mut(scheme)) {
+            vals.retain(|v| {
+                let stale = v.starts_with(&prefix);
+                if stale {
+                    evicted.push(v.clone());
+                }
+                !stale
+            });
+        }
+        if let Some(owners) = self.ident_owners.get_mut(scheme) {
+            owners.retain(|v, owner| {
+                let stale = owner == entry_id && v.starts_with(&prefix);
+                if stale {
+                    evicted.push(v.clone());
+                }
+                !stale
+            });
+        }
+        if let Some(lookups) = self.prefetched_ident_lookups.get_mut(scheme) {
+            for v in evicted {
+                lookups.remove(&v);
+            }
         }
     }
 

@@ -619,27 +619,16 @@ impl FeedRepo<'_> {
             }
             return Ok(None);
         }
-        let Some(cand) = resolve_dedup_entry_id(
+        entries_core::resolve_non_conflicting_dedup_entry_id_in_tx(
             &mut *conn,
             &keys.det_id,
             &keys.canon_url,
             keys.arxiv_id.as_deref(),
-        )
-        .await?
-        else {
-            return Ok(None);
-        };
-        if entries_core::entry_has_conflicting_feed_guid_in_tx(
-            &mut *conn,
-            &cand,
             feed_id,
             keys.feed_guid_val.as_deref(),
+            None,
         )
-        .await?
-        {
-            return Ok(None);
-        }
-        Ok(Some(cand))
+        .await
     }
 
     async fn link_entry_to_feed_in_tx(

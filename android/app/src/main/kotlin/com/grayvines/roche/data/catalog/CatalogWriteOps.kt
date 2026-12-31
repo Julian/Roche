@@ -178,6 +178,7 @@ internal suspend fun deleteConsumedLogsInDao(
             ConsumptionStatus.fromWireValue(it.status) == ConsumptionStatus.CONSUMED
         }
     if (consumedLogs.isEmpty()) return 0
+    val autoDeletedIds = consumedLogs.mapTo(HashSet()) { it.id }
     for (log in consumedLogs) {
         val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
         dao.deleteConsumptionLogById(log.id)
@@ -191,7 +192,30 @@ internal suspend fun deleteConsumedLogsInDao(
             )
         )
     }
+    recordAutoUnfinishTombstoneIfSafeInTx(dao, resolvedId, autoDeletedIds, nowIso, nodeId)
     return consumedLogs.size
+}
+
+internal suspend fun recordAutoUnfinishTombstoneIfSafeInTx(
+    dao: RocheDao,
+    entryId: String,
+    alreadyTombstonedIds: Set<String>,
+    nowIso: String,
+    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
+) {
+    val autoLogId = deterministicAutoLogId(entryId)
+    if (autoLogId in alreadyTombstonedIds) return
+    if (dao.getConsumptionLogById(autoLogId) != null) return
+    val hlc = PersistedHlcClock.tickInTx(dao, nodeId)
+    dao.upsertTombstone(
+        TombstoneEntity(
+            entityType = TOMBSTONE_ENTITY_CONSUMPTION_LOG,
+            naturalKey = autoLogId,
+            deletedAt = nowIso,
+            hlc = hlc,
+            isLocalDirty = true,
+        )
+    )
 }
 
 internal suspend fun deleteRecentAutoLogInDao(
@@ -232,7 +256,11 @@ internal suspend fun deleteRecentAutoLogInDao(
             isLocalDirty = true,
         )
     )
-    return true to (consumedLogs.size > 1)
+    val hasRemaining = consumedLogs.size > 1
+    if (!hasRemaining) {
+        recordAutoUnfinishTombstoneIfSafeInTx(dao, resolvedId, setOf(target.id), nowIso, nodeId)
+    }
+    return true to hasRemaining
 }
 
 internal suspend fun upsertEntryInDao(

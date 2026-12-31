@@ -357,6 +357,7 @@ impl FeedService<'_> {
                     show_in_inbox,
                     thumbnail_url: discovered_avatar.as_deref(),
                     podcast_settings: validated_podcast_settings.as_ref(),
+                    skip_user_title_edit_tracking: discovered_title.is_some(),
                 },
             )
             .await?

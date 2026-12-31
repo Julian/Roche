@@ -368,6 +368,17 @@ interface CatalogEntryDao {
     )
     suspend fun deleteEntryIdentifier(entryId: String, scheme: String, value: String)
 
+    @Query(
+        "DELETE FROM entry_identifiers " +
+            "WHERE entryId = :entryId AND scheme = 'feed_guid' " +
+            "AND value >= :prefixInclusive AND value < :prefixExclusive"
+    )
+    suspend fun deleteFeedGuidsInRange(
+        entryId: String,
+        prefixInclusive: String,
+        prefixExclusive: String,
+    ): Int
+
     @Query("UPDATE entry_identifiers SET entryId = :newEntryId WHERE entryId = :oldEntryId")
     suspend fun repointIdentifiersToEntry(oldEntryId: String, newEntryId: String)
 

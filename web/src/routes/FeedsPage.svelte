@@ -274,11 +274,13 @@
     preserveOpenDrafts?: boolean;
     forceRefreshDraftId?: string;
     force?: boolean;
-  }): Promise<void> {
+  }): Promise<boolean> {
     const force = opts?.force ?? true;
     const prefsSnap = feedPrefs.captureSyncSnapshot();
+    let loaded = false;
     await feedsFetch.run((signal) => fetchFeedsList({ signal, force }), {
       onSuccess: (res) => {
+        loaded = true;
         feeds = res.feeds;
         feedTitlePlain = res.title_plain ?? {};
         feedFavicons = res.favicon_candidates ?? {};
@@ -303,6 +305,7 @@
         feedsLoaded = true;
       },
     });
+    return loaded;
   }
 
   $effect(() => {
@@ -698,13 +701,41 @@
     refresh.invalidateData();
     revisionWatcher.sync();
     void refresh.syncUnread();
-    if (report.queue_items_restored > 0 || report.finished_logged > 0) {
+    if (
+      report.queue_items_restored > 0 ||
+      report.finished_logged > 0 ||
+      report.episodes_updated > 0
+    ) {
       void audioQueue.load(true);
     }
     if (opts.background && report.feeds_created > 0) {
       refresh.startPolling();
     }
-    await loadFeeds({ preserveOpenDrafts: report.feeds_updated === 0 });
+    const loaded = await loadFeeds({ preserveOpenDrafts: report.feeds_updated === 0 });
+    if (feedsFetch.destroyed) {
+      if (report.feeds_created > 0 || report.feeds_updated > 0) {
+        void feedPrefs.load(true).then(() => {
+          if (report.feeds_updated > 0) {
+            const activeFeedId = player.track?.feedId;
+            const pref = feedPrefs.get(activeFeedId);
+            if (activeFeedId && pref) {
+              player.syncSkipEndingSetting(activeFeedId, pref.skip_ending_secs);
+              player.syncVolumeBoostSetting(activeFeedId, pref.volume_boost);
+            }
+          }
+        });
+      }
+      return;
+    }
+    if (!loaded || feedsFetch.error) return;
+    if (report.feeds_updated > 0) {
+      for (const feed of feeds) {
+        if (feed.feed_type === 'podcast') {
+          player.syncSkipEndingSetting(feed.id, feed.skip_ending_secs ?? 0);
+          player.syncVolumeBoostSetting(feed.id, feed.volume_boost ?? null);
+        }
+      }
+    }
   }
 
   async function copyText(text: string): Promise<void> {

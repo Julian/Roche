@@ -16,15 +16,19 @@ mod youtube_browse;
 pub(crate) mod youtube_html;
 
 pub use antennapod::{
-    ANTENNAPOD_SQLITE_MAGIC, AntennaPodImportReport, MAX_ANTENNAPOD_CHAPTERS,
-    MAX_ANTENNAPOD_CHAPTERS_PER_ITEM, MAX_ANTENNAPOD_DB_BYTES, MAX_ANTENNAPOD_FEED_DESC_CHARS,
-    MAX_ANTENNAPOD_FEEDS, MAX_ANTENNAPOD_ITEM_DESC_CHARS, MAX_ANTENNAPOD_ITEMS,
-    MAX_ANTENNAPOD_QUEUE_ITEMS, MAX_ANTENNAPOD_SCHEMA_SQL_CHARS, MAX_ANTENNAPOD_SHORT_TEXT_CHARS,
-    MAX_ANTENNAPOD_TINY_TEXT_CHARS, MAX_ANTENNAPOD_TOTAL_TEXT_BYTES, MAX_ANTENNAPOD_URL_CHARS,
-    MIN_ANTENNAPOD_DB_BYTES, MappedAntennaPodEpisode, MappedAntennaPodEpisodeOutcome,
-    MappedAntennaPodFeed, MappedAntennaPodFeedOutcome, RawAntennaPodEpisode, RawAntennaPodFeed,
-    count_antennapod_queue_changes, is_plain_sqlite_table_ddl, map_antennapod_episode,
-    map_antennapod_feed, merge_antennapod_feed_settings, merge_antennapod_queue_order,
+    ANTENNAPOD_FALLBACK_GUID_PREFIX, ANTENNAPOD_SQLITE_MAGIC, AntennaPodImportReport,
+    MAX_ANTENNAPOD_CHAPTERS, MAX_ANTENNAPOD_CHAPTERS_PER_ITEM, MAX_ANTENNAPOD_DB_BYTES,
+    MAX_ANTENNAPOD_FEED_DESC_CHARS, MAX_ANTENNAPOD_FEEDS, MAX_ANTENNAPOD_ITEM_DESC_CHARS,
+    MAX_ANTENNAPOD_ITEMS, MAX_ANTENNAPOD_QUEUE_ITEMS, MAX_ANTENNAPOD_SCHEMA_SQL_CHARS,
+    MAX_ANTENNAPOD_SHORT_TEXT_CHARS, MAX_ANTENNAPOD_TINY_TEXT_CHARS,
+    MAX_ANTENNAPOD_TOTAL_TEXT_BYTES, MAX_ANTENNAPOD_URL_CHARS, MIN_ANTENNAPOD_DB_BYTES,
+    MappedAntennaPodEpisode, MappedAntennaPodEpisodeOutcome, MappedAntennaPodFeed,
+    MappedAntennaPodFeedOutcome, RawAntennaPodEpisode, RawAntennaPodFeed,
+    antennapod_fallback_episode_guid, antennapod_feed_guid_sets_conflict,
+    antennapod_has_conflicting_feed_guid, count_antennapod_queue_changes,
+    is_antennapod_fallback_feed_guid, is_plain_sqlite_table_ddl, map_antennapod_episode,
+    map_antennapod_feed, merge_antennapod_feed_settings,
+    merge_antennapod_feed_settings_with_protected, merge_antennapod_queue_order,
     validate_antennapod_db_header,
 };
 use anyhow::Result;
@@ -43,7 +47,7 @@ pub use html_discovery::{
 };
 pub use opml::{OpmlDocument, OpmlExportEntry, export_opml_xml};
 pub use podcast::{
-    PodcastChapter, PodcastEpisodeMeta, backfill_podcast_metadata_json,
+    MAX_CHAPTER_START_MS, PodcastChapter, PodcastEpisodeMeta, backfill_podcast_metadata_json,
     backfill_podcast_metadata_json_with_progress, extract_podcast_metadata_from_json_str,
     extract_podcast_metadata_from_value, merge_podcast_metadata_json,
     parse_chapters_from_episode_notes, parse_podcast_json_chapters,

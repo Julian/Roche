@@ -14,6 +14,8 @@ import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.remote.SyncEntryRecordDto
 import com.grayvines.roche.model.EntryKind
 import uniffi.roche_core.EditMergeAuthority
+import uniffi.roche_core_ffi.antennapodFeedGuidSetsConflictFfi
+import uniffi.roche_core_ffi.antennapodIsFallbackGuid
 
 private val EDITABLE_IDENT_SCHEMES = listOf(SCHEME_DOI, SCHEME_ISBN, SCHEME_ARXIV)
 
@@ -394,6 +396,26 @@ private fun reconcileWorkIdentRemovalsInBatch(
     }
 }
 
+private fun feedGuidPrefixOrNull(feedGuidValue: String): String? =
+    feedGuidValue.indexOf(':').takeIf { it > 0 }?.let { feedGuidValue.substring(0, it + 1) }
+
+private fun isStaleFallbackOnlyUpgrade(
+    incomingGuids: Set<String>,
+    incomingRealPrefixes: Set<String>,
+    ownerIdents: List<EntryIdentifierEntity>?,
+): Boolean {
+    if (incomingGuids.isEmpty() || incomingRealPrefixes.isNotEmpty()) return false
+    val existingRealPrefixes =
+        ownerIdents
+            .orEmpty()
+            .filter { it.scheme == SCHEME_FEED_GUID && !antennapodIsFallbackGuid(it.value) }
+            .mapNotNull { feedGuidPrefixOrNull(it.value) }
+            .toSet()
+    return incomingGuids.all { g ->
+        antennapodIsFallbackGuid(g) && feedGuidPrefixOrNull(g) in existingRealPrefixes
+    }
+}
+
 private fun pruneRepairedPodcastIdentsInBatch(
     owner: String,
     pre: PreprocessedWorkEntry,
@@ -401,18 +423,31 @@ private fun pruneRepairedPodcastIdentsInBatch(
     ownerIdents: MutableList<EntryIdentifierEntity>?,
     batch: WorkEntriesBatchState,
 ) {
+    val incomingGuids = extractNormalizedIncomingFeedGuids(pre.normalizedIdents, idRemap)
+    val incomingRealPrefixes =
+        incomingGuids
+            .filterNot(::antennapodIsFallbackGuid)
+            .mapNotNull(::feedGuidPrefixOrNull)
+            .toSet()
+    if (isStaleFallbackOnlyUpgrade(incomingGuids, incomingRealPrefixes, ownerIdents)) return
     val existingHadUrl = ownerIdents?.any { it.scheme == IDENT_SCHEME_URL } == true
     if (existingHadUrl) {
         removeOwnerIdentsByScheme(owner, IDENT_SCHEME_URL, null, ownerIdents, batch)
     }
-    val incomingGuids = extractNormalizedIncomingFeedGuids(pre.normalizedIdents, idRemap)
-    val incomingPrefixes = incomingGuids.mapNotNull { g ->
-        g.indexOf(':').takeIf { it > 0 }?.let { g.substring(0, it + 1) }
-    }
+    val incomingPrefixes = incomingGuids.mapNotNull(::feedGuidPrefixOrNull).toSet()
+    val fallbackOnlyPrefixes =
+        incomingGuids
+            .filter(::antennapodIsFallbackGuid)
+            .mapNotNull(::feedGuidPrefixOrNull)
+            .filterTo(HashSet()) { it !in incomingRealPrefixes }
     val staleGuids =
         ownerIdents
             ?.filter { ident ->
+                val protectedReal =
+                    !antennapodIsFallbackGuid(ident.value) &&
+                        fallbackOnlyPrefixes.any { ident.value.startsWith(it) }
                 ident.scheme == SCHEME_FEED_GUID &&
+                    !protectedReal &&
                     ident.value !in incomingGuids &&
                     (existingHadUrl || incomingPrefixes.any { ident.value.startsWith(it) })
             }
@@ -436,10 +471,55 @@ private fun applyWorkIdentInsertsInBatch(
             blockStalePodcastIdents &&
                 (row.scheme == IDENT_SCHEME_URL ||
                     row.scheme == SCHEME_FEED_GUID && existingOwner != owner)
-        if (!skipStale && existingOwner == null) {
-            batch.entryIdBySchemeValue[key] = row.entryId
-            batch.identsByEntryId.getOrPut(row.entryId) { ArrayList() }.add(row)
-            batch.pendingIdentInserts.add(row)
+        val skipStaleFallback =
+            row.scheme == SCHEME_FEED_GUID &&
+                ownerHasRealFeedGuidForSameFeed(owner, row.value, batch)
+        val ownedAfter =
+            if (!skipStale && !skipStaleFallback && existingOwner == null) {
+                batch.entryIdBySchemeValue[key] = row.entryId
+                batch.identsByEntryId.getOrPut(row.entryId) { ArrayList() }.add(row)
+                batch.pendingIdentInserts.add(row)
+                true
+            } else {
+                existingOwner == owner
+            }
+        if (ownedAfter && row.scheme == SCHEME_FEED_GUID) {
+            pruneStaleFallbackFeedGuidsInBatch(owner, row.value, batch)
+        }
+    }
+}
+
+private fun ownerHasRealFeedGuidForSameFeed(
+    owner: String,
+    feedGuidValue: String,
+    batch: WorkEntriesBatchState,
+): Boolean {
+    val colonIdx = if (antennapodIsFallbackGuid(feedGuidValue)) feedGuidValue.indexOf(':') else -1
+    val feedPrefix = if (colonIdx > 0) feedGuidValue.substring(0, colonIdx + 1) else null
+    return feedPrefix != null &&
+        batch.identsByEntryId[owner].orEmpty().any { ident ->
+            ident.scheme == SCHEME_FEED_GUID &&
+                ident.value.startsWith(feedPrefix) &&
+                !antennapodIsFallbackGuid(ident.value)
+        }
+}
+
+private fun pruneStaleFallbackFeedGuidsInBatch(
+    owner: String,
+    realFeedGuidValue: String,
+    batch: WorkEntriesBatchState,
+) {
+    val colonIdx =
+        if (antennapodIsFallbackGuid(realFeedGuidValue)) -1 else realFeedGuidValue.indexOf(':')
+    val ownerIdents = if (colonIdx > 0) batch.identsByEntryId[owner] else null
+    if (ownerIdents != null) {
+        val fallbackPrefix = "${realFeedGuidValue.substring(0, colonIdx)}:ap-fallback:"
+        val staleValues =
+            ownerIdents
+                .filter { it.scheme == SCHEME_FEED_GUID && it.value.startsWith(fallbackPrefix) }
+                .map { it.value }
+        for (stale in staleValues) {
+            removeOwnerIdentsByScheme(owner, SCHEME_FEED_GUID, stale, ownerIdents, batch)
         }
     }
 }
@@ -710,7 +790,8 @@ private fun hasConflictingFeedGuidInBatch(
             .orEmpty()
             .filter { it.scheme == SCHEME_FEED_GUID }
             .map { it.value }
-    return existingFeedGuids.isNotEmpty() && existingFeedGuids.none { it in incomingFeedGuids }
+    return existingFeedGuids.isNotEmpty() &&
+        antennapodFeedGuidSetsConflictFfi(existingFeedGuids, incomingFeedGuids.toList())
 }
 
 private fun matchIdentOwnerInBatch(

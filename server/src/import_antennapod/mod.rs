@@ -11,7 +11,8 @@ use std::{
 use roche_core::{
     feeds::{
         AntennaPodImportReport, MappedAntennaPodEpisodeOutcome, MappedAntennaPodFeed,
-        MappedAntennaPodFeedOutcome, map_antennapod_episode, map_antennapod_feed,
+        MappedAntennaPodFeedOutcome, antennapod_fallback_episode_guid, map_antennapod_episode,
+        map_antennapod_feed,
     },
     identity::canonicalize_sync_url,
     url_guard::parse_public_url,
@@ -19,7 +20,7 @@ use roche_core::{
 use thiserror::Error;
 
 use crate::{
-    db::{Db, PreparedAntennaPodImport, apply_antennapod_import},
+    db::{Db, PreparedAntennaPodEpisode, PreparedAntennaPodImport, apply_antennapod_import},
     util::clock::now_utc,
 };
 
@@ -35,6 +36,7 @@ pub enum ImportAntennaPodError {
     Join(String),
 }
 
+#[allow(clippy::too_many_lines)]
 fn prepare_backup_sync(backup: reader::ParsedAntennaPodBackup) -> PreparedAntennaPodImport {
     let mut warnings = backup.warnings;
     let mut feeds = Vec::new();
@@ -77,7 +79,7 @@ fn prepare_backup_sync(backup: reader::ParsedAntennaPodBackup) -> PreparedAntenn
         }
     }
 
-    let mut episodes = Vec::new();
+    let mut raw_episodes = Vec::new();
     let mut episodes_skipped = 0usize;
     for mut item_row in backup.items {
         let Some(parent_feed) = feeds_by_id.get(&item_row.feed_id) else {
@@ -101,7 +103,7 @@ fn prepare_backup_sync(backup: reader::ParsedAntennaPodBackup) -> PreparedAntenn
         item_row.raw.fallback_thumbnail_url.clone_from(&parent_feed.thumbnail_url);
         match map_antennapod_episode(&item_row.raw) {
             MappedAntennaPodEpisodeOutcome::Import(boxed) => {
-                episodes.push((item_row.id, item_row.feed_id, *boxed));
+                raw_episodes.push((item_row.id, item_row.feed_id, *boxed));
             }
             MappedAntennaPodEpisodeOutcome::Skip { reason } => {
                 episodes_skipped += 1;
@@ -110,15 +112,51 @@ fn prepare_backup_sync(backup: reader::ParsedAntennaPodBackup) -> PreparedAntenn
         }
     }
 
-    // Mark any episode whose final canonicalized URL still repeats across >1 mapped episode.
+    // Mark any episode whose final canonicalized URL or media URL repeats across >1 mapped episode.
     let mut mapped_url_counts: HashMap<String, usize> = HashMap::new();
-    for (_, _, mapped) in &episodes {
+    let mut media_url_counts: HashMap<String, usize> = HashMap::new();
+    for (_, _, mapped) in &raw_episodes {
         *mapped_url_counts.entry(canonicalize_sync_url(&mapped.url)).or_insert(0) += 1;
+        if let Some(media_url) = mapped.audio_url.as_deref().or(mapped.video_url.as_deref()) {
+            *media_url_counts.entry(canonicalize_sync_url(media_url)).or_insert(0) += 1;
+        }
     }
-    for (_, _, mapped) in &mut episodes {
-        if mapped_url_counts.get(&canonicalize_sync_url(&mapped.url)).copied().unwrap_or(0) > 1 {
+
+    // Compute deterministic fallback GUIDs for GUID-less episodes (occurrence scoped per ap_feed_id).
+    let mut fallback_occurrences: HashMap<(i64, String, String, Option<i64>), usize> =
+        HashMap::new();
+    let mut episodes = Vec::with_capacity(raw_episodes.len());
+    for (ap_item_id, ap_feed_id, mut mapped) in raw_episodes {
+        let canon_url = canonicalize_sync_url(&mapped.url);
+        if mapped_url_counts.get(&canon_url).copied().unwrap_or(0) > 1 {
             mapped.has_shared_url = true;
         }
+        let has_shared_media_url =
+            mapped.audio_url.as_deref().or(mapped.video_url.as_deref()).is_some_and(|u| {
+                media_url_counts.get(&canonicalize_sync_url(u)).copied().unwrap_or(0) > 1
+            });
+        let fallback_guid = if mapped.guid.is_none() {
+            let key =
+                (ap_feed_id, canon_url, mapped.title.trim().to_owned(), mapped.published_at_ms);
+            let occ_entry = fallback_occurrences.entry(key).or_insert(0);
+            let occ = *occ_entry;
+            *occ_entry = occ.saturating_add(1);
+            Some(antennapod_fallback_episode_guid(
+                &mapped.url,
+                &mapped.title,
+                mapped.published_at_ms,
+                occ,
+            ))
+        } else {
+            None
+        };
+        episodes.push(PreparedAntennaPodEpisode {
+            ap_item_id,
+            ap_feed_id,
+            mapped,
+            fallback_guid,
+            has_shared_media_url,
+        });
     }
 
     PreparedAntennaPodImport {

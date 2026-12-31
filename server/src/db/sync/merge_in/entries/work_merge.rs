@@ -1112,7 +1112,7 @@ async fn existing_entry_has_conflicting_feed_guid_in_tx(
     incoming_idents: &[EntryIdentifier],
     cache: &Pass1bCache,
 ) -> Result<bool> {
-    let incoming_guids: HashSet<String> = incoming_idents
+    let incoming_guids: Vec<String> = incoming_idents
         .iter()
         .filter(|i| {
             crate::db::normalize_identifier_scheme(&i.scheme)
@@ -1138,8 +1138,11 @@ async fn existing_entry_has_conflicting_feed_guid_in_tx(
         else {
             return Ok(false);
         };
-        return Ok(!existing_guids.is_empty()
-            && existing_guids.iter().all(|g| !incoming_guids.contains(g.as_str())));
+        let existing_vec: Vec<String> = existing_guids.iter().cloned().collect();
+        return Ok(roche_core::feeds::antennapod_feed_guid_sets_conflict(
+            &existing_vec,
+            &incoming_guids,
+        ));
     }
     let existing_guids: Vec<String> =
         sqlx::query_scalar("SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = ?")
@@ -1147,6 +1150,5 @@ async fn existing_entry_has_conflicting_feed_guid_in_tx(
             .bind(roche_core::identity::SCHEME_FEED_GUID)
             .fetch_all(&mut *tx)
             .await?;
-    Ok(!existing_guids.is_empty()
-        && existing_guids.iter().all(|g| !incoming_guids.contains(g.as_str())))
+    Ok(roche_core::feeds::antennapod_feed_guid_sets_conflict(&existing_guids, &incoming_guids))
 }

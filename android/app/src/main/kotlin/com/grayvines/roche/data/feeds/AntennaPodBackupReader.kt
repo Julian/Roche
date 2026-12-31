@@ -18,6 +18,7 @@ import uniffi.roche_core.RawAntennaPodEpisode
 import uniffi.roche_core.RawAntennaPodFeed
 import uniffi.roche_core_ffi.FfiAntennaPodMappedEpisode
 import uniffi.roche_core_ffi.FfiFeedException
+import uniffi.roche_core_ffi.antennapodFallbackGuid
 import uniffi.roche_core_ffi.antennapodMapEpisode
 import uniffi.roche_core_ffi.antennapodMapFeed
 import uniffi.roche_core_ffi.antennapodValidateDbHeader
@@ -29,6 +30,7 @@ internal const val MAX_ANTENNAPOD_CHAPTERS = 500_000
 internal const val MAX_ANTENNAPOD_CHAPTERS_PER_ITEM = 500
 internal const val MAX_ANTENNAPOD_QUEUE_ITEMS = 2_000
 internal const val MAX_ANTENNAPOD_WARNINGS = 50
+private const val MAX_VALID_CHAPTER_START_MS = 31_536_000_000L
 private const val SQLITE_HEADER_BYTES = 64
 private const val HEX_MASK = 0xFF
 private const val HEX_SHIFT = 4
@@ -54,6 +56,8 @@ internal data class PreparedAntennaPodEpisode(
     val apItemId: Long,
     val apFeedId: Long,
     val mapped: FfiAntennaPodMappedEpisode,
+    val fallbackGuid: String? = null,
+    val hasSharedMediaUrl: Boolean = false,
 )
 
 internal data class PreparedAntennaPodImport(
@@ -230,7 +234,7 @@ private fun readAllBackupTables(ctx: ReadTableContext): ParsedAntennaPodBackup {
 
     val favoriteItemIds = readFavorites(ctx, favSchema.cols)
     val queueItemIds = readQueue(ctx, queueSchema)
-    val (mediaByItem, mediaById) = readFeedMedia(ctx, mediaSchema.cols)
+    val (mediaByItem, mediaById) = readFeedMedia(ctx, mediaSchema)
     val chaptersByItem = readSimpleChapters(ctx, chapterSchema)
     val items =
         readFeedItems(
@@ -277,9 +281,17 @@ private fun readFavorites(ctx: ReadTableContext, favCols: Set<String>): List<Lon
             "${optIntColSql(favCols, COL_FEEDITEM)}, ${optIntColSql(favCols, COL_FEED)} " +
             "FROM Favorites NOT INDEXED LIMIT ${MAX_ANTENNAPOD_ITEMS + 1}"
     val ids = ArrayList<Long>()
+    var seen = 0
     ctx.conn.prepare(sql).use { stmt ->
-        while (stmt.step() && ids.size < MAX_ANTENNAPOD_ITEMS) {
+        while (stmt.step()) {
             ctx.budget.checkRow()
+            seen++
+            if (seen > MAX_ANTENNAPOD_ITEMS) {
+                ctx.warnings.add(
+                    "Favorites exceeded maximum of $MAX_ANTENNAPOD_ITEMS rows and were truncated"
+                )
+                break
+            }
             getOptLong(stmt, 0)?.let(ids::add)
             getOptLong(stmt, 1)?.let(ctx.touchedFeedIds::add)
         }
@@ -323,11 +335,13 @@ private fun readQueue(ctx: ReadTableContext, queueSchema: AntennaPodTableSchema)
 
 private fun readFeedMedia(
     ctx: ReadTableContext,
-    mediaCols: Set<String>,
+    mediaSchema: AntennaPodTableSchema,
 ): Pair<Map<Long, RawFeedMediaRow>, Map<Long, RawFeedMediaRow>> {
+    val mediaCols = mediaSchema.cols
     val byItem = HashMap<Long, RawFeedMediaRow>()
     val byId = HashMap<Long, RawFeedMediaRow>()
     if (mediaCols.isEmpty()) return byItem to byId
+    val orderClause = mediaSchema.orderByIdClause("FeedMedia")
     val sql =
         SQL_SELECT +
             "${defaultIntColSql(mediaCols, COL_ID, 0)}, " +
@@ -340,12 +354,18 @@ private fun readFeedMedia(
             "${optIntColSql(mediaCols, "playback_completion_date")}, " +
             "${optIntColSql(mediaCols, "last_played_time")}, " +
             "${optIntColSql(mediaCols, "played_duration")} " +
-            "FROM FeedMedia NOT INDEXED LIMIT ${MAX_ANTENNAPOD_ITEMS + 1}"
+            "FROM FeedMedia NOT INDEXED $orderClause LIMIT ${MAX_ANTENNAPOD_ITEMS + 1}"
     var count = 0
     ctx.conn.prepare(sql).use { stmt ->
-        while (stmt.step() && count < MAX_ANTENNAPOD_ITEMS) {
+        while (stmt.step()) {
             ctx.budget.checkRow()
             count++
+            if (count > MAX_ANTENNAPOD_ITEMS) {
+                ctx.warnings.add(
+                    "FeedMedia exceeded maximum of $MAX_ANTENNAPOD_ITEMS rows and was truncated"
+                )
+                break
+            }
             val row =
                 RawFeedMediaRow(
                     id = getOptLong(stmt, 0) ?: 0L,
@@ -437,9 +457,22 @@ private fun appendChapterRow(
 }
 
 private fun compactItemChapters(chapters: MutableList<IndexedChapter>) {
+    chapters.retainAll {
+        it.chapter.startMs in 0L..MAX_VALID_CHAPTER_START_MS &&
+            it.chapter.title.any { ch -> !ch.isISOControl() && !ch.isWhitespace() }
+    }
     chapters.sortWith(compareBy<IndexedChapter>({ it.chapter.startMs }, { it.chapterId }))
-    if (chapters.size > MAX_ANTENNAPOD_CHAPTERS_PER_ITEM) {
-        chapters.subList(MAX_ANTENNAPOD_CHAPTERS_PER_ITEM, chapters.size).clear()
+    var writeIdx = 0
+    var lastStartMs = Long.MIN_VALUE
+    for (entry in chapters) {
+        if (entry.chapter.startMs != lastStartMs) {
+            chapters[writeIdx++] = entry
+            lastStartMs = entry.chapter.startMs
+            if (writeIdx >= MAX_ANTENNAPOD_CHAPTERS_PER_ITEM) break
+        }
+    }
+    if (writeIdx < chapters.size) {
+        chapters.subList(writeIdx, chapters.size).clear()
     }
 }
 
@@ -511,7 +544,7 @@ private fun extractItemRow(
     val feedId = getOptLong(stmt, 1) ?: 0L
     val read = getOptLong(stmt, 4) ?: 0L
     val mediaFk = getOptLong(stmt, 7)
-    val media = mediaByItem[itemId] ?: mediaFk?.let { mediaById[it] }
+    val media = mediaFk?.let { mediaById[it] } ?: mediaByItem[itemId]
     if (isUserTouchedItem(read, media, itemId, favSet, queueSet)) {
         ctx.touchedFeedIds.add(feedId)
     }
@@ -675,7 +708,7 @@ private fun mapBackupRowsViaFfi(backup: ParsedAntennaPodBackup): PreparedAntenna
     val linkCounts = countCanonicalItemLinks(backup.items, feedsById)
     val (mappedEpisodes, episodesSkipped) =
         mapEpisodesViaFfi(backup.items, feedsById, feedHomeUrls, linkCounts, warnings)
-    val finalizedEpisodes = markRepeatingMappedUrlsAsShared(mappedEpisodes)
+    val finalizedEpisodes = finalizeMappedEpisodes(mappedEpisodes)
 
     return PreparedAntennaPodImport(
         feeds = mappedFeeds,
@@ -756,21 +789,75 @@ private fun mapEpisodesViaFfi(
     return mappedEpisodes to episodesSkipped
 }
 
-private fun markRepeatingMappedUrlsAsShared(
+private data class FallbackOccurrenceKey(
+    val apFeedId: Long,
+    val canonUrl: String,
+    val trimmedTitle: String,
+    val publishedAtMs: Long?,
+)
+
+private fun computeFallbackGuidForEpisode(
+    apFeedId: Long,
+    canonUrl: String,
+    mapped: FfiAntennaPodMappedEpisode,
+    fallbackOccurrences: MutableMap<FallbackOccurrenceKey, Int>,
+): String? {
+    if (mapped.guid != null) return null
+    val key =
+        FallbackOccurrenceKey(
+            apFeedId = apFeedId,
+            canonUrl = canonUrl,
+            trimmedTitle = mapped.title.trim(),
+            publishedAtMs = mapped.publishedAtMs,
+        )
+    val occ = fallbackOccurrences[key] ?: 0
+    fallbackOccurrences[key] = occ + 1
+    return antennapodFallbackGuid(
+        url = mapped.url,
+        title = mapped.title,
+        publishedAtMs = mapped.publishedAtMs,
+        occurrence = occ.toUInt(),
+    )
+}
+
+private fun finalizeMappedEpisodes(
     episodes: List<PreparedAntennaPodEpisode>
 ): List<PreparedAntennaPodEpisode> {
+    val canonUrls = ArrayList<String>(episodes.size)
+    val canonMediaUrls = ArrayList<String?>(episodes.size)
     val urlCounts = HashMap<String, Int>(episodes.size)
+    val mediaUrlCounts = HashMap<String, Int>(episodes.size)
     for (ep in episodes) {
         val canon = canonicalizeSyncUrl(ep.mapped.url)
+        canonUrls.add(canon)
         urlCounts[canon] = (urlCounts[canon] ?: 0) + 1
-    }
-    return episodes.map { ep ->
-        val count = urlCounts[canonicalizeSyncUrl(ep.mapped.url)] ?: 0
-        if (count > 1 && !ep.mapped.hasSharedUrl) {
-            ep.copy(mapped = ep.mapped.copy(hasSharedUrl = true))
-        } else {
-            ep
+        val mediaUrl = ep.mapped.audioUrl ?: ep.mapped.videoUrl
+        val canonMedia = if (!mediaUrl.isNullOrBlank()) canonicalizeSyncUrl(mediaUrl) else null
+        canonMediaUrls.add(canonMedia)
+        if (canonMedia != null) {
+            mediaUrlCounts[canonMedia] = (mediaUrlCounts[canonMedia] ?: 0) + 1
         }
+    }
+    val fallbackOccurrences = HashMap<FallbackOccurrenceKey, Int>()
+    return episodes.mapIndexed { idx, ep ->
+        val canonUrl = canonUrls[idx]
+        val urlCount = urlCounts[canonUrl] ?: 0
+        val updatedMapped =
+            if (urlCount > 1 && !ep.mapped.hasSharedUrl) {
+                ep.mapped.copy(hasSharedUrl = true)
+            } else {
+                ep.mapped
+            }
+        val canonMedia = canonMediaUrls[idx]
+        val mediaCount = if (canonMedia != null) mediaUrlCounts[canonMedia] ?: 0 else 0
+        val hasSharedMedia = mediaCount > 1
+        val fallbackGuid =
+            computeFallbackGuidForEpisode(ep.apFeedId, canonUrl, updatedMapped, fallbackOccurrences)
+        ep.copy(
+            mapped = updatedMapped,
+            fallbackGuid = fallbackGuid,
+            hasSharedMediaUrl = hasSharedMedia,
+        )
     }
 }
 

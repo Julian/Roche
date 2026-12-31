@@ -228,6 +228,47 @@ pub async fn replace_audio_queue_order_in_tx(
     .await
 }
 
+/// Appends the canonical SQL `AND ...` predicates that decide whether `entries i` (joined with
+/// `LEFT JOIN entry_state es ON es.entry_id = i.id`) is eligible to appear in Audio `Up Next`.
+pub fn push_audio_queue_eligibility_where_sql(qb: &mut QueryBuilder<Sqlite>) {
+    qb.push(" AND i.merged_into_id IS NULL AND NOT ")
+        .push(IS_GROUP_DISMISSED_SQL_I)
+        .push(
+            " AND NOT (
+                  COALESCE(es.inbox_state, 'none') = 'none'
+                  AND es.read_at IS NOT NULL
+                  AND NOT ",
+        )
+        .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
+        .push(") AND NOT ")
+        .push(IS_GROUP_CONSUMED_SQL_I)
+        .push(
+            " AND (
+                  EXISTS (
+                      SELECT 1 FROM entry_media m_qa
+                      WHERE m_qa.entry_id = i.id
+                        AND m_qa.media_type = 'audio'
+                        AND m_qa.remote_url IS NOT NULL
+                        AND TRIM(m_qa.remote_url) != ''
+                  )
+                  OR (
+                      i.kind = 'podcast_episode'
+                      AND (
+                          EXISTS (
+                              SELECT 1 FROM entry_media m_qv
+                              WHERE m_qv.entry_id = i.id
+                                AND m_qv.media_type = 'video'
+                                AND m_qv.id LIKE 'enclosure:%'
+                                AND m_qv.remote_url IS NOT NULL
+                                AND TRIM(m_qv.remote_url) != ''
+                          )
+                          OR TRIM(COALESCE(json_extract(i.metadata_json, '$.video_url'), '')) != ''
+                      )
+                  )
+              )",
+        );
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct AudioQueueRepo<'a> {
     pool: &'a SqlitePool,
@@ -249,45 +290,11 @@ impl<'a> AudioQueueRepo<'a> {
             ItemContentProjection::MetadataOnly,
             "FROM collection_entries ce_q JOIN entries i ON i.id = ce_q.entry_id",
         );
-        qb.push(" WHERE ce_q.collection_id = ")
-            .push_bind(UP_NEXT_COLLECTION_ID)
-            .push(" AND i.merged_into_id IS NULL AND NOT ")
-            .push(IS_GROUP_DISMISSED_SQL_I)
-            .push(
-                " AND NOT (
-                      COALESCE(es.inbox_state, 'none') = 'none'
-                      AND es.read_at IS NOT NULL
-                      AND NOT ",
-            )
-            .push(IS_IN_ANY_WANT_QUEUE_SQL_I)
-            .push(") AND NOT ")
-            .push(IS_GROUP_CONSUMED_SQL_I)
-            .push(
-                " AND (
-                      EXISTS (
-                          SELECT 1 FROM entry_media m_qa
-                          WHERE m_qa.entry_id = i.id
-                            AND m_qa.media_type = 'audio'
-                            AND m_qa.remote_url IS NOT NULL
-                            AND TRIM(m_qa.remote_url) != ''
-                      )
-                      OR (
-                          i.kind = 'podcast_episode'
-                          AND (
-                              EXISTS (
-                                  SELECT 1 FROM entry_media m_qv
-                                  WHERE m_qv.entry_id = i.id
-                                    AND m_qv.media_type = 'video'
-                                    AND m_qv.id LIKE 'enclosure:%'
-                                    AND m_qv.remote_url IS NOT NULL
-                                    AND TRIM(m_qv.remote_url) != ''
-                              )
-                              OR TRIM(COALESCE(json_extract(i.metadata_json, '$.video_url'), '')) != ''
-                          )
-                      )
-                  )
-                ORDER BY COALESCE(ce_q.position, 1e12) ASC, ce_q.added_at ASC, ce_q.entry_id ASC",
-            );
+        qb.push(" WHERE ce_q.collection_id = ").push_bind(UP_NEXT_COLLECTION_ID);
+        push_audio_queue_eligibility_where_sql(&mut qb);
+        qb.push(
+            " ORDER BY COALESCE(ce_q.position, 1e12) ASC, ce_q.added_at ASC, ce_q.entry_id ASC",
+        );
         qb.build_query_as::<Item>().fetch_all(&mut *conn).await
     }
 

@@ -20,7 +20,8 @@ import com.grayvines.roche.core.normalizePlainText
 import com.grayvines.roche.core.normalizeTitleText
 import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.core.shouldHealUnnormalizedTitle
-import com.grayvines.roche.data.boards.resolveDedupEntryIdInDao
+import com.grayvines.roche.data.boards.collectDedupEntryIdsInDao
+import com.grayvines.roche.data.boards.pickBestDedupEntryInDao
 import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.EntryEntity
 import com.grayvines.roche.data.local.EntryIdentifierEntity
@@ -34,6 +35,7 @@ import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.local.upsertItems
 import com.grayvines.roche.model.ItemStatus
+import uniffi.roche_core_ffi.antennapodIsFallbackGuid
 
 private const val CONTENT_TYPE_AUDIO = "audio"
 private const val CONTENT_TYPE_VIDEO = "video"
@@ -398,7 +400,8 @@ private fun recordExistingSharedUrlStats(
         val key = canonicalizeSyncUrl(item.url)
         if (key.isEmpty()) continue
         existingCounts[key] = (existingCounts[key] ?: 0) + 1
-        val itemGuids = lookup.guidsByEntryId[item.id].orEmpty()
+        val itemGuids =
+            lookup.guidsByEntryId[item.id].orEmpty().filterNot(::antennapodIsFallbackGuid)
         val seenInBatch = candidateGuidsByUrl[key].orEmpty()
         if (itemGuids.isNotEmpty() && itemGuids.none { it in seenInBatch }) {
             tally.record(key, itemGuids.first())
@@ -444,7 +447,12 @@ private suspend fun resolveExistingPolledTarget(
     if (guidTarget != null) return guidTarget
     if (keys.hasSharedUrl) return resolveSharedUrlDetIdTarget(dao, batch, feedId, keys)
     val localExisting = batch.lookup.findLocal(keys.canonicalUrlKey, keys.detId, keys.matchKey)
-    val dedupId = if (localExisting == null) resolveDedupEntryIdInDao(dao, keys.cleanUrl) else null
+    val dedupId =
+        if (localExisting == null) {
+            resolveNonConflictingDedupEntryIdForPoll(dao, batch, feedId, keys)
+        } else {
+            null
+        }
     val existingItem = localExisting ?: dedupId?.let { dao.getItemById(it) }
     val catalogOnly = if (existingItem == null) dedupId?.let { dao.getEntryById(it) } else null
     return guardConflictingPolledTarget(
@@ -455,6 +463,20 @@ private suspend fun resolveExistingPolledTarget(
         existingItem,
         catalogOnly,
     )
+}
+
+private suspend fun resolveNonConflictingDedupEntryIdForPoll(
+    dao: RocheDao,
+    batch: PolledUpsertBatch,
+    feedId: String,
+    keys: PolledCandidateKeys,
+): String? {
+    val candidates = collectDedupEntryIdsInDao(dao, keys.cleanUrl)
+    if (candidates.isEmpty()) return null
+    val nonConflicting = candidates.filter { cand ->
+        !hasConflictingPolledFeedGuid(dao, batch, cand, feedId, keys.guidValue)
+    }
+    return pickBestDedupEntryInDao(dao, nonConflicting)
 }
 
 private suspend fun resolveSharedUrlDetIdTarget(
@@ -781,6 +803,14 @@ internal suspend fun persistBackfilledGuidIdents(
 ) {
     val uniqueGuids = guidIdentifiers.distinctBy { it.scheme to it.value }
     dao.insertEntryIdentifiersIgnore(uniqueGuids)
+    for (ident in uniqueGuids) {
+        if (
+            ident.scheme == SCHEME_FEED_GUID &&
+                dao.getEntryIdByIdentifier(SCHEME_FEED_GUID, ident.value) == ident.entryId
+        ) {
+            pruneStaleFallbackFeedGuidsInDao(dao, ident.entryId, ident.value)
+        }
+    }
     if (!markDirty) return
     val backfilledOnlyIds = uniqueGuids.map { it.entryId }.filter { it !in upsertedIds }.distinct()
     if (backfilledOnlyIds.isEmpty()) return

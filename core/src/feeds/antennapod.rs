@@ -1,7 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use url::Url;
 
 use super::podcast::{
@@ -15,10 +16,14 @@ use crate::{
         PODCAST_SKIP_SECS_MAX, PodcastFeedSettings, VolumeBoost, round_playback_speed,
     },
     html::{HtmlSanitizer, MAX_SUMMARY_CHARS},
-    identity::MAX_FEED_GUID_LEN,
+    identity::{MAX_FEED_GUID_LEN, canonicalize_sync_url},
     media_urls::{is_direct_video_url, resolve_and_validate_thumbnail_url},
     url_guard::parse_public_url,
 };
+
+/// Prefix for deterministic synthetic `feed_guid` values minted for GUID-less `AntennaPod`
+/// episodes that share a URL and would otherwise require a non-idempotent random UUID.
+pub const ANTENNAPOD_FALLBACK_GUID_PREFIX: &str = "ap-fallback:";
 
 /// Standard 16-byte SQLite 3 database header magic bytes.
 pub const ANTENNAPOD_SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
@@ -653,6 +658,210 @@ pub fn map_antennapod_episode(raw: &RawAntennaPodEpisode) -> MappedAntennaPodEpi
     }))
 }
 
+/// Computes a deterministic fallback `AntennaPod` episode GUID (`"ap-fallback:<32-hex>"`).
+///
+/// Uses immutable episode attributes so GUID-less episodes sharing a homepage or repeated link
+/// remain idempotent across repeated imports and converge identically across Server and Android.
+#[must_use]
+pub fn antennapod_fallback_episode_guid(
+    url: &str,
+    title: &str,
+    published_at_ms: Option<i64>,
+    occurrence: usize,
+) -> String {
+    let canon_url = canonicalize_sync_url(url);
+    let clean_title = title.trim();
+    let pub_str = published_at_ms.map_or_else(String::new, |ms| ms.to_string());
+    let occ_str = occurrence.to_string();
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"roche:antennapod:fallback-guid:v1:");
+    for part in
+        [canon_url.as_bytes(), clean_title.as_bytes(), pub_str.as_bytes(), occ_str.as_bytes()]
+    {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(ANTENNAPOD_FALLBACK_GUID_PREFIX.len() + 32);
+    hex.push_str(ANTENNAPOD_FALLBACK_GUID_PREFIX);
+    for byte in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// Returns `true` when `feed_guid_val` (either a raw GUID or a scoped `"<feed_id>:<guid>"`
+/// `entry_identifiers` value) carries a synthetic [`ANTENNAPOD_FALLBACK_GUID_PREFIX`] GUID.
+#[must_use]
+pub fn is_antennapod_fallback_feed_guid(feed_guid_val: &str) -> bool {
+    let trimmed = feed_guid_val.trim();
+    trimmed.starts_with(ANTENNAPOD_FALLBACK_GUID_PREFIX)
+        || trimmed
+            .split_once(':')
+            .is_some_and(|(_, guid_part)| guid_part.starts_with(ANTENNAPOD_FALLBACK_GUID_PREFIX))
+}
+
+/// Returns `true` when `existing_guids` on a candidate Roche entry conflicts with an incoming
+/// `AntennaPod` episode in `roche_feed_id`.
+///
+/// - When `real_feed_guid` is `Some`, any existing `feed_guid` that differs conflicts, EXCEPT a
+///   synthetic `ap-fallback:` GUID belonging to the same `roche_feed_id` (allowing real RSS GUIDs
+///   to match and upgrade previously GUID-less imported episodes).
+/// - When `real_feed_guid` is `None`, existing GUIDs belonging to a different feed conflict, and
+///   a different synthetic `ap-fallback:` GUID in the same feed conflicts, while a real non-fallback
+///   RSS GUID in the same feed is allowed to match (preserving GUID-less enclosure/URL matching).
+#[must_use]
+pub fn antennapod_has_conflicting_feed_guid(
+    existing_guids: &[String],
+    roche_feed_id: &str,
+    real_feed_guid: Option<&str>,
+    fallback_feed_guid: Option<&str>,
+) -> bool {
+    if existing_guids.is_empty() {
+        return false;
+    }
+    let expected_prefix = format!("{roche_feed_id}:");
+    if let Some(rfg) = real_feed_guid {
+        return existing_guids.iter().any(|val| {
+            val != rfg
+                && !(val.starts_with(&expected_prefix) && is_antennapod_fallback_feed_guid(val))
+        });
+    }
+    existing_guids.iter().any(|val| {
+        if !val.starts_with(&expected_prefix) {
+            return true;
+        }
+        fallback_feed_guid.is_some_and(|ffg| is_antennapod_fallback_feed_guid(val) && val != ffg)
+    })
+}
+
+/// Returns `true` when two sets of scoped `feed_guid` identifiers (`"<feed_id>:<guid>"`) conflict
+/// during peer sync deduplication.
+///
+/// Allows an exact match OR a same-feed upgrade between one synthetic `ap-fallback:` GUID and one
+/// real RSS GUID, while still blocking different real GUIDs, different `ap-fallback:` GUIDs, and
+/// cross-feed collisions.
+#[must_use]
+pub fn antennapod_feed_guid_sets_conflict(
+    existing_guids: &[String],
+    incoming_guids: &[String],
+) -> bool {
+    if existing_guids.is_empty() || incoming_guids.is_empty() {
+        return false;
+    }
+    for existing in existing_guids {
+        for incoming in incoming_guids {
+            if existing == incoming {
+                return false;
+            }
+            if let (Some((ex_feed, _)), Some((in_feed, _))) =
+                (existing.split_once(':'), incoming.split_once(':'))
+                && !ex_feed.is_empty()
+                && ex_feed == in_feed
+                && is_antennapod_fallback_feed_guid(existing)
+                    != is_antennapod_fallback_feed_guid(incoming)
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Merges imported `AntennaPod` per-podcast settings into an existing Roche feed's settings,
+/// filling only default/unset fields that have not been explicitly edited inside Roche.
+///
+/// Sanitizes both `existing` and `imported` before merging and comparing so platform float
+/// representation differences (e.g. Android `Float` -> `Double` widening of `1.2f`) never cause
+/// spurious updates on re-import.
+///
+/// Returns `(merged_settings, changed)`.
+#[must_use]
+pub fn merge_antennapod_feed_settings_with_protected(
+    existing: &PodcastFeedSettings,
+    imported: &PodcastFeedSettings,
+    protected_fields: &[String],
+    is_active: bool,
+) -> (PodcastFeedSettings, bool) {
+    use crate::crdt::{
+        FEED_SETTING_AUTO_DOWNLOAD_EPISODES, FEED_SETTING_CUSTOM_PLAYBACK_SPEED,
+        FEED_SETTING_EXCLUDE_FILTER, FEED_SETTING_INCLUDE_FILTER, FEED_SETTING_MIN_DURATION_SECS,
+        FEED_SETTING_NEW_EPISODES_ACTION, FEED_SETTING_SKIP_ENDING_SECS,
+        FEED_SETTING_SKIP_INTRO_SECS, FEED_SETTING_SKIP_SILENCE, FEED_SETTING_VOLUME_BOOST,
+    };
+
+    let base = existing.clone().sanitize_for_sync();
+    let incoming = imported.clone().sanitize_for_sync();
+    let is_protected = |field: &str| protected_fields.iter().any(|f| f.trim() == field);
+
+    let merged = PodcastFeedSettings {
+        auto_download_episodes: if is_protected(FEED_SETTING_AUTO_DOWNLOAD_EPISODES) || !is_active {
+            base.auto_download_episodes
+        } else {
+            base.auto_download_episodes || incoming.auto_download_episodes
+        },
+        custom_playback_speed: if is_protected(FEED_SETTING_CUSTOM_PLAYBACK_SPEED) {
+            base.custom_playback_speed
+        } else {
+            base.custom_playback_speed.or(incoming.custom_playback_speed)
+        },
+        skip_intro_secs: if is_protected(FEED_SETTING_SKIP_INTRO_SECS) || base.skip_intro_secs != 0
+        {
+            base.skip_intro_secs
+        } else {
+            incoming.skip_intro_secs
+        },
+        skip_ending_secs: if is_protected(FEED_SETTING_SKIP_ENDING_SECS)
+            || base.skip_ending_secs != 0
+        {
+            base.skip_ending_secs
+        } else {
+            incoming.skip_ending_secs
+        },
+        skip_silence: if is_protected(FEED_SETTING_SKIP_SILENCE) {
+            base.skip_silence
+        } else {
+            base.skip_silence.or(incoming.skip_silence)
+        },
+        volume_boost: if is_protected(FEED_SETTING_VOLUME_BOOST) {
+            base.volume_boost
+        } else {
+            base.volume_boost.or(incoming.volume_boost)
+        },
+        new_episodes_action: if is_protected(FEED_SETTING_NEW_EPISODES_ACTION)
+            || base.new_episodes_action != NewEpisodesAction::Inbox
+        {
+            base.new_episodes_action
+        } else {
+            incoming.new_episodes_action
+        },
+        include_filter: if is_protected(FEED_SETTING_INCLUDE_FILTER)
+            || !base.include_filter.trim().is_empty()
+        {
+            base.include_filter.clone()
+        } else {
+            incoming.include_filter
+        },
+        exclude_filter: if is_protected(FEED_SETTING_EXCLUDE_FILTER)
+            || !base.exclude_filter.trim().is_empty()
+        {
+            base.exclude_filter.clone()
+        } else {
+            incoming.exclude_filter
+        },
+        min_duration_secs: if is_protected(FEED_SETTING_MIN_DURATION_SECS) {
+            base.min_duration_secs
+        } else {
+            base.min_duration_secs.or(incoming.min_duration_secs)
+        },
+    }
+    .sanitize_for_sync();
+    let changed = merged != base;
+    (merged, changed)
+}
+
 /// Merges imported `AntennaPod` per-podcast settings into an existing Roche feed's settings,
 /// filling only default/unset fields so existing Roche user customizations are never clobbered.
 ///
@@ -662,108 +871,66 @@ pub fn merge_antennapod_feed_settings(
     existing: &PodcastFeedSettings,
     imported: &PodcastFeedSettings,
 ) -> (PodcastFeedSettings, bool) {
-    let merged = PodcastFeedSettings {
-        auto_download_episodes: existing.auto_download_episodes || imported.auto_download_episodes,
-        custom_playback_speed: existing.custom_playback_speed.or(imported.custom_playback_speed),
-        skip_intro_secs: if existing.skip_intro_secs == 0 {
-            imported.skip_intro_secs
-        } else {
-            existing.skip_intro_secs
-        },
-        skip_ending_secs: if existing.skip_ending_secs == 0 {
-            imported.skip_ending_secs
-        } else {
-            existing.skip_ending_secs
-        },
-        skip_silence: existing.skip_silence.or(imported.skip_silence),
-        volume_boost: existing.volume_boost.or(imported.volume_boost),
-        new_episodes_action: if existing.new_episodes_action == NewEpisodesAction::Inbox {
-            imported.new_episodes_action
-        } else {
-            existing.new_episodes_action
-        },
-        include_filter: if existing.include_filter.trim().is_empty() {
-            imported.include_filter.clone()
-        } else {
-            existing.include_filter.clone()
-        },
-        exclude_filter: if existing.exclude_filter.trim().is_empty() {
-            imported.exclude_filter.clone()
-        } else {
-            existing.exclude_filter.clone()
-        },
-        min_duration_secs: existing.min_duration_secs.or(imported.min_duration_secs),
-    }
-    .sanitize_for_sync();
-    let changed = merged != *existing;
-    (merged, changed)
+    merge_antennapod_feed_settings_with_protected(existing, imported, &[], true)
 }
 
-/// Merges an ordered list of imported `AntennaPod` queue entry IDs ahead of any existing Roche
-/// Up Next entry IDs not already present in the imported queue.
+/// Merges an ordered list of imported `AntennaPod` queue entry IDs with existing Roche Up Next
+/// entry IDs while preserving the exact order of all already-queued Roche entries.
 ///
-/// Deduplicates IDs while preserving order, caps the imported prefix at
-/// [`MAX_ANTENNAPOD_QUEUE_ITEMS`], and is idempotent across repeated imports.
+/// Any distinct non-empty IDs in `imported_ids` not already present in `existing_ids` are appended
+/// after `existing_ids` in their imported order (capped at [`MAX_ANTENNAPOD_QUEUE_ITEMS`] newly
+/// added entries), guaranteeing that user Up Next reordering in Roche is never clobbered and
+/// repeated imports are strictly idempotent.
 #[must_use]
 pub fn merge_antennapod_queue_order(
     imported_ids: &[String],
     existing_ids: &[String],
 ) -> Vec<String> {
     let mut out = Vec::with_capacity(
-        imported_ids.len().min(MAX_ANTENNAPOD_QUEUE_ITEMS).saturating_add(existing_ids.len()),
+        existing_ids.len().saturating_add(imported_ids.len().min(MAX_ANTENNAPOD_QUEUE_ITEMS)),
     );
     let mut seen = HashSet::new();
 
-    for raw in imported_ids {
-        if out.len() >= MAX_ANTENNAPOD_QUEUE_ITEMS {
-            break;
-        }
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
-            out.push(trimmed.to_owned());
-        }
-    }
     for raw in existing_ids {
         let trimmed = raw.trim();
         if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
             out.push(trimmed.to_owned());
         }
     }
-    out
-}
-
-/// Counts how many distinct imported Up Next queue IDs would be newly added or moved to a
-/// different queue position relative to `existing_ids`.
-///
-/// Returns `0` whenever [`merge_antennapod_queue_order`] produces the exact same ordering as
-/// `existing_ids`, ensuring idempotent re-imports always report `0`.
-#[must_use]
-pub fn count_antennapod_queue_changes(imported_ids: &[String], existing_ids: &[String]) -> usize {
-    let merged = merge_antennapod_queue_order(imported_ids, existing_ids);
-    if merged == existing_ids {
-        return 0;
-    }
-
-    let existing_pos: HashMap<&str, usize> =
-        existing_ids.iter().enumerate().map(|(idx, id)| (id.as_str(), idx)).collect();
-    let merged_pos: HashMap<&str, usize> =
-        merged.iter().enumerate().map(|(idx, id)| (id.as_str(), idx)).collect();
-
-    let mut seen = HashSet::new();
-    let mut changed = 0usize;
+    let mut added = 0usize;
     for raw in imported_ids {
-        if seen.len() >= MAX_ANTENNAPOD_QUEUE_ITEMS {
+        if added >= MAX_ANTENNAPOD_QUEUE_ITEMS {
             break;
         }
         let trimmed = raw.trim();
-        if trimmed.is_empty() || !seen.insert(trimmed) {
-            continue;
-        }
-        if merged_pos.get(trimmed) != existing_pos.get(trimmed) {
-            changed += 1;
+        if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
+            out.push(trimmed.to_owned());
+            added += 1;
         }
     }
-    changed
+    out
+}
+
+/// Counts how many distinct imported Up Next queue IDs would be newly appended relative to
+/// `existing_ids`.
+///
+/// Matches [`merge_antennapod_queue_order`] exactly: already-queued IDs are never moved, and
+/// returns `0` whenever every imported ID is already present in `existing_ids`.
+#[must_use]
+pub fn count_antennapod_queue_changes(imported_ids: &[String], existing_ids: &[String]) -> usize {
+    let mut seen: HashSet<&str> =
+        existing_ids.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    let mut added = 0usize;
+    for raw in imported_ids {
+        if added >= MAX_ANTENNAPOD_QUEUE_ITEMS {
+            break;
+        }
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed) {
+            added += 1;
+        }
+    }
+    added
 }
 
 #[cfg(test)]
@@ -1108,6 +1275,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn test_merge_feed_settings_and_queue_order_are_non_clobbering_and_idempotent() {
         let existing = PodcastFeedSettings {
             auto_download_episodes: false,
@@ -1158,23 +1326,191 @@ mod tests {
         assert!(!changed2);
         assert_eq!(merged2, merged);
 
-        // Queue order merge preserves imported prefix, appends non-duplicate existing items, is idempotent
+        // Android Float -> Double precision widening (e.g. 1.2f32 as f64 = 1.2000000476837158)
+        // must NOT trigger false `changed == true` on re-import!
+        for speed_tenths in [6_u32, 7, 8, 9, 11, 12, 13, 14, 16, 17, 18, 19, 21, 22, 23] {
+            #[allow(clippy::cast_precision_loss)]
+            let speed_f32 = (speed_tenths as f32) / 10.0_f32;
+            let existing_widened = PodcastFeedSettings {
+                custom_playback_speed: Some(f64::from(speed_f32)),
+                ..merged.clone()
+            };
+            let imported_exact = PodcastFeedSettings {
+                custom_playback_speed: Some(f64::from(speed_tenths) / 10.0_f64),
+                ..imported.clone()
+            };
+            let (m_speed, changed_speed) =
+                merge_antennapod_feed_settings(&existing_widened, &imported_exact);
+            assert!(
+                !changed_speed,
+                "widened f32 speed {speed_f32} must not trigger spurious change on re-import"
+            );
+            assert_eq!(
+                m_speed.custom_playback_speed,
+                Some(round_playback_speed(f64::from(speed_f32)))
+            );
+        }
+
+        // Protected user-edited settings (even when reset back to default/unset) and paused-feed
+        // auto_download are never overridden by re-imported AntennaPod backups.
+        let reset_defaults = PodcastFeedSettings::default();
+        let all_protected: Vec<String> = [
+            "auto_download_episodes",
+            "custom_playback_speed",
+            "skip_intro_secs",
+            "skip_ending_secs",
+            "skip_silence",
+            "volume_boost",
+            "new_episodes_action",
+            "include_filter",
+            "exclude_filter",
+            "min_duration_secs",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let (prot_merged, prot_changed) = merge_antennapod_feed_settings_with_protected(
+            &reset_defaults,
+            &imported,
+            &all_protected,
+            true,
+        );
+        assert!(!prot_changed);
+        assert_eq!(prot_merged, reset_defaults);
+
+        // Paused Roche feed must never have auto_download_episodes flipped ON by backup.
+        let (paused_merged, _) =
+            merge_antennapod_feed_settings_with_protected(&reset_defaults, &imported, &[], false);
+        assert!(!paused_merged.auto_download_episodes);
+        assert_eq!(paused_merged.skip_intro_secs, 35);
+
+        // Queue order merge preserves existing Roche order, appends only newly imported IDs,
+        // never clobbers user reordering, and is strictly idempotent.
         let imported_q = vec!["a".to_owned(), "b".to_owned(), "a".to_owned()];
         let existing_q = vec!["b".to_owned(), "c".to_owned(), "d".to_owned()];
         let q1 = merge_antennapod_queue_order(&imported_q, &existing_q);
-        assert_eq!(q1, vec!["a", "b", "c", "d"]);
-        assert_eq!(count_antennapod_queue_changes(&imported_q, &existing_q), 2);
+        assert_eq!(q1, vec!["b", "c", "d", "a"]);
+        assert_eq!(count_antennapod_queue_changes(&imported_q, &existing_q), 1);
         let q2 = merge_antennapod_queue_order(&imported_q, &q1);
         assert_eq!(q2, q1);
         assert_eq!(count_antennapod_queue_changes(&imported_q, &q1), 0);
         assert_eq!(count_antennapod_queue_changes(&imported_q, &[]), 2);
         assert_eq!(
+            merge_antennapod_queue_order(
+                &["b".to_owned(), "a".to_owned()],
+                &["a".to_owned(), "b".to_owned(), "c".to_owned()],
+            ),
+            vec!["a", "b", "c"]
+        );
+        assert_eq!(
             count_antennapod_queue_changes(
                 &["b".to_owned(), "a".to_owned()],
                 &["a".to_owned(), "b".to_owned(), "c".to_owned()],
             ),
-            2
+            0
         );
+    }
+
+    #[test]
+    fn test_antennapod_fallback_guid_determinism_and_conflict_rules() {
+        let g1 = antennapod_fallback_episode_guid(
+            "https://show.example.com/",
+            "Bonus Note 1",
+            Some(1_750_000_000_000),
+            0,
+        );
+        let g1_repeat = antennapod_fallback_episode_guid(
+            "HTTPS://SHOW.EXAMPLE.COM/",
+            "  Bonus Note 1  ",
+            Some(1_750_000_000_000),
+            0,
+        );
+        let g1_occ1 = antennapod_fallback_episode_guid(
+            "https://show.example.com/",
+            "Bonus Note 1",
+            Some(1_750_000_000_000),
+            1,
+        );
+        let g2 = antennapod_fallback_episode_guid(
+            "https://show.example.com/",
+            "Bonus Note 2",
+            Some(1_750_000_000_000),
+            0,
+        );
+        assert!(g1.starts_with(ANTENNAPOD_FALLBACK_GUID_PREFIX));
+        assert_eq!(g1, g1_repeat);
+        assert_ne!(g1, g1_occ1);
+        assert_ne!(g1, g2);
+        assert!(is_antennapod_fallback_feed_guid(&g1));
+        assert!(is_antennapod_fallback_feed_guid(&format!("feed-1:{g1}")));
+        assert!(!is_antennapod_fallback_feed_guid("feed-1:real-rss-guid"));
+
+        // Conflict rules:
+        // - Real RSS GUID in same feed does NOT conflict with GUID-less incoming episode
+        assert!(!antennapod_has_conflicting_feed_guid(
+            &["feed-1:real-rss-guid".to_owned()],
+            "feed-1",
+            None,
+            Some(&format!("feed-1:{g2}")),
+        ));
+        // - Different synthetic ap-fallback GUID in same feed DOES conflict
+        assert!(antennapod_has_conflicting_feed_guid(
+            &[format!("feed-1:{g1}")],
+            "feed-1",
+            None,
+            Some(&format!("feed-1:{g2}")),
+        ));
+        // - Same synthetic ap-fallback GUID in same feed does NOT conflict
+        assert!(!antennapod_has_conflicting_feed_guid(
+            &[format!("feed-1:{g1}")],
+            "feed-1",
+            None,
+            Some(&format!("feed-1:{g1}")),
+        ));
+        // - Real RSS GUID in same feed may match & upgrade a same-feed ap-fallback GUID
+        assert!(!antennapod_has_conflicting_feed_guid(
+            &[format!("feed-1:{g1}")],
+            "feed-1",
+            Some("feed-1:real-rss-guid"),
+            None,
+        ));
+        // - Real RSS GUID still conflicts with a different real GUID or cross-feed fallback GUID
+        assert!(antennapod_has_conflicting_feed_guid(
+            &["feed-1:other-real-guid".to_owned()],
+            "feed-1",
+            Some("feed-1:real-rss-guid"),
+            None,
+        ));
+        assert!(antennapod_has_conflicting_feed_guid(
+            &[format!("feed-2:{g1}")],
+            "feed-1",
+            Some("feed-1:real-rss-guid"),
+            None,
+        ));
+        // - PeerSync GUID set conflict rules (symmetric fallback <-> real upgrade)
+        assert!(!antennapod_feed_guid_sets_conflict(
+            &[format!("feed-1:{g1}")],
+            &["feed-1:real-rss-guid".to_owned()],
+        ));
+        assert!(!antennapod_feed_guid_sets_conflict(
+            &["feed-1:real-rss-guid".to_owned()],
+            &[format!("feed-1:{g1}")],
+        ));
+        assert!(antennapod_feed_guid_sets_conflict(
+            &[format!("feed-1:{g1}")],
+            &[format!("feed-1:{g2}")],
+        ));
+        assert!(antennapod_feed_guid_sets_conflict(
+            &[format!("feed-1:{g1}")],
+            &["feed-2:real-rss-guid".to_owned()],
+        ));
+        // - Any GUID from a different feed DOES conflict
+        assert!(antennapod_has_conflicting_feed_guid(
+            &["feed-2:real-rss-guid".to_owned()],
+            "feed-1",
+            None,
+            Some(&format!("feed-1:{g1}")),
+        ));
     }
 
     #[test]

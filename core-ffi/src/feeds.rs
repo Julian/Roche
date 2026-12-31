@@ -7,16 +7,19 @@ use roche_core::{
         DiscoveredFeedMetadata, FeedDocumentSubscriptionTarget, MappedAntennaPodEpisodeOutcome,
         MappedAntennaPodFeed, MappedAntennaPodFeedOutcome, OpmlDocument, OpmlExportEntry,
         ParsedFeedBatch, PodcastChapter, PodcastEpisodeMeta, RawAntennaPodEpisode,
-        RawAntennaPodFeed, YouTubeBrowsePage, backfill_podcast_metadata_json_with_progress,
-        build_youtube_browse_continuation_url, build_youtube_browse_post_body,
-        clean_non_placeholder_title, count_antennapod_queue_changes, discover_feed_metadata,
-        export_opml_xml, extract_feed_document_subscription_target, extract_html_favicon_urls,
+        RawAntennaPodFeed, YouTubeBrowsePage, antennapod_fallback_episode_guid,
+        antennapod_feed_guid_sets_conflict, antennapod_has_conflicting_feed_guid,
+        backfill_podcast_metadata_json_with_progress, build_youtube_browse_continuation_url,
+        build_youtube_browse_post_body, clean_non_placeholder_title,
+        count_antennapod_queue_changes, discover_feed_metadata, export_opml_xml,
+        extract_feed_document_subscription_target, extract_html_favicon_urls,
         extract_overcast_itunes_id_from_html, extract_podcast_metadata_from_json_str,
         extract_youtube_html_channel_avatar, extract_youtube_video_duration_secs,
-        format_plain_text_description_html, is_placeholder_feed_title,
-        is_url_placeholder_feed_title, is_valid_youtube_api_key, is_valid_youtube_client_version,
-        is_valid_youtube_continuation_token, map_antennapod_episode, map_antennapod_feed,
-        matches_podcast_episode_filter, merge_antennapod_feed_settings,
+        format_plain_text_description_html, is_antennapod_fallback_feed_guid,
+        is_placeholder_feed_title, is_url_placeholder_feed_title, is_valid_youtube_api_key,
+        is_valid_youtube_client_version, is_valid_youtube_continuation_token,
+        map_antennapod_episode, map_antennapod_feed, matches_podcast_episode_filter,
+        merge_antennapod_feed_settings, merge_antennapod_feed_settings_with_protected,
         merge_antennapod_queue_order, parse_chapters_from_episode_notes, parse_duration_secs,
         parse_feed_xml, parse_podcast_json_chapters,
         parse_youtube_browse_continuation_with_options, parse_youtube_browse_html_with_options,
@@ -418,6 +421,65 @@ pub fn antennapod_merge_feed_settings(
 
 #[uniffi::export]
 #[must_use]
+pub fn antennapod_merge_feed_settings_with_protected(
+    existing: PodcastFeedSettings,
+    imported: PodcastFeedSettings,
+    protected_fields: Vec<String>,
+    is_active: bool,
+) -> FfiAntennaPodMergedFeedSettings {
+    let (settings, changed) = merge_antennapod_feed_settings_with_protected(
+        &existing,
+        &imported,
+        &protected_fields,
+        is_active,
+    );
+    FfiAntennaPodMergedFeedSettings { settings, changed }
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn antennapod_fallback_guid(
+    url: String,
+    title: String,
+    published_at_ms: Option<i64>,
+    occurrence: u32,
+) -> String {
+    antennapod_fallback_episode_guid(&url, &title, published_at_ms, occurrence as usize)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn antennapod_entry_has_conflicting_feed_guid(
+    existing_guids: Vec<String>,
+    roche_feed_id: String,
+    real_feed_guid: Option<String>,
+    fallback_feed_guid: Option<String>,
+) -> bool {
+    antennapod_has_conflicting_feed_guid(
+        &existing_guids,
+        &roche_feed_id,
+        real_feed_guid.as_deref(),
+        fallback_feed_guid.as_deref(),
+    )
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn antennapod_feed_guid_sets_conflict_ffi(
+    existing_guids: Vec<String>,
+    incoming_guids: Vec<String>,
+) -> bool {
+    antennapod_feed_guid_sets_conflict(&existing_guids, &incoming_guids)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn antennapod_is_fallback_guid(feed_guid_val: String) -> bool {
+    is_antennapod_fallback_feed_guid(&feed_guid_val)
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn antennapod_merge_queue_order(
     imported_ids: Vec<String>,
     existing_ids: Vec<String>,
@@ -693,14 +755,14 @@ mod tests {
                 vec!["a".to_owned(), "b".to_owned()],
                 vec!["b".to_owned(), "c".to_owned()],
             ),
-            vec!["a", "b", "c"]
+            vec!["b", "c", "a"]
         );
         assert_eq!(
             antennapod_count_queue_changes(
                 vec!["a".to_owned(), "b".to_owned()],
                 vec!["b".to_owned(), "c".to_owned()],
             ),
-            2
+            1
         );
         assert_eq!(
             antennapod_count_queue_changes(
@@ -709,6 +771,27 @@ mod tests {
             ),
             0
         );
+        assert_eq!(
+            antennapod_count_queue_changes(
+                vec!["b".to_owned(), "a".to_owned()],
+                vec!["a".to_owned(), "b".to_owned(), "c".to_owned()],
+            ),
+            0
+        );
+
+        let fb = antennapod_fallback_guid(
+            "https://show.example.com/".to_owned(),
+            "Bonus".to_owned(),
+            Some(1_700_000_000_000),
+            0,
+        );
+        assert!(fb.starts_with("ap-fallback:"));
+        assert!(!antennapod_entry_has_conflicting_feed_guid(
+            vec!["feed-1:rss-guid".to_owned()],
+            "feed-1".to_owned(),
+            None,
+            Some(format!("feed-1:{fb}")),
+        ));
     }
 
     #[test]

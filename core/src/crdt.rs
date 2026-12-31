@@ -1218,6 +1218,175 @@ pub fn resolve_merged_board_item_state(
 /// from clobbering user corrections.
 const ENTRY_EDITED_HLC_META_KEY: &str = "edited_hlc";
 
+/// Metadata key storing a grow-only sorted set of user-edited feed setting keys.
+///
+/// Tracks feed setting field names explicitly changed inside Roche so re-importing an
+/// `AntennaPod` backup never overrides them, even when a setting was reset back to its default.
+pub const ENTRY_USER_EDITED_FEED_SETTINGS_META_KEY: &str = "user_edited_feed_settings";
+
+pub const FEED_SETTING_AUTO_DOWNLOAD_EPISODES: &str = "auto_download_episodes";
+pub const FEED_SETTING_CUSTOM_PLAYBACK_SPEED: &str = "custom_playback_speed";
+pub const FEED_SETTING_EXCLUDE_FILTER: &str = "exclude_filter";
+pub const FEED_SETTING_FEED_TITLE: &str = "feed_title";
+pub const FEED_SETTING_FEED_TYPE: &str = "feed_type";
+pub const FEED_SETTING_INCLUDE_FILTER: &str = "include_filter";
+pub const FEED_SETTING_MIN_DURATION_SECS: &str = "min_duration_secs";
+pub const FEED_SETTING_NEW_EPISODES_ACTION: &str = "new_episodes_action";
+pub const FEED_SETTING_SKIP_ENDING_SECS: &str = "skip_ending_secs";
+pub const FEED_SETTING_SKIP_INTRO_SECS: &str = "skip_intro_secs";
+pub const FEED_SETTING_SKIP_SILENCE: &str = "skip_silence";
+pub const FEED_SETTING_VOLUME_BOOST: &str = "volume_boost";
+
+/// Canonical allowlist of feed setting field names tracked in
+/// [`ENTRY_USER_EDITED_FEED_SETTINGS_META_KEY`].
+pub const ALLOWED_USER_EDITED_FEED_SETTINGS: [&str; 12] = [
+    FEED_SETTING_AUTO_DOWNLOAD_EPISODES,
+    FEED_SETTING_CUSTOM_PLAYBACK_SPEED,
+    FEED_SETTING_EXCLUDE_FILTER,
+    FEED_SETTING_FEED_TITLE,
+    FEED_SETTING_FEED_TYPE,
+    FEED_SETTING_INCLUDE_FILTER,
+    FEED_SETTING_MIN_DURATION_SECS,
+    FEED_SETTING_NEW_EPISODES_ACTION,
+    FEED_SETTING_SKIP_ENDING_SECS,
+    FEED_SETTING_SKIP_INTRO_SECS,
+    FEED_SETTING_SKIP_SILENCE,
+    FEED_SETTING_VOLUME_BOOST,
+];
+
+fn canonical_user_edited_feed_setting_key(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    ALLOWED_USER_EDITED_FEED_SETTINGS.iter().copied().find(|&k| k == trimmed)
+}
+
+fn collect_canonical_user_edited_feed_settings(arr: &[serde_json::Value]) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = arr
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .filter_map(canonical_user_edited_feed_setting_key)
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn merge_user_edited_feed_settings_arrays(
+    existing: &[serde_json::Value],
+    incoming: &[serde_json::Value],
+) -> Vec<serde_json::Value> {
+    let mut out = collect_canonical_user_edited_feed_settings(existing);
+    out.extend(collect_canonical_user_edited_feed_settings(incoming));
+    out.sort_unstable();
+    out.dedup();
+    out.into_iter().map(|s| serde_json::Value::String(s.to_owned())).collect()
+}
+
+fn sanitize_entry_metadata_user_edited_feed_settings(val: &mut serde_json::Value) {
+    let Some(obj) = val.as_object_mut() else {
+        return;
+    };
+    let Some(raw_val) = obj.get(ENTRY_USER_EDITED_FEED_SETTINGS_META_KEY) else {
+        return;
+    };
+    let cleaned = raw_val.as_array().map_or_default(|arr| {
+        collect_canonical_user_edited_feed_settings(arr)
+            .into_iter()
+            .map(|s| serde_json::Value::String(s.to_owned()))
+            .collect::<Vec<_>>()
+    });
+    if cleaned.is_empty() {
+        obj.remove(ENTRY_USER_EDITED_FEED_SETTINGS_META_KEY);
+    } else {
+        obj.insert(
+            ENTRY_USER_EDITED_FEED_SETTINGS_META_KEY.to_owned(),
+            serde_json::Value::Array(cleaned),
+        );
+    }
+}
+
+/// Extracts the canonical, sorted, deduplicated list of user-edited feed setting keys from a
+/// parsed JSON metadata value.
+#[must_use]
+pub fn extract_user_edited_feed_settings_from_value(
+    meta: Option<&serde_json::Value>,
+) -> Vec<String> {
+    meta.and_then(serde_json::Value::as_object)
+        .and_then(|obj| obj.get(ENTRY_USER_EDITED_FEED_SETTINGS_META_KEY))
+        .and_then(serde_json::Value::as_array)
+        .map_or_default(|arr| {
+            collect_canonical_user_edited_feed_settings(arr)
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        })
+}
+
+/// Extracts the canonical, sorted, deduplicated list of user-edited feed setting keys from a
+/// serialized `entries.metadata_json` string.
+#[must_use]
+pub fn extract_user_edited_feed_settings(metadata_json: &str) -> Vec<String> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(metadata_json) else {
+        return Vec::new();
+    };
+    extract_user_edited_feed_settings_from_value(Some(&val))
+}
+
+/// Stamps allowlisted feed setting keys monotonically into `entries.metadata_json`.
+///
+/// Returns `(next_metadata_json, changed)` where `changed` is `true` only when the canonical
+/// key set actually grew or had to be normalized.
+#[must_use]
+pub fn stamp_user_edited_feed_settings_changed(
+    metadata_json: &str,
+    fields: &[&str],
+) -> (String, bool) {
+    let mut obj = serde_json::from_str::<serde_json::Value>(metadata_json)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let existing_keys: Vec<&'static str> = obj
+        .get(ENTRY_USER_EDITED_FEED_SETTINGS_META_KEY)
+        .and_then(serde_json::Value::as_array)
+        .map_or_default(|arr| collect_canonical_user_edited_feed_settings(arr));
+    let mut merged = existing_keys.clone();
+    for raw in fields {
+        if let Some(canon) = canonical_user_edited_feed_setting_key(raw) {
+            merged.push(canon);
+        }
+    }
+    merged.sort_unstable();
+    merged.dedup();
+
+    let raw_was_canonical = match obj.get(ENTRY_USER_EDITED_FEED_SETTINGS_META_KEY) {
+        None => merged.is_empty(),
+        Some(serde_json::Value::Array(arr)) => {
+            arr.len() == existing_keys.len()
+                && arr.iter().zip(existing_keys.iter()).all(|(v, &k)| v.as_str() == Some(k))
+        }
+        Some(_) => false,
+    };
+    if merged == existing_keys && raw_was_canonical {
+        return (metadata_json.to_owned(), false);
+    }
+    if merged.is_empty() {
+        obj.remove(ENTRY_USER_EDITED_FEED_SETTINGS_META_KEY);
+    } else {
+        obj.insert(
+            ENTRY_USER_EDITED_FEED_SETTINGS_META_KEY.to_owned(),
+            serde_json::Value::Array(
+                merged.into_iter().map(|s| serde_json::Value::String(s.to_owned())).collect(),
+            ),
+        );
+    }
+    (serde_json::Value::Object(obj).to_string(), true)
+}
+
+/// Stamps allowlisted feed setting keys monotonically into an `entries.metadata_json` string.
+#[must_use]
+pub fn stamp_user_edited_feed_settings(metadata_json: &str, fields: &[&str]) -> String {
+    stamp_user_edited_feed_settings_changed(metadata_json, fields).0
+}
+
 /// Extracts a non-empty `edited_hlc` marker from a parsed JSON metadata value.
 #[must_use]
 pub fn extract_entry_edited_hlc_from_value(meta: Option<&serde_json::Value>) -> Option<&str> {
@@ -1288,6 +1457,7 @@ pub fn merge_entry_metadata_json(
             .and_then(|v| v.as_object().cloned())
             .unwrap_or_default();
         let mut saw_found_in = false;
+        let mut saw_user_edited_feed_settings = false;
         for (k, v) in inc_map {
             if k == ENTRY_EDITED_HLC_META_KEY {
                 let inc_val = v.as_str().map(str::trim).filter(|s| !s.is_empty());
@@ -1300,6 +1470,21 @@ pub fn merge_entry_metadata_json(
                     && cur_val.is_none_or(|cur_s| compare_hlc(inc_s, cur_s).is_gt())
                 {
                     cur_obj.insert(k.clone(), serde_json::Value::String(inc_s.to_owned()));
+                }
+                continue;
+            }
+            if k == ENTRY_USER_EDITED_FEED_SETTINGS_META_KEY {
+                saw_user_edited_feed_settings = true;
+                let ex_arr = cur_obj
+                    .get(k)
+                    .and_then(serde_json::Value::as_array)
+                    .map_or(&[][..], Vec::as_slice);
+                let inc_arr = v.as_array().map_or(&[][..], Vec::as_slice);
+                let union = merge_user_edited_feed_settings_arrays(ex_arr, inc_arr);
+                if union.is_empty() {
+                    cur_obj.remove(k);
+                } else {
+                    cur_obj.insert(k.clone(), serde_json::Value::Array(union));
                 }
                 continue;
             }
@@ -1350,6 +1535,9 @@ pub fn merge_entry_metadata_json(
         crate::fetch_error::sanitize_entry_metadata_fetch_error(&mut merged);
         if !saw_found_in {
             sanitize_entry_metadata_found_in(&mut merged);
+        }
+        if !saw_user_edited_feed_settings {
+            sanitize_entry_metadata_user_edited_feed_settings(&mut merged);
         }
         merged.to_string()
     } else {
@@ -2430,5 +2618,58 @@ mod tests {
         assert_eq!(truncate_utf8_bytes("a🦀b", 4), "a");
         assert_eq!(truncate_utf8_bytes("a🦀b", 5), "a🦀");
         assert_eq!(truncate_utf8_bytes("a🦀b", 6), "a🦀b");
+    }
+
+    #[test]
+    fn test_user_edited_feed_settings_stamp_sanitize_and_commutative_union() {
+        // Stamping ignores unknown keys, deduplicates, sorts canonically, and omits empty arrays.
+        let (unchanged, did_change) =
+            stamp_user_edited_feed_settings_changed("{}", &["unknown_key", ""]);
+        assert!(!did_change);
+        assert_eq!(unchanged, "{}");
+
+        let (stamped_a, changed_a) = stamp_user_edited_feed_settings_changed(
+            r#"{"keep":1}"#,
+            &["skip_intro_secs", "auto_download_episodes", "skip_intro_secs", "bogus"],
+        );
+        assert!(changed_a);
+        assert_eq!(
+            extract_user_edited_feed_settings(&stamped_a),
+            vec!["auto_download_episodes", "skip_intro_secs"]
+        );
+
+        // Re-stamping already-present keys is a strict no-op (changed == false).
+        let (stamped_again, changed_again) =
+            stamp_user_edited_feed_settings_changed(&stamped_a, &["auto_download_episodes"]);
+        assert!(!changed_again);
+        assert_eq!(stamped_again, stamped_a);
+
+        // Commutative grow-only set-union across peer sync regardless of `inc_newer`.
+        let peer_b = serde_json::json!({
+            "user_edited_feed_settings": ["volume_boost", "custom_playback_speed", "evil_key"]
+        });
+        let ab_older = merge_entry_metadata_json(&stamped_a, Some(&peer_b), false);
+        let ab_newer = merge_entry_metadata_json(&stamped_a, Some(&peer_b), true);
+        let peer_a_val: serde_json::Value =
+            serde_json::from_str(&stamped_a).expect("valid stamped metadata json");
+        let ba_older = merge_entry_metadata_json(&peer_b.to_string(), Some(&peer_a_val), false);
+        let ba_newer = merge_entry_metadata_json(&peer_b.to_string(), Some(&peer_a_val), true);
+        let expected = vec![
+            "auto_download_episodes",
+            "custom_playback_speed",
+            "skip_intro_secs",
+            "volume_boost",
+        ];
+        for merged in [&ab_older, &ab_newer, &ba_older, &ba_newer] {
+            assert_eq!(extract_user_edited_feed_settings(merged), expected);
+        }
+
+        // Empty or all-invalid arrays are removed cleanly (never persisted as `[]`).
+        let invalid_existing = r#"{"user_edited_feed_settings":["not_allowed"]}"#;
+        let other_inc = serde_json::json!({"want_notes": "hi"});
+        let sanitized = merge_entry_metadata_json(invalid_existing, Some(&other_inc), true);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&sanitized).expect("valid sanitized metadata json");
+        assert!(parsed.get(ENTRY_USER_EDITED_FEED_SETTINGS_META_KEY).is_none());
     }
 }

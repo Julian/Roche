@@ -1639,15 +1639,32 @@ pub async fn pick_best_dedup_entry_id_in_tx(
     qb.build_query_scalar().fetch_optional(&mut *conn).await
 }
 
-/// Resolves an existing canonical entry ID by deterministic ID, arXiv identifier, canonical
-/// URL identifier, or loose `url_match_key` (following multi-hop `merged_into_id` chains and
-/// ranking all candidates with [`DEDUP_CANDIDATE_ORDER_SQL`]).
-pub async fn resolve_dedup_entry_id(
+/// Returns `true` when `entry_id` exists, is not merged, and is not a container entry kind
+/// (`podcast`, `publication`, `channel`, `collection`, `artist`).
+pub async fn is_live_non_container_entry_in_tx(
+    conn: &mut SqliteConnection,
+    entry_id: &str,
+) -> std::result::Result<bool, sqlx::Error> {
+    if entry_id.is_empty() {
+        return Ok(false);
+    }
+    let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT 1 FROM entries WHERE id = ");
+    qb.push_bind(entry_id)
+        .push(" AND merged_into_id IS NULL AND kind NOT IN ")
+        .push(DEDUP_CONTAINER_KINDS_SQL)
+        .push(" LIMIT 1");
+    Ok(qb.build_query_scalar::<i64>().fetch_optional(&mut *conn).await?.is_some())
+}
+
+/// Collects all unique canonical live candidate entry IDs matching `det_id`, `arxiv_id`,
+/// `canon_url`, or `url_match_key` (including multiple `url_match_key` matches so callers can
+/// filter out conflicting `feed_guid` candidates before calling [`pick_best_dedup_entry_id_in_tx`]).
+pub async fn collect_dedup_entry_ids_in_tx(
     conn: &mut SqliteConnection,
     det_id: &str,
     canon_url: &str,
     arxiv_id: Option<&str>,
-) -> std::result::Result<Option<String>, sqlx::Error> {
+) -> std::result::Result<Vec<String>, sqlx::Error> {
     let mut candidates: Vec<String> = Vec::with_capacity(4);
     let mut push_unique = |id: String| {
         if !candidates.iter().any(|existing| existing == &id) {
@@ -1676,19 +1693,40 @@ pub async fn resolve_dedup_entry_id(
         push_unique(canon);
     }
 
-    if let Some(match_key) = roche_core::identity::canonicalize_url_match_key(canon_url)
-        && let Some(found) =
-            find_best_entry_id_by_url_match_key_in_tx(&mut *conn, &match_key).await?
-    {
-        push_unique(found);
+    if let Some(match_key) = roche_core::identity::canonicalize_url_match_key(canon_url) {
+        let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "SELECT e.id
+             FROM entries e
+             WHERE e.merged_into_id IS NULL
+               AND e.url_match_key = ",
+        );
+        qb.push_bind(match_key).push(" AND e.kind NOT IN ").push(DEDUP_CONTAINER_KINDS_SQL);
+        let rows: Vec<String> = qb.build_query_scalar().fetch_all(&mut *conn).await?;
+        for found in rows {
+            push_unique(found);
+        }
     }
 
+    Ok(candidates)
+}
+
+/// Resolves an existing canonical entry ID by deterministic ID, arXiv identifier, canonical
+/// URL identifier, or loose `url_match_key` (following multi-hop `merged_into_id` chains and
+/// ranking all candidates with [`DEDUP_CANDIDATE_ORDER_SQL`]).
+pub async fn resolve_dedup_entry_id(
+    conn: &mut SqliteConnection,
+    det_id: &str,
+    canon_url: &str,
+    arxiv_id: Option<&str>,
+) -> std::result::Result<Option<String>, sqlx::Error> {
+    let candidates = collect_dedup_entry_ids_in_tx(&mut *conn, det_id, canon_url, arxiv_id).await?;
     pick_best_dedup_entry_id_in_tx(&mut *conn, &candidates).await
 }
 
 /// Returns `true` when `entry_id` already owns a `feed_guid` identifier that conflicts with
 /// `(feed_id, incoming_feed_guid)` — preventing same-feed different-GUID collisions and
-/// cross-feed collisions when episodes share a generic homepage `<link>`.
+/// cross-feed collisions when episodes share a generic homepage `<link>`, while allowing real
+/// same-feed RSS GUIDs to match and upgrade synthetic `ap-fallback:` identifiers.
 pub async fn entry_has_conflicting_feed_guid_in_tx(
     conn: &mut SqliteConnection,
     entry_id: &str,
@@ -1701,16 +1739,48 @@ pub async fn entry_has_conflicting_feed_guid_in_tx(
             .bind(roche_core::identity::SCHEME_FEED_GUID)
             .fetch_all(&mut *conn)
             .await?;
-    if existing_guids.is_empty() {
-        return Ok(false);
-    }
-    Ok(incoming_feed_guid.map_or_else(
-        || {
-            let expected_prefix = format!("{feed_id}:");
-            existing_guids.iter().any(|val| !val.starts_with(&expected_prefix))
-        },
-        |fg| existing_guids.iter().any(|val| val != fg),
+    Ok(roche_core::feeds::antennapod_has_conflicting_feed_guid(
+        &existing_guids,
+        feed_id,
+        incoming_feed_guid,
+        None,
     ))
+}
+
+/// Resolves the best existing canonical entry ID matching `(det_id, canon_url, arxiv_id)` whose
+/// `feed_guid` identifiers do not conflict with `(feed_id, real_feed_guid, fallback_feed_guid)`.
+pub async fn resolve_non_conflicting_dedup_entry_id_in_tx(
+    conn: &mut SqliteConnection,
+    det_id: &str,
+    canon_url: &str,
+    arxiv_id: Option<&str>,
+    feed_id: &str,
+    real_feed_guid: Option<&str>,
+    fallback_feed_guid: Option<&str>,
+) -> std::result::Result<Option<String>, sqlx::Error> {
+    let candidates = collect_dedup_entry_ids_in_tx(&mut *conn, det_id, canon_url, arxiv_id).await?;
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    let mut non_conflicting = Vec::with_capacity(candidates.len());
+    for cand in candidates {
+        let existing_guids: Vec<String> = sqlx::query_scalar(
+            "SELECT value FROM entry_identifiers WHERE entry_id = ? AND scheme = ?",
+        )
+        .bind(&cand)
+        .bind(roche_core::identity::SCHEME_FEED_GUID)
+        .fetch_all(&mut *conn)
+        .await?;
+        if !roche_core::feeds::antennapod_has_conflicting_feed_guid(
+            &existing_guids,
+            feed_id,
+            real_feed_guid,
+            fallback_feed_guid,
+        ) {
+            non_conflicting.push(cand);
+        }
+    }
+    pick_best_dedup_entry_id_in_tx(&mut *conn, &non_conflicting).await
 }
 
 /// Finds the best live non-container entry owning `match_key` using [`DEDUP_CANDIDATE_ORDER_SQL`].
@@ -2021,7 +2091,8 @@ pub async fn upsert_entry_identifier_in_tx(
 }
 
 /// Inserts an `entry_identifiers` mapping using `INSERT OR IGNORE`, returning `true` only when a
-/// new row was inserted.
+/// new row was inserted (or when upgrading a real `feed_guid` pruned stale same-feed
+/// `ap-fallback:` identifiers owned by `entry_id`).
 pub async fn upsert_entry_identifier_changed_in_tx(
     tx: &mut SqliteConnection,
     entry_id: &str,
@@ -2030,6 +2101,36 @@ pub async fn upsert_entry_identifier_changed_in_tx(
 ) -> std::result::Result<bool, sqlx::Error> {
     if scheme.is_empty() || value.is_empty() {
         return Ok(false);
+    }
+    if scheme == roche_core::identity::SCHEME_FEED_GUID
+        && roche_core::feeds::is_antennapod_fallback_feed_guid(value)
+        && let Some((feed_id, _)) = value.split_once(':')
+        && !feed_id.is_empty()
+    {
+        // Never resurrect a synthetic `ap-fallback:` GUID when `entry_id` already owns a real
+        // `feed_guid` for the same feed.
+        let feed_lo = format!("{feed_id}:");
+        let feed_hi = format!("{feed_id};");
+        let fb_lo = format!("{feed_id}:ap-fallback:");
+        let fb_hi = format!("{feed_id}:ap-fallback;");
+        let has_real_guid: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM entry_identifiers
+             WHERE entry_id = ? AND scheme = ?
+               AND value >= ? AND value < ?
+               AND NOT (value >= ? AND value < ?)
+             LIMIT 1",
+        )
+        .bind(entry_id)
+        .bind(scheme)
+        .bind(&feed_lo)
+        .bind(&feed_hi)
+        .bind(&fb_lo)
+        .bind(&fb_hi)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if has_real_guid.is_some() {
+            return Ok(false);
+        }
     }
     let res = sqlx::query(
         "INSERT OR IGNORE INTO entry_identifiers (scheme, value, entry_id)
@@ -2040,7 +2141,31 @@ pub async fn upsert_entry_identifier_changed_in_tx(
     .bind(entry_id)
     .execute(&mut *tx)
     .await?;
-    Ok(res.rows_affected() > 0)
+    let inserted = res.rows_affected() > 0;
+    if scheme == roche_core::identity::SCHEME_FEED_GUID
+        && !roche_core::feeds::is_antennapod_fallback_feed_guid(value)
+        && let Some((feed_id, _)) = value.split_once(':')
+        && !feed_id.is_empty()
+        && (inserted
+            || find_entry_id_by_identifier_in_tx(&mut *tx, scheme, value).await?.as_deref()
+                == Some(entry_id))
+    {
+        // ASCII ';' immediately follows ':' (58 -> 59), giving an exact wildcard-free prefix range.
+        let prefix_lo = format!("{feed_id}:ap-fallback:");
+        let prefix_hi = format!("{feed_id}:ap-fallback;");
+        let pruned = sqlx::query(
+            "DELETE FROM entry_identifiers
+             WHERE entry_id = ? AND scheme = ? AND value >= ? AND value < ?",
+        )
+        .bind(entry_id)
+        .bind(scheme)
+        .bind(&prefix_lo)
+        .bind(&prefix_hi)
+        .execute(&mut *tx)
+        .await?;
+        return Ok(inserted || pruned.rows_affected() > 0);
+    }
+    Ok(inserted)
 }
 
 /// Replaces an entry's sole identifier for `scheme` (for example when renaming a `'tag'`

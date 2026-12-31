@@ -6,6 +6,9 @@ use std::{
 
 use roche_core::UtcDateTime;
 use roche_core::{
+    crdt::{
+        FEED_SETTING_FEED_TITLE, FEED_SETTING_FEED_TYPE, stamp_user_edited_feed_settings_changed,
+    },
     hrw::normalize_consecutive_failures,
     identity::{deterministic_feed_id, feed_natural_key},
     url_guard::is_syncable_public_url,
@@ -376,6 +379,9 @@ pub struct UpdateFeedParams<'a> {
     pub show_in_inbox: Option<bool>,
     pub thumbnail_url: Option<&'a str>,
     pub podcast_settings: Option<&'a PodcastFeedSettingsPatch>,
+    /// When `true`, omits stamping `"feed_title"` in `user_edited_feed_settings` (used when a
+    /// title was auto-discovered during a URL update rather than typed by the user).
+    pub skip_user_title_edit_tracking: bool,
 }
 
 impl UpdateFeedParams<'_> {
@@ -488,11 +494,46 @@ pub struct NewFeedRow<'a> {
 }
 
 #[derive(sqlx::FromRow)]
+pub struct PodcastFeedSettingsColumns {
+    pub auto_download_episodes: bool,
+    pub custom_playback_speed: Option<f64>,
+    pub skip_intro_secs: i64,
+    pub skip_ending_secs: i64,
+    pub skip_silence: Option<bool>,
+    pub volume_boost: Option<VolumeBoost>,
+    pub new_episodes_action: NewEpisodesAction,
+    pub include_filter: String,
+    pub exclude_filter: String,
+    pub min_duration_secs: Option<i64>,
+}
+
+impl PodcastFeedSettingsColumns {
+    pub fn to_sanitized(&self) -> PodcastFeedSettings {
+        PodcastFeedSettings {
+            auto_download_episodes: self.auto_download_episodes,
+            custom_playback_speed: self.custom_playback_speed,
+            skip_intro_secs: self.skip_intro_secs,
+            skip_ending_secs: self.skip_ending_secs,
+            skip_silence: self.skip_silence,
+            volume_boost: self.volume_boost,
+            new_episodes_action: self.new_episodes_action,
+            include_filter: self.include_filter.clone(),
+            exclude_filter: self.exclude_filter.clone(),
+            min_duration_secs: self.min_duration_secs,
+        }
+        .sanitize_for_sync()
+    }
+}
+
+#[derive(sqlx::FromRow)]
 struct ExistingFeedUpdateMeta {
     feed_url: String,
     source_type: FeedType,
     feed_title: Option<String>,
     entry_title: String,
+    entry_metadata_json: String,
+    #[sqlx(flatten)]
+    settings: PodcastFeedSettingsColumns,
 }
 
 struct FeedUpdateRequest<'a> {
@@ -696,8 +737,24 @@ impl<'a> FeedRepo<'a> {
         params: &ReactivateFeedParams<'_>,
         now: UtcDateTime,
     ) -> std::result::Result<Option<String>, sqlx::Error> {
-        let existing_archived: Option<(String, FeedType, Option<String>, String)> = sqlx::query_as(
-            "SELECT fs.collection_id, fs.source_type, fs.feed_title, e.title
+        #[derive(sqlx::FromRow)]
+        struct ArchivedFeedMeta {
+            collection_id: String,
+            source_type: FeedType,
+            feed_title: Option<String>,
+            entry_title: String,
+            entry_metadata_json: String,
+            #[sqlx(flatten)]
+            settings: PodcastFeedSettingsColumns,
+        }
+
+        let existing_archived: Option<ArchivedFeedMeta> = sqlx::query_as(
+            "SELECT fs.collection_id, fs.source_type, fs.feed_title, e.title AS entry_title,
+                    e.metadata_json AS entry_metadata_json,
+                    fs.auto_download_episodes, fs.custom_playback_speed,
+                    fs.skip_intro_secs, fs.skip_ending_secs, fs.skip_silence, fs.volume_boost,
+                    fs.new_episodes_action, fs.include_filter, fs.exclude_filter,
+                    fs.min_duration_secs
              FROM feed_sources fs
              JOIN entries e ON e.id = fs.collection_id
              WHERE fs.feed_url = ? AND fs.is_active = 0
@@ -707,11 +764,13 @@ impl<'a> FeedRepo<'a> {
         .fetch_optional(tx.conn())
         .await?;
 
-        let Some((existing_id, existing_type, existing_feed_title, existing_entry_title)) =
-            existing_archived
-        else {
+        let Some(archived) = existing_archived else {
             return Ok(None);
         };
+        let existing_id = archived.collection_id;
+        let existing_type = archived.source_type;
+        let existing_feed_title = archived.feed_title;
+        let existing_entry_title = archived.entry_title;
 
         let target_type = match (existing_type, params.requested_feed_type) {
             (FeedType::Rss, Some(FeedType::Podcast)) => FeedType::Podcast,
@@ -730,6 +789,20 @@ impl<'a> FeedRepo<'a> {
         let resolved_title = params.resolve_title(existing_feed_title.as_deref());
         let effective_fetch_full_content =
             if target_type == FeedType::Rss { params.fetch_full_content } else { Some(false) };
+
+        let mut edited_setting_fields: Vec<&'static str> = Vec::new();
+        if target_type != existing_type
+            || (target_type == FeedType::Rss && params.fetch_full_content == Some(true))
+        {
+            edited_setting_fields.push(FEED_SETTING_FEED_TYPE);
+        }
+        if params.prefer_incoming_title
+            && let Some(new_title) = resolved_title
+            && (existing_feed_title.as_deref() != Some(new_title)
+                || existing_entry_title != new_title)
+        {
+            edited_setting_fields.push(FEED_SETTING_FEED_TITLE);
+        }
 
         let feed_hlc = tx.next_hlc().await?;
         sqlx::query(
@@ -761,9 +834,21 @@ impl<'a> FeedRepo<'a> {
         if let Some(patch) = params.podcast_settings
             && !patch.is_empty()
         {
+            let existing_settings = archived.settings.to_sanitized();
+            edited_setting_fields.extend(patch.changed_setting_keys(&existing_settings));
             Self::apply_podcast_settings_patch_in_tx(tx.conn(), &existing_id, patch, &feed_hlc)
                 .await?;
         }
+
+        let (stamped_meta, meta_changed) = if edited_setting_fields.is_empty() {
+            (String::new(), false)
+        } else {
+            stamp_user_edited_feed_settings_changed(
+                &archived.entry_metadata_json,
+                &edited_setting_fields,
+            )
+        };
+        let next_meta_opt = meta_changed.then_some(stamped_meta.as_str());
 
         let entry_title_override = resolved_title.or_else(|| {
             is_url_placeholder_feed_title(&existing_entry_title, params.url).then_some(params.url)
@@ -777,6 +862,7 @@ impl<'a> FeedRepo<'a> {
                  url = COALESCE(?, url),
                  url_match_key = COALESCE(?, url_match_key),
                  thumbnail_url = COALESCE(?, thumbnail_url),
+                 metadata_json = COALESCE(?, metadata_json),
                  updated_at = ?,
                  hlc = ?
              WHERE id = ?",
@@ -787,6 +873,7 @@ impl<'a> FeedRepo<'a> {
         .bind(yt_channel_url.as_deref())
         .bind(yt_url_match_key.as_deref())
         .bind(params.thumbnail_url)
+        .bind(next_meta_opt)
         .bind(now)
         .bind(&entry_hlc)
         .bind(&existing_id)
@@ -929,6 +1016,28 @@ impl<'a> FeedRepo<'a> {
             },
         )
         .await?;
+
+        if explicit_feed_type == Some(FeedType::Rss) {
+            let cur_meta: String =
+                sqlx::query_scalar("SELECT metadata_json FROM entries WHERE id = ?")
+                    .bind(&id)
+                    .fetch_one(tx.conn())
+                    .await?;
+            let (next_meta, changed) =
+                stamp_user_edited_feed_settings_changed(&cur_meta, &[FEED_SETTING_FEED_TYPE]);
+            if changed {
+                let meta_hlc = tx.next_hlc().await?;
+                sqlx::query(
+                    "UPDATE entries SET metadata_json = ?, updated_at = ?, hlc = ? WHERE id = ?",
+                )
+                .bind(&next_meta)
+                .bind(now)
+                .bind(&meta_hlc)
+                .bind(&id)
+                .execute(tx.conn())
+                .await?;
+            }
+        }
 
         tx.commit().await?;
 
@@ -1325,6 +1434,7 @@ impl<'a> FeedRepo<'a> {
         Ok(rows.into_iter().map(|(_, _, _, detail)| detail).collect())
     }
 
+    #[allow(clippy::too_many_lines)]
     pub async fn update_with_options(
         &self,
         id: &str,
@@ -1339,7 +1449,12 @@ impl<'a> FeedRepo<'a> {
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
 
         let existing: Option<ExistingFeedUpdateMeta> = sqlx::query_as(
-            "SELECT fs.feed_url, fs.source_type, fs.feed_title, e.title AS entry_title
+            "SELECT fs.feed_url, fs.source_type, fs.feed_title, e.title AS entry_title,
+                    e.metadata_json AS entry_metadata_json,
+                    fs.auto_download_episodes, fs.custom_playback_speed,
+                    fs.skip_intro_secs, fs.skip_ending_secs, fs.skip_silence, fs.volume_boost,
+                    fs.new_episodes_action, fs.include_filter, fs.exclude_filter,
+                    fs.min_duration_secs
              FROM feed_sources fs
              JOIN entries e ON e.id = fs.collection_id
              WHERE fs.collection_id = ?",
@@ -1388,8 +1503,17 @@ impl<'a> FeedRepo<'a> {
         )
         .await?;
 
+        let mut edited_setting_fields: Vec<&'static str> = Vec::new();
+        if !params.skip_user_title_edit_tracking
+            && let Some(new_title) = req.effective_incoming_title
+            && (existing.feed_title.as_deref() != Some(new_title)
+                || existing.entry_title != new_title)
+        {
+            edited_setting_fields.push(FEED_SETTING_FEED_TITLE);
+        }
+
         if let Some(new_type) = req.feed_type {
-            mutated |= Self::reclassify_feed_type_in_tx(
+            let type_changed = Self::reclassify_feed_type_in_tx(
                 &mut tx,
                 id,
                 existing.source_type,
@@ -1398,19 +1522,51 @@ impl<'a> FeedRepo<'a> {
                 now,
             )
             .await?;
+            if type_changed {
+                edited_setting_fields.push(FEED_SETTING_FEED_TYPE);
+            }
+            mutated |= type_changed;
+        }
+        if req.fetch_full_content == Some(true)
+            && req.feed_type.unwrap_or(existing.source_type) == FeedType::Rss
+        {
+            edited_setting_fields.push(FEED_SETTING_FEED_TYPE);
         }
         if let Some(patch) = req.podcast_settings
             && !patch.is_empty()
         {
+            let existing_settings = existing.settings.to_sanitized();
+            edited_setting_fields.extend(patch.changed_setting_keys(&existing_settings));
             Self::apply_podcast_settings_patch_in_tx(tx.conn(), id, patch, &feed_hlc).await?;
             mutated = true;
         }
         if !mutated {
             return Ok(true);
         }
-        sqlx::query!("UPDATE entries SET updated_at = ? WHERE id = ?", now as _, id)
+        let (next_meta, meta_changed) = if edited_setting_fields.is_empty() {
+            (String::new(), false)
+        } else {
+            stamp_user_edited_feed_settings_changed(
+                &existing.entry_metadata_json,
+                &edited_setting_fields,
+            )
+        };
+        if meta_changed {
+            let entry_hlc = tx.next_hlc().await?;
+            sqlx::query(
+                "UPDATE entries SET metadata_json = ?, updated_at = ?, hlc = ? WHERE id = ?",
+            )
+            .bind(&next_meta)
+            .bind(now)
+            .bind(&entry_hlc)
+            .bind(id)
             .execute(tx.conn())
             .await?;
+        } else {
+            sqlx::query!("UPDATE entries SET updated_at = ? WHERE id = ?", now as _, id)
+                .execute(tx.conn())
+                .await?;
+        }
 
         tx.commit().await?;
         if url_changed {

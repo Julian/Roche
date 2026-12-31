@@ -457,6 +457,62 @@ impl PodcastFeedSettingsPatch {
         }
         base
     }
+
+    /// Returns the canonical `user_edited_feed_settings` keys for every field this patch changes
+    /// relative to `existing` (sanitizing both sides before comparing).
+    #[must_use]
+    pub fn changed_setting_keys(&self, existing: &PodcastFeedSettings) -> Vec<&'static str> {
+        use crate::crdt::{
+            FEED_SETTING_AUTO_DOWNLOAD_EPISODES, FEED_SETTING_CUSTOM_PLAYBACK_SPEED,
+            FEED_SETTING_EXCLUDE_FILTER, FEED_SETTING_INCLUDE_FILTER,
+            FEED_SETTING_MIN_DURATION_SECS, FEED_SETTING_NEW_EPISODES_ACTION,
+            FEED_SETTING_SKIP_ENDING_SECS, FEED_SETTING_SKIP_INTRO_SECS, FEED_SETTING_SKIP_SILENCE,
+            FEED_SETTING_VOLUME_BOOST,
+        };
+
+        let cur = existing.clone().sanitize_for_sync();
+        let next = self.apply_to(cur.clone()).sanitize_for_sync();
+        let speed_changed = match (cur.custom_playback_speed, next.custom_playback_speed) {
+            (Some(a), Some(b)) => a.to_bits() != b.to_bits(),
+            (None, None) => false,
+            _ => true,
+        };
+        let mut out = Vec::new();
+        if self.auto_download_episodes.is_some()
+            && next.auto_download_episodes != cur.auto_download_episodes
+        {
+            out.push(FEED_SETTING_AUTO_DOWNLOAD_EPISODES);
+        }
+        if self.custom_playback_speed.is_some() && speed_changed {
+            out.push(FEED_SETTING_CUSTOM_PLAYBACK_SPEED);
+        }
+        if self.skip_intro_secs.is_some() && next.skip_intro_secs != cur.skip_intro_secs {
+            out.push(FEED_SETTING_SKIP_INTRO_SECS);
+        }
+        if self.skip_ending_secs.is_some() && next.skip_ending_secs != cur.skip_ending_secs {
+            out.push(FEED_SETTING_SKIP_ENDING_SECS);
+        }
+        if self.skip_silence.is_some() && next.skip_silence != cur.skip_silence {
+            out.push(FEED_SETTING_SKIP_SILENCE);
+        }
+        if self.volume_boost.is_some() && next.volume_boost != cur.volume_boost {
+            out.push(FEED_SETTING_VOLUME_BOOST);
+        }
+        if self.new_episodes_action.is_some() && next.new_episodes_action != cur.new_episodes_action
+        {
+            out.push(FEED_SETTING_NEW_EPISODES_ACTION);
+        }
+        if self.include_filter.is_some() && next.include_filter != cur.include_filter {
+            out.push(FEED_SETTING_INCLUDE_FILTER);
+        }
+        if self.exclude_filter.is_some() && next.exclude_filter != cur.exclude_filter {
+            out.push(FEED_SETTING_EXCLUDE_FILTER);
+        }
+        if self.min_duration_secs.is_some() && next.min_duration_secs != cur.min_duration_secs {
+            out.push(FEED_SETTING_MIN_DURATION_SECS);
+        }
+        out
+    }
 }
 
 /// Parsed OPML `<outline>` feed subscription target.

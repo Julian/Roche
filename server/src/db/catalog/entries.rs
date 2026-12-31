@@ -1625,9 +1625,12 @@ impl CatalogRepo<'_> {
                 .bind(roche_core::identity::SCHEME_FEED_GUID)
                 .fetch_all(&mut *conn)
                 .await?;
-                if !owner_guids.is_empty()
-                    && owner_guids.iter().all(|g| !incoming_feed_guids.contains(g.as_str()))
-                {
+                let incoming_vec: Vec<String> =
+                    incoming_feed_guids.iter().map(|g| (*g).to_owned()).collect();
+                if roche_core::feeds::antennapod_feed_guid_sets_conflict(
+                    &owner_guids,
+                    &incoming_vec,
+                ) {
                     continue;
                 }
             }

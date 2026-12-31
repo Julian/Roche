@@ -518,6 +518,33 @@ impl SyncRepo<'_> {
         Ok(all_clean)
     }
 
+    fn is_stale_fallback_only_podcast_upgrade(
+        existing_id: &str,
+        incoming_guids: &HashSet<String>,
+        incoming_real_prefixes: &HashSet<String>,
+        cache: &Pass1bCache,
+    ) -> bool {
+        if incoming_guids.is_empty() || !incoming_real_prefixes.is_empty() {
+            return false;
+        }
+        let existing_real_prefixes: HashSet<String> = cache
+            .owned_idents
+            .get(existing_id)
+            .and_then(|m| m.get(roche_core::identity::SCHEME_FEED_GUID))
+            .map_or_default(|existing_guids| {
+                existing_guids
+                    .iter()
+                    .filter(|g| !roche_core::feeds::is_antennapod_fallback_feed_guid(g))
+                    .filter_map(|g| g.split_once(':').map(|(fid, _)| format!("{fid}:")))
+                    .collect()
+            });
+        incoming_guids.iter().all(|g| {
+            roche_core::feeds::is_antennapod_fallback_feed_guid(g)
+                && g.split_once(':')
+                    .is_some_and(|(fid, _)| existing_real_prefixes.contains(&format!("{fid}:")))
+        })
+    }
+
     async fn prune_repaired_podcast_identifiers_in_tx(
         tx: &mut SqliteConnection,
         existing_id: &str,
@@ -525,20 +552,6 @@ impl SyncRepo<'_> {
         work_idents: &[EntryIdentifier],
         cache: &mut Pass1bCache,
     ) -> Result<()> {
-        let existing_had_url = cache.entry_has_scheme(existing_id, "url");
-        if existing_had_url {
-            sqlx::query("DELETE FROM entry_identifiers WHERE entry_id = ? AND scheme = 'url'")
-                .bind(existing_id)
-                .execute(&mut *tx)
-                .await?;
-            cache.record_deleted_scheme(existing_id, "url");
-            sqlx::query(
-                "UPDATE entries SET url_match_key = NULL WHERE id = ? AND url_match_key IS NOT NULL",
-            )
-            .bind(existing_id)
-            .execute(&mut *tx)
-            .await?;
-        }
         let incoming_guids: HashSet<String> = work_idents
             .iter()
             .filter(|i| {
@@ -554,9 +567,44 @@ impl SyncRepo<'_> {
             })
             .filter(|v| !v.is_empty())
             .collect();
+        let incoming_real_prefixes: HashSet<String> = incoming_guids
+            .iter()
+            .filter(|g| !roche_core::feeds::is_antennapod_fallback_feed_guid(g))
+            .filter_map(|g| g.split_once(':').map(|(fid, _)| format!("{fid}:")))
+            .collect();
+        // Never allow a stale `ap-fallback:`-only sync record to strip a real same-feed GUID or
+        // URL identity from an already-upgraded episode.
+        if Self::is_stale_fallback_only_podcast_upgrade(
+            existing_id,
+            &incoming_guids,
+            &incoming_real_prefixes,
+            cache,
+        ) {
+            return Ok(());
+        }
+        let existing_had_url = cache.entry_has_scheme(existing_id, "url");
+        if existing_had_url {
+            sqlx::query("DELETE FROM entry_identifiers WHERE entry_id = ? AND scheme = 'url'")
+                .bind(existing_id)
+                .execute(&mut *tx)
+                .await?;
+            cache.record_deleted_scheme(existing_id, "url");
+            sqlx::query(
+                "UPDATE entries SET url_match_key = NULL WHERE id = ? AND url_match_key IS NOT NULL",
+            )
+            .bind(existing_id)
+            .execute(&mut *tx)
+            .await?;
+        }
         let incoming_feed_prefixes: HashSet<String> = incoming_guids
             .iter()
             .filter_map(|g| g.split_once(':').map(|(fid, _)| format!("{fid}:")))
+            .collect();
+        let incoming_fallback_only_prefixes: HashSet<String> = incoming_guids
+            .iter()
+            .filter(|g| roche_core::feeds::is_antennapod_fallback_feed_guid(g))
+            .filter_map(|g| g.split_once(':').map(|(fid, _)| format!("{fid}:")))
+            .filter(|p| !incoming_real_prefixes.contains(p))
             .collect();
         let stale_guids: Vec<String> = cache
             .owned_idents
@@ -566,7 +614,11 @@ impl SyncRepo<'_> {
                 existing_guids
                     .iter()
                     .filter(|g| {
-                        !incoming_guids.contains(g.as_str())
+                        let protected_real =
+                            !roche_core::feeds::is_antennapod_fallback_feed_guid(g)
+                                && incoming_fallback_only_prefixes.iter().any(|p| g.starts_with(p));
+                        !protected_real
+                            && !incoming_guids.contains(g.as_str())
                             && (existing_had_url
                                 || incoming_feed_prefixes.iter().any(|p| g.starts_with(p)))
                     })

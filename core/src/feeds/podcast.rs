@@ -24,7 +24,7 @@ const MAX_CHAPTER_TITLE_CHARS: usize = 512;
 /// Upper bound on JSON chapter `startTime` seconds (~1 year) to prevent `f64 -> i64` overflow.
 const MAX_CHAPTER_START_SECS: f64 = 31_536_000.0;
 /// Upper bound on chapter `start_ms` (~1 year).
-const MAX_CHAPTER_START_MS: i64 = 31_536_000_000;
+pub const MAX_CHAPTER_START_MS: i64 = 31_536_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

@@ -11,15 +11,15 @@ use roche_core::{
         GeneratorMergeSnapshot, MAX_SYNC_BOARD_SNAPSHOT_ITEMS, MAX_SYNC_BOARDS,
         MAX_SYNC_GENERATORS, MAX_SYNC_INLINE_HTML_BYTES, PollTelemetrySnapshot,
         ResolvedConsumptionLogId, canonicalize_comparison_ordering, extract_entry_edited_hlc,
-        is_editable_ident_scheme, is_entry_user_edited, is_pure_inbox_record,
-        is_reserved_sync_ident_scheme, merge_entry_metadata_json_str,
+        extract_user_edited_feed_settings, is_editable_ident_scheme, is_entry_user_edited,
+        is_pure_inbox_record, is_reserved_sync_ident_scheme, merge_entry_metadata_json_str,
         merge_entry_state_for_duplicate_fold, normalize_incoming_board_item_state,
         normalize_incoming_entry_state, pick_richer_text, resolve_edit_merge_authority,
         resolve_incoming_consumption_log_id, resolve_merged_board_item_state,
         resolve_merged_collection_entry, resolve_merged_entry_fields, resolve_merged_entry_state,
         resolve_merged_feed_source_title, resolve_merged_poll_telemetry,
         resolve_winning_generator_state, rewrite_ordering_after_merge, should_incoming_win_hlc,
-        stamp_entry_edited_hlc, tombstone_beats_record,
+        stamp_entry_edited_hlc, stamp_user_edited_feed_settings, tombstone_beats_record,
     },
     domain::{EntryKind, InboxState},
     fetch_error::{
@@ -563,6 +563,23 @@ pub fn metadata_stamp_edited_hlc(metadata_json: Option<String>, hlc: String) -> 
 
 #[uniffi::export]
 #[must_use]
+pub fn metadata_extract_user_edited_feed_settings(metadata_json: String) -> Vec<String> {
+    extract_user_edited_feed_settings(&metadata_json)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn metadata_stamp_user_edited_feed_settings(
+    metadata_json: Option<String>,
+    fields: Vec<String>,
+) -> String {
+    let base = metadata_json.as_deref().unwrap_or("{}");
+    let refs: Vec<&str> = fields.iter().map(String::as_str).collect();
+    stamp_user_edited_feed_settings(base, &refs)
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn metadata_extract_fetch_error(metadata_json: String) -> Option<ArticleFetchError> {
     extract_fetch_error_from_metadata_json(&metadata_json)
 }
@@ -956,6 +973,24 @@ mod tests {
             "unexpected merged metadata: {merged_meta}"
         );
         assert_eq!(metadata_merge_entry_json(s("  "), None, true), "{}");
+
+        let stamped_settings = metadata_stamp_user_edited_feed_settings(
+            None,
+            vec![s("volume_boost"), s("auto_download_episodes"), s("invalid_key")],
+        );
+        assert_eq!(
+            metadata_extract_user_edited_feed_settings(stamped_settings.clone()),
+            vec![s("auto_download_episodes"), s("volume_boost")]
+        );
+        let merged_settings = metadata_merge_entry_json(
+            stamped_settings,
+            Some(s(r#"{"user_edited_feed_settings":["skip_intro_secs"]}"#)),
+            false,
+        );
+        assert_eq!(
+            metadata_extract_user_edited_feed_settings(merged_settings),
+            vec![s("auto_download_episodes"), s("skip_intro_secs"), s("volume_boost")]
+        );
     }
 
     #[test]

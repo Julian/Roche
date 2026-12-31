@@ -11,13 +11,31 @@ import uniffi.roche_core_ffi.discussionsExtractForEntry
 import uniffi.roche_core_ffi.discussionsMergeIntoMetadata
 import uniffi.roche_core_ffi.discussionsMergeLists
 import uniffi.roche_core_ffi.metadataExtractEditedHlc
+import uniffi.roche_core_ffi.metadataExtractUserEditedFeedSettings
 import uniffi.roche_core_ffi.metadataIsUserEdited
 import uniffi.roche_core_ffi.metadataMergeEntryJson
 import uniffi.roche_core_ffi.metadataStampEditedHlc
+import uniffi.roche_core_ffi.metadataStampUserEditedFeedSettings
 
 internal const val METADATA_KEY_DISCUSSIONS = "discussions"
 internal const val METADATA_KEY_EDITED_HLC = "edited_hlc"
+internal const val METADATA_KEY_USER_EDITED_FEED_SETTINGS = "user_edited_feed_settings"
 private const val DISCUSSION_FIELD_EXTERNAL_ID = "external_id"
+
+internal object FeedSettingKeys {
+    const val AUTO_DOWNLOAD_EPISODES = "auto_download_episodes"
+    const val CUSTOM_PLAYBACK_SPEED = "custom_playback_speed"
+    const val EXCLUDE_FILTER = "exclude_filter"
+    const val FEED_TITLE = "feed_title"
+    const val FEED_TYPE = "feed_type"
+    const val INCLUDE_FILTER = "include_filter"
+    const val MIN_DURATION_SECS = "min_duration_secs"
+    const val NEW_EPISODES_ACTION = "new_episodes_action"
+    const val SKIP_ENDING_SECS = "skip_ending_secs"
+    const val SKIP_INTRO_SECS = "skip_intro_secs"
+    const val SKIP_SILENCE = "skip_silence"
+    const val VOLUME_BOOST = "volume_boost"
+}
 
 @Serializable
 data class DiscussionLink(
@@ -87,6 +105,20 @@ internal fun isEntryUserEdited(metadataJson: String?): Boolean =
 
 internal fun stampEntryEditedHlc(metadataJson: String?, hlc: String): String =
     metadataStampEditedHlc(metadataJson, hlc)
+
+internal fun mayContainUserEditedFeedSettingsKey(metadataJson: String?): Boolean {
+    if (metadataJson.isNullOrBlank() || metadataJson == "{}") return false
+    return metadataJson.contains(METADATA_KEY_USER_EDITED_FEED_SETTINGS) ||
+        metadataJson.contains("\\u")
+}
+
+internal fun extractUserEditedFeedSettings(metadataJson: String?): List<String> {
+    if (!mayContainUserEditedFeedSettingsKey(metadataJson)) return emptyList()
+    return metadataExtractUserEditedFeedSettings(metadataJson.orEmpty())
+}
+
+internal fun stampUserEditedFeedSettings(metadataJson: String?, fields: List<String>): String =
+    metadataStampUserEditedFeedSettings(metadataJson, fields)
 
 internal fun mergeEntryMetadataJson(
     existingJson: String,
