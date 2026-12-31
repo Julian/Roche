@@ -7,7 +7,7 @@ import com.grayvines.roche.core.isAllowedPublicPort
 import com.grayvines.roche.core.isDisallowedServerInetAddress
 import com.grayvines.roche.core.isLoopbackHost
 import com.grayvines.roche.core.isPublicHost
-import com.grayvines.roche.core.isPublicInetAddress
+import com.grayvines.roche.core.isPublicResolvedInetAddress
 import com.grayvines.roche.core.isTailnetOnlyHost
 import com.grayvines.roche.core.isTailscaleHostOrIp
 import com.grayvines.roche.core.isTailscaleInetAddress
@@ -45,6 +45,9 @@ internal object PublicUrlValidator {
         rawUrl: String,
         isCleartextPermitted: (String) -> Boolean = ::isCleartextAllowed,
     ): String {
+        if (rawUrl.any(::isDisallowedUrlControlChar)) {
+            return rawUrl
+        }
         val trimmed = rawUrl.trim()
         if (!trimmed.startsWith(HTTP_URL_PREFIX, ignoreCase = true)) {
             return trimmed
@@ -58,7 +61,8 @@ internal object PublicUrlValidator {
                 isPublicHost(asciiHost) &&
                 !isCleartextPermitted(lookupHost)
         ) {
-            reconstructCanonicalHttpUrl(uri, SCHEME_HTTPS, asciiHost, port)
+            val upgradedPort = if (port == HTTP_DEFAULT_PORT) -1 else port
+            reconstructCanonicalHttpUrl(uri, SCHEME_HTTPS, asciiHost, upgradedPort)
         } else {
             reconstructCanonicalHttpUrl(uri, SCHEME_HTTP, asciiHost, port)
         }
@@ -175,7 +179,7 @@ internal fun serverAddrViolation(
                 null
             }
         isTailscaleHostOrIp(asciiHost) ->
-            if (resolved.any { !isTailscaleInetAddress(it) && !isPublicInetAddress(it) }) {
+            if (resolved.any { !isTailscaleInetAddress(it) && !isPublicResolvedInetAddress(it) }) {
                 "Tailscale server host $asciiHost resolved to an untrusted private/local IP"
             } else {
                 null
@@ -186,7 +190,7 @@ internal fun serverAddrViolation(
     }
 
 internal fun parseHttpUriOrThrow(rawUrl: String): URI {
-    val sanitized = rawUrl.trim().replace(" ", "%20")
+    val sanitized = encodeNonAuthorityHttpUrlChars(rawUrl)
     val uri = runCatching {
         URI(sanitized)
     }
@@ -194,6 +198,92 @@ internal fun parseHttpUriOrThrow(rawUrl: String): URI {
     validateHttpUriInvariants(uri)
     return uri
 }
+
+internal fun trimUrlSpacesRejectControlChars(rawUrl: String): String {
+    if (rawUrl.any(::isDisallowedUrlControlChar)) {
+        throw IOException("URL contains control characters")
+    }
+    return rawUrl.trim()
+}
+
+internal fun encodeNonAuthorityHttpUrlChars(rawUrl: String): String {
+    val trimmed = trimUrlSpacesRejectControlChars(rawUrl)
+    val authorityStart = resolveAuthorityStartIndex(trimmed) ?: return trimmed
+    val authorityEnd = findAuthorityEndIndex(trimmed, authorityStart)
+    return if (authorityEnd >= trimmed.length) {
+        trimmed
+    } else {
+        trimmed.substring(0, authorityEnd) + encodeUrlTailChars(trimmed.substring(authorityEnd))
+    }
+}
+
+internal fun encodeUrlTailChars(tail: String): String {
+    if (tail.any(::isDisallowedUrlControlChar)) {
+        throw IOException("URL contains control characters")
+    }
+    val out = StringBuilder(tail.length)
+    var seenFragment = false
+    for (i in tail.indices) {
+        val ch = tail[i]
+        val mapped = URL_TAIL_ENCODINGS[ch]
+        when {
+            mapped != null -> {
+                out.append(mapped)
+            }
+            ch == '#' && seenFragment -> {
+                out.append(ENCODED_HASH)
+            }
+            ch == '#' -> {
+                seenFragment = true
+                out.append(ch)
+            }
+            ch == '%' && !hasTwoHexDigitsAt(tail, i + 1) -> {
+                out.append(ENCODED_PERCENT)
+            }
+            else -> {
+                out.append(ch)
+            }
+        }
+    }
+    return out.toString()
+}
+
+internal fun hasUrlAuthorityPrefix(rawUrl: String): Boolean =
+    resolveAuthorityStartIndex(rawUrl.trim()) != null
+
+private fun resolveAuthorityStartIndex(trimmed: String): Int? {
+    if (trimmed.startsWith(SCHEME_RELATIVE_PREFIX)) return SCHEME_RELATIVE_PREFIX.length
+    val sep = trimmed.indexOf(SCHEME_SEPARATOR)
+    val validScheme = sep > 0 && isValidRfc3986Scheme(trimmed.substring(0, sep))
+    return if (validScheme) sep + SCHEME_SEPARATOR.length else null
+}
+
+private fun isValidRfc3986Scheme(scheme: String): Boolean {
+    if (scheme.isEmpty() || !isAsciiLetter(scheme[0])) return false
+    for (i in 1 until scheme.length) {
+        val ch = scheme[i]
+        val ok = isAsciiLetter(ch) || ch in '0'..'9' || ch == '+' || ch == '-' || ch == '.'
+        if (!ok) return false
+    }
+    return true
+}
+
+private fun isAsciiLetter(ch: Char): Boolean = ch in 'a'..'z' || ch in 'A'..'Z'
+
+private fun findAuthorityEndIndex(url: String, authorityStart: Int): Int {
+    for (i in authorityStart until url.length) {
+        val ch = url[i]
+        if (ch == '/' || ch == '?' || ch == '#') return i
+    }
+    return url.length
+}
+
+private fun isDisallowedUrlControlChar(ch: Char): Boolean = ch < ' ' || ch == ASCII_DELETE_CHAR
+
+private fun hasTwoHexDigitsAt(text: String, start: Int): Boolean =
+    start + 1 < text.length && isHexDigitChar(text[start]) && isHexDigitChar(text[start + 1])
+
+private fun isHexDigitChar(ch: Char): Boolean = ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
 
 private fun validateHttpUriInvariants(uri: URI) {
     val scheme = uri.scheme?.lowercase(Locale.ROOT)
@@ -221,7 +311,8 @@ internal fun extractAsciiHostOrThrow(uri: URI): String {
         return directHost.lowercase(Locale.ROOT)
     }
     val ascii = runCatching {
-        IDN.toASCII(directHost, IDN.ALLOW_UNASSIGNED).lowercase(Locale.ROOT)
+        IDN.toASCII(directHost, IDN.ALLOW_UNASSIGNED or IDN.USE_STD3_ASCII_RULES)
+            .lowercase(Locale.ROOT)
     }
         .getOrNull()
         ?.takeIf { it.isNotBlank() }
@@ -235,3 +326,26 @@ internal fun extractPortOrThrow(uri: URI): Int {
 }
 
 private const val MAX_VALID_TCP_PORT = 65_535
+private const val HTTP_DEFAULT_PORT = 80
+private const val SCHEME_RELATIVE_PREFIX = "//"
+private const val SCHEME_SEPARATOR = "://"
+private const val ENCODED_PERCENT = "%25"
+private const val ENCODED_HASH = "%23"
+private const val ASCII_DELETE_CHAR = '\u007F'
+private const val NON_BREAKING_SPACE_CHAR = '\u00A0'
+private val URL_TAIL_ENCODINGS: Map<Char, String> =
+    mapOf(
+        ' ' to "%20",
+        NON_BREAKING_SPACE_CHAR to "%C2%A0",
+        '"' to "%22",
+        '<' to "%3C",
+        '>' to "%3E",
+        '\\' to "%5C",
+        '^' to "%5E",
+        '`' to "%60",
+        '{' to "%7B",
+        '|' to "%7C",
+        '}' to "%7D",
+        '[' to "%5B",
+        ']' to "%5D",
+    )

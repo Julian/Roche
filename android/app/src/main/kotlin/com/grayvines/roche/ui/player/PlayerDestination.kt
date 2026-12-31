@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.grayvines.roche.media.OfflineDownloadProgress
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.PlayerDrawerTab
 import com.grayvines.roche.playback.PodcastPlayerState
@@ -48,6 +49,7 @@ internal fun PlayerDestination(
         playerState = playerState,
         upNextAudioEntries = upNextAudioEntries,
         isEntryDownloading = targetEntry.id in readerState.inFlightOfflineEntryIds,
+        downloadProgress = readerState.offlineDownloadProgressByEntryId[targetEntry.id],
         onAction = onAction,
         onShareEntry = onShareEntry,
         onOpenExternalUrl = onOpenExternalUrl,
@@ -57,10 +59,18 @@ internal fun PlayerDestination(
     )
 }
 
+private data class MiniPlayerEntrySlice(
+    val entry: InboxEntry?,
+    val isDownloading: Boolean,
+    val downloadProgress: OfflineDownloadProgress?,
+)
+
 private data class RetainedMiniPlayerSnapshot(
     val entry: InboxEntry,
     val playerState: PodcastPlayerState,
     val castDeviceName: String?,
+    val isDownloading: Boolean,
+    val downloadProgress: OfflineDownloadProgress?,
 )
 
 @Composable
@@ -72,24 +82,38 @@ internal fun DockedMiniPlayerSlot(
     onAction: (MainAction) -> Unit,
     isInteractive: Boolean = true,
 ) {
-    val activeEntryFlow =
+    val activeSliceFlow =
         remember(readerStateFlow, activeAudioEntryId) {
             readerStateFlow
-                .map { it.resolveActivePlayerEntry(activeAudioEntryId) }
+                .map { state ->
+                    MiniPlayerEntrySlice(
+                        entry = state.resolveActivePlayerEntry(activeAudioEntryId),
+                        isDownloading = activeAudioEntryId in state.inFlightOfflineEntryIds,
+                        downloadProgress =
+                            state.offlineDownloadProgressByEntryId[activeAudioEntryId],
+                    )
+                }
                 .distinctUntilChanged()
         }
-    val initialEntry =
+    val initialSlice =
         remember(readerStateFlow, activeAudioEntryId) {
-            readerStateFlow.value.resolveActivePlayerEntry(activeAudioEntryId)
+            val state = readerStateFlow.value
+            MiniPlayerEntrySlice(
+                entry = state.resolveActivePlayerEntry(activeAudioEntryId),
+                isDownloading = activeAudioEntryId in state.inFlightOfflineEntryIds,
+                downloadProgress = state.offlineDownloadProgressByEntryId[activeAudioEntryId],
+            )
         }
-    val entry by activeEntryFlow.collectAsStateWithLifecycle(initialValue = initialEntry)
+    val slice by activeSliceFlow.collectAsStateWithLifecycle(initialValue = initialSlice)
     val livePlayerState by playerStateFlow.collectAsStateWithLifecycle()
     val liveSnapshot =
-        if (isInteractive && entry != null) {
+        if (isInteractive && slice.entry != null) {
             RetainedMiniPlayerSnapshot(
-                entry = entry!!,
+                entry = slice.entry!!,
                 playerState = livePlayerState,
                 castDeviceName = castDeviceName,
+                isDownloading = slice.isDownloading,
+                downloadProgress = slice.downloadProgress,
             )
         } else {
             null
@@ -100,6 +124,8 @@ internal fun DockedMiniPlayerSlot(
             entry = displayed.entry,
             playerState = displayed.playerState,
             castDeviceName = displayed.castDeviceName,
+            isDownloading = displayed.isDownloading,
+            downloadProgress = displayed.downloadProgress,
             isInteractive = isInteractive,
             onAction = onAction,
         )

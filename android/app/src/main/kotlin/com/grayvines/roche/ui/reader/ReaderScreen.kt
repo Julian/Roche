@@ -63,6 +63,7 @@ import com.grayvines.roche.core.sanitizeFoundInExternalUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.REBROADCAST_SPARSE_PROSE_CHARS
 import com.grayvines.roche.data.settings.Settings
+import com.grayvines.roche.media.OfflineDownloadProgress
 import com.grayvines.roche.media.PdfRendererSession
 import com.grayvines.roche.media.isFetchableFullReaderUrl
 import com.grayvines.roche.model.EntryKind
@@ -112,12 +113,14 @@ private data class ReaderSimulcastPresentation(
     val videoEntry: InboxEntry?,
     val isStaticVideo: Boolean,
     val isAudioDownloadingOffline: Boolean,
+    val audioDownloadProgress: OfflineDownloadProgress? = null,
 )
 
 private fun resolveReaderSimulcastPresentation(
     entry: InboxEntry,
     simulcastBundle: ReaderSimulcastBundle?,
     isAudioDownloadingOffline: Boolean,
+    audioDownloadProgress: OfflineDownloadProgress?,
 ): ReaderSimulcastPresentation {
     val audioEntry = simulcastBundle?.audioEntry ?: entry.takeIf { it.isPlayableAudio }
     val videoEntry = simulcastBundle?.videoEntry ?: entry.takeIf { it.isVideo }
@@ -128,6 +131,7 @@ private fun resolveReaderSimulcastPresentation(
         videoEntry = videoEntry,
         isStaticVideo = isStaticVideo,
         isAudioDownloadingOffline = isAudioDownloadingOffline,
+        audioDownloadProgress = audioDownloadProgress,
     )
 }
 
@@ -178,9 +182,11 @@ private data class ReaderArticleCallbacks(
     val onRankFinished: () -> Unit,
     val onUnfinish: () -> Unit,
     val onDownloadPdf: () -> Unit,
+    val onCancelDownloadPdf: () -> Unit,
     val onToggleAudio: () -> Unit,
     val onOpenAudioPlayer: () -> Unit,
     val onToggleOfflineAudio: () -> Unit,
+    val onCancelOfflineAudio: () -> Unit,
     val isInAudioUpNext: Boolean,
     val onPlayNextAudio: () -> Unit,
     val onToggleAudioUpNext: () -> Unit,
@@ -223,10 +229,16 @@ private fun rememberReaderContentBundle(
     isHydrating: Boolean,
     isDownloadingOffline: Boolean,
     isAudioDownloadingOffline: Boolean,
+    audioDownloadProgress: OfflineDownloadProgress?,
 ): ReaderContentBundle {
     val simulcast =
-        remember(entry, simulcastBundle, isAudioDownloadingOffline) {
-            resolveReaderSimulcastPresentation(entry, simulcastBundle, isAudioDownloadingOffline)
+        remember(entry, simulcastBundle, isAudioDownloadingOffline, audioDownloadProgress) {
+            resolveReaderSimulcastPresentation(
+                entry = entry,
+                simulcastBundle = simulcastBundle,
+                isAudioDownloadingOffline = isAudioDownloadingOffline,
+                audioDownloadProgress = audioDownloadProgress,
+            )
         }
     val resolvedProse =
         remember(entry, simulcastBundle, rebroadcastBundle) {
@@ -351,7 +363,9 @@ fun ReaderView(
     isHydrating: Boolean = false,
     contentResetSeq: Long = 0L,
     isDownloadingOffline: Boolean = false,
+    offlineDownloadProgress: OfflineDownloadProgress? = null,
     isAudioDownloadingOffline: Boolean = isDownloadingOffline,
+    audioDownloadProgress: OfflineDownloadProgress? = offlineDownloadProgress,
     isInAudioUpNext: Boolean = false,
     catalogReleaseYear: Int? = null,
     simulcastBundle: ReaderSimulcastBundle? = null,
@@ -374,6 +388,7 @@ fun ReaderView(
             isHydrating = isHydrating,
             isDownloadingOffline = isDownloadingOffline,
             isAudioDownloadingOffline = isAudioDownloadingOffline,
+            audioDownloadProgress = audioDownloadProgress,
         )
     val callbacks =
         buildReaderArticleCallbacks(
@@ -404,6 +419,7 @@ fun ReaderView(
         suppressAutoFinish = suppressAutoFinish,
         contentResetSeq = contentResetSeq,
         isDownloadingOffline = isDownloadingOffline,
+        offlineDownloadProgress = offlineDownloadProgress,
         catalogReleaseYear = catalogReleaseYear,
         simulcastBundle = simulcastBundle,
         foundInLinks = effectiveFoundInLinks,
@@ -428,6 +444,7 @@ private fun ReaderViewBodyAndOverlays(
     suppressAutoFinish: Boolean,
     contentResetSeq: Long,
     isDownloadingOffline: Boolean,
+    offlineDownloadProgress: OfflineDownloadProgress?,
     catalogReleaseYear: Int?,
     simulcastBundle: ReaderSimulcastBundle?,
     foundInLinks: List<ResolvedFoundInLink>,
@@ -463,6 +480,7 @@ private fun ReaderViewBodyAndOverlays(
             content = content,
             callbacks = callbacks,
             isDownloadingOffline = isDownloadingOffline,
+            offlineDownloadProgress = offlineDownloadProgress,
             catalogReleaseYear = catalogReleaseYear,
             foundInLinks = foundInLinks,
             playerStateFlow = playerStateFlow,
@@ -669,9 +687,11 @@ private fun buildReaderArticleCallbacks(
         onRankFinished = { onAction(buildRankFinishedAction(entry)) },
         onUnfinish = onUnfinishEntry,
         onDownloadPdf = { onAction(MainAction.CacheEntryOffline(entry.id)) },
+        onCancelDownloadPdf = { onAction(MainAction.CancelOfflineDownload(entry.id)) },
         onToggleAudio = { onAction(MainAction.PlayAudioEntry(audioId, openFullscreen = false)) },
         onOpenAudioPlayer = { onAction(MainAction.PlayAudioEntry(audioId, openFullscreen = true)) },
         onToggleOfflineAudio = { onAction(MainAction.ToggleOfflineCache(audioId)) },
+        onCancelOfflineAudio = { onAction(MainAction.CancelOfflineDownload(audioId)) },
         isInAudioUpNext = isInAudioUpNext,
         onPlayNextAudio = { onAction(MainAction.AddToQueue(audioId, playNext = true)) },
         onToggleAudioUpNext = { onAction(MainAction.ToggleQueueMembership(audioId)) },
@@ -744,6 +764,7 @@ private fun ReaderViewScaffold(
     content: ReaderContentBundle,
     callbacks: ReaderArticleCallbacks,
     isDownloadingOffline: Boolean,
+    offlineDownloadProgress: OfflineDownloadProgress?,
     catalogReleaseYear: Int?,
     foundInLinks: List<ResolvedFoundInLink>,
     playerStateFlow: StateFlow<PodcastPlayerState>?,
@@ -789,6 +810,7 @@ private fun ReaderViewScaffold(
             entry = entry,
             content = content,
             isDownloadingOffline = isDownloadingOffline,
+            offlineDownloadProgress = offlineDownloadProgress,
             catalogReleaseYear = catalogReleaseYear,
             foundInLinks = foundInLinks,
             playerStateFlow = playerStateFlow,
@@ -841,6 +863,7 @@ private fun LazyListScope.readerViewBodyItems(
     entry: InboxEntry,
     content: ReaderContentBundle,
     isDownloadingOffline: Boolean,
+    offlineDownloadProgress: OfflineDownloadProgress?,
     catalogReleaseYear: Int?,
     foundInLinks: List<ResolvedFoundInLink>,
     playerStateFlow: StateFlow<PodcastPlayerState>?,
@@ -857,6 +880,7 @@ private fun LazyListScope.readerViewBodyItems(
         catalogReleaseYear = catalogReleaseYear,
         foundInLinks = foundInLinks,
         isDownloadingOffline = isDownloadingOffline,
+        offlineDownloadProgress = offlineDownloadProgress,
         playerStateFlow = playerStateFlow,
         dividerColor = dividerColor,
         proseModifier = proseModifier,
@@ -1007,6 +1031,7 @@ private fun LazyListScope.readerPreBodyItems(
     catalogReleaseYear: Int?,
     foundInLinks: List<ResolvedFoundInLink>,
     isDownloadingOffline: Boolean,
+    offlineDownloadProgress: OfflineDownloadProgress?,
     playerStateFlow: StateFlow<PodcastPlayerState>?,
     dividerColor: Color,
     proseModifier: Modifier,
@@ -1058,7 +1083,9 @@ private fun LazyListScope.readerPreBodyItems(
             ReaderUncachedPdfCard(
                 externalUrl = entry.url.takeIf { it.isNotBlank() },
                 isDownloading = isDownloadingOffline,
+                downloadProgress = offlineDownloadProgress,
                 onDownloadPdf = callbacks.onDownloadPdf,
+                onCancelDownloadPdf = callbacks.onCancelDownloadPdf,
                 onOpenExternalUrl = callbacks.onOpenExternalUrl,
                 canFetchFullPaper = canFetchFullPaper,
                 onFetchFullPaper = callbacks.onFetchFullArticle,
@@ -1084,6 +1111,7 @@ private fun LazyListScope.readerAudioBarItem(
             entry = audioEntry,
             playerStateFlow = playerStateFlow,
             isDownloadingOffline = content.simulcast.isAudioDownloadingOffline,
+            downloadProgress = content.simulcast.audioDownloadProgress,
             transcriptUrl = transcriptUrl,
             callbacks = callbacks,
             modifier = proseModifier,
@@ -1143,6 +1171,7 @@ private fun ReaderAudioBarSlot(
     entry: InboxEntry,
     playerStateFlow: StateFlow<PodcastPlayerState>?,
     isDownloadingOffline: Boolean,
+    downloadProgress: OfflineDownloadProgress?,
     transcriptUrl: String?,
     callbacks: ReaderArticleCallbacks,
     modifier: Modifier = Modifier,
@@ -1152,11 +1181,13 @@ private fun ReaderAudioBarSlot(
         entry = entry,
         playerState = playerState,
         isDownloadingOffline = isDownloadingOffline,
+        downloadProgress = downloadProgress,
         isInAudioUpNext = callbacks.isInAudioUpNext,
         transcriptUrl = transcriptUrl,
         onTogglePlay = callbacks.onToggleAudio,
         onOpenPlayer = callbacks.onOpenAudioPlayer,
         onToggleOffline = callbacks.onToggleOfflineAudio,
+        onCancelOffline = callbacks.onCancelOfflineAudio,
         onPlayNext = callbacks.onPlayNextAudio,
         onToggleAudioUpNext = callbacks.onToggleAudioUpNext,
         onOpenExternalUrl = callbacks.onOpenExternalUrl,

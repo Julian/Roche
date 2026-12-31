@@ -7,6 +7,7 @@ import com.grayvines.roche.core.ResolvedFoundInLink
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.ReaderItemContent
 import com.grayvines.roche.data.settings.Settings
+import com.grayvines.roche.media.OfflineDownloadProgress
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
@@ -38,6 +39,7 @@ data class ReaderUiState(
     val isReaderHydrating: Boolean = false,
     val readerContentResetSeq: Long = 0L,
     val inFlightOfflineEntryIds: Set<String> = emptySet(),
+    val offlineDownloadProgressByEntryId: Map<String, OfflineDownloadProgress> = emptyMap(),
     val activeTab: AppTab = AppTab.HOME,
     val isSearchOpen: Boolean = false,
     val selectedFeedId: String? = null,
@@ -84,7 +86,9 @@ internal fun ReaderDestination(
         isHydrating = state.isReaderHydrating,
         contentResetSeq = state.readerContentResetSeq,
         isDownloadingOffline = targetEntry.id in state.inFlightOfflineEntryIds,
+        offlineDownloadProgress = state.offlineDownloadProgressByEntryId[targetEntry.id],
         isAudioDownloadingOffline = audioTargetId in state.inFlightOfflineEntryIds,
+        audioDownloadProgress = state.offlineDownloadProgressByEntryId[audioTargetId],
         isInAudioUpNext = state.isEntryInAudioUpNext(audioTargetId),
         catalogReleaseYear = targetEntry.releaseYear,
         simulcastBundle = simulcastBundle,

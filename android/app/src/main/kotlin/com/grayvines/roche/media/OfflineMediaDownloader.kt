@@ -5,6 +5,7 @@ import com.grayvines.roche.data.isServerUnreachableFailure
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.RemoteMediaDto
 import com.grayvines.roche.data.remote.RocheServerApi
+import com.grayvines.roche.data.remote.StreamProgressListener
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +37,7 @@ internal class OfflineMediaDownloader(
         externalImageUrls: List<String>,
         isFlightActive: () -> Boolean,
         shouldEvictOnCancel: () -> Boolean,
+        onPrimaryMediaProgress: StreamProgressListener? = null,
     ): Int {
         if (layout.rootDir == null) return 0
         val (remoteMedia, canDownloadServerMedia) =
@@ -47,6 +49,8 @@ internal class OfflineMediaDownloader(
                 emptyList()
             }
         val thumbnailIds = collectThumbnailMediaIds(remoteMedia, thumbnailMediaId)
+        val primaryIds = eligibleIds.filterNot { it in thumbnailIds }
+        val singlePrimaryProgress = if (primaryIds.size == 1) onPrimaryMediaProgress else null
         val cachedPrimaryCount =
             downloadEligibleMediaConcurrently(
                 serverUrl = serverUrl,
@@ -57,6 +61,7 @@ internal class OfflineMediaDownloader(
                 externalImageUrls = externalImageUrls,
                 isFlightActive = isFlightActive,
                 shouldEvictOnCancel = shouldEvictOnCancel,
+                onPrimaryMediaProgress = singlePrimaryProgress,
             )
         return if (isFlightActive()) cachedPrimaryCount else 0
     }
@@ -70,6 +75,7 @@ internal class OfflineMediaDownloader(
         externalImageUrls: List<String>,
         isFlightActive: () -> Boolean,
         shouldEvictOnCancel: () -> Boolean,
+        onPrimaryMediaProgress: StreamProgressListener?,
     ): Int {
         val cachedPrimaryCount = AtomicInteger(0)
         val semaphore = Semaphore(MAX_CONCURRENT_ITEM_MEDIA)
@@ -77,15 +83,17 @@ internal class OfflineMediaDownloader(
             for (mediaId in eligibleIds) {
                 launch {
                     semaphore.withPermit {
+                        val isThumbnail = mediaId in thumbnailIds
                         if (
                             cacheSingleServerMediaIfEligible(
                                 serverUrl = serverUrl,
                                 token = token,
                                 itemId = itemId,
                                 mediaId = mediaId,
-                                isThumbnail = mediaId in thumbnailIds,
+                                isThumbnail = isThumbnail,
                                 isFlightActive = isFlightActive,
                                 shouldEvictOnCancel = shouldEvictOnCancel,
+                                onProgress = if (isThumbnail) null else onPrimaryMediaProgress,
                             )
                         ) {
                             cachedPrimaryCount.incrementAndGet()
@@ -149,6 +157,7 @@ internal class OfflineMediaDownloader(
         isThumbnail: Boolean,
         isFlightActive: () -> Boolean,
         shouldEvictOnCancel: () -> Boolean,
+        onProgress: StreamProgressListener?,
     ): Boolean {
         if (!isFlightActive() || !canUseServer(serverUrl, token)) return false
         val cached =
@@ -159,6 +168,7 @@ internal class OfflineMediaDownloader(
                 mediaId = mediaId,
                 isFlightActive = isFlightActive,
                 shouldEvictOnCancel = shouldEvictOnCancel,
+                onProgress = onProgress,
             )
         return cached && !isThumbnail
     }
@@ -170,6 +180,7 @@ internal class OfflineMediaDownloader(
         mediaId: String,
         isFlightActive: () -> Boolean,
         shouldEvictOnCancel: () -> Boolean,
+        onProgress: StreamProgressListener?,
     ): Boolean {
         if (!isFlightActive()) return false
         val (targetFile, alreadyCached) =
@@ -192,6 +203,7 @@ internal class OfflineMediaDownloader(
                 targetFile = targetFile,
                 isFlightActive = isFlightActive,
                 shouldEvictOnCancel = shouldEvictOnCancel,
+                onProgress = onProgress,
             )
         }
     }
@@ -204,6 +216,7 @@ internal class OfflineMediaDownloader(
         targetFile: File,
         isFlightActive: () -> Boolean,
         shouldEvictOnCancel: () -> Boolean,
+        onProgress: StreamProgressListener?,
     ): Boolean {
         val streamed =
             serverApi.streamMediaToFile(
@@ -212,6 +225,7 @@ internal class OfflineMediaDownloader(
                 mediaId = mediaId,
                 targetFile = targetFile,
                 maxBytes = MAX_OFFLINE_MEDIA_BYTES,
+                onProgress = onProgress,
             )
         val stillActive = isFlightActive()
         if (!stillActive && shouldEvictOnCancel()) {

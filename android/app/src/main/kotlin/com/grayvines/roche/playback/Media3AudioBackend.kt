@@ -13,15 +13,22 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.grayvines.roche.core.RocheLog
 import com.grayvines.roche.core.isCanonicalFileWithinDirs
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.runSuspendCatching
-import com.grayvines.roche.data.remote.PublicUrlValidator
+import com.grayvines.roche.data.remote.INVALID_REDIRECT_TARGET_MESSAGE
+import com.grayvines.roche.data.remote.REDIRECT_MISSING_LOCATION_MESSAGE
+import com.grayvines.roche.data.remote.TOO_MANY_REDIRECTS_MESSAGE
+import com.grayvines.roche.data.remote.isCleartextAllowed
+import com.grayvines.roche.data.remote.redactUrlForLog
+import com.grayvines.roche.data.remote.validateAndUpgradePublicUrl
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.media.MediaStorageLayout
 import com.grayvines.roche.model.VolumeBoost
@@ -30,7 +37,11 @@ import com.grayvines.roche.playback.cast.CastBridgeCommand
 import com.grayvines.roche.playback.cast.EXTRA_CAST_PUBLIC_ARTWORK_URL
 import com.grayvines.roche.playback.cast.EXTRA_CAST_REMOTE_AUDIO_URL
 import java.io.File
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.net.URI
+import java.net.UnknownHostException
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
@@ -280,7 +291,11 @@ internal constructor(
 
     override fun loadAndPlay(request: AudioLoadRequest) {
         if (!isSafeAudioPlaybackSource(request.source, allowedLocalDirs)) {
-            listener?.onError()
+            RocheLog.warn(
+                MEDIA3_LOG_TAG,
+                "Blocked unsafe audio playback source: ${redactUrlForLog(request.source)}",
+            )
+            listener?.onError("invalid audio URL")
             return
         }
         val safeFallback =
@@ -333,15 +348,17 @@ internal constructor(
             .getOrNull()
         if (loadGeneration.get() != loadId) return
         if (client == null) {
+            RocheLog.warn(MEDIA3_LOG_TAG, "Failed to connect Media3 session client for playback")
             listener?.onError()
             return
         }
         runCatching { applyMediaItemOnMain(client, pending, loadId) }
-            .onFailure {
+            .onFailure { err ->
                 if (loadGeneration.get() == loadId) {
                     activeLoadId = 0L
                     notifiedReadyLoadId = -1L
                 }
+                RocheLog.warn(MEDIA3_LOG_TAG, "Failed to apply media item for playback", err)
                 listener?.onError()
             }
     }
@@ -819,11 +836,80 @@ private class Media3BackendPlayerListener(private val backend: Media3AudioBacken
     }
 
     override fun onPlayerError(error: PlaybackException) {
+        val player = backend.connectedClient?.player
+        if (player != null && isStaleMediaItemCallback(player, backend.activeEntryId)) return
+        if (backend.activeLoadId == 0L) return
         backend.activeLoadId = 0L
         backend.notifiedReadyLoadId = -1L
-        backend.listener?.onError()
+        RocheLog.warn(
+            MEDIA3_LOG_TAG,
+            "Media3 playback error for entry=${backend.activeEntryId} code=${error.errorCodeName}",
+            error,
+        )
+        backend.listener?.onError(formatMedia3PlaybackErrorDetail(error))
     }
 }
+
+private const val MEDIA3_LOG_TAG = "Media3AudioBackend"
+private const val MAX_CAUSE_WALK_DEPTH = 6
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun formatMedia3PlaybackErrorDetail(error: PlaybackException): String? =
+    formatMedia3PlaybackErrorDetail(cause = error.cause, errorCode = error.errorCode)
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun formatMedia3PlaybackErrorDetail(cause: Throwable?, errorCode: Int): String? =
+    findCausePlaybackErrorDetail(cause) ?: mapPlaybackErrorCodeDetail(errorCode)
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private fun findCausePlaybackErrorDetail(initialCause: Throwable?): String? {
+    var current = initialCause
+    var depth = 0
+    while (current != null && depth < MAX_CAUSE_WALK_DEPTH) {
+        val matched = classifyPlaybackCause(current)
+        if (matched != null) return matched
+        current = current.cause
+        depth++
+    }
+    return null
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private fun classifyPlaybackCause(cause: Throwable): String? {
+    val msg = cause.message.orEmpty()
+    return when {
+        cause is HttpDataSource.InvalidResponseCodeException -> "HTTP ${cause.responseCode}"
+        cause is SocketTimeoutException || cause is InterruptedIOException -> "connection timed out"
+        cause is IOException ->
+            classifyPlaybackIoMessage(msg)
+                ?: if (cause is UnknownHostException) "host unreachable" else null
+        else -> null
+    }
+}
+
+private fun classifyPlaybackIoMessage(msg: String): String? =
+    when {
+        msg == TOO_MANY_REDIRECTS_MESSAGE -> "too many redirects"
+        msg.startsWith("Blocked ", ignoreCase = true) -> "host blocked"
+        msg == "Malformed URL" ||
+            msg == INVALID_REDIRECT_TARGET_MESSAGE ||
+            msg == REDIRECT_MISSING_LOCATION_MESSAGE ||
+            msg.startsWith("URL ", ignoreCase = true) -> "invalid audio URL"
+        else -> null
+    }
+
+private fun mapPlaybackErrorCodeDetail(errorCode: Int): String? =
+    when (errorCode) {
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "connection timed out"
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> "network error"
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "server error"
+        PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "audio file not found"
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+        PlaybackException.ERROR_CODE_DECODING_FAILED,
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> "unsupported audio format"
+        else -> null
+    }
 
 internal fun buildPlaybackMediaItem(
     entryId: String?,
@@ -880,12 +966,21 @@ private class AdaptingControllerFuture(private val delegate: ListenableFuture<Me
 internal fun defaultAllowedLocalAudioDirs(offlineMediaRoot: File): List<File> =
     MediaStorageLayout(offlineMediaRoot).allowedAudioDirs()
 
-internal fun defaultPlaybackUri(source: String): Uri =
-    if (source.startsWith("/")) {
-        Uri.fromFile(File(source))
-    } else {
-        PublicUrlValidator.upgradePublicHttp(source).toUri()
+internal fun defaultPlaybackUri(source: String): Uri? {
+    if (source.any { ch -> ch < ' ' || ch == '\u007F' }) return null
+    val trimmed = source.trim()
+    return when {
+        trimmed.isEmpty() -> null
+        trimmed.startsWith("/") -> Uri.fromFile(File(trimmed))
+        trimmed.startsWith(FILE_URI_PREFIX, ignoreCase = true) ->
+            runCatching { Uri.fromFile(File(URI.create(trimmed.replace(" ", "%20")))) }.getOrNull()
+        isHttpOrHttpsUrl(trimmed) -> runCatching {
+                validateAndUpgradePublicUrl(trimmed, ::isCleartextAllowed).canonicalUrl.toUri()
+            }
+                .getOrNull()
+        else -> null
     }
+}
 
 internal fun isStaleMediaItemCallback(player: Player, expectedEntryId: String?): Boolean {
     if (expectedEntryId.isNullOrBlank()) return false

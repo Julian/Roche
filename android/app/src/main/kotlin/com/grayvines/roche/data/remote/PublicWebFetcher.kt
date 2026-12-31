@@ -1,6 +1,7 @@
 package com.grayvines.roche.data.remote
 
 import com.grayvines.roche.core.EXTERNAL_BROWSER_USER_AGENT
+import com.grayvines.roche.core.RocheLog
 import com.grayvines.roche.core.SYNC_MAX_URL_LEN
 import com.grayvines.roche.core.YOUTUBE_DESKTOP_USER_AGENT
 import com.grayvines.roche.core.canonicalizeYoutubeWebUrl
@@ -11,6 +12,7 @@ import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.runSuspendCatching
 import java.io.File
+import java.io.IOException
 import java.net.URI
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -332,24 +334,80 @@ class PublicWebFetcher(internal val transport: HttpTransport = PinnedPublicHttpT
         fileUrl: String,
         targetFile: File,
         maxBytes: Long = MAX_AUDIO_ENCLOSURE_BYTES,
-    ): Boolean = runSuspendCatching {
-        val trimmed = fileUrl.trim()
-        PublicUrlValidator.ensurePublicUrlSyntax(trimmed)
-        transport.streamToFile(
-            request =
-                HttpRequest(
-                    method = METHOD_GET_PUBLIC,
-                    url = trimmed,
-                    headers = mapOf(HEADER_USER_AGENT to EXTERNAL_BROWSER_USER_AGENT),
-                    expectBinary = true,
-                    requirePublicIp = true,
-                ),
+    ): Boolean =
+        streamBinaryToFileDetailed(
+            fileUrl = fileUrl,
             targetFile = targetFile,
             maxBytes = maxBytes,
-        )
+        ) is
+            StreamToFileResult.Success
+
+    internal suspend fun streamBinaryToFileDetailed(
+        fileUrl: String,
+        targetFile: File,
+        maxBytes: Long = MAX_AUDIO_ENCLOSURE_BYTES,
+        onProgress: StreamProgressListener? = null,
+        rejectMarkupPayload: Boolean = false,
+    ): StreamToFileResult = runSuspendCatching {
+        val trimmed = trimUrlSpacesRejectControlChars(fileUrl)
+        PublicUrlValidator.ensurePublicUrlSyntax(trimmed)
+        val result =
+            transport.streamToFileDetailed(
+                request =
+                    HttpRequest(
+                        method = METHOD_GET_PUBLIC,
+                        url = trimmed,
+                        headers = mapOf(HEADER_USER_AGENT to EXTERNAL_BROWSER_USER_AGENT),
+                        expectBinary = true,
+                        requirePublicIp = true,
+                        rejectMarkupContentType = rejectMarkupPayload,
+                    ),
+                targetFile = targetFile,
+                maxBytes = maxBytes,
+                onProgress = onProgress,
+            )
+        if (rejectMarkupPayload && result is StreamToFileResult.Success) {
+            validateStreamedBinaryPayload(targetFile, result)
+        } else {
+            result
+        }
     }
-        .getOrDefault(false)
+        .getOrElse { err ->
+            val failure =
+                if (err is IOException) {
+                    classifyStreamIoException(err)
+                } else {
+                    StreamToFileResult.Failure(
+                        reason = StreamFailureReason.UNKNOWN,
+                        detail = err.message,
+                    )
+                }
+            RocheLog.warn(
+                PUBLIC_FETCHER_LOG_TAG,
+                "Binary stream failed for ${redactUrlForLog(fileUrl)}: ${failure.reason}",
+                err,
+            )
+            failure
+        }
 }
+
+internal suspend fun validateStreamedBinaryPayload(
+    targetFile: File,
+    success: StreamToFileResult.Success,
+): StreamToFileResult =
+    withContext(Dispatchers.IO) {
+        val head = ByteArray(MARKUP_PREFIX_SCAN_BYTES)
+        val read = runCatching { targetFile.inputStream().use { it.read(head) } }.getOrDefault(-1)
+        if (read <= 0 || looksLikeMarkupPayload(head, read)) {
+            runCatchingIgnoring { targetFile.delete() }
+            StreamToFileResult.Failure(
+                reason = StreamFailureReason.INVALID_CONTENT_TYPE,
+                detail = "Markup response",
+            )
+        } else {
+            success
+        }
+    }
 
 internal suspend fun validateStreamedImageFile(targetFile: File): Boolean =
     withContext(Dispatchers.IO) {
@@ -397,6 +455,7 @@ internal fun HttpResponse.headerValue(name: String): String? =
     headers.entries.firstOrNull { (k, _) -> k.equals(name, ignoreCase = true) }?.value
 
 private val UTF8_BOM_BYTES = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+private const val PUBLIC_FETCHER_LOG_TAG = "PublicWebFetcher"
 private const val HEADER_CONTENT_TYPE_PUBLIC = "Content-Type"
 private const val CONTENT_TYPE_JSON_PUBLIC = "application/json"
 private const val YOUTUBE_PRIMARY_HOST = "www.youtube.com"

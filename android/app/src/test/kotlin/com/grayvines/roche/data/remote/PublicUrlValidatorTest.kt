@@ -122,6 +122,16 @@ class PublicUrlValidatorTest {
             )
         }
 
+        // RFC 6052 well-known NAT64 (64:ff9b::/96) embedding a globally routable IPv4 is still
+        // rejected as a raw URL literal (`isPublicInetAddress == false`), but allowed in
+        // `PublicPinnedDns` so IPv4-only hosts work on IPv6-only/DNS64 mobile networks.
+        val nat64Public = InetAddress.getByName("64:ff9b::93.184.216.34")
+        assertFalse(isPublicInetAddress(nat64Public))
+        assertEquals(
+            listOf(nat64Public),
+            PublicPinnedDns(resolveAddresses = { arrayOf(nat64Public) }).lookup("example.com"),
+        )
+
         assertFalse(isPublicInetAddress(ipv4MappedV6(127, 0, 0, 1)))
         assertFalse(isPublicInetAddress(ipv4MappedV6(192, 0, 2, 1)))
         assertTrue(isPublicInetAddress(ipv4MappedV6(93, 184, 216, 34)))
@@ -175,9 +185,12 @@ class PublicUrlValidatorTest {
 
 private val BLOCKED_SPECIAL_IPS =
     listOf(
-        "64:ff9b::1.2.3.4",
+        "64:ff9b::10.0.0.1",
         "64:ff9b::127.0.0.1",
+        "64:ff9b::169.254.169.254",
+        "64:ff9b::192.0.2.1",
         "64:ff9b:1::1",
+        "64:ff9b:1::93.184.216.34",
         "100::1",
         "2001:db8::1",
         "2001:20::1",

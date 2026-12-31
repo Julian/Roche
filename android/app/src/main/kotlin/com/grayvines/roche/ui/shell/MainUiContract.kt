@@ -411,6 +411,8 @@ sealed interface MainAction {
 
     data class CacheEntryOffline(val entryId: String) : EntryMutation
 
+    data class CancelOfflineDownload(val entryId: String) : EntryMutation
+
     data class FetchFullArticle(val entryId: String) : EntryMutation
 
     data object EvictPlayedOfflineEntries : EntryMutation

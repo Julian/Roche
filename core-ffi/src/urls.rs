@@ -31,10 +31,10 @@ use roche_core::{
     },
     url_guard::{
         extract_clean_domain, extract_query_param, is_allowed_public_port,
-        is_disallowed_server_ip_bytes, is_global_ip_bytes, is_loopback_host, is_public_host,
-        is_syncable_item_url, is_syncable_public_url, is_syncable_tombstone, is_tailnet_only_host,
-        is_tailscale_cgnat_ipv4, is_tailscale_host_or_ip, is_tailscale_ip_bytes,
-        is_tailscale_ula_bytes, parse_public_url,
+        is_disallowed_server_ip_bytes, is_global_ip_bytes, is_global_resolved_ip_bytes,
+        is_loopback_host, is_public_host, is_syncable_item_url, is_syncable_public_url,
+        is_syncable_tombstone, is_tailnet_only_host, is_tailscale_cgnat_ipv4,
+        is_tailscale_host_or_ip, is_tailscale_ip_bytes, is_tailscale_ula_bytes, parse_public_url,
     },
 };
 use url::Url;
@@ -139,6 +139,12 @@ pub fn url_is_public_host(raw_host: String) -> bool {
 #[must_use]
 pub fn url_is_public_ip_bytes(bytes: Vec<u8>) -> bool {
     is_global_ip_bytes(&bytes)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn url_is_public_resolved_ip_bytes(bytes: Vec<u8>) -> bool {
+    is_global_resolved_ip_bytes(&bytes)
 }
 
 #[uniffi::export]
@@ -622,6 +628,22 @@ mod tests {
                 .as_deref(),
             Some("https://arxiv.org/abs/2301.07041")
         );
+    }
+
+    #[test]
+    fn ffi_url_is_public_resolved_ip_bytes_allows_nat64_public_ipv4() {
+        assert!(url_is_public_resolved_ip_bytes(vec![93, 184, 216, 34]));
+        assert!(!url_is_public_resolved_ip_bytes(vec![127, 0, 0, 1]));
+        assert!(url_is_public_resolved_ip_bytes(vec![
+            0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0, 93, 184, 216, 34
+        ]));
+        assert!(!url_is_public_resolved_ip_bytes(vec![
+            0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0, 127, 0, 0, 1
+        ]));
+        assert!(!url_is_public_resolved_ip_bytes(vec![
+            0x00, 0x64, 0xff, 0x9b, 0, 1, 0, 0, 0, 0, 0, 0, 93, 184, 216, 34
+        ]));
+        assert!(!url_is_public_resolved_ip_bytes(vec![1, 2, 3]));
     }
 
     #[test]

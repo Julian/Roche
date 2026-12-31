@@ -809,13 +809,14 @@ internal fun RocheInteractiveSlider(
     fraction: Float,
     onFractionChangeFinished: (Float) -> Unit,
     modifier: Modifier = Modifier,
+    resetKey: Any? = Unit,
     onDragPreviewChange: ((Float?) -> Unit)? = null,
     contentDescription: String? = null,
     stateDescription: String? = null,
 ) {
     val colors = LocalRocheColors.current
-    var dragFraction by remember { mutableStateOf<Float?>(null) }
-    var pendingSeekFraction by remember { mutableStateOf<Float?>(null) }
+    var dragFraction by remember(resetKey) { mutableStateOf<Float?>(null) }
+    var pendingSeekFraction by remember(resetKey) { mutableStateOf<Float?>(null) }
     val currentOnFinished by rememberUpdatedState(onFractionChangeFinished)
     val currentOnPreview by rememberUpdatedState(onDragPreviewChange)
 
@@ -832,7 +833,7 @@ internal fun RocheInteractiveSlider(
     )
 
     val displayFraction = (dragFraction ?: pendingSeekFraction ?: fraction).coerceIn(0f, 1f)
-    val sliderState = remember { SliderState(value = displayFraction) }
+    val sliderState = remember(resetKey) { SliderState(value = displayFraction) }
     sliderState.value = displayFraction
     val sliderColors =
         SliderDefaults.colors(

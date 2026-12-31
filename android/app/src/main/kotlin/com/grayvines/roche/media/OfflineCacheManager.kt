@@ -17,31 +17,21 @@ import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.RemoteItemDto
 import com.grayvines.roche.data.remote.RocheServerApi
+import com.grayvines.roche.data.remote.StreamToFileResult
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.sync.NetworkTierProvider
 import java.io.File
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 internal class OfflineCacheManager(
@@ -71,38 +61,54 @@ internal class OfflineCacheManager(
             onServerTransportFailure = onServerTransportFailure,
             evictItemFiles = ::evictCachedItemFilesLocked,
         )
-    private val activeFlights = ConcurrentHashMap<String, DownloadFlight>()
-    private val itemEpochs = ConcurrentHashMap<String, AtomicLong>()
+    private val autoDownloadRunner =
+        OfflineAutoDownloadRunner(
+            dao = dao,
+            networkTierProvider = networkTierProvider,
+            autoDownloadBackoff = autoDownloadBackoff,
+            diskUsageTracker = diskUsageTracker,
+            maxOfflineCacheBytes = maxOfflineCacheBytes,
+            downloadEpisode = { itemId ->
+                enableOfflineCacheInternal(
+                        itemId = itemId,
+                        enforceQuotaAfter = false,
+                        writePriority = DbWritePriority.BACKGROUND,
+                    )
+                    .isCached
+            },
+            enforceQuota = { protectedItemId ->
+                enforceOfflineDiskQuotaBestEffort(protectedItemId = protectedItemId)
+            },
+        )
+    private val flightRegistry = OfflineDownloadFlightRegistry()
     private val itemLocks = KeyedMutexMap()
     private val chapterHydrationLocks = KeyedMutexMap()
     private val quotaMutex = Mutex()
-    private val _inFlightEntryIds = MutableStateFlow<Set<String>>(emptySet())
-    internal val inFlightEntryIds: StateFlow<Set<String>> = _inFlightEntryIds.asStateFlow()
-
-    private class DownloadFlight(
-        val cancelJob: CompletableJob,
-        val writePriority: DbWritePriority,
-    ) {
-        val result = CompletableDeferred<Boolean>()
-    }
-
-    private fun nextItemEpoch(itemId: String): Long =
-        itemEpochs.computeIfAbsent(itemId) { AtomicLong(0L) }.incrementAndGet()
-
-    private fun currentItemEpoch(itemId: String): Long = itemEpochs[itemId]?.get() ?: 0L
-
-    private fun publishInFlightIds() {
-        _inFlightEntryIds.value = activeFlights.keys.toSet()
-    }
+    internal val inFlightEntryIds: StateFlow<Set<String>> = flightRegistry.inFlightEntryIds
+    internal val downloadProgressByEntryId: StateFlow<Map<String, OfflineDownloadProgress>> =
+        flightRegistry.downloadProgressByEntryId
 
     internal suspend fun setOfflineCacheState(
         itemId: String,
         enabled: Boolean,
         writePriority: DbWritePriority = DbWritePriority.INTERACTIVE,
-    ): Boolean {
+    ): Boolean =
+        setOfflineCacheStateDetailed(
+                itemId = itemId,
+                enabled = enabled,
+                writePriority = writePriority,
+            )
+            .isCached
+
+    internal suspend fun setOfflineCacheStateDetailed(
+        itemId: String,
+        enabled: Boolean,
+        writePriority: DbWritePriority = DbWritePriority.INTERACTIVE,
+    ): OfflineCacheResult {
         autoDownloadBackoff.clear(itemId)
         return if (!enabled) {
-            disableOfflineCache(itemId, writePriority)
+            val hadActive = disableOfflineCache(itemId, writePriority)
+            OfflineCacheResult(isCached = false, wasCancelled = hadActive)
         } else {
             enableOfflineCacheInternal(
                 itemId = itemId,
@@ -112,61 +118,93 @@ internal class OfflineCacheManager(
         }
     }
 
+    /**
+     * Cancels an active uncommitted download for [itemId] and cleans up partial files without
+     * affecting an already-completed offline download. Returns `true` only when an active download
+     * was cancelled.
+     */
+    internal suspend fun cancelInFlightDownload(itemId: String): Boolean {
+        autoDownloadBackoff.clear(itemId)
+        val (cancelled, _) = flightRegistry.cancelActive(itemId, advanceEpoch = false)
+        if (!cancelled) return false
+        itemLocks.withKeyLock(itemId) {
+            if (
+                !flightRegistry.isInFlight(itemId) &&
+                    dao.getItemStateById(itemId)?.isCachedOffline != true
+            ) {
+                withContext(NonCancellable) { evictCachedItemFilesLocked(itemId) }
+            }
+        }
+        return true
+    }
+
     private suspend fun enableOfflineCacheInternal(
         itemId: String,
         enforceQuotaAfter: Boolean,
         writePriority: DbWritePriority,
-    ): Boolean {
-        val cancelJob = Job(currentCoroutineContext()[Job])
-        val candidate = DownloadFlight(cancelJob, writePriority)
-        val existing = activeFlights.putIfAbsent(itemId, candidate)
-        if (existing != null) {
+    ): OfflineCacheResult {
+        while (true) {
+            val cancelJob = Job(currentCoroutineContext()[Job])
+            val candidate = DownloadFlight(cancelJob, writePriority)
+            val existing = flightRegistry.tryStart(itemId, candidate)
+            if (existing == null) {
+                return executeDownloadFlight(
+                    itemId = itemId,
+                    flight = candidate,
+                    enforceQuotaAfter = enforceQuotaAfter,
+                )
+            }
             cancelJob.cancel()
-            return existing.result.await()
+            val joined = existing.result.await()
+            val canRetryAfterCallerAbort =
+                joined.wasCancelled &&
+                    !existing.explicitlyCancelled &&
+                    currentCoroutineContext().isActive
+            if (!canRetryAfterCallerAbort) {
+                return joined
+            }
         }
-        nextItemEpoch(itemId)
-        publishInFlightIds()
-        return executeDownloadFlight(
-            itemId = itemId,
-            flight = candidate,
-            enforceQuotaAfter = enforceQuotaAfter,
-        )
     }
 
     private suspend fun disableOfflineCache(
         itemId: String,
         writePriority: DbWritePriority,
     ): Boolean {
-        nextItemEpoch(itemId)
-        val removed = activeFlights.remove(itemId)
-        removed?.cancelJob?.cancel()
-        publishInFlightIds()
+        val (cancelledActive, _) = flightRegistry.cancelActive(itemId, advanceEpoch = true)
         itemLocks.withKeyLock(itemId) {
-            if (activeFlights[itemId] == null) {
+            if (!flightRegistry.isInFlight(itemId)) {
                 writeLock.withLock(writePriority) { dao.updateItemCachedOffline(itemId, false) }
                 withContext(NonCancellable) { evictCachedItemFilesLocked(itemId) }
             }
         }
-        return false
+        return cancelledActive
     }
 
     private suspend fun executeDownloadFlight(
         itemId: String,
         flight: DownloadFlight,
         enforceQuotaAfter: Boolean,
-    ): Boolean {
-        var outcome = false
+    ): OfflineCacheResult {
+        var outcome = OfflineCacheResult(isCached = false)
         var failure: Throwable? = null
         try {
             val result = runFlightLocked(itemId, flight)
-            outcome = result.getOrDefault(false)
+            outcome = result.getOrDefault(OfflineCacheResult(isCached = false))
             failure = result.exceptionOrNull()
-            if (outcome && enforceQuotaAfter) {
+            if (outcome.isCached && enforceQuotaAfter) {
                 // Run quota eviction strictly after releasing itemLocks[itemId] and outside
                 // flight.cancelJob so global lock order stays acyclic:
                 // quotaMutex -> itemLocks[*] -> writeLock.
                 enforceOfflineDiskQuotaBestEffort(protectedItemId = itemId)
             }
+        } catch (ce: CancellationException) {
+            if (flight.isCommitted) {
+                outcome = OfflineCacheResult(isCached = true)
+            } else if (!outcome.isCached) {
+                flight.wasCancelled = true
+                outcome = OfflineCacheResult(isCached = false, wasCancelled = true)
+            }
+            throw ce
         } finally {
             completeFlight(itemId, flight, outcome, failure)
         }
@@ -174,36 +212,51 @@ internal class OfflineCacheManager(
         return outcome
     }
 
-    private suspend fun runFlightLocked(itemId: String, flight: DownloadFlight): Result<Boolean> =
+    private suspend fun runFlightLocked(
+        itemId: String,
+        flight: DownloadFlight,
+    ): Result<OfflineCacheResult> =
         try {
             runSuspendCatching {
                 withContext(flight.cancelJob) {
-                    itemLocks.withKeyLock(itemId) {
-                        if (isFlightActive(itemId, flight)) {
-                            populateOfflineCache(itemId = itemId, flight = flight)
-                        } else {
-                            false
-                        }
-                    }
+                    itemLocks.withKeyLock(itemId) { populateUnderItemLock(itemId, flight) }
                 }
             }
         } catch (ce: CancellationException) {
             if (currentCoroutineContext().isActive && flight.cancelJob.isCancelled) {
-                Result.success(false)
+                Result.success(OfflineCacheResult(isCached = false, wasCancelled = true))
             } else {
                 throw ce
             }
         }
 
+    private suspend fun populateUnderItemLock(
+        itemId: String,
+        flight: DownloadFlight,
+    ): OfflineCacheResult =
+        try {
+            if (!flightRegistry.isActive(itemId, flight)) {
+                OfflineCacheResult(isCached = false, wasCancelled = flight.wasCancelled)
+            } else {
+                val cached = populateOfflineCache(itemId = itemId, flight = flight)
+                OfflineCacheResult(
+                    isCached = cached,
+                    wasCancelled = flight.wasCancelled,
+                    failureReason = if (cached) null else flight.failureReason,
+                )
+            }
+        } finally {
+            flightRegistry.detachIfSame(itemId, flight)
+        }
+
     private fun completeFlight(
         itemId: String,
         flight: DownloadFlight,
-        outcome: Boolean,
+        outcome: OfflineCacheResult,
         failure: Throwable?,
     ) {
         flight.cancelJob.complete()
-        activeFlights.remove(itemId, flight)
-        publishInFlightIds()
+        flightRegistry.detachIfSame(itemId, flight)
         if (failure != null) {
             flight.result.completeExceptionally(failure)
         } else {
@@ -285,9 +338,6 @@ internal class OfflineCacheManager(
         )
     }
 
-    private fun isFlightActive(itemId: String, flight: DownloadFlight): Boolean =
-        activeFlights[itemId] === flight
-
     private suspend fun populateOfflineCache(itemId: String, flight: DownloadFlight): Boolean {
         val initialItem = dao.getItemById(itemId) ?: return false
         var committed = false
@@ -295,7 +345,7 @@ internal class OfflineCacheManager(
             committed = populateOfflineCacheLocked(itemId, initialItem, flight)
             return committed
         } finally {
-            if (!committed) {
+            if (!committed && !flight.isCommitted) {
                 withContext(NonCancellable) { abortOfflineCacheAttempt(itemId, flight) }
             }
         }
@@ -311,33 +361,34 @@ internal class OfflineCacheManager(
         val token = currentSettings.bearerToken
         val (hydrated, latest) =
             hydrateForOfflineCache(serverUrl, token, itemId, initialItem, flight)
-        if (!isFlightActive(itemId, flight) || latest == null) return false
+        if (!flightRegistry.isActive(itemId, flight) || latest == null) return false
         val audioUrl = resolveOfflineAudioUrl(hydrated, latest)
+        val normalizedType = (hydrated?.contentType ?: latest.contentType).lowercase(Locale.ROOT)
+        recordMissingAudioUrlIfNeeded(itemId, normalizedType, audioUrl, flight)
         val audioEnclosureCached =
             !audioUrl.isNullOrBlank() && cacheAudioEnclosure(itemId, audioUrl, flight)
         val cachedPrimaryMediaCount =
-            mediaDownloader.cacheItemMediaBestEffort(
+            cacheServerAndExternalMedia(
+                mediaDownloader = mediaDownloader,
+                flightRegistry = flightRegistry,
                 serverUrl = serverUrl,
                 token = token,
                 itemId = itemId,
-                thumbnailMediaId = hydrated?.thumbnailMediaId ?: latest.thumbnailMediaId,
-                externalImageUrls = collectExternalImageUrls(hydrated, latest),
-                isFlightActive = { isFlightActive(itemId, flight) },
-                shouldEvictOnCancel = {
-                    val current = activeFlights[itemId]
-                    current == null || current === flight
-                },
+                hydrated = hydrated,
+                latest = latest,
+                audioUrl = audioUrl,
+                flight = flight,
             )
-        val normalizedType = (hydrated?.contentType ?: latest.contentType).lowercase(Locale.ROOT)
         val directPdfCached =
             cachedPrimaryMediaCount == 0 &&
-                isDirectPdfFallbackType(normalizedType) &&
-                cacheDirectPublicPdfBestEffort(
-                    item = hydrated ?: latest,
-                    normalizedType = normalizedType,
+                cacheDirectPdfFallbackIfNeeded(
                     layout = layout,
                     publicWebFetcher = publicWebFetcher,
-                    isFlightActive = { isFlightActive(itemId, flight) },
+                    flightRegistry = flightRegistry,
+                    itemId = itemId,
+                    targetItem = hydrated ?: latest,
+                    normalizedType = normalizedType,
+                    flight = flight,
                 )
         val effectivePrimaryMediaCount = if (directPdfCached) 1 else cachedPrimaryMediaCount
         val mediaReady =
@@ -366,7 +417,7 @@ internal class OfflineCacheManager(
                 null
             }
         val latestAfterServer = if (needsServerDetail) dao.getItemById(itemId) else initialItem
-        if (!isFlightActive(itemId, flight) || latestAfterServer == null) {
+        if (!flightRegistry.isActive(itemId, flight) || latestAfterServer == null) {
             return serverHydrated to latestAfterServer
         }
         val onDeviceHydrated =
@@ -376,7 +427,7 @@ internal class OfflineCacheManager(
                     writeLock = writeLock,
                     publicWebFetcher = publicWebFetcher,
                     item = latestAfterServer,
-                    shouldPersist = { isFlightActive(itemId, flight) },
+                    shouldPersist = { flightRegistry.isActive(itemId, flight) },
                     writePriority = flight.writePriority,
                 )
             } else {
@@ -390,128 +441,38 @@ internal class OfflineCacheManager(
         flight: DownloadFlight,
         mediaReady: Boolean,
     ): Boolean {
-        val committed =
-            if (mediaReady && isFlightActive(itemId, flight)) {
+        if (!mediaReady || !flightRegistry.isActive(itemId, flight)) return false
+        var committed = false
+        try {
+            committed =
                 writeLock.withLock(flight.writePriority) {
-                    if (isFlightActive(itemId, flight) && dao.getItemById(itemId) != null) {
-                        dao.updateItemCachedOffline(itemId, true)
+                    if (
+                        dao.getItemById(itemId) != null &&
+                            flightRegistry.markCommitted(itemId, flight)
+                    ) {
+                        withContext(NonCancellable) { dao.updateItemCachedOffline(itemId, true) }
                         true
                     } else {
                         false
                     }
                 }
-            } else {
-                false
+        } finally {
+            if (committed || flight.isCommitted) {
+                withContext(NonCancellable) { diskUsageTracker.refreshItem(itemId) }
             }
-        if (committed) {
-            diskUsageTracker.refreshItem(itemId)
         }
         return committed
     }
 
     private suspend fun abortOfflineCacheAttempt(itemId: String, flight: DownloadFlight) {
-        val current = activeFlights[itemId]
-        if (current == null || current === flight) {
+        if (flightRegistry.hasNoOtherActiveFlight(itemId, flight)) {
             writeLock.withLock(flight.writePriority) { dao.updateItemCachedOffline(itemId, false) }
             evictCachedItemFilesLocked(itemId)
         }
     }
 
     internal suspend fun autoDownloadNewEpisodes() {
-        if (networkTierProvider.currentNetworkTier() != NetworkTier.WIFI) return
-        val autoDownloadFeedIds =
-            dao.getAllFeeds().filter { it.isActive && it.autoDownloadEpisodes }.map { it.id }
-        if (autoDownloadFeedIds.isEmpty()) return
-        val candidateIds = LinkedHashSet<String>()
-        for (feedId in autoDownloadFeedIds) {
-            candidateIds.addAll(
-                dao.getUncachedAudioIdsForFeed(
-                    feedId = feedId,
-                    limit = MAX_AUTO_DOWNLOAD_PER_FEED,
-                )
-            )
-        }
-        val eligibleIds = candidateIds.filterNot(autoDownloadBackoff::isInCooldown)
-        if (eligibleIds.isEmpty()) return
-        downloadAutoBatchWithQuota(eligibleIds)
-    }
-
-    private suspend fun downloadAutoBatchWithQuota(eligibleIds: List<String>) {
-        val semaphore = Semaphore(MAX_CONCURRENT_AUTO_DOWNLOADS)
-        val lastDownloadedId = AtomicReference<String?>(null)
-        val batchDownloadedBytes = AtomicLong(0L)
-        try {
-            coroutineScope {
-                for (itemId in eligibleIds) {
-                    launch {
-                        semaphore.withPermit {
-                            runAutoBatchItemIfWithinBudget(
-                                itemId = itemId,
-                                batchDownloadedBytes = batchDownloadedBytes,
-                                lastDownloadedId = lastDownloadedId,
-                            )
-                        }
-                    }
-                }
-            }
-        } finally {
-            val downloaded = lastDownloadedId.get()
-            if (downloaded != null) {
-                withContext(NonCancellable) {
-                    enforceOfflineDiskQuotaBestEffort(protectedItemId = downloaded)
-                }
-            }
-        }
-    }
-
-    private suspend fun runAutoBatchItemIfWithinBudget(
-        itemId: String,
-        batchDownloadedBytes: AtomicLong,
-        lastDownloadedId: AtomicReference<String?>,
-    ) {
-        if (networkTierProvider.currentNetworkTier() != NetworkTier.WIFI) return
-        if (maxOfflineCacheBytes > 0L && batchDownloadedBytes.get() >= maxOfflineCacheBytes) return
-        if (downloadSingleAutoEpisode(itemId)) {
-            lastDownloadedId.set(itemId)
-            val trackedTotal = diskUsageTracker.totalCachedBytes()
-            val cumulativeBytes =
-                batchDownloadedBytes.addAndGet(diskUsageTracker.cachedBytesForItem(itemId))
-            maybeEnforceMidBatchQuota(itemId, cumulativeBytes, trackedTotal)
-        }
-    }
-
-    private suspend fun maybeEnforceMidBatchQuota(
-        itemId: String,
-        cumulativeBytes: Long,
-        trackedTotal: Long?,
-    ) {
-        if (maxOfflineCacheBytes <= 0L) return
-        val overshootCap = computeMidBatchOvershootCap(maxOfflineCacheBytes)
-        if (
-            cumulativeBytes < maxOfflineCacheBytes &&
-                trackedTotal != null &&
-                trackedTotal > overshootCap
-        ) {
-            enforceOfflineDiskQuotaBestEffort(protectedItemId = itemId)
-        }
-    }
-
-    private suspend fun downloadSingleAutoEpisode(itemId: String): Boolean {
-        if (networkTierProvider.currentNetworkTier() != NetworkTier.WIFI) return false
-        val succeeded = runSuspendCatching {
-            enableOfflineCacheInternal(
-                itemId = itemId,
-                enforceQuotaAfter = false,
-                writePriority = DbWritePriority.BACKGROUND,
-            )
-        }
-            .getOrDefault(false)
-        if (succeeded) {
-            autoDownloadBackoff.clear(itemId)
-        } else {
-            autoDownloadBackoff.recordFailure(itemId)
-        }
-        return succeeded
+        autoDownloadRunner.run()
     }
 
     private suspend fun cacheAudioEnclosure(
@@ -519,21 +480,41 @@ internal class OfflineCacheManager(
         audioUrl: String,
         flight: DownloadFlight,
     ): Boolean {
+        if (!flightRegistry.isActive(itemId, flight)) return false
         val targetFile =
-            if (isFlightActive(itemId, flight)) {
-                withContext(Dispatchers.IO) {
-                    layout.audioEnclosureFile(itemId, createParent = true)
-                }
-            } else {
-                null
-            } ?: return false
-        val streamed = publicWebFetcher.streamBinaryToFile(audioUrl, targetFile)
+            withContext(Dispatchers.IO) {
+                layout.audioEnclosureFile(itemId, createParent = true)
+            }
+        if (targetFile == null) {
+            flight.failureReason = "storage error"
+            RocheLog.warn(LOG_TAG, "Cannot cache audio item $itemId: unavailable storage target")
+            return false
+        }
+        withContext(Dispatchers.IO) { sweepOrphanedPartFiles(targetFile) }
+        val streamResult =
+            publicWebFetcher.streamBinaryToFileDetailed(
+                fileUrl = audioUrl,
+                targetFile = targetFile,
+                onProgress = { bytes, total ->
+                    flightRegistry.updateProgress(itemId, flight, bytes, total)
+                },
+                rejectMarkupPayload = true,
+            )
+        if (streamResult is StreamToFileResult.Failure) {
+            val formatted = formatStreamFailureReason(streamResult)
+            flight.failureReason = formatted
+            RocheLog.warn(
+                LOG_TAG,
+                "Failed to cache audio enclosure for $itemId ($formatted): " +
+                    "reason=${streamResult.reason} status=${streamResult.httpStatusCode}",
+            )
+        }
+        val streamed = streamResult is StreamToFileResult.Success
         val valid =
             streamed &&
-                isFlightActive(itemId, flight) &&
+                flightRegistry.isActive(itemId, flight) &&
                 withContext(Dispatchers.IO) { targetFile.isFile && targetFile.length() > 0L }
-        val current = activeFlights[itemId]
-        if (!valid && (current == null || current === flight)) {
+        if (!valid && flightRegistry.hasNoOtherActiveFlight(itemId, flight)) {
             evictCachedItemFilesLocked(itemId)
         }
         return valid
@@ -545,9 +526,9 @@ internal class OfflineCacheManager(
         itemId: String,
         flight: DownloadFlight,
     ): InboxItemRow? = runSuspendCatching {
-        if (!isFlightActive(itemId, flight)) return null
+        if (!flightRegistry.isActive(itemId, flight)) return null
         val detail = serverApi.fetchItemDetail(serverUrl, token, itemId)
-        if (!isFlightActive(itemId, flight)) return null
+        if (!flightRegistry.isActive(itemId, flight)) return null
         applyHydratedDetail(itemId, detail, flight.writePriority)
     }
         .onFailure { err ->
@@ -571,7 +552,7 @@ internal class OfflineCacheManager(
             }
         }
 
-    internal fun isInFlight(itemId: String): Boolean = activeFlights.containsKey(itemId)
+    internal fun isInFlight(itemId: String): Boolean = flightRegistry.isInFlight(itemId)
 
     /**
      * Serializes an external offline file write (such as saving a shared local PDF) with
@@ -582,9 +563,9 @@ internal class OfflineCacheManager(
         itemId: String,
         block: suspend () -> Boolean,
     ): Boolean {
-        nextItemEpoch(itemId)
+        flightRegistry.nextEpoch(itemId)
         return itemLocks.withKeyLock(itemId) {
-            nextItemEpoch(itemId)
+            flightRegistry.nextEpoch(itemId)
             val written = block()
             if (written) {
                 diskUsageTracker.refreshItem(itemId)
@@ -598,20 +579,15 @@ internal class OfflineCacheManager(
      * deferred background file eviction can skip deleting files if the user re-downloads or
      * re-caches [itemId] before the background coroutine runs.
      */
-    internal fun prepareDeferredEviction(itemId: String): Long {
-        val epoch = nextItemEpoch(itemId)
-        val removed = activeFlights.remove(itemId)
-        removed?.cancelJob?.cancel()
-        publishInFlightIds()
-        return epoch
-    }
+    internal fun prepareDeferredEviction(itemId: String): Long =
+        flightRegistry.cancelActive(itemId, advanceEpoch = true).second
 
     internal suspend fun evictFilesIfEpochUnchanged(itemId: String, expectedEpoch: Long) {
         itemLocks.withKeyLock(itemId) {
-            val epochMatches = currentItemEpoch(itemId) == expectedEpoch
+            val epochMatches = flightRegistry.currentEpoch(itemId) == expectedEpoch
             if (
                 epochMatches &&
-                    activeFlights[itemId] == null &&
+                    !flightRegistry.isInFlight(itemId) &&
                     dao.getItemStateById(itemId)?.isCachedOffline != true
             ) {
                 evictCachedItemFilesLocked(itemId)
@@ -620,12 +596,9 @@ internal class OfflineCacheManager(
     }
 
     internal suspend fun evictCachedItemFiles(itemId: String) {
-        nextItemEpoch(itemId)
-        val removed = activeFlights.remove(itemId)
-        removed?.cancelJob?.cancel()
-        publishInFlightIds()
+        flightRegistry.cancelActive(itemId, advanceEpoch = true)
         itemLocks.withKeyLock(itemId) {
-            if (activeFlights[itemId] == null) {
+            if (!flightRegistry.isInFlight(itemId)) {
                 evictCachedItemFilesLocked(itemId)
             }
         }
@@ -657,7 +630,10 @@ internal class OfflineCacheManager(
                 val cachedIds = entries.map { it.itemId }
                 val archivedIds = loadArchivedEntryIds(dao, cachedIds)
                 val localPdfIds = loadLocalPdfEntryIds(dao, cachedIds)
-                val protectedIds = activeFlights.keys + localPdfIds + listOfNotNull(protectedItemId)
+                val protectedIds =
+                    flightRegistry.activeEntryIdsSnapshot() +
+                        localPdfIds +
+                        listOfNotNull(protectedItemId)
                 val candidates = sortQuotaEvictionCandidates(entries, protectedIds, archivedIds)
                 evictCandidatesUntilUnderQuota(candidates, totalBytes)
             }
@@ -672,7 +648,7 @@ internal class OfflineCacheManager(
         for (candidate in candidates) {
             if (remainingBytes <= maxOfflineCacheBytes) break
             if (
-                !activeFlights.containsKey(candidate.itemId) && evictSingleQuotaCandidate(candidate)
+                !flightRegistry.isInFlight(candidate.itemId) && evictSingleQuotaCandidate(candidate)
             ) {
                 remainingBytes = (remainingBytes - candidate.sizeBytes).coerceAtLeast(0L)
             }
@@ -681,7 +657,7 @@ internal class OfflineCacheManager(
 
     private suspend fun evictSingleQuotaCandidate(candidate: CachedItemDirInfo): Boolean =
         itemLocks.withKeyLock(candidate.itemId) {
-            if (activeFlights.containsKey(candidate.itemId)) {
+            if (flightRegistry.isInFlight(candidate.itemId)) {
                 false
             } else {
                 withContext(NonCancellable) {
@@ -701,8 +677,79 @@ internal class OfflineCacheManager(
         }
 }
 
-private const val MAX_CONCURRENT_AUTO_DOWNLOADS = 3
 private const val LOG_TAG = "OfflineCacheManager"
+
+internal fun recordMissingAudioUrlIfNeeded(
+    itemId: String,
+    normalizedType: String,
+    audioUrl: String?,
+    flight: DownloadFlight,
+) {
+    val isAudioType = normalizedType == CONTENT_TYPE_AUDIO || normalizedType == CONTENT_TYPE_PODCAST
+    if (audioUrl.isNullOrBlank() && isAudioType) {
+        flight.failureReason = "no audio URL"
+        RocheLog.warn(LOG_TAG, "Cannot cache audio item $itemId: missing audio URL")
+    }
+}
+
+@Suppress("LongParameterList")
+internal suspend fun cacheServerAndExternalMedia(
+    mediaDownloader: OfflineMediaDownloader,
+    flightRegistry: OfflineDownloadFlightRegistry,
+    serverUrl: String,
+    token: String,
+    itemId: String,
+    hydrated: InboxItemRow?,
+    latest: InboxItemRow,
+    audioUrl: String?,
+    flight: DownloadFlight,
+): Int {
+    val progressListener =
+        if (audioUrl.isNullOrBlank()) {
+            { bytes: Long, total: Long? ->
+                flightRegistry.updateProgress(itemId, flight, bytes, total)
+            }
+        } else {
+            null
+        }
+    return mediaDownloader.cacheItemMediaBestEffort(
+        serverUrl = serverUrl,
+        token = token,
+        itemId = itemId,
+        thumbnailMediaId = hydrated?.thumbnailMediaId ?: latest.thumbnailMediaId,
+        externalImageUrls = collectExternalImageUrls(hydrated, latest),
+        isFlightActive = { flightRegistry.isActive(itemId, flight) },
+        shouldEvictOnCancel = { flightRegistry.hasNoOtherActiveFlight(itemId, flight) },
+        onPrimaryMediaProgress = progressListener,
+    )
+}
+
+internal suspend fun cacheDirectPdfFallbackIfNeeded(
+    layout: MediaStorageLayout,
+    publicWebFetcher: PublicWebFetcher,
+    flightRegistry: OfflineDownloadFlightRegistry,
+    itemId: String,
+    targetItem: InboxItemRow,
+    normalizedType: String,
+    flight: DownloadFlight,
+): Boolean {
+    if (!isDirectPdfFallbackType(normalizedType)) return false
+    return cacheDirectPublicPdfBestEffort(
+        item = targetItem,
+        normalizedType = normalizedType,
+        layout = layout,
+        publicWebFetcher = publicWebFetcher,
+        isFlightActive = { flightRegistry.isActive(itemId, flight) },
+        onProgress = { bytes, total ->
+            flightRegistry.updateProgress(itemId, flight, bytes, total)
+        },
+        onFailureReason = { reason ->
+            if (flight.failureReason == null) {
+                flight.failureReason = reason
+            }
+        },
+    )
+}
 
 internal fun needsReaderHtmlHydration(item: InboxItemRow): Boolean =
     item.contentHtml.isNullOrBlank() ||

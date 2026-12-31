@@ -1,6 +1,8 @@
 package com.grayvines.roche.ui.reader
 
 import com.grayvines.roche.data.ArchiveRevisionStamp
+import com.grayvines.roche.data.PlaybackAudioData
+import com.grayvines.roche.data.QueueDomainData
 import com.grayvines.roche.data.ReaderDomainData
 import com.grayvines.roche.data.ReaderTargetSpec
 import com.grayvines.roche.data.SLICE_KEY_READER
@@ -18,6 +20,7 @@ import com.grayvines.roche.ui.shell.applyOptimisticEntryOverlays
 import com.grayvines.roche.ui.shell.applyOptimisticEntryOverlaysById
 import com.grayvines.roche.ui.shell.applySingleEntryOverlays
 import com.grayvines.roche.ui.shell.catalogDetailBelowTopReaderId
+import com.grayvines.roche.ui.shell.filterOfflineDownloadProgress
 import com.grayvines.roche.ui.shell.isSearchOpen
 import com.grayvines.roche.ui.shell.previousBoardReaderId
 import com.grayvines.roche.ui.shell.previousReaderEntryId
@@ -140,7 +143,7 @@ internal class ReaderDestinationController(
             }
             .distinctUntilChanged()
 
-    val state: StateFlow<ReaderUiState> =
+    private val baseStateFlow: Flow<Pair<ReaderUiState, ArchiveRevisionStamp>> =
         combine(
                 readerDataWithOptFlow,
                 env.redactedSettingsForUi,
@@ -152,28 +155,57 @@ internal class ReaderDestinationController(
                     dataAndOpt.first.second
             }
             .distinctUntilChanged()
+
+    val state: StateFlow<ReaderUiState> =
+        combine(
+                baseStateFlow,
+                env.inboxFeedsFeature.offlineDownloadProgressByEntryId,
+            ) { (baseState, stamp), progressByEntryId ->
+                val relevantProgress =
+                    filterOfflineDownloadProgress(progressByEntryId) { id ->
+                        isRelevantReaderProgressId(baseState, id)
+                    }
+                baseState.copy(offlineDownloadProgressByEntryId = relevantProgress) to stamp
+            }
+            .distinctUntilChanged()
             .stateInTrackedDestination(
                 env = env,
                 sliceKey = SLICE_KEY_READER,
                 snapshotNow = {
-                    assembleState(
-                        dataAndOpt =
-                            Triple(
-                                buildFallbackReaderData() to ArchiveRevisionStamp.ZERO,
-                                env.transientState.value.optimisticFavorites,
-                                env.transientState.value.optimisticArchives,
-                            ),
-                        settings = env.currentRedactedSettings(),
-                        reader = readerFeature.state.value,
-                        nav = env.navBackStack.value.toReaderNavContext(),
-                        inFlightOfflineEntryIds =
-                            env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
+                    val base =
+                        assembleState(
+                            dataAndOpt =
+                                Triple(
+                                    buildFallbackReaderData() to ArchiveRevisionStamp.ZERO,
+                                    env.transientState.value.optimisticFavorites,
+                                    env.transientState.value.optimisticArchives,
+                                ),
+                            settings = env.currentRedactedSettings(),
+                            reader = readerFeature.state.value,
+                            nav = env.navBackStack.value.toReaderNavContext(),
+                            inFlightOffline = env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
+                        )
+                    base.copy(
+                        offlineDownloadProgressByEntryId =
+                            filterOfflineDownloadProgress(
+                                env.inboxFeedsFeature.offlineDownloadProgressByEntryId.value
+                            ) { id ->
+                                isRelevantReaderProgressId(base, id)
+                            }
                     )
                 },
                 onCommitted = { stamp ->
                     env.domainStreams.recordArchiveSliceCommitted(SLICE_KEY_READER, stamp)
                 },
             )
+
+    private fun isRelevantReaderProgressId(state: ReaderUiState, id: String): Boolean =
+        id in state.entryById ||
+            id == state.selectedReaderEntryId ||
+            id == state.activeReaderEntry?.id ||
+            state.simulcastBundlesByEntryId.values.any {
+                it.audioEntry?.id == id || it.videoEntry?.id == id
+            }
 
     private fun buildFallbackReaderData(): ReaderDomainData {
         val navStack = env.navBackStack.value
@@ -211,8 +243,8 @@ internal class ReaderDestinationController(
     }
 
     private fun collectFallbackCachedEntries(
-        cachedPlayback: com.grayvines.roche.data.PlaybackAudioData?,
-        cachedQueue: com.grayvines.roche.data.QueueDomainData?,
+        cachedPlayback: PlaybackAudioData?,
+        cachedQueue: QueueDomainData?,
         targetIds: Set<String>,
         audioQueueIds: List<String>,
     ): Map<String, InboxEntry> {
@@ -268,7 +300,7 @@ internal class ReaderDestinationController(
         settings: Settings,
         reader: ReaderFeatureState,
         nav: ReaderNavContext,
-        inFlightOfflineEntryIds: Set<String>,
+        inFlightOffline: Set<String>,
     ): ReaderUiState {
         val (stampedData, optimisticFavorites, optimisticArchives) = dataAndOpt
         val data = stampedData.first
@@ -311,7 +343,7 @@ internal class ReaderDestinationController(
             settings = settings,
             reader = reader,
             nav = nav,
-            inFlightOfflineEntryIds = inFlightOfflineEntryIds,
+            inFlightOffline = inFlightOffline,
         )
     }
 
@@ -325,7 +357,7 @@ internal class ReaderDestinationController(
         settings: Settings,
         reader: ReaderFeatureState,
         nav: ReaderNavContext,
-        inFlightOfflineEntryIds: Set<String>,
+        inFlightOffline: Set<String>,
     ): ReaderUiState {
         val selectedId = nav.selectedReaderEntryId
         return ReaderUiState(
@@ -340,7 +372,7 @@ internal class ReaderDestinationController(
             queueEntries = effectiveQueue,
             isReaderHydrating = selectedId != null && selectedId in reader.activeHydratingIds,
             readerContentResetSeq = reader.contentResetSeq,
-            inFlightOfflineEntryIds = inFlightOfflineEntryIds,
+            inFlightOfflineEntryIds = inFlightOffline,
             activeTab = nav.activeTab,
             isSearchOpen = nav.isSearchOpen,
             selectedFeedId = nav.selectedFeedId,

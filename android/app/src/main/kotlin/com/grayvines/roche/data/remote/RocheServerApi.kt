@@ -207,6 +207,7 @@ internal constructor(
         mediaId: String,
         targetFile: File,
         maxBytes: Long = MAX_MEDIA_BYTES.toLong(),
+        onProgress: StreamProgressListener? = null,
     ): Boolean = runSuspendCatching {
         ensureServerEndpointIfNeeded(serverUrl)
         val mediaUrl = "${serverUrl.trimEnd('/')}/api/v1/media/${encodePathSegment(mediaId)}"
@@ -216,18 +217,28 @@ internal constructor(
         if (!validScheme) {
             false
         } else {
-            transport.streamToFile(
-                request =
-                    HttpRequest(
-                        method = METHOD_GET,
-                        url = mediaUrl,
-                        headers = authHeaders(token),
-                        expectBinary = true,
-                        requirePublicIp = false,
-                    ),
-                targetFile = targetFile,
-                maxBytes = maxBytes,
-            )
+            val request =
+                HttpRequest(
+                    method = METHOD_GET,
+                    url = mediaUrl,
+                    headers = authHeaders(token),
+                    expectBinary = true,
+                    requirePublicIp = false,
+                )
+            if (onProgress != null) {
+                transport.streamToFileDetailed(
+                    request = request,
+                    targetFile = targetFile,
+                    maxBytes = maxBytes,
+                    onProgress = onProgress,
+                ) is StreamToFileResult.Success
+            } else {
+                transport.streamToFile(
+                    request = request,
+                    targetFile = targetFile,
+                    maxBytes = maxBytes,
+                )
+            }
         }
     }
         .getOrDefault(false)

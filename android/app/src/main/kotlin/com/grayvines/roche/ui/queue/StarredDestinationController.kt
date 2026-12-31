@@ -13,6 +13,7 @@ import com.grayvines.roche.ui.shell.OptimisticEntryTriagePatch
 import com.grayvines.roche.ui.shell.StarredUiState
 import com.grayvines.roche.ui.shell.applyOptimisticEntryOverlays
 import com.grayvines.roche.ui.shell.applyOptimisticEntryOverlaysById
+import com.grayvines.roche.ui.shell.filterOfflineDownloadProgress
 import com.grayvines.roche.ui.shell.stateInTrackedDestination
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -51,7 +52,7 @@ internal class StarredDestinationController(
             .onStart { emit(catalogCollectionFeature.starredCollectionState.value) }
             .distinctUntilChanged()
 
-    val state: StateFlow<StarredUiState> =
+    private val baseStateFlow =
         combine(
                 starredAndOptFlow,
                 env.redactedSettingsForUi,
@@ -63,27 +64,49 @@ internal class StarredDestinationController(
                     starredAndOpt = starredAndOpt,
                     settings = settings,
                     starredCollection = starredCollection,
-                    inFlightOfflineEntryIds = inFlightOffline,
+                    inFlightOffline = inFlightOffline,
                     isManualRefreshing = isManualRefreshing,
                 ) to starredAndOpt.first.second
+            }
+            .distinctUntilChanged()
+
+    val state: StateFlow<StarredUiState> =
+        combine(
+                baseStateFlow,
+                env.inboxFeedsFeature.offlineDownloadProgressByEntryId,
+            ) { (baseState, stamp), progressByEntryId ->
+                val relevantProgress =
+                    filterOfflineDownloadProgress(progressByEntryId) { id ->
+                        id in baseState.entryById
+                    }
+                baseState.copy(offlineDownloadProgressByEntryId = relevantProgress) to stamp
             }
             .distinctUntilChanged()
             .stateInTrackedDestination(
                 env = env,
                 sliceKey = SLICE_KEY_STARRED,
                 snapshotNow = {
-                    assembleState(
-                        starredAndOpt =
-                            Triple(
-                                env.domainStreams.latestStarred to ArchiveRevisionStamp.ZERO,
-                                env.transientState.value.optimisticFavorites,
-                                env.transientState.value.optimisticArchives,
-                            ),
-                        settings = env.currentRedactedSettings(),
-                        starredCollection = catalogCollectionFeature.starredCollectionState.value,
-                        inFlightOfflineEntryIds =
-                            env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
-                        isManualRefreshing = env.inboxFeedsFeature.isManualRefreshing.value,
+                    val base =
+                        assembleState(
+                            starredAndOpt =
+                                Triple(
+                                    env.domainStreams.latestStarred to ArchiveRevisionStamp.ZERO,
+                                    env.transientState.value.optimisticFavorites,
+                                    env.transientState.value.optimisticArchives,
+                                ),
+                            settings = env.currentRedactedSettings(),
+                            starredCollection =
+                                catalogCollectionFeature.starredCollectionState.value,
+                            inFlightOffline = env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
+                            isManualRefreshing = env.inboxFeedsFeature.isManualRefreshing.value,
+                        )
+                    base.copy(
+                        offlineDownloadProgressByEntryId =
+                            filterOfflineDownloadProgress(
+                                env.inboxFeedsFeature.offlineDownloadProgressByEntryId.value
+                            ) { id ->
+                                id in base.entryById
+                            }
                     )
                 },
                 onCommitted = { stamp ->
@@ -100,7 +123,7 @@ internal class StarredDestinationController(
             >,
         settings: Settings,
         starredCollection: CatalogCollectionUiState,
-        inFlightOfflineEntryIds: Set<String>,
+        inFlightOffline: Set<String>,
         isManualRefreshing: Boolean,
     ): StarredUiState {
         val (stampedData, optimisticFavorites, optimisticArchives) = starredAndOpt
@@ -109,7 +132,7 @@ internal class StarredDestinationController(
             return StarredUiState(
                 isInitialLoading = true,
                 starredCollection = starredCollection,
-                inFlightOfflineEntryIds = inFlightOfflineEntryIds,
+                inFlightOfflineEntryIds = inFlightOffline,
                 isManualRefreshing = isManualRefreshing,
                 settings = settings,
             )
@@ -142,7 +165,7 @@ internal class StarredDestinationController(
             catalog = CatalogSnapshot(starredEntryIds = starredIds),
             readableEntryIds = byId.keys,
             subscribedFeedIds = data.subscribedFeedIds,
-            inFlightOfflineEntryIds = inFlightOfflineEntryIds,
+            inFlightOfflineEntryIds = inFlightOffline,
             isManualRefreshing = isManualRefreshing,
             settings = settings,
         )

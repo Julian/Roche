@@ -33,6 +33,7 @@ import com.grayvines.roche.ui.shell.RocheNavKey
 import com.grayvines.roche.ui.shell.TransientUiState
 import com.grayvines.roche.ui.shell.applyOptimisticEntryOverlays
 import com.grayvines.roche.ui.shell.applyOptimisticEntryOverlaysById
+import com.grayvines.roche.ui.shell.filterOfflineDownloadProgress
 import com.grayvines.roche.ui.shell.resolveEffectiveInboxFilter
 import com.grayvines.roche.ui.shell.resolveEffectiveInboxFormatFilter
 import com.grayvines.roche.ui.shell.scopeOriginTab
@@ -746,12 +747,18 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
                 env.inboxFeedsFeature.inFlightOfflineEntryIds,
                 pagination.map { it.isLoadingMore }.distinctUntilChanged(),
                 env.effectiveShellUnreadCountFlow,
-            ) { manual, syncActive, inFlight, loadingMore, unreadCount ->
-                InboxFeatureFlags(manual, syncActive, inFlight, loadingMore, unreadCount)
+            ) { manual, syncActive, inFlightOffline, loadingMore, unreadCount ->
+                InboxFeatureFlags(
+                    isManualRefreshing = manual,
+                    isSyncActive = syncActive,
+                    inFlightOfflineEntryIds = inFlightOffline,
+                    isLoadingMore = loadingMore,
+                    inboxUnreadCount = unreadCount,
+                )
             }
             .distinctUntilChanged()
 
-    val state: StateFlow<InboxUiState> =
+    private val baseStateFlow: Flow<Pair<InboxUiState, ArchiveRevisionStamp>> =
         combine(
                 domainSnapshotFlow,
                 env.redactedSettingsForUi,
@@ -762,27 +769,50 @@ internal class InboxDestinationController(private val env: DestinationUiEnv) {
                 assembleState(domain, settings, nav, local, flags) to domain.window.archiveStamp
             }
             .distinctUntilChanged()
+
+    val state: StateFlow<InboxUiState> =
+        combine(
+                baseStateFlow,
+                env.inboxFeedsFeature.offlineDownloadProgressByEntryId,
+            ) { (baseState, stamp), progressByEntryId ->
+                val relevantProgress =
+                    filterOfflineDownloadProgress(progressByEntryId) { id ->
+                        id in baseState.entryById
+                    }
+                baseState.copy(offlineDownloadProgressByEntryId = relevantProgress) to stamp
+            }
+            .distinctUntilChanged()
             .stateInTrackedDestination(
                 env = env,
                 sliceKey = SLICE_KEY_INBOX,
                 snapshotNow = {
                     val domain = currentDomainSnapshot()
-                    assembleState(
-                        domain = domain,
-                        settings = env.currentRedactedSettings(),
-                        nav = env.navBackStack.value.toNavScopeKey(),
-                        local = env.transientState.value.toTransientFlags(),
-                        flags =
-                            InboxFeatureFlags(
-                                isManualRefreshing = env.inboxFeedsFeature.isManualRefreshing.value,
-                                isSyncActive =
-                                    env.inboxFeedsFeature.isSyncActive.value ||
-                                        env.inboxFeedsFeature.syncProgress.value.isActive,
-                                inFlightOfflineEntryIds =
-                                    env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
-                                isLoadingMore = pagination.value.isLoadingMore,
-                                inboxUnreadCount = env.effectiveShellUnreadCountFlow.value,
-                            ),
+                    val base =
+                        assembleState(
+                            domain = domain,
+                            settings = env.currentRedactedSettings(),
+                            nav = env.navBackStack.value.toNavScopeKey(),
+                            local = env.transientState.value.toTransientFlags(),
+                            flags =
+                                InboxFeatureFlags(
+                                    isManualRefreshing =
+                                        env.inboxFeedsFeature.isManualRefreshing.value,
+                                    isSyncActive =
+                                        env.inboxFeedsFeature.isSyncActive.value ||
+                                            env.inboxFeedsFeature.syncProgress.value.isActive,
+                                    inFlightOfflineEntryIds =
+                                        env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
+                                    isLoadingMore = pagination.value.isLoadingMore,
+                                    inboxUnreadCount = env.effectiveShellUnreadCountFlow.value,
+                                ),
+                        )
+                    base.copy(
+                        offlineDownloadProgressByEntryId =
+                            filterOfflineDownloadProgress(
+                                env.inboxFeedsFeature.offlineDownloadProgressByEntryId.value
+                            ) { id ->
+                                id in base.entryById
+                            }
                     )
                 },
                 onCommitted = { stamp ->

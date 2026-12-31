@@ -111,6 +111,7 @@ private fun EntryContextSheetSlot(
         isInQueue = state.isEntryInQueue(contextEntry.id),
         isInAudioUpNext = state.isEntryInAudioUpNext(contextEntry.id),
         isDownloadingOffline = contextEntry.id in state.inFlightOfflineEntryIds,
+        downloadProgress = state.offlineDownloadProgressByEntryId[contextEntry.id],
         isSmartTubeConnected = isSmartTubeConnected,
         hasFeedSettings = contextFeed != null,
         isViewingFeed = contextEntry.feedId != null && state.viewingFeedId == contextEntry.feedId,

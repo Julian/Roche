@@ -27,6 +27,8 @@ import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.recordEntryFetchError
 import com.grayvines.roche.data.local.saveFetchedArticleInTx
 import com.grayvines.roche.data.remote.PublicWebFetcher
+import com.grayvines.roche.data.remote.StreamProgressListener
+import com.grayvines.roche.data.remote.StreamToFileResult
 import java.io.File
 import java.io.IOException
 import java.util.Locale
@@ -408,6 +410,8 @@ internal suspend fun cacheDirectPublicPdfBestEffort(
     layout: MediaStorageLayout,
     publicWebFetcher: PublicWebFetcher,
     isFlightActive: () -> Boolean,
+    onProgress: StreamProgressListener? = null,
+    onFailureReason: ((String) -> Unit)? = null,
 ): Boolean {
     val cacheDir = layout.rootDir ?: return false
     if (!isFlightActive()) return false
@@ -422,6 +426,8 @@ internal suspend fun cacheDirectPublicPdfBestEffort(
             layout = layout,
             publicWebFetcher = publicWebFetcher,
             isFlightActive = isFlightActive,
+            onProgress = onProgress,
+            onFailureReason = onFailureReason,
         )
     }
 }
@@ -432,30 +438,37 @@ private suspend fun downloadDirectPublicPdf(
     layout: MediaStorageLayout,
     publicWebFetcher: PublicWebFetcher,
     isFlightActive: () -> Boolean,
+    onProgress: StreamProgressListener? = null,
+    onFailureReason: ((String) -> Unit)? = null,
 ): Boolean {
     val directPdfUrl = resolveDirectPublicPdfUrl(item.url, normalizedType)
-    val targetFile =
-        if (directPdfUrl != null && isFlightActive()) {
-            withContext(Dispatchers.IO) {
-                layout.itemMediaFile(
-                    itemId = item.id,
-                    fileName = DIRECT_PDF_FILENAME,
-                    createParent = true,
-                )
-            }
-        } else {
-            null
+    if (directPdfUrl == null) {
+        if (isFlightActive()) {
+            onFailureReason?.invoke("no PDF URL")
         }
-    return if (directPdfUrl != null && targetFile != null) {
-        streamAndValidateDirectPdf(
-            directPdfUrl = directPdfUrl,
-            targetFile = targetFile,
-            publicWebFetcher = publicWebFetcher,
-            isFlightActive = isFlightActive,
-        )
-    } else {
-        false
+        return false
     }
+    if (!isFlightActive()) return false
+    val targetFile =
+        withContext(Dispatchers.IO) {
+            layout.itemMediaFile(
+                itemId = item.id,
+                fileName = DIRECT_PDF_FILENAME,
+                createParent = true,
+            )
+        }
+    if (targetFile == null) {
+        onFailureReason?.invoke("storage error")
+        return false
+    }
+    return streamAndValidateDirectPdf(
+        directPdfUrl = directPdfUrl,
+        targetFile = targetFile,
+        publicWebFetcher = publicWebFetcher,
+        isFlightActive = isFlightActive,
+        onProgress = onProgress,
+        onFailureReason = onFailureReason,
+    )
 }
 
 @Suppress("LongParameterList")
@@ -564,20 +577,29 @@ private suspend fun streamAndValidateDirectPdf(
     targetFile: File,
     publicWebFetcher: PublicWebFetcher,
     isFlightActive: () -> Boolean,
+    onProgress: StreamProgressListener? = null,
+    onFailureReason: ((String) -> Unit)? = null,
 ): Boolean {
     val stagingFile =
         File(targetFile.parentFile, "$DIRECT_PDF_FILENAME.${System.nanoTime()}$MEDIA_TMP_SUFFIX")
     return try {
-        val streamed =
-            publicWebFetcher.streamBinaryToFile(
+        val streamResult =
+            publicWebFetcher.streamBinaryToFileDetailed(
                 fileUrl = directPdfUrl,
                 targetFile = stagingFile,
                 maxBytes = MAX_OFFLINE_MEDIA_BYTES,
+                onProgress = onProgress,
+                rejectMarkupPayload = true,
             )
-        val valid =
-            streamed &&
-                isFlightActive() &&
-                withContext(Dispatchers.IO) { isValidPdfFile(stagingFile) }
+        if (streamResult is StreamToFileResult.Failure) {
+            onFailureReason?.invoke(formatStreamFailureReason(streamResult))
+            return false
+        }
+        val active = isFlightActive()
+        val valid = active && withContext(Dispatchers.IO) { isValidPdfFile(stagingFile) }
+        if (active && !valid) {
+            onFailureReason?.invoke("not a valid PDF")
+        }
         if (valid && isFlightActive()) {
             promoteStagedDirectPdf(stagingFile, targetFile, isFlightActive)
         } else {

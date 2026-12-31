@@ -293,8 +293,21 @@ internal constructor(
         targetFile: File,
         maxBytes: Long,
     ): Boolean =
+        streamToFileDetailed(
+            request = request,
+            targetFile = targetFile,
+            maxBytes = maxBytes,
+        ) is
+            StreamToFileResult.Success
+
+    override suspend fun streamToFileDetailed(
+        request: HttpRequest,
+        targetFile: File,
+        maxBytes: Long,
+        onProgress: StreamProgressListener?,
+    ): StreamToFileResult =
         if (maxBytes <= 0L) {
-            false
+            StreamToFileResult.Failure(StreamFailureReason.FILE_TOO_LARGE)
         } else {
             withContext(Dispatchers.IO) {
                 try {
@@ -303,11 +316,17 @@ internal constructor(
                         maxRedirects = STREAM_MAX_REDIRECTS,
                         isStream = true,
                     ) { response, effectiveRequest ->
-                        handleStreamResponse(response, effectiveRequest, targetFile, maxBytes)
+                        handleStreamResponseDetailed(
+                            response = response,
+                            request = effectiveRequest,
+                            targetFile = targetFile,
+                            maxBytes = maxBytes,
+                            onProgress = onProgress,
+                        )
                     }
-                } catch (_: IOException) {
+                } catch (err: IOException) {
                     currentCoroutineContext().ensureActive()
-                    false
+                    classifyStreamIoException(err)
                 }
             }
         }
@@ -567,5 +586,5 @@ private sealed interface ServerHopOutcome<out T> {
 
 private const val METHOD_HEAD_SERVER = "HEAD"
 private const val EMULATOR_LOOPBACK_HOST = "10.0.2.2"
-private const val DISALLOWED_SERVER_HOST_CHARS = "\\@/?#"
+private const val DISALLOWED_SERVER_HOST_CHARS = "\\@/?#%"
 internal const val TRANSPORT_CLOSED_MESSAGE = "ServerOkHttpTransport is closed"

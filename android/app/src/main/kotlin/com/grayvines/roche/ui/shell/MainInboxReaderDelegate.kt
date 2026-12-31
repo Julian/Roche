@@ -15,6 +15,7 @@ import com.grayvines.roche.data.feeds.isLikelyAddFeedInput
 import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
 import com.grayvines.roche.data.formatFeedSubscribeSuccessMessage
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
+import com.grayvines.roche.media.OfflineCacheResult
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.ui.boards.BoardsFeatureModel
@@ -186,6 +187,7 @@ internal class MainInboxReaderDelegate(
             is MainAction.ToggleStar -> performToggleStar(action.entryId)
             is MainAction.ToggleOfflineCache -> performToggleOffline(action.entryId)
             is MainAction.CacheEntryOffline -> performCacheOffline(action.entryId)
+            is MainAction.CancelOfflineDownload -> performCancelOfflineDownload(action.entryId)
             is MainAction.FetchFullArticle ->
                 readerFeature.fetchFullArticle(action.entryId, host::showStatusMessage)
             MainAction.EvictPlayedOfflineEntries -> queueFeature.evictPlayedOffline()
@@ -368,68 +370,94 @@ internal class MainInboxReaderDelegate(
         starCoordinator.reconcile()
     }
 
-    private suspend fun performToggleOffline(entryId: String) {
-        val prevEntry = host.repository.inbox.loadInboxEntry(entryId)
-        val wasCached = prevEntry?.isCachedOffline == true
-        val cached = host.repository.inbox.toggleOfflineCache(entryId)
-        host.refreshOfflineSizes()
-        if (cached && readerFeature.state.value.selectedReaderEntryId == entryId) {
-            host.repository.inbox.hydrateItemContentIfNeeded(entryId)?.let { content ->
-                readerFeature.applyReaderContentIfActive(entryId, content)
-            }
-        }
-        val entry = host.repository.inbox.loadInboxEntry(entryId) ?: prevEntry
-        val isAudio = entry?.isPlayableAudio == true
-        if (wasCached && !cached) {
-            val evictedLabel = if (isAudio) "Removed audio download" else "Removed offline copy"
-            val titlePart =
-                entry
-                    ?.title
-                    ?.let(::stripInlineMathDelimiters)
-                    ?.take(SNACKBAR_TITLE_LIMIT)
-                    ?.let { " · $it" }
-                    .orEmpty()
+    private suspend fun performCancelOfflineDownload(entryId: String) {
+        val cancelled = host.repository.inbox.cancelOfflineDownload(entryId)
+        if (cancelled) {
+            host.refreshOfflineSizes()
             host.showUndoAction(
                 UndoActionEvent(
-                    message = "$evictedLabel$titlePart",
+                    message = "Cancelled download",
                     kind = UndoActionKind.RestoreOfflineCache(entryId),
                 )
             )
+        }
+    }
+
+    private suspend fun performToggleOffline(entryId: String) {
+        val prevEntry = host.repository.inbox.loadInboxEntry(entryId)
+        val wasCached = prevEntry?.isCachedOffline == true
+        val outcome = host.repository.inbox.toggleOfflineCacheDetailed(entryId)
+        val entry = finalizeOfflineCacheMutation(entryId, outcome.isCached, prevEntry)
+        if (wasCached && !outcome.isCached) {
+            showRemovedOfflineUndo(entryId, entry)
             return
         }
-        val msg =
-            when {
-                cached && isAudio -> "Downloaded audio for offline playback"
-                cached -> "Cached local copy"
-                isAudio -> "Failed to download audio for offline playback"
-                else -> "Failed to cache offline copy"
-            }
-        host.showStatusMessage(msg)
+        if (outcome.isCached || !outcome.wasCancelled) {
+            host.showStatusMessage(buildOfflineOutcomeMessage(entry = entry, outcome = outcome))
+        }
     }
 
     private suspend fun performCacheOffline(entryId: String) {
         val prevEntry = host.repository.inbox.loadInboxEntry(entryId)
-        val cached = host.repository.inbox.cacheEntryOffline(entryId)
+        val outcome = host.repository.inbox.cacheEntryOfflineDetailed(entryId)
+        val entry = finalizeOfflineCacheMutation(entryId, outcome.isCached, prevEntry)
+        if (outcome.isCached || !outcome.wasCancelled) {
+            host.showStatusMessage(buildOfflineOutcomeMessage(entry = entry, outcome = outcome))
+        }
+    }
+
+    private suspend fun finalizeOfflineCacheMutation(
+        entryId: String,
+        cached: Boolean,
+        fallbackEntry: InboxEntry?,
+    ): InboxEntry? {
         host.refreshOfflineSizes()
         if (cached && readerFeature.state.value.selectedReaderEntryId == entryId) {
             host.repository.inbox.hydrateItemContentIfNeeded(entryId)?.let { content ->
                 readerFeature.applyReaderContentIfActive(entryId, content)
             }
         }
-        val entry = host.repository.inbox.loadInboxEntry(entryId) ?: prevEntry
+        return host.repository.inbox.loadInboxEntry(entryId) ?: fallbackEntry
+    }
+
+    private fun showRemovedOfflineUndo(entryId: String, entry: InboxEntry?) {
+        val isAudio = entry?.isPlayableAudio == true
+        val evictedLabel = if (isAudio) "Removed audio download" else "Removed offline copy"
+        val titlePart =
+            entry
+                ?.title
+                ?.let(::stripInlineMathDelimiters)
+                ?.take(SNACKBAR_TITLE_LIMIT)
+                ?.let { " · $it" }
+                .orEmpty()
+        host.showUndoAction(
+            UndoActionEvent(
+                message = "$evictedLabel$titlePart",
+                kind = UndoActionKind.RestoreOfflineCache(entryId),
+            )
+        )
+    }
+
+    private fun buildOfflineOutcomeMessage(
+        entry: InboxEntry?,
+        outcome: OfflineCacheResult,
+    ): String {
         val isAudio = entry?.isPlayableAudio == true
         val isPdf = entry != null && isPdfLikeEntry(entry)
-        val msg =
-            when {
-                cached && isAudio -> "Downloaded audio for offline playback"
-                cached && isPdf -> "Downloaded PDF for offline reading"
-                cached -> "Cached local copy"
-                isAudio -> "Failed to download audio for offline playback"
-                isPdf -> "Failed to download PDF"
-                else -> "Failed to cache offline copy"
-            }
-        host.showStatusMessage(msg)
+        return when {
+            outcome.isCached && isAudio -> "Downloaded audio for offline playback"
+            outcome.isCached && isPdf -> "Downloaded PDF for offline reading"
+            outcome.isCached -> "Cached local copy"
+            isAudio ->
+                formatDownloadFailureMessage("Failed to download episode", outcome.failureReason)
+            isPdf -> formatDownloadFailureMessage("Failed to download PDF", outcome.failureReason)
+            else ->
+                formatDownloadFailureMessage("Failed to cache offline copy", outcome.failureReason)
+        }
     }
+
+    private fun formatDownloadFailureMessage(prefix: String, reason: String?): String =
+        reason?.trim()?.takeIf { it.isNotEmpty() }?.let { "$prefix ($it)" } ?: prefix
 
     private suspend fun performUndoArchive() {
         var pending: UndoActionEvent? = null
@@ -945,10 +973,15 @@ private suspend fun restoreCollectionEntry(
 }
 
 private suspend fun restoreOfflineCache(host: MainViewModel, entryId: String) {
-    val restored = host.repository.inbox.cacheEntryOffline(entryId)
+    val outcome = host.repository.inbox.cacheEntryOfflineDetailed(entryId)
     host.refreshOfflineSizes()
-    val msg = if (restored) "Restored local offline copy" else "Could not restore copy"
-    host.showStatusMessage(msg)
+    if (outcome.isCached) {
+        host.showStatusMessage("Restored local offline copy")
+    } else if (!outcome.wasCancelled) {
+        val reasonSuffix =
+            outcome.failureReason?.trim()?.takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()
+        host.showStatusMessage("Could not restore copy$reasonSuffix")
+    }
 }
 
 internal suspend fun executeUndoMoveCollectionEntry(

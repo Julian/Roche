@@ -4,6 +4,7 @@ import com.grayvines.roche.data.ArchiveRevisionStamp
 import com.grayvines.roche.data.SLICE_KEY_SEARCH
 import com.grayvines.roche.data.SearchDomainData
 import com.grayvines.roche.data.catalog.CatalogSearchPageResult
+import com.grayvines.roche.data.catalog.CatalogSnapshot
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.catalog.CatalogCollectionFeatureModel
@@ -11,6 +12,7 @@ import com.grayvines.roche.ui.shell.DestinationUiEnv
 import com.grayvines.roche.ui.shell.OptimisticEntryTriagePatch
 import com.grayvines.roche.ui.shell.applyOptimisticEntryOverlays
 import com.grayvines.roche.ui.shell.applyOptimisticEntryOverlaysById
+import com.grayvines.roche.ui.shell.filterOfflineDownloadProgress
 import com.grayvines.roche.ui.shell.isSearchOpen
 import com.grayvines.roche.ui.shell.stateInTrackedDestination
 import kotlinx.coroutines.flow.StateFlow
@@ -65,7 +67,7 @@ internal class SearchDestinationController(
             )
             .distinctUntilChanged()
 
-    val state: StateFlow<SearchUiState> =
+    private val baseStateFlow =
         combine(
                 searchDomainAndOptFlow,
                 env.redactedSettingsForUi,
@@ -77,25 +79,46 @@ internal class SearchDestinationController(
                     domainAndOpt.first.second
             }
             .distinctUntilChanged()
+
+    val state: StateFlow<SearchUiState> =
+        combine(
+                baseStateFlow,
+                env.inboxFeedsFeature.offlineDownloadProgressByEntryId,
+            ) { (baseState, stamp), progressByEntryId ->
+                val relevantProgress =
+                    filterOfflineDownloadProgress(progressByEntryId) { id ->
+                        id in baseState.entryById
+                    }
+                baseState.copy(offlineDownloadProgressByEntryId = relevantProgress) to stamp
+            }
+            .distinctUntilChanged()
             .stateInTrackedDestination(
                 env = env,
                 sliceKey = SLICE_KEY_SEARCH,
                 snapshotNow = {
-                    assembleState(
-                        domainAndOpt =
-                            Triple(
-                                env.domainStreams.latestSearch to ArchiveRevisionStamp.ZERO,
-                                env.transientState.value.optimisticFavorites,
-                                env.transientState.value.optimisticArchives,
-                            ),
-                        settings = env.currentRedactedSettings(),
-                        search =
-                            searchFeature.state.value.copy(
-                                isSearchOpen = env.navBackStack.value.isSearchOpen
-                            ),
-                        catalogBrowse = catalogCollectionFeature.catalogBrowseState.value,
-                        inFlightOfflineEntryIds =
-                            env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
+                    val base =
+                        assembleState(
+                            domainAndOpt =
+                                Triple(
+                                    env.domainStreams.latestSearch to ArchiveRevisionStamp.ZERO,
+                                    env.transientState.value.optimisticFavorites,
+                                    env.transientState.value.optimisticArchives,
+                                ),
+                            settings = env.currentRedactedSettings(),
+                            search =
+                                searchFeature.state.value.copy(
+                                    isSearchOpen = env.navBackStack.value.isSearchOpen
+                                ),
+                            catalogBrowse = catalogCollectionFeature.catalogBrowseState.value,
+                            inFlightOffline = env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
+                        )
+                    base.copy(
+                        offlineDownloadProgressByEntryId =
+                            filterOfflineDownloadProgress(
+                                env.inboxFeedsFeature.offlineDownloadProgressByEntryId.value
+                            ) { id ->
+                                id in base.entryById
+                            }
                     )
                 },
                 onCommitted = { stamp ->
@@ -113,7 +136,7 @@ internal class SearchDestinationController(
         settings: Settings,
         search: SearchFeatureState,
         catalogBrowse: CatalogSearchPageResult,
-        inFlightOfflineEntryIds: Set<String>,
+        inFlightOffline: Set<String>,
     ): SearchUiState {
         val (stampedDomain, optimisticFavorites, optimisticArchives) = domainAndOpt
         val domain = stampedDomain.first
@@ -154,7 +177,7 @@ internal class SearchDestinationController(
             searchResults = projection.results,
             workspaceSearch = projection.workspaceResult,
             catalogBrowseSearch = catalogBrowse,
-            catalog = domain?.catalog ?: com.grayvines.roche.data.catalog.CatalogSnapshot(),
+            catalog = domain?.catalog ?: CatalogSnapshot(),
             allEntries = recentEntries,
             entryById = entryById,
             readableEntryIds = entryById.keys,
@@ -163,7 +186,7 @@ internal class SearchDestinationController(
             subscribedFeedIds = domain?.subscribedFeedIds.orEmpty(),
             tags = domain?.tags.orEmpty(),
             audioQueueEntryIds = domain?.audioQueueEntryIds.orEmpty(),
-            inFlightOfflineEntryIds = inFlightOfflineEntryIds,
+            inFlightOfflineEntryIds = inFlightOffline,
             totalLiveEntryCount = domain?.totalLiveEntryCount,
             settings = settings,
         )

@@ -51,6 +51,80 @@ internal fun resolveEffectiveVolumeBoost(
     globalVolumeBoost: VolumeBoost,
 ): VolumeBoost = feedVolumeBoost ?: globalVolumeBoost
 
+internal data class PreparedEntryPlayback(
+    val bounds: InitialPlaybackBounds,
+    val parsedChapters: List<PodcastChapter>,
+    val resolvedArtworkUrl: String?,
+    val publicArtworkUrl: String?,
+)
+
+@Suppress("LongParameterList")
+internal fun prepareRuntimeForPlayEntry(
+    runtime: PlaybackSessionRuntime,
+    entry: InboxEntry,
+    sourceUriOrPath: String,
+    remoteAudioUrl: String?,
+    skipIntroSecs: Int,
+    skipEndingSecs: Int,
+    sleepTimerMode: SleepTimerMode,
+    announceIntroSkip: Boolean,
+    initialPositionMsOverride: Long?,
+    durationMsOverride: Long?,
+): PreparedEntryPlayback {
+    val bounds =
+        resolvePlayEntryBounds(entry, skipIntroSecs, initialPositionMsOverride, durationMsOverride)
+    val parsedChapters = extractBestChaptersFromEntry(entry)
+    val publicArtworkUrl = resolvePlayerPublicArtworkUrl(entry)
+    runtime.prepareForEntry(
+        entry = entry,
+        bounds = bounds,
+        skipEndingMs = clampSkipTrimMs(skipEndingSecs),
+        sleepTimerMode = sleepTimerMode,
+        parsedChapters = parsedChapters,
+        hasStructuredChapters = parseMetadataJsonChapters(entry.metadataJson).isNotEmpty(),
+        sourceUriOrPath = sourceUriOrPath,
+        remoteAudioUrl = remoteAudioUrl,
+        publicArtworkUrl = publicArtworkUrl,
+        announceIntroSkip = announceIntroSkip,
+    )
+    return PreparedEntryPlayback(
+        bounds = bounds,
+        parsedChapters = parsedChapters,
+        resolvedArtworkUrl = resolvePlayerArtworkUrl(entry),
+        publicArtworkUrl = publicArtworkUrl,
+    )
+}
+
+internal fun resolvePlayEntryBounds(
+    entry: InboxEntry,
+    skipIntroSecs: Int,
+    initialPositionMsOverride: Long?,
+    durationMsOverride: Long?,
+): InitialPlaybackBounds {
+    val defaultBounds = resolveInitialPlaybackBounds(entry, skipIntroSecs)
+    if (initialPositionMsOverride == null) return defaultBounds
+    val effectiveDurationMs =
+        durationMsOverride?.takeIf { it > 0L } ?: defaultBounds.estimatedDurationMs
+    val clampedPosMs = initialPositionMsOverride.coerceIn(0L, effectiveDurationMs)
+    return InitialPlaybackBounds(
+        estimatedDurationMs = effectiveDurationMs,
+        initialPositionMs = clampedPosMs,
+        pendingResume = null,
+        pendingSkipIntroMs = 0L,
+    )
+}
+
+internal fun shouldAnnounceInitialIntroSkip(
+    announceIntroSkip: Boolean,
+    hasPositionOverride: Boolean,
+    bounds: InitialPlaybackBounds,
+    entry: InboxEntry,
+): Boolean =
+    announceIntroSkip &&
+        !hasPositionOverride &&
+        bounds.initialPositionMs > 0L &&
+        entry.readProgress < FRESH_START_PROGRESS_THRESHOLD
+
 internal fun resolveInitialPlaybackBounds(
     entry: InboxEntry,
     skipIntroSecs: Int,
@@ -369,6 +443,30 @@ internal enum class TickEarlyStopAction {
     SKIP_ENDING,
 }
 
+internal fun resolveTickEarlyStopAction(
+    state: PodcastPlayerState,
+    nextPos: Long,
+    updatedDuration: Long,
+    nextSleep: Int?,
+    runtime: PlaybackSessionRuntime,
+): TickEarlyStopAction {
+    if (
+        state.sleepTimerMode == SleepTimerMode.EndOfChapter &&
+            runtime.sleepTimerChapterIndex == null
+    ) {
+        runtime.sleepTimerChapterIndex = resolveChapterIndexAtPosition(state.chapters, nextPos)
+    }
+    return evaluateTickEarlyStop(
+        state = state,
+        nextPos = nextPos,
+        updatedDuration = updatedDuration,
+        nextSleep = nextSleep,
+        armedChapterIndex = runtime.sleepTimerChapterIndex,
+        activeSkipEndingMs = runtime.activeSkipEndingMs,
+        skipEndingBypassed = runtime.skipEndingBypassed,
+    )
+}
+
 internal fun evaluateTickEarlyStop(
     state: PodcastPlayerState,
     nextPos: Long,
@@ -518,7 +616,40 @@ internal class ControllerBackendListener(private val controller: PodcastPlayerCo
     }
 
     override fun onError() {
+        onError(detail = null)
+    }
+
+    override fun onError(detail: String?) {
         val entryId = controller.state.value.currentEntryId ?: return
-        controller.handleBackendError(entryId)
+        controller.handleBackendError(entryId, detail)
     }
 }
+
+internal fun isLocalAudioSource(source: String): Boolean {
+    val trimmed = source.trim()
+    return trimmed.startsWith("/") || trimmed.startsWith("file:", ignoreCase = true)
+}
+
+internal fun formatPlaybackErrorMessage(
+    isLocalFileSource: Boolean,
+    isDownloading: Boolean,
+    detail: String? = null,
+): String {
+    val cleanDetail = detail?.trim()?.takeIf { it.isNotEmpty() }
+    val detailPart = cleanDetail?.let { " ($it)" }.orEmpty()
+    return when {
+        isLocalFileSource -> "Playback failed for downloaded episode$detailPart"
+        isDownloading -> "Streaming failed$detailPart — episode is downloading"
+        cleanDetail == null -> PodcastPlayerController.DEFAULT_PLAYBACK_ERROR_MESSAGE
+        isTransientStreamingErrorDetail(cleanDetail) ->
+            "Playback failed$detailPart — check connection or download episode"
+        else -> "Playback failed$detailPart"
+    }
+}
+
+private fun isTransientStreamingErrorDetail(detail: String): Boolean =
+    detail == "network error" ||
+        detail == "connection timed out" ||
+        detail == "host unreachable" ||
+        detail == "server error" ||
+        detail.startsWith("HTTP 5")

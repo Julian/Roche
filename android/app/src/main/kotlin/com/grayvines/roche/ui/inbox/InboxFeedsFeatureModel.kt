@@ -6,6 +6,7 @@ import com.grayvines.roche.data.SyncManager
 import com.grayvines.roche.data.SyncStatusState
 import com.grayvines.roche.data.matchesInboxFilter
 import com.grayvines.roche.data.sync.SyncProgressState
+import com.grayvines.roche.media.OfflineDownloadProgress
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.InboxFilter
@@ -53,6 +54,9 @@ internal class InboxFeedsFeatureModel(
     val syncProgress: StateFlow<SyncProgressState> = sync.syncProgress
 
     val inFlightOfflineEntryIds: StateFlow<Set<String>> = inbox.inFlightOfflineEntryIds
+
+    val offlineDownloadProgressByEntryId: StateFlow<Map<String, OfflineDownloadProgress>> =
+        inbox.offlineDownloadProgressByEntryId
 
     suspend fun computeOfflineSizesFor(cachedIds: List<String>): OfflineCacheSizes {
         val next =

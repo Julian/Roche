@@ -55,10 +55,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.media.OfflineDownloadProgress
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.playback.PlayerDrawerTab
@@ -69,8 +71,10 @@ import com.grayvines.roche.playback.formatPlaybackSpeedLabel
 import com.grayvines.roche.ui.components.CastIcon
 import com.grayvines.roche.ui.components.ChevronDownIcon
 import com.grayvines.roche.ui.components.FastForwardIcon
+import com.grayvines.roche.ui.components.FullscreenPlayerDownloadBanner
 import com.grayvines.roche.ui.components.MoonSleepIcon
 import com.grayvines.roche.ui.components.MoreDotsIcon
+import com.grayvines.roche.ui.components.OfflineDownloadRingIndicator
 import com.grayvines.roche.ui.components.PlayPauseIcon
 import com.grayvines.roche.ui.components.PodcastArtworkBox
 import com.grayvines.roche.ui.components.RewindIcon
@@ -79,13 +83,17 @@ import com.grayvines.roche.ui.components.RocheDropdownMenu
 import com.grayvines.roche.ui.components.RocheIconActionButton
 import com.grayvines.roche.ui.components.RocheSelectMenuItem
 import com.grayvines.roche.ui.components.RocheStarActionButton
+import com.grayvines.roche.ui.components.RocheVerticalRevealVisibility
 import com.grayvines.roche.ui.components.SkipNextIcon
+import com.grayvines.roche.ui.components.SpeedometerIcon
+import com.grayvines.roche.ui.components.formatCompactDownloadActionLabel
 import com.grayvines.roche.ui.components.horizontalSwipeToDismiss
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheCornerRadius
 import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
+import kotlin.math.abs
 import kotlin.math.roundToLong
 
 private val MINI_PLAYER_WIDE_BREAKPOINT = 450.dp
@@ -102,10 +110,11 @@ fun DockedMiniPlayer(
     onAction: (MainAction) -> Unit,
     modifier: Modifier = Modifier,
     castDeviceName: String? = null,
+    isDownloading: Boolean = false,
+    downloadProgress: OfflineDownloadProgress? = null,
     isInteractive: Boolean = true,
 ) {
     val colors = LocalRocheColors.current
-    val haptic = LocalHapticFeedback.current
     val currentOnAction by rememberUpdatedState(onAction)
     val dispatchIfInteractive: (MainAction) -> Unit = { action ->
         if (isInteractive) {
@@ -169,130 +178,196 @@ fun DockedMiniPlayer(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        val miniSubtitle =
-                            resolveMiniPlayerSubtitle(entry, playerState, castDeviceName)
-                        Text(
-                            text = miniSubtitle,
-                            color =
-                                if (castDeviceName.isNullOrBlank()) {
-                                    colors.textMuted
-                                } else {
-                                    colors.accentBlue
-                                },
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Normal,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        val showDownloadStatus =
+                            isDownloading && !entry.isCachedOffline && !playerState.isBuffering
+                        DockedMiniPlayerSubtitleRow(
+                            entry = entry,
+                            playerState = playerState,
+                            castDeviceName = castDeviceName,
+                            showDownloadStatus = showDownloadStatus,
+                            downloadProgress = downloadProgress,
                         )
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        if (showRewindControl) {
-                            RocheIconActionButton(
-                                contentDescription = "Rewind 15 seconds",
-                                onClick = {
-                                    dispatchIfInteractive(MainAction.SkipPlayerBySeconds(-15))
-                                },
-                                outlined = false,
-                                enabled = isInteractive,
-                                modifier = Modifier.testTag("mini_player_rewind_btn"),
-                            ) {
-                                RewindIcon(tint = colors.textSecondary, size = 16.dp)
-                            }
-                        }
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier =
-                                Modifier.minimumInteractiveComponentSize()
-                                    .clip(CircleShape)
-                                    .clickable(enabled = isInteractive) {
-                                        haptic.performHapticFeedback(
-                                            HapticFeedbackType.ContextClick
-                                        )
-                                        dispatchIfInteractive(MainAction.TogglePlayPause)
-                                    }
-                                    .semantics {
-                                        role = Role.Button
-                                        contentDescription =
-                                            when {
-                                                playerState.isBuffering -> "Buffering"
-                                                playerState.isPlaying -> "Pause"
-                                                else -> "Play"
-                                            }
-                                    }
-                                    .testTag("mini_player_play_pause_btn"),
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier =
-                                    Modifier.size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.accentBlueFilled),
-                            ) {
-                                if (playerState.isBuffering) {
-                                    CircularProgressIndicator(
-                                        color = Color.White,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                } else {
-                                    PlayPauseIcon(
-                                        isPlaying = playerState.isPlaying,
-                                        tint = Color.White,
-                                        size = 15.dp,
-                                    )
-                                }
-                            }
-                        }
-                        RocheIconActionButton(
-                            contentDescription = "Fast-forward 30 seconds",
-                            onClick = { dispatchIfInteractive(MainAction.SkipPlayerBySeconds(30)) },
-                            outlined = false,
-                            enabled = isInteractive,
-                            modifier = Modifier.testTag("mini_player_ff_btn"),
-                        ) {
-                            FastForwardIcon(tint = colors.textSecondary, size = 16.dp)
-                        }
-                        if (showDismissButton) {
-                            RocheIconActionButton(
-                                contentDescription = "Dismiss player",
-                                onClick = { dispatchIfInteractive(MainAction.DismissMiniPlayer) },
-                                outlined = false,
-                                enabled = isInteractive,
-                                modifier = Modifier.testTag("mini_player_dismiss_btn"),
-                            ) {
-                                Text(
-                                    text = "✕",
-                                    color = colors.textMuted,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 13.sp,
-                                    modifier = Modifier.clearAndSetSemantics {},
-                                )
-                            }
-                        }
-                    }
+                    DockedMiniPlayerControls(
+                        playerState = playerState,
+                        showRewindControl = showRewindControl,
+                        showDismissButton = showDismissButton,
+                        isInteractive = isInteractive,
+                        onDispatch = dispatchIfInteractive,
+                    )
                 }
             }
         }
     }
 }
 
-private fun resolveMiniPlayerSubtitle(
+@Composable
+private fun DockedMiniPlayerControls(
+    playerState: PodcastPlayerState,
+    showRewindControl: Boolean,
+    showDismissButton: Boolean,
+    isInteractive: Boolean,
+    onDispatch: (MainAction) -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val haptic = LocalHapticFeedback.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        if (showRewindControl) {
+            RocheIconActionButton(
+                contentDescription = "Rewind 15 seconds",
+                onClick = { onDispatch(MainAction.SkipPlayerBySeconds(-15)) },
+                outlined = false,
+                enabled = isInteractive,
+                modifier = Modifier.testTag("mini_player_rewind_btn"),
+            ) {
+                RewindIcon(tint = colors.textSecondary, size = 16.dp)
+            }
+        }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier =
+                Modifier.minimumInteractiveComponentSize()
+                    .clip(CircleShape)
+                    .clickable(enabled = isInteractive) {
+                        haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                        onDispatch(MainAction.TogglePlayPause)
+                    }
+                    .semantics {
+                        role = Role.Button
+                        contentDescription =
+                            when {
+                                playerState.isBuffering -> "Buffering"
+                                playerState.isPlaying -> "Pause"
+                                else -> "Play"
+                            }
+                    }
+                    .testTag("mini_player_play_pause_btn"),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier =
+                    Modifier.size(34.dp).clip(CircleShape).background(colors.accentBlueFilled),
+            ) {
+                if (playerState.isBuffering) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else {
+                    PlayPauseIcon(
+                        isPlaying = playerState.isPlaying,
+                        tint = Color.White,
+                        size = 15.dp,
+                    )
+                }
+            }
+        }
+        RocheIconActionButton(
+            contentDescription = "Fast-forward 30 seconds",
+            onClick = { onDispatch(MainAction.SkipPlayerBySeconds(30)) },
+            outlined = false,
+            enabled = isInteractive,
+            modifier = Modifier.testTag("mini_player_ff_btn"),
+        ) {
+            FastForwardIcon(tint = colors.textSecondary, size = 16.dp)
+        }
+        if (showDismissButton) {
+            RocheIconActionButton(
+                contentDescription = "Dismiss player",
+                onClick = { onDispatch(MainAction.DismissMiniPlayer) },
+                outlined = false,
+                enabled = isInteractive,
+                modifier = Modifier.testTag("mini_player_dismiss_btn"),
+            ) {
+                Text(
+                    text = "✕",
+                    color = colors.textMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 13.sp,
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DockedMiniPlayerSubtitleRow(
     entry: InboxEntry,
     playerState: PodcastPlayerState,
     castDeviceName: String?,
-): String {
+    showDownloadStatus: Boolean,
+    downloadProgress: OfflineDownloadProgress?,
+) {
+    val colors = LocalRocheColors.current
     val prefix =
         if (!castDeviceName.isNullOrBlank()) {
             "Casting to $castDeviceName"
         } else {
-            stripInlineMathDelimiters(entry.feedTitle)
+            remember(entry.feedTitle) { stripInlineMathDelimiters(entry.feedTitle) }
         }
-    val suffix = if (playerState.isBuffering) "Buffering…" else playerState.formattedMiniRemaining
-    return "$prefix · $suffix"
+    val suffix =
+        when {
+            playerState.isBuffering -> "Buffering…"
+            showDownloadStatus -> formatCompactDownloadActionLabel(downloadProgress)
+            else -> playerState.formattedMiniRemaining
+        }
+    val isAccent = !castDeviceName.isNullOrBlank() || showDownloadStatus
+    val prefixColor = if (!castDeviceName.isNullOrBlank()) colors.accentBlue else colors.textMuted
+    val suffixColor = if (isAccent) colors.accentBlue else colors.textMuted
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        if (showDownloadStatus) {
+            OfflineDownloadRingIndicator(
+                progress = downloadProgress,
+                size = 11.dp,
+                strokeWidth = 1.5.dp,
+                modifier = Modifier.padding(end = 5.dp),
+            )
+            Text(
+                text = suffix,
+                color = suffixColor,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+            )
+            Text(
+                text = " · $prefix",
+                color = prefixColor,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        } else {
+            Text(
+                text = prefix,
+                color = prefixColor,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Text(
+                text = " · $suffix",
+                color = suffixColor,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Normal,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
 }
 
 /** Fullscreen AntennaPod-style podcast player screen. */
@@ -307,6 +382,7 @@ fun FullscreenPodcastPlayer(
     onOpenExternalUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
     isEntryDownloading: Boolean = false,
+    downloadProgress: OfflineDownloadProgress? = null,
     isSpeedSheetOpen: Boolean = false,
     activeDrawerTab: PlayerDrawerTab? = null,
     castDeviceName: String? = null,
@@ -327,6 +403,7 @@ fun FullscreenPodcastPlayer(
             entry = entry,
             playerState = playerState,
             isEntryDownloading = isEntryDownloading,
+            downloadProgress = downloadProgress,
             castDeviceName = castDeviceName,
             onAction = onAction,
             onRequestDeleteDownload = { pendingDownloadConfirm = CONFIRM_DELETE_DOWNLOAD },
@@ -339,6 +416,13 @@ fun FullscreenPodcastPlayer(
             FullscreenCastBanner(
                 deviceName = castDeviceName,
                 onClick = { onAction(MainAction.OpenCastPicker) },
+                modifier = Modifier.padding(horizontal = FULLSCREEN_PLAYER_HORIZONTAL_PADDING),
+            )
+        }
+        RocheVerticalRevealVisibility(visible = isEntryDownloading && !entry.isCachedOffline) {
+            FullscreenPlayerDownloadBanner(
+                progress = downloadProgress,
+                onCancel = { onAction(MainAction.CancelOfflineDownload(entry.id)) },
                 modifier = Modifier.padding(horizontal = FULLSCREEN_PLAYER_HORIZONTAL_PADDING),
             )
         }
@@ -492,6 +576,7 @@ private fun FullscreenPlayerTopBar(
     entry: InboxEntry,
     playerState: PodcastPlayerState,
     isEntryDownloading: Boolean,
+    downloadProgress: OfflineDownloadProgress?,
     castDeviceName: String?,
     onAction: (MainAction) -> Unit,
     onRequestDeleteDownload: () -> Unit,
@@ -552,6 +637,7 @@ private fun FullscreenPlayerTopBar(
                 entry = entry,
                 playerState = playerState,
                 isEntryDownloading = isEntryDownloading,
+                downloadProgress = downloadProgress,
                 onAction = onAction,
                 onRequestDeleteDownload = onRequestDeleteDownload,
                 onRequestArchiveDeleteDownload = onRequestArchiveDeleteDownload,
@@ -681,6 +767,7 @@ private fun PlayerOverflowMenuButton(
     entry: InboxEntry,
     playerState: PodcastPlayerState,
     isEntryDownloading: Boolean,
+    downloadProgress: OfflineDownloadProgress?,
     onAction: (MainAction) -> Unit,
     onRequestDeleteDownload: () -> Unit,
     onRequestArchiveDeleteDownload: () -> Unit,
@@ -704,18 +791,33 @@ private fun PlayerOverflowMenuButton(
             onDismissRequest = { showOverflowMenu = false },
         ) {
             if (!entry.isCachedOffline) {
+                val downloadLabel =
+                    if (isEntryDownloading) {
+                        "Cancel Download (${formatCompactDownloadActionLabel(downloadProgress)})"
+                    } else {
+                        "Download Episode"
+                    }
                 DropdownMenuItem(
                     text = {
                         Text(
-                            text = if (isEntryDownloading) "Downloading…" else "Download Episode",
+                            text = downloadLabel,
                             color =
-                                if (isEntryDownloading) colors.textMuted else colors.textPrimary,
+                                if (isEntryDownloading) {
+                                    colors.accentBlue
+                                } else {
+                                    colors.textPrimary
+                                },
                         )
                     },
-                    enabled = !isEntryDownloading,
                     onClick = {
                         showOverflowMenu = false
-                        onAction(MainAction.ToggleOfflineCache(entry.id))
+                        val action =
+                            if (isEntryDownloading) {
+                                MainAction.CancelOfflineDownload(entry.id)
+                            } else {
+                                MainAction.ToggleOfflineCache(entry.id)
+                            }
+                        onAction(action)
                     },
                     modifier = Modifier.testTag("player_download_btn"),
                 )
@@ -1002,7 +1104,7 @@ private fun PlayerScrubberSection(
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    var previewFraction by remember { mutableStateOf<Float?>(null) }
+    var previewFraction by remember(playerState.currentEntryId) { mutableStateOf<Float?>(null) }
     val previewState =
         previewFraction?.let { frac ->
             val previewPosMs =
@@ -1011,17 +1113,31 @@ private fun PlayerScrubberSection(
                     .coerceIn(0L, playerState.durationMs.coerceAtLeast(0L))
             playerState.copy(positionMs = previewPosMs)
         } ?: playerState
+    val speedContext =
+        if (abs(previewState.playbackSpeed - 1.0f) > 0.01f) {
+            " at ${formatPlaybackSpeedLabel(previewState.playbackSpeed)}"
+        } else {
+            ""
+        }
+
+    val scrubberStateDescription =
+        if (previewState.durationMs > 0L) {
+            "${previewState.formattedElapsed} elapsed, " +
+                "${previewState.formattedRemainingDuration} remaining$speedContext"
+        } else {
+            "${previewState.formattedElapsed} elapsed$speedContext"
+        }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         RocheInteractiveSlider(
             fraction = playerState.progressFraction,
+            resetKey = playerState.currentEntryId,
             onFractionChangeFinished = { fraction ->
                 onAction(MainAction.SeekPlayerToFraction(fraction))
             },
             onDragPreviewChange = { previewFraction = it },
             contentDescription = "Playback position",
-            stateDescription =
-                "${previewState.formattedElapsed} elapsed, ${previewState.formattedRemaining} remaining",
+            stateDescription = scrubberStateDescription,
             modifier = Modifier.fillMaxWidth().testTag("player_scrubber_slider"),
         )
         Row(
@@ -1036,13 +1152,6 @@ private fun PlayerScrubberSection(
                 fontSize = 11.5.sp,
             )
             Text(
-                text = previewState.formattedSpeedAdjustedRemaining,
-                color = colors.accentVerdigris,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-            )
-            Text(
                 text = previewState.formattedRemaining,
                 color = colors.textSecondary,
                 fontFamily = FontFamily.Monospace,
@@ -1051,6 +1160,13 @@ private fun PlayerScrubberSection(
         }
     }
 }
+
+private val TRANSPORT_BUTTON_SIZE = 64.dp
+private val TRANSPORT_COMPACT_BREAKPOINT = 60.dp
+private val TRANSPORT_ICON_SIZE = 26.dp
+private val TRANSPORT_ICON_COMPACT_SIZE = 22.dp
+private val TRANSPORT_PLAY_ICON_SIZE = 28.dp
+private val TRANSPORT_PLAY_ICON_COMPACT_SIZE = 24.dp
 
 @Composable
 private fun FullscreenPlayerTransportRow(
@@ -1061,7 +1177,6 @@ private fun FullscreenPlayerTransportRow(
 ) {
     val colors = LocalRocheColors.current
     val speedLabel = formatPlaybackSpeedLabel(playerState.playbackSpeed)
-    val speedPillShape = RocheShapes.Control
     val hasPodcastOverride =
         feed != null &&
             (feed.customPlaybackSpeed != null ||
@@ -1069,147 +1184,207 @@ private fun FullscreenPlayerTransportRow(
                 feed.skipEndingSecs > 0 ||
                 feed.skipSilence != null ||
                 feed.volumeBoost != null)
-    val speedBorderColor =
-        if (hasPodcastOverride) colors.accentBlue.copy(alpha = 0.65f) else colors.border
+    val iconTint = if (colors.isDark) Color.White else colors.textPrimary
+    val skipTint = if (hasNextQueuedAudio) iconTint else colors.textMuted
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier =
-                Modifier.minimumInteractiveComponentSize()
-                    .clip(speedPillShape)
-                    .clickable { onAction(MainAction.SetPlayerSpeedSheetOpen(true)) }
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = "Playback speed $speedLabel"
-                        if (hasPodcastOverride) {
-                            stateDescription = "Podcast override active"
-                        }
-                    }
-                    .testTag("player_speed_btn"),
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val buttonSize = minOf(TRANSPORT_BUTTON_SIZE, maxWidth / 5f)
+        val isCompact = buttonSize < TRANSPORT_COMPACT_BREAKPOINT
+        val iconSize = if (isCompact) TRANSPORT_ICON_COMPACT_SIZE else TRANSPORT_ICON_SIZE
+        val playIconSize =
+            if (isCompact) TRANSPORT_PLAY_ICON_COMPACT_SIZE else TRANSPORT_PLAY_ICON_SIZE
+        val iconTopInset = ((buttonSize - iconSize) / 2).coerceAtLeast(0.dp)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.Top,
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-                modifier =
-                    Modifier.heightIn(min = 36.dp)
-                        .widthIn(min = 52.dp)
-                        .clip(speedPillShape)
-                        .background(colors.surface)
-                        .border(1.dp, speedBorderColor, speedPillShape)
-                        .padding(horizontal = 9.dp, vertical = 6.dp),
-            ) {
-                Text(
-                    text = speedLabel,
-                    color = colors.accentBlue,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.clearAndSetSemantics {},
-                )
-                if (hasPodcastOverride) {
-                    Box(
-                        modifier =
-                            Modifier.size(5.dp)
-                                .clip(CircleShape)
-                                .background(colors.accentBlue)
-                                .testTag("player_speed_override_dot")
-                    )
-                }
-            }
-        }
-
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-            modifier =
-                Modifier.size(48.dp)
-                    .clip(CircleShape)
-                    .clickable { onAction(MainAction.SkipPlayerBySeconds(-15)) }
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = "Rewind 15 seconds"
-                    }
-                    .testTag("player_rewind_btn"),
-        ) {
-            RewindIcon(tint = colors.textPrimary, size = 20.dp)
-            Text(
-                text = "15",
-                color = colors.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 9.5.sp,
-                modifier = Modifier.clearAndSetSemantics {},
-            )
-        }
-
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier =
-                Modifier.size(64.dp)
-                    .clip(CircleShape)
-                    .background(colors.accentBlueFilled)
-                    .clickable { onAction(MainAction.TogglePlayPause) }
-                    .semantics {
-                        role = Role.Button
-                        contentDescription =
-                            when {
-                                playerState.isBuffering -> "Buffering"
-                                playerState.isPlaying -> "Pause"
-                                else -> "Play"
+            Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.weight(1f)) {
+                FullscreenPlayerTransportAction(
+                    contentDescription = "Playback speed $speedLabel",
+                    stateDescriptionText =
+                        if (hasPodcastOverride) "Podcast override active" else null,
+                    buttonSize = buttonSize,
+                    iconTopInset = iconTopInset,
+                    onClick = { onAction(MainAction.SetPlayerSpeedSheetOpen(true)) },
+                    modifier = Modifier.testTag("player_speed_btn"),
+                    icon = { SpeedometerIcon(tint = iconTint, size = iconSize) },
+                    caption = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.clearAndSetSemantics {},
+                        ) {
+                            Text(
+                                text = speedLabel,
+                                color =
+                                    if (hasPodcastOverride) colors.accentBlue else colors.textMuted,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                lineHeight = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (hasPodcastOverride) {
+                                Box(
+                                    modifier =
+                                        Modifier.size(4.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.accentBlue)
+                                            .testTag("player_speed_override_dot")
+                                )
                             }
-                    }
-                    .testTag("player_play_pause_btn"),
-        ) {
-            if (playerState.isBuffering) {
-                CircularProgressIndicator(
-                    color = Color.White,
-                    strokeWidth = 3.dp,
-                    modifier = Modifier.size(26.dp),
+                        }
+                    },
                 )
-            } else {
-                PlayPauseIcon(
+            }
+
+            Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.weight(1f)) {
+                FullscreenPlayerTransportAction(
+                    contentDescription = "Rewind 15 seconds",
+                    buttonSize = buttonSize,
+                    iconTopInset = iconTopInset,
+                    onClick = { onAction(MainAction.SkipPlayerBySeconds(-15)) },
+                    modifier = Modifier.testTag("player_rewind_btn"),
+                    icon = { RewindIcon(tint = iconTint, size = iconSize) },
+                    caption = { TransportSubtleCaption(text = "15") },
+                )
+            }
+
+            Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.weight(1f)) {
+                FullscreenPlayerPlayButton(
                     isPlaying = playerState.isPlaying,
-                    tint = Color.White,
-                    size = 26.dp,
+                    isBuffering = playerState.isBuffering,
+                    buttonSize = buttonSize,
+                    iconSize = playIconSize,
+                    onClick = { onAction(MainAction.TogglePlayPause) },
+                )
+            }
+
+            Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.weight(1f)) {
+                FullscreenPlayerTransportAction(
+                    contentDescription = "Fast-forward 30 seconds",
+                    buttonSize = buttonSize,
+                    iconTopInset = iconTopInset,
+                    onClick = { onAction(MainAction.SkipPlayerBySeconds(30)) },
+                    modifier = Modifier.testTag("player_ff_btn"),
+                    icon = { FastForwardIcon(tint = iconTint, size = iconSize) },
+                    caption = { TransportSubtleCaption(text = "30") },
+                )
+            }
+
+            Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.weight(1f)) {
+                FullscreenPlayerTransportAction(
+                    contentDescription = "Skip to next episode in Up Next",
+                    stateDescriptionText = if (!hasNextQueuedAudio) "Up Next is empty" else null,
+                    buttonSize = buttonSize,
+                    iconTopInset = iconTopInset,
+                    onClick = { onAction(MainAction.SkipToNextQueuedAudio) },
+                    modifier = Modifier.testTag("player_skip_next_btn"),
+                    icon = { SkipNextIcon(tint = skipTint, size = iconSize) },
+                    caption = null,
                 )
             }
         }
+    }
+}
 
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-            modifier =
-                Modifier.size(48.dp)
-                    .clip(CircleShape)
-                    .clickable { onAction(MainAction.SkipPlayerBySeconds(30)) }
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = "Fast-forward 30 seconds"
+@Composable
+private fun FullscreenPlayerTransportAction(
+    contentDescription: String,
+    buttonSize: Dp,
+    iconTopInset: Dp,
+    onClick: () -> Unit,
+    icon: @Composable () -> Unit,
+    caption: (@Composable () -> Unit)?,
+    modifier: Modifier = Modifier,
+    stateDescriptionText: String? = null,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier =
+            modifier
+                .widthIn(min = buttonSize)
+                .heightIn(min = buttonSize)
+                .clip(RocheShapes.Card)
+                .clickable(onClick = onClick)
+                .semantics {
+                    role = Role.Button
+                    this.contentDescription = contentDescription
+                    if (stateDescriptionText != null) {
+                        stateDescription = stateDescriptionText
                     }
-                    .testTag("player_ff_btn"),
-        ) {
-            FastForwardIcon(tint = colors.textPrimary, size = 20.dp)
-            Text(
-                text = "30",
-                color = colors.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 9.5.sp,
-                modifier = Modifier.clearAndSetSemantics {},
-            )
+                }
+                .padding(bottom = 4.dp),
+    ) {
+        Spacer(modifier = Modifier.height(iconTopInset))
+        icon()
+        if (caption != null) {
+            Spacer(modifier = Modifier.height(4.dp))
+            caption()
         }
+    }
+}
 
-        val skipTint = if (hasNextQueuedAudio) colors.textPrimary else colors.textMuted
-        RocheIconActionButton(
-            contentDescription = "Skip to next episode in Up Next",
-            outlined = false,
-            onClick = { onAction(MainAction.SkipToNextQueuedAudio) },
-            modifier = Modifier.testTag("player_skip_next_btn"),
-        ) {
-            SkipNextIcon(tint = skipTint, size = 18.dp)
+@Composable
+private fun TransportSubtleCaption(text: String) {
+    val colors = LocalRocheColors.current
+    Text(
+        text = text,
+        color = colors.textMuted,
+        fontFamily = FontFamily.Monospace,
+        fontSize = 10.sp,
+        lineHeight = 12.sp,
+        maxLines = 1,
+        modifier = Modifier.clearAndSetSemantics {},
+    )
+}
+
+@Composable
+private fun FullscreenPlayerPlayButton(
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    buttonSize: Dp,
+    iconSize: Dp,
+    onClick: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val haptic = LocalHapticFeedback.current
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            Modifier.size(buttonSize)
+                .clip(CircleShape)
+                .background(colors.accentBlueFilled)
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    onClick()
+                }
+                .semantics {
+                    role = Role.Button
+                    contentDescription =
+                        when {
+                            isBuffering -> "Buffering"
+                            isPlaying -> "Pause"
+                            else -> "Play"
+                        }
+                }
+                .testTag("player_play_pause_btn"),
+    ) {
+        if (isBuffering) {
+            CircularProgressIndicator(
+                color = Color.White,
+                strokeWidth = 3.dp,
+                modifier = Modifier.size(iconSize),
+            )
+        } else {
+            PlayPauseIcon(
+                isPlaying = isPlaying,
+                tint = Color.White,
+                size = iconSize,
+            )
         }
     }
 }

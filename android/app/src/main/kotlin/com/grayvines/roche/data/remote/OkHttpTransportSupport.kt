@@ -6,9 +6,13 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.io.OutputStreamWriter
 import java.net.IDN
 import java.net.Proxy
+import java.net.SocketTimeoutException
+import java.net.URI
+import java.net.UnknownHostException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.charset.CharacterCodingException
@@ -122,7 +126,10 @@ internal fun normalizeAsciiDnsHost(hostname: String): String {
         ':' in trimmed -> normalizeRawIpv6Host(trimmed)
         '[' in trimmed || ']' in trimmed -> ""
         else ->
-            runCatching { IDN.toASCII(trimmed, IDN.ALLOW_UNASSIGNED).lowercase(Locale.ROOT) }
+            runCatching {
+                    IDN.toASCII(trimmed, IDN.ALLOW_UNASSIGNED or IDN.USE_STD3_ASCII_RULES)
+                        .lowercase(Locale.ROOT)
+                }
                 .getOrDefault("")
     }
 }
@@ -147,12 +154,17 @@ private fun isIpv6LiteralChar(ch: Char): Boolean {
 
 private fun normalizeBracketedIpv6Host(trimmed: String): String {
     val inner = unwrapSingleIpv6Brackets(trimmed)
-    val isValidLiteral = inner.isNotEmpty() && ':' in inner && inner.all(::isIpv6LiteralChar)
+    val isValidLiteral =
+        inner.isNotEmpty() && inner.count { it == ':' } >= 2 && inner.all(::isIpv6LiteralChar)
     return if (isValidLiteral) trimmed.lowercase(Locale.ROOT) else ""
 }
 
 private fun normalizeRawIpv6Host(trimmed: String): String =
-    if (trimmed.all(::isIpv6LiteralChar)) "[${trimmed.lowercase(Locale.ROOT)}]" else ""
+    if (trimmed.count { it == ':' } >= 2 && trimmed.all(::isIpv6LiteralChar)) {
+        "[${trimmed.lowercase(Locale.ROOT)}]"
+    } else {
+        ""
+    }
 
 internal fun buildOkHttpRequest(
     request: HttpRequest,
@@ -670,54 +682,196 @@ internal suspend fun handleStreamResponse(
     request: HttpRequest,
     targetFile: File,
     maxBytes: Long,
-): Boolean {
+): Boolean =
+    handleStreamResponseDetailed(
+        response = response,
+        request = request,
+        targetFile = targetFile,
+        maxBytes = maxBytes,
+    ) is
+        StreamToFileResult.Success
+
+internal suspend fun handleStreamResponseDetailed(
+    response: Response,
+    request: HttpRequest,
+    targetFile: File,
+    maxBytes: Long,
+    onProgress: StreamProgressListener? = null,
+): StreamToFileResult {
     val declaredLength = response.body.contentLength()
-    val invalidImageType =
-        request.requireImageContentType &&
-            !isAllowedImageContentType(response.header(HEADER_CONTENT_TYPE))
-    if (
-        response.code !in HTTP_OK_START..HTTP_OK_END ||
-            declaredLength > maxBytes ||
-            invalidImageType
-    ) {
-        return false
+    val rejected = validateStreamResponseHeaders(response, request, declaredLength, maxBytes)
+    return rejected
+        ?: copyStreamToTargetFileDetailed(
+            input = response.body.byteStream(),
+            targetFile = targetFile,
+            maxBytes = maxBytes,
+            totalBytes = declaredLength.takeIf { it > 0L },
+            onProgress = onProgress,
+        )
+}
+
+private fun validateStreamResponseHeaders(
+    response: Response,
+    request: HttpRequest,
+    declaredLength: Long,
+    maxBytes: Long,
+): StreamToFileResult.Failure? {
+    val hasRangeHeader = request.headers.keys.any { it.equals(HEADER_RANGE, ignoreCase = true) }
+    val statusOk =
+        response.code == HTTP_OK_START || hasRangeHeader && response.code == HTTP_PARTIAL_CONTENT
+    val contentType = response.header(HEADER_CONTENT_TYPE)
+    val contentEncoding = extractContentEncoding(response)
+    return when {
+        !statusOk ->
+            StreamToFileResult.Failure(
+                reason = StreamFailureReason.HTTP_ERROR,
+                httpStatusCode = response.code,
+            )
+        declaredLength == 0L -> StreamToFileResult.Failure(StreamFailureReason.EMPTY_RESPONSE)
+        declaredLength > maxBytes ->
+            StreamToFileResult.Failure(
+                reason = StreamFailureReason.FILE_TOO_LARGE,
+                detail = "Declared size $declaredLength exceeds $maxBytes",
+            )
+        !isIdentityOnlyContentEncoding(contentEncoding) ->
+            StreamToFileResult.Failure(
+                reason = StreamFailureReason.INVALID_CONTENT_TYPE,
+                detail = "Unexpected Content-Encoding: $contentEncoding",
+            )
+        request.requireImageContentType && !isAllowedImageContentType(contentType) ->
+            StreamToFileResult.Failure(
+                reason = StreamFailureReason.INVALID_CONTENT_TYPE,
+                detail = contentType,
+            )
+        request.rejectMarkupContentType && isDisallowedAudioOrBinaryContentType(contentType) ->
+            StreamToFileResult.Failure(
+                reason = StreamFailureReason.INVALID_CONTENT_TYPE,
+                detail = contentType,
+            )
+        else -> null
     }
-    return copyStreamToTargetFile(response.body.byteStream(), targetFile, maxBytes)
+}
+
+internal fun isDisallowedAudioOrBinaryContentType(rawHeader: String?): Boolean {
+    val mime = rawHeader?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    if (mime.isEmpty()) return false
+    return mime in DISALLOWED_BINARY_CONTENT_TYPES ||
+        mime.startsWith("text/") ||
+        mime.startsWith("image/") ||
+        mime.endsWith("+xml") ||
+        mime.endsWith("+json")
 }
 
 internal suspend fun copyStreamToTargetFile(
     input: InputStream,
     targetFile: File,
     maxBytes: Long,
-): Boolean {
-    val opened = openPartFileChannel(targetFile) ?: return false
+): Boolean =
+    copyStreamToTargetFileDetailed(
+        input = input,
+        targetFile = targetFile,
+        maxBytes = maxBytes,
+    ) is
+        StreamToFileResult.Success
+
+internal suspend fun copyStreamToTargetFileDetailed(
+    input: InputStream,
+    targetFile: File,
+    maxBytes: Long,
+    totalBytes: Long? = null,
+    onProgress: StreamProgressListener? = null,
+): StreamToFileResult {
+    val opened =
+        openPartFileChannel(targetFile)
+            ?: return StreamToFileResult.Failure(
+                reason = StreamFailureReason.STORAGE_ERROR,
+                detail = "Could not create staging file",
+            )
     val (partFile, channel) = opened
     var committed = false
     try {
-        val written = writeBoundedStreamToChannel(input, channel, maxBytes)
-        channel.close()
-        if (written != null && written in 1L..maxBytes) {
-            moveFileAtomically(partFile, targetFile)
-            committed = true
-        }
-    } catch (_: IOException) {
+        onProgress?.onProgress(0L, totalBytes)
+        val written =
+            writeBoundedStreamToChannel(
+                input = input,
+                channel = channel,
+                maxBytes = maxBytes,
+                totalBytes = totalBytes,
+                onProgress = onProgress,
+            )
+        closeChannelForStorage(channel)
+        return commitStreamedPartFile(
+            partFile = partFile,
+            targetFile = targetFile,
+            written = written,
+            maxBytes = maxBytes,
+            onCommitted = { committed = true },
+        )
+    } catch (err: IOException) {
         currentCoroutineContext().ensureActive()
-        committed = false
+        return classifyStreamIoException(err)
     } finally {
         runCatchingIgnoring { channel.close() }
         if (!committed) {
             runCatchingIgnoring { Files.deleteIfExists(partFile.toPath()) }
         }
     }
-    return committed
 }
+
+private class LocalStorageWriteException(cause: IOException) :
+    IOException(cause.message ?: "Local storage write failed", cause)
+
+private fun closeChannelForStorage(channel: FileChannel) {
+    try {
+        channel.close()
+    } catch (err: IOException) {
+        throw LocalStorageWriteException(err)
+    }
+}
+
+private fun commitStreamedPartFile(
+    partFile: File,
+    targetFile: File,
+    written: Long?,
+    maxBytes: Long,
+    onCommitted: () -> Unit,
+): StreamToFileResult =
+    when {
+        written == null -> StreamToFileResult.Failure(StreamFailureReason.FILE_TOO_LARGE)
+        written !in 1L..maxBytes -> StreamToFileResult.Failure(StreamFailureReason.EMPTY_RESPONSE)
+        else -> moveStagedFileToTarget(partFile, targetFile, written, onCommitted)
+    }
+
+private fun moveStagedFileToTarget(
+    partFile: File,
+    targetFile: File,
+    written: Long,
+    onCommitted: () -> Unit,
+): StreamToFileResult = runCatching {
+    moveFileAtomically(partFile, targetFile)
+}
+    .fold(
+        onSuccess = {
+            onCommitted()
+            StreamToFileResult.Success(written)
+        },
+        onFailure = { err ->
+            StreamToFileResult.Failure(
+                reason = StreamFailureReason.STORAGE_ERROR,
+                detail = err.message,
+            )
+        },
+    )
 
 internal suspend fun writeBoundedStreamToChannel(
     input: InputStream,
     channel: FileChannel,
     maxBytes: Long,
+    totalBytes: Long? = null,
+    onProgress: StreamProgressListener? = null,
 ): Long? {
     var written = 0L
+    val progressThrottle = onProgress?.let { StreamProgressThrottle(it, totalBytes) }
     val buffer = ByteArray(STREAM_COPY_BUFFER_BYTES)
     input.use { stream ->
         while (true) {
@@ -725,11 +879,107 @@ internal suspend fun writeBoundedStreamToChannel(
             val count = stream.read(buffer)
             if (count == -1) break
             if (exceedsByteBudget(written, count.toLong(), maxBytes)) return null
-            written += writeBufferFully(channel, ByteBuffer.wrap(buffer, 0, count))
+            written += writeBufferFullyForStorage(channel, ByteBuffer.wrap(buffer, 0, count))
+            progressThrottle?.maybeReport(written)
         }
     }
+    progressThrottle?.reportFinal(written)
     return written
 }
+
+private fun writeBufferFullyForStorage(channel: FileChannel, bb: ByteBuffer): Long =
+    try {
+        writeBufferFully(channel, bb)
+    } catch (err: IOException) {
+        throw LocalStorageWriteException(err)
+    }
+
+internal class StreamProgressThrottle(
+    private val listener: StreamProgressListener,
+    private val totalBytes: Long?,
+    private val nanoClock: () -> Long = System::nanoTime,
+) {
+    private var lastReportedBytes: Long = 0L
+    private var lastReportedNs: Long = 0L
+
+    fun maybeReport(written: Long) {
+        if (written <= lastReportedBytes) return
+        val nowNs = nanoClock()
+        val isFirstBytes = lastReportedBytes == 0L
+        val elapsedEnough = nowNs - lastReportedNs >= STREAM_PROGRESS_INTERVAL_NS
+        if (isFirstBytes || elapsedEnough) {
+            lastReportedBytes = written
+            lastReportedNs = nowNs
+            listener.onProgress(written, totalBytes)
+        }
+    }
+
+    fun reportFinal(written: Long) {
+        if (written != lastReportedBytes) {
+            lastReportedBytes = written
+            listener.onProgress(written, totalBytes)
+        }
+    }
+}
+
+internal fun classifyStreamIoException(err: IOException): StreamToFileResult.Failure {
+    var current: Throwable? = err
+    var depth = 0
+    while (current != null && depth < MAX_STREAM_CAUSE_DEPTH) {
+        val matched = classifySingleStreamThrowable(current)
+        if (matched != null) return matched
+        current = current.cause
+        depth++
+    }
+    return StreamToFileResult.Failure(
+        reason = StreamFailureReason.NETWORK_ERROR,
+        detail = err.message?.takeIf { it.isNotBlank() },
+    )
+}
+
+private fun classifySingleStreamThrowable(err: Throwable): StreamToFileResult.Failure? {
+    val msg = err.message.orEmpty()
+    val reason =
+        when {
+            err is LocalStorageWriteException -> StreamFailureReason.STORAGE_ERROR
+            err is SocketTimeoutException || err is InterruptedIOException ->
+                StreamFailureReason.TIMEOUT
+            msg == TOO_MANY_REDIRECTS_MESSAGE -> StreamFailureReason.TOO_MANY_REDIRECTS
+            msg.startsWith("Blocked ", ignoreCase = true) -> StreamFailureReason.HOST_OR_IP_BLOCKED
+            err is UnknownHostException -> StreamFailureReason.NETWORK_ERROR
+            msg == "Malformed URL" ||
+                msg == INVALID_REDIRECT_TARGET_MESSAGE ||
+                msg == REDIRECT_MISSING_LOCATION_MESSAGE ||
+                msg.startsWith("URL ", ignoreCase = true) -> StreamFailureReason.INVALID_URL
+            else -> null
+        }
+    return reason?.let {
+        StreamToFileResult.Failure(reason = it, detail = msg.takeIf { d -> d.isNotBlank() })
+    }
+}
+
+internal fun redactUrlForLog(rawUrl: String): String {
+    val trimmed = rawUrl.trim()
+    val parsed = runCatching { URI(encodeNonAuthorityHttpUrlChars(trimmed)) }.getOrNull()
+    val scheme = parsed?.scheme?.lowercase(Locale.ROOT)
+    val host = parsed?.host?.takeIf { it.isNotBlank() }
+    val validHttp = (scheme == "http" || scheme == "https") && host != null
+    return if (validHttp) "$scheme://$host/<redacted>" else "[redacted-url]"
+}
+
+private const val STREAM_PROGRESS_INTERVAL_NS = 200_000_000L
+private const val HTTP_PARTIAL_CONTENT = 206
+private const val HEADER_RANGE = "Range"
+private const val MAX_STREAM_CAUSE_DEPTH = 6
+private val DISALLOWED_BINARY_CONTENT_TYPES =
+    setOf(
+        "text/html",
+        "application/xhtml+xml",
+        "text/xml",
+        "application/xml",
+        "application/json",
+        "text/plain",
+    )
 
 private fun writeBufferFully(channel: FileChannel, bb: ByteBuffer): Long {
     var wrote = 0L

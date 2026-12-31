@@ -151,18 +151,87 @@ class PodcastPlaybackOrchestrator(
         val latestSettings =
             settingsRepository.latestSettings ?: settingsRepository.settings.first()
         val entry = repository.inbox.loadInboxEntry(entryId) ?: return false
-        if (!forceReload && playerController.state.value.currentEntryId == entryId) {
-            if (toggleIfCurrent || !playerController.state.value.isPlaying) {
+        val currentState = playerController.state.value
+        val sameEntry = currentState.currentEntryId == entryId
+        val source =
+            withContext(repository.dispatchers.io) {
+                repository.inbox.resolveAudioPlaybackSource(entry)
+            }
+        if (
+            sameEntry &&
+                !shouldReloadCurrentAudioEntry(
+                    playerController = playerController,
+                    currentState = currentState,
+                    latestSource = source,
+                    forceReload = forceReload,
+                )
+        ) {
+            if (toggleIfCurrent || !currentState.isPlaying) {
                 playerController.togglePlayPause(latestSettings.smartRewindEnabled)
             }
             onPlaybackStarted?.invoke()
             return true
         }
-        val feedTarget = entry.feedId?.let { repository.feeds.loadFeedPlaybackTarget(it) }
-        val source =
-            withContext(repository.dispatchers.io) {
-                repository.inbox.resolveAudioPlaybackSource(entry)
+        val reloadPositionMs =
+            resolveSameEntryReloadPositionMs(
+                playerController = playerController,
+                sameEntry = sameEntry,
+                currentState = currentState,
+                smartRewindEnabled = latestSettings.smartRewindEnabled,
+            )
+        val reloadDurationMs = if (sameEntry) currentState.durationMs.takeIf { it > 0L } else null
+        loadAndStartAudioEntry(
+            playerController = playerController,
+            entry = entry,
+            source = source,
+            fallbackSettings = latestSettings,
+            announceIntroSkip = announceIntroSkip && !sameEntry,
+            initialPositionMsOverride = reloadPositionMs,
+            durationMsOverride = reloadDurationMs,
+            onPlaybackStarted = onPlaybackStarted,
+        )
+        return true
+    }
+
+    private fun shouldReloadCurrentAudioEntry(
+        playerController: PodcastPlayerController,
+        currentState: PodcastPlayerState,
+        latestSource: String,
+        forceReload: Boolean,
+    ): Boolean {
+        val sourceChanged = latestSource.trim() != playerController.activeSourceUriOrPath.trim()
+        return forceReload ||
+            !currentState.isPlaying && (sourceChanged || playerController.isBackendFailed)
+    }
+
+    private fun resolveSameEntryReloadPositionMs(
+        playerController: PodcastPlayerController,
+        sameEntry: Boolean,
+        currentState: PodcastPlayerState,
+        smartRewindEnabled: Boolean,
+    ): Long? {
+        if (!sameEntry) return null
+        val rewound =
+            if (!currentState.isPlaying && !playerController.isBackendFailed) {
+                playerController.consumeSmartRewindTargetMs(smartRewindEnabled)
+            } else {
+                null
             }
+        return rewound ?: currentState.positionMs.coerceAtLeast(0L)
+    }
+
+    private suspend fun loadAndStartAudioEntry(
+        playerController: PodcastPlayerController,
+        entry: InboxEntry,
+        source: String,
+        fallbackSettings: Settings,
+        announceIntroSkip: Boolean,
+        initialPositionMsOverride: Long?,
+        durationMsOverride: Long?,
+        onPlaybackStarted: (() -> Unit)?,
+    ) {
+        val entryId = entry.id
+        val feedTarget = entry.feedId?.let { repository.feeds.loadFeedPlaybackTarget(it) }
         val existingQueue = repository.audioQueue.getQueueEntryIds()
         val shouldEnqueueTop = entryId !in existingQueue && !entry.isArchived && !entry.isFinished
         val projectedQueue =
@@ -175,18 +244,20 @@ class PodcastPlaybackOrchestrator(
             entry = entry,
             source = source,
             feedTarget = feedTarget,
-            settings = settingsRepository.latestSettings ?: latestSettings,
+            settings = settingsRepository.latestSettings ?: fallbackSettings,
             hasNextAudio = hasNextAudio,
             announceIntroSkip = announceIntroSkip,
+            initialPositionMsOverride = initialPositionMsOverride,
+            durationMsOverride = durationMsOverride,
         )
         onPlaybackStarted?.invoke()
         if (shouldEnqueueTop) {
             repository.audioQueue.enqueue(entryId, placement = AudioQueuePlacement.TOP)
         }
         repository.inbox.recordEpisodePlaybackStarted(entryId)
-        return true
     }
 
+    @Suppress("LongParameterList")
     private fun startAudioEntryPlayback(
         playerController: PodcastPlayerController,
         entry: InboxEntry,
@@ -195,6 +266,8 @@ class PodcastPlaybackOrchestrator(
         settings: Settings,
         hasNextAudio: Boolean,
         announceIntroSkip: Boolean,
+        initialPositionMsOverride: Long? = null,
+        durationMsOverride: Long? = null,
     ) {
         val effectiveSpeed = feedTarget?.customPlaybackSpeed ?: settings.defaultPlaybackSpeed
         val effectiveSkipSilence =
@@ -215,6 +288,8 @@ class PodcastPlaybackOrchestrator(
             announceIntroSkip = announceIntroSkip,
             volumeBoost = effectiveVolumeBoost,
             globalVolumeBoost = settings.defaultVolumeBoost,
+            initialPositionMsOverride = initialPositionMsOverride,
+            durationMsOverride = durationMsOverride,
         )
     }
 
@@ -484,6 +559,7 @@ internal fun createManagedPlayerController(
                     )
                 }
             },
+            isEntryDownloading = repository.inbox::isOfflineDownloadInFlight,
         )
         .also { controller ->
             if (observerScope != null) {

@@ -451,7 +451,19 @@ class PodcastMedia3PlaybackTest {
             )
         assertEquals("-00:00", finishedState.formattedRemaining)
         assertEquals("0m left", finishedState.formattedMiniRemaining)
-        assertEquals("0m left (at 1.0x)", finishedState.formattedSpeedAdjustedRemaining)
+
+        val spedUpState =
+            PodcastPlayerState(
+                currentEntryId = "ep-2",
+                positionMs = 0L,
+                durationMs = 4_500_000L, // 75:00 raw -> 50:00 at 1.5x
+                playbackSpeed = 1.5f,
+            )
+        assertEquals("-50:00", spedUpState.formattedRemaining)
+        assertEquals("50m left", spedUpState.formattedMiniRemaining)
+
+        val doubleSpeedState = spedUpState.copy(durationMs = 3_600_000L, playbackSpeed = 2.0f)
+        assertEquals("-30:00", doubleSpeedState.formattedRemaining)
     }
 
     @Test

@@ -23,6 +23,7 @@ data class HttpRequest(
     val requirePublicIp: Boolean = false,
     val maxResponseBytes: Int? = null,
     val requireImageContentType: Boolean = false,
+    val rejectMarkupContentType: Boolean = false,
     val truncateToMaxResponseBytes: Boolean = false,
     val htmlHeadPrefixOnly: Boolean = false,
     val readTimeoutMs: Long? = null,
@@ -41,6 +42,34 @@ data class HttpResponse(
     val permanentRedirectUrl: String? = null,
 )
 
+fun interface StreamProgressListener {
+    fun onProgress(bytesDownloaded: Long, totalBytes: Long?)
+}
+
+enum class StreamFailureReason {
+    INVALID_URL,
+    HOST_OR_IP_BLOCKED,
+    TOO_MANY_REDIRECTS,
+    HTTP_ERROR,
+    FILE_TOO_LARGE,
+    INVALID_CONTENT_TYPE,
+    EMPTY_RESPONSE,
+    TIMEOUT,
+    NETWORK_ERROR,
+    STORAGE_ERROR,
+    UNKNOWN,
+}
+
+sealed interface StreamToFileResult {
+    data class Success(val bytesWritten: Long) : StreamToFileResult
+
+    data class Failure(
+        val reason: StreamFailureReason,
+        val httpStatusCode: Int? = null,
+        val detail: String? = null,
+    ) : StreamToFileResult
+}
+
 fun interface HttpTransport {
     suspend fun execute(request: HttpRequest): HttpResponse
 
@@ -55,6 +84,25 @@ fun interface HttpTransport {
             targetFile = targetFile,
             maxBytes = maxBytes,
         )
+
+    suspend fun streamToFileDetailed(
+        request: HttpRequest,
+        targetFile: File,
+        maxBytes: Long,
+        onProgress: StreamProgressListener? = null,
+    ): StreamToFileResult =
+        if (streamToFile(request, targetFile, maxBytes)) {
+            val size =
+                withContext(Dispatchers.IO) { runCatching { targetFile.length() }.getOrDefault(0L) }
+            if (size > 0L) {
+                onProgress?.onProgress(size, size)
+                StreamToFileResult.Success(size)
+            } else {
+                StreamToFileResult.Failure(StreamFailureReason.EMPTY_RESPONSE)
+            }
+        } else {
+            StreamToFileResult.Failure(StreamFailureReason.UNKNOWN)
+        }
 }
 
 fun interface VpnTransportCheck {
@@ -150,22 +198,37 @@ internal fun filterRedirectHeaders(
 }
 
 internal fun resolveRedirectUrl(baseUrl: String, location: String): String? = runCatching {
-    val cleanBase = baseUrl.trim().replace(" ", "%20")
-    val cleanLoc = location.trim().replace(" ", "%20")
+    val cleanBase = encodeNonAuthorityHttpUrlChars(baseUrl)
+    val baseUri = ensureNonEmptyPathForResolve(URI.create(cleanBase))
+    val trimmedLoc = trimUrlSpacesRejectControlChars(location)
+    val cleanLoc =
+        if (hasUrlAuthorityPrefix(trimmedLoc)) {
+            encodeNonAuthorityHttpUrlChars(trimmedLoc)
+        } else {
+            encodeUrlTailChars(trimmedLoc)
+        }
     val resolved =
         if (cleanLoc.startsWith("?")) {
-            val baseWithoutQuery = cleanBase.substringBefore('#').substringBefore('?')
+            val baseWithoutQuery = baseUri.toString().substringBefore('#').substringBefore('?')
             URI.create("$baseWithoutQuery$cleanLoc").toString()
         } else {
-            URI.create(cleanBase).resolve(cleanLoc).toString()
+            baseUri.resolve(cleanLoc).toString()
         }
     resolved.takeIf(::isHttpOrHttpsUrl)
 }
     .getOrNull()
 
+private fun ensureNonEmptyPathForResolve(uri: URI): URI {
+    val rawPath = uri.rawPath
+    if (!rawPath.isNullOrEmpty() || uri.rawAuthority.isNullOrEmpty()) return uri
+    val queryPart = uri.rawQuery?.let { "?$it" }.orEmpty()
+    val fragmentPart = uri.rawFragment?.let { "#$it" }.orEmpty()
+    return URI.create("${uri.scheme}://${uri.rawAuthority}/$queryPart$fragmentPart")
+}
+
 internal fun isSameOriginHost(firstUrl: String, secondUrl: String): Boolean = runCatching {
-    val origin = URI.create(firstUrl.trim().replace(" ", "%20")).toURL()
-    val target = URI.create(secondUrl.trim().replace(" ", "%20")).toURL()
+    val origin = URI.create(encodeNonAuthorityHttpUrlChars(firstUrl)).toURL()
+    val target = URI.create(encodeNonAuthorityHttpUrlChars(secondUrl)).toURL()
     val originHost = origin.host
     val targetHost = target.host
     val sameProtocol = origin.protocol.equals(target.protocol, ignoreCase = true)
@@ -304,7 +367,8 @@ internal const val MAX_RESPONSE_CHARS = 64 * 1024 * 1024
 internal const val MAX_MEDIA_BYTES = 50 * 1024 * 1024
 internal const val MAX_AUDIO_ENCLOSURE_BYTES = 500L * 1024L * 1024L
 internal const val MAX_REDIRECTS = 5
-internal const val STREAM_MAX_REDIRECTS = 5
+internal const val STREAM_MAX_REDIRECTS = 15
+internal const val AUDIO_MAX_REDIRECTS = 15
 internal const val CONNECT_TIMEOUT_MS = 10_000L
 internal const val READ_TIMEOUT_MS = 15_000L
 internal const val ENRICH_READ_TIMEOUT_MS = 35_000L

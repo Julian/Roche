@@ -52,10 +52,14 @@ internal fun formatPlaybackSpeedLabel(speed: Float): String {
     }
 }
 
-internal fun formatAdjustedRemaining(remMs: Long, speed: Float): String {
+internal fun computeSpeedAdjustedRemainingMs(remMs: Long, speed: Float): Long {
     val safeSpeed = clampPlaybackSpeed(speed)
+    return (remMs.coerceAtLeast(0L).toDouble() / safeSpeed).roundToLong().coerceAtLeast(0L)
+}
+
+internal fun formatAdjustedRemaining(remMs: Long, speed: Float): String {
     val adjustedSeconds =
-        (remMs.coerceAtLeast(0L) / MILLIS_PER_SEC.toDouble() / safeSpeed)
+        (computeSpeedAdjustedRemainingMs(remMs, speed) / MILLIS_PER_SEC.toDouble())
             .roundToLong()
             .coerceAtLeast(0L)
     return when {

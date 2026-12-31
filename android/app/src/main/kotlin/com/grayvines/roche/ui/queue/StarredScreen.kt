@@ -571,6 +571,7 @@ private fun StarredEntriesList(
                                 isPlayingAudio = entry.id == activeAudioEntryId,
                                 isQueuedNextAudio = entry.id == nextQueuedAudioId,
                                 isDownloadingOffline = entry.id in state.inFlightOfflineEntryIds,
+                                downloadProgress = state.offlineDownloadProgressByEntryId[entry.id],
                                 onOpen =
                                     resolveInboxEntryOpenAction(
                                         entry = entry,
@@ -588,6 +589,9 @@ private fun StarredEntriesList(
                                 },
                                 onDownloadOffline = {
                                     onAction(MainAction.ToggleOfflineCache(entry.id))
+                                },
+                                onCancelDownloadOffline = {
+                                    onAction(MainAction.CancelOfflineDownload(entry.id))
                                 },
                             )
                         }

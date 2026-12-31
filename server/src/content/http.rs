@@ -15,7 +15,7 @@ use url::Url;
 use super::classify::is_valid_pdf_bytes;
 use crate::util::{
     media_urls::{is_youtube_feed_url, is_youtube_host},
-    url_guard::{SsrfBlockedError, is_global_ip, validate_public_url},
+    url_guard::{SsrfBlockedError, is_global_resolved_ip, validate_public_url},
 };
 
 /// Consent cookie sent exclusively to `YouTube` HTML/watch hosts during channel discovery and
@@ -161,7 +161,7 @@ impl HttpFetchError {
 }
 
 /// Custom DNS resolver for `reqwest` that validates every resolved IP address against
-/// [`is_global_ip`] at socket connection time.
+/// [`is_global_resolved_ip`] at socket connection time.
 ///
 /// This eliminates both DNS-rebinding TOCTOU windows and redirect-target DNS-rebinding bypasses.
 #[derive(Debug, Default, Clone, Copy)]
@@ -178,7 +178,7 @@ fn validate_resolved_addrs(
         )));
     }
     for addr in &addrs {
-        if !is_global_ip(addr.ip()) {
+        if !is_global_resolved_ip(addr.ip()) {
             return Err(Box::new(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 format!("Host '{host}' resolved to disallowed IP address {}", addr.ip()),
@@ -1806,15 +1806,39 @@ mod tests {
         assert!(matches!(ip_err, HttpFetchError::OfflineModeBlocked { .. }));
         assert!(!ip_err.is_retryable());
 
-        // Verify validate_resolved_addrs rejects empty and private IPs while allowing global IPs.
+        // Verify validate_resolved_addrs rejects empty, private, and non-global/local-use NAT64
+        // IPs while allowing global IPs and RFC 6052 well-known NAT64 with global embedded IPv4.
         assert!(validate_resolved_addrs("empty.example", Vec::new()).is_err());
         assert!(
             validate_resolved_addrs("priv.example", vec!["127.0.0.1:0".parse().unwrap()]).is_err()
+        );
+        assert!(
+            validate_resolved_addrs(
+                "nat64-priv.example",
+                vec!["[64:ff9b::127.0.0.1]:0".parse().unwrap()]
+            )
+            .is_err()
+        );
+        assert!(
+            validate_resolved_addrs(
+                "nat64-local.example",
+                vec!["[64:ff9b:1::93.184.216.34]:0".parse().unwrap()]
+            )
+            .is_err()
         );
         assert_eq!(
             validate_resolved_addrs("pub.example", vec!["93.184.216.34:0".parse().unwrap()])
                 .unwrap()
                 .count(),
+            1
+        );
+        assert_eq!(
+            validate_resolved_addrs(
+                "nat64-pub.example",
+                vec!["[64:ff9b::93.184.216.34]:0".parse().unwrap()]
+            )
+            .unwrap()
+            .count(),
             1
         );
     }

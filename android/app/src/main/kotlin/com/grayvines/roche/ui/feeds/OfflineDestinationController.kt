@@ -10,6 +10,7 @@ import com.grayvines.roche.ui.shell.OfflineUiState
 import com.grayvines.roche.ui.shell.OptimisticEntryTriagePatch
 import com.grayvines.roche.ui.shell.applyOptimisticEntryOverlays
 import com.grayvines.roche.ui.shell.applyOptimisticEntryOverlaysById
+import com.grayvines.roche.ui.shell.filterOfflineDownloadProgress
 import com.grayvines.roche.ui.shell.stateInTrackedDestination
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -64,7 +65,7 @@ internal class OfflineDestinationController(private val env: DestinationUiEnv) {
             }
             .distinctUntilChanged()
 
-    val state: StateFlow<OfflineUiState> =
+    private val baseStateFlow =
         combine(
                 offlineWithOptFlow,
                 env.redactedSettingsForUi,
@@ -76,29 +77,52 @@ internal class OfflineDestinationController(private val env: DestinationUiEnv) {
                     dataAndOpt = dataAndOpt,
                     settings = settings,
                     latestSizes = latestSizes,
-                    inFlightOfflineEntryIds = inFlightOffline,
+                    inFlightOffline = inFlightOffline,
                     isManualRefreshing = isManualRefreshing,
                 ) to dataAndOpt.archiveStamp
+            }
+            .distinctUntilChanged()
+
+    val state: StateFlow<OfflineUiState> =
+        combine(
+                baseStateFlow,
+                env.inboxFeedsFeature.offlineDownloadProgressByEntryId,
+            ) { (baseState, stamp), progressByEntryId ->
+                val relevantProgress =
+                    filterOfflineDownloadProgress(progressByEntryId) { id ->
+                        id in baseState.inFlightOfflineEntryIds || id in baseState.entryById
+                    }
+                baseState.copy(offlineDownloadProgressByEntryId = relevantProgress) to stamp
             }
             .distinctUntilChanged()
             .stateInTrackedDestination(
                 env = env,
                 sliceKey = SLICE_KEY_OFFLINE,
                 snapshotNow = {
-                    assembleState(
-                        dataAndOpt =
-                            OfflineDataAndOpt(
-                                data = env.domainStreams.latestOffline,
-                                computedSizes = env.inboxFeedsFeature.offlineSizes.value,
-                                archiveStamp = ArchiveRevisionStamp.ZERO,
-                                optimisticFavorites = env.transientState.value.optimisticFavorites,
-                                optimisticArchives = env.transientState.value.optimisticArchives,
-                            ),
-                        settings = env.currentRedactedSettings(),
-                        latestSizes = env.inboxFeedsFeature.offlineSizes.value,
-                        inFlightOfflineEntryIds =
-                            env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
-                        isManualRefreshing = env.inboxFeedsFeature.isManualRefreshing.value,
+                    val base =
+                        assembleState(
+                            dataAndOpt =
+                                OfflineDataAndOpt(
+                                    data = env.domainStreams.latestOffline,
+                                    computedSizes = env.inboxFeedsFeature.offlineSizes.value,
+                                    archiveStamp = ArchiveRevisionStamp.ZERO,
+                                    optimisticFavorites =
+                                        env.transientState.value.optimisticFavorites,
+                                    optimisticArchives =
+                                        env.transientState.value.optimisticArchives,
+                                ),
+                            settings = env.currentRedactedSettings(),
+                            latestSizes = env.inboxFeedsFeature.offlineSizes.value,
+                            inFlightOffline = env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
+                            isManualRefreshing = env.inboxFeedsFeature.isManualRefreshing.value,
+                        )
+                    base.copy(
+                        offlineDownloadProgressByEntryId =
+                            filterOfflineDownloadProgress(
+                                env.inboxFeedsFeature.offlineDownloadProgressByEntryId.value
+                            ) { id ->
+                                id in base.inFlightOfflineEntryIds || id in base.entryById
+                            }
                     )
                 },
                 onCommitted = { stamp ->
@@ -110,7 +134,7 @@ internal class OfflineDestinationController(private val env: DestinationUiEnv) {
         dataAndOpt: OfflineDataAndOpt,
         settings: Settings,
         latestSizes: OfflineCacheSizes,
-        inFlightOfflineEntryIds: Set<String>,
+        inFlightOffline: Set<String>,
         isManualRefreshing: Boolean,
     ): OfflineUiState {
         val data = dataAndOpt.data
@@ -135,7 +159,7 @@ internal class OfflineDestinationController(private val env: DestinationUiEnv) {
             entryById = effectiveById,
             offlineBytesByEntryId = effectiveSizes.bytesByEntryId,
             totalOfflineCacheBytes = effectiveSizes.totalBytes,
-            inFlightOfflineEntryIds = inFlightOfflineEntryIds,
+            inFlightOfflineEntryIds = inFlightOffline,
             isManualRefreshing = isManualRefreshing,
             settings = settings,
         )

@@ -122,12 +122,12 @@ internal class ShellModalController(
                         )
                     }
                     .distinctUntilChanged(),
-            ) { enriching, manualRefreshing, refreshingBoards, offlineInFlight, feedLinksBusy ->
+            ) { enriching, manualRefreshing, refreshingBoards, inFlightOffline, feedLinksBusy ->
                 ModalSignals(
                     enrichingCatalogEntryIds = enriching,
                     manualRefreshingCatalogEntryIds = manualRefreshing,
                     refreshingBoardIds = refreshingBoards,
-                    inFlightOfflineEntryIds = offlineInFlight,
+                    inFlightOfflineEntryIds = inFlightOffline,
                     isScanningSimulcasts = feedLinksBusy.first,
                     isScanningRebroadcasts = feedLinksBusy.second,
                     isMutatingFeedLinks = feedLinksBusy.third,
@@ -151,12 +151,27 @@ internal class ShellModalController(
                             buildPayloadFlowForModal(key),
                             ::Pair,
                         )
-                    combine(
-                        modalAndPayloadFlow,
-                        env.settingsForUi,
-                        signalsFlow,
-                        ::assembleState,
-                    )
+                    val baseModalFlow =
+                        combine(
+                                modalAndPayloadFlow,
+                                env.settingsForUi,
+                                signalsFlow,
+                                ::assembleState,
+                            )
+                            .distinctUntilChanged()
+                    if (key is ActiveModalSheet.EntryContext) {
+                        val entryProgressFlow =
+                            env.inboxFeedsFeature.offlineDownloadProgressByEntryId
+                                .map { all ->
+                                    all[key.entryId]?.let { mapOf(key.entryId to it) }.orEmpty()
+                                }
+                                .distinctUntilChanged()
+                        combine(baseModalFlow, entryProgressFlow) { base, progress ->
+                            base.copy(offlineDownloadProgressByEntryId = progress)
+                        }
+                    } else {
+                        baseModalFlow
+                    }
                 }
             }
             .distinctUntilChanged()
@@ -175,39 +190,48 @@ internal class ShellModalController(
                         } else {
                             emptySet()
                         }
-                    assembleState(
-                        modalAndPayload =
-                            modal to
-                                ModalDataPayload(
-                                    activeTab = env.navBackStack.value.activeTab,
-                                    viewingFeedId =
-                                        if (
-                                            initialFeedContextId != null ||
-                                                modal.entryContextId != null
-                                        ) {
-                                            env.navBackStack.value.topScopedFeedId
-                                        } else {
-                                            null
-                                        },
-                                    refreshingFeedIds = initialRefreshingFeeds,
+                    val base =
+                        assembleState(
+                            modalAndPayload =
+                                modal to
+                                    ModalDataPayload(
+                                        activeTab = env.navBackStack.value.activeTab,
+                                        viewingFeedId =
+                                            if (
+                                                initialFeedContextId != null ||
+                                                    modal.entryContextId != null
+                                            ) {
+                                                env.navBackStack.value.topScopedFeedId
+                                            } else {
+                                                null
+                                            },
+                                        refreshingFeedIds = initialRefreshingFeeds,
+                                    ),
+                            rawSettings = env.currentRawSettings(),
+                            signals =
+                                ModalSignals(
+                                    enrichingCatalogEntryIds =
+                                        env.transientState.value.enrichingCatalogEntryIds,
+                                    manualRefreshingCatalogEntryIds =
+                                        env.transientState.value.manualRefreshingCatalogEntryIds,
+                                    refreshingBoardIds =
+                                        boardsFeature.state.value.refreshingBoardIds,
+                                    inFlightOfflineEntryIds =
+                                        env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
+                                    isScanningSimulcasts =
+                                        env.transientState.value.isScanningSimulcasts,
+                                    isScanningRebroadcasts =
+                                        env.transientState.value.isScanningRebroadcasts,
+                                    isMutatingFeedLinks =
+                                        env.transientState.value.isMutatingFeedLinks,
                                 ),
-                        rawSettings = env.currentRawSettings(),
-                        signals =
-                            ModalSignals(
-                                enrichingCatalogEntryIds =
-                                    env.transientState.value.enrichingCatalogEntryIds,
-                                manualRefreshingCatalogEntryIds =
-                                    env.transientState.value.manualRefreshingCatalogEntryIds,
-                                refreshingBoardIds = boardsFeature.state.value.refreshingBoardIds,
-                                inFlightOfflineEntryIds =
-                                    env.inboxFeedsFeature.inFlightOfflineEntryIds.value,
-                                isScanningSimulcasts =
-                                    env.transientState.value.isScanningSimulcasts,
-                                isScanningRebroadcasts =
-                                    env.transientState.value.isScanningRebroadcasts,
-                                isMutatingFeedLinks = env.transientState.value.isMutatingFeedLinks,
-                            ),
-                    )
+                        )
+                    val entryProgress =
+                        (modal as? ActiveModalSheet.EntryContext)?.entryId?.let { entryId ->
+                            env.inboxFeedsFeature.offlineDownloadProgressByEntryId.value[entryId]
+                                ?.let { mapOf(entryId to it) }
+                        } ?: emptyMap()
+                    base.copy(offlineDownloadProgressByEntryId = entryProgress)
                 }
             }
 

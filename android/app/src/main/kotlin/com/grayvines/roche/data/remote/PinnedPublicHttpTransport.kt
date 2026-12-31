@@ -1,12 +1,12 @@
 package com.grayvines.roche.data.remote
 
+import com.grayvines.roche.core.RocheLog
 import com.grayvines.roche.core.isPublicHost
-import com.grayvines.roche.core.isPublicInetAddress
+import com.grayvines.roche.core.isPublicResolvedInetAddress
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
 import java.net.UnknownHostException
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -40,7 +40,7 @@ internal class PublicPinnedDns(
                     initCause(err)
                 }
             }
-        if (resolved.isEmpty() || resolved.any { !isPublicInetAddress(it) }) {
+        if (resolved.isEmpty() || resolved.any { !isPublicResolvedInetAddress(it) }) {
             throw UnknownHostException("Blocked private or local IP for upstream host: $asciiHost")
         }
         return resolved.take(maxAddresses)
@@ -61,7 +61,7 @@ internal fun validateAndUpgradePublicUrl(
 ): ValidatedHttpTarget =
     validatePublicHttpTarget(
         PublicUrlValidator.upgradePublicHttp(
-            rawUrl = rawUrl,
+            rawUrl = trimUrlSpacesRejectControlChars(rawUrl),
             isCleartextPermitted = isCleartextPermitted,
         )
     )
@@ -214,6 +214,8 @@ internal fun createPublicHopOkHttpClient(
 internal class PinnedPublicHttpTransport(
     client: OkHttpClient? = null,
     maxRedirects: Int = MAX_REDIRECTS,
+    streamMaxRedirects: Int =
+        if (maxRedirects == MAX_REDIRECTS) STREAM_MAX_REDIRECTS else maxRedirects,
     private val isCleartextPermitted: (String) -> Boolean = ::isCleartextAllowed,
     streamReadTimeoutMs: Int = PUBLIC_STREAM_READ_TIMEOUT_MS,
 ) : HttpTransport {
@@ -227,11 +229,17 @@ internal class PinnedPublicHttpTransport(
                 ),
         )
 
-    private val streamClient: OkHttpClient =
-        executeClient
-            .newBuilder()
-            .readTimeout(streamReadTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
-            .build()
+    internal val streamClient: OkHttpClient =
+        createPublicOkHttpClient(
+            baseClient = executeClient,
+            config =
+                PublicHttpClientConfig(
+                    isCleartextPermitted = isCleartextPermitted,
+                    connectTimeoutMs = PUBLIC_CONNECT_TIMEOUT_MS,
+                    readTimeoutMs = streamReadTimeoutMs,
+                    maxRedirects = streamMaxRedirects,
+                ),
+        )
 
     override suspend fun execute(request: HttpRequest): HttpResponse =
         withContext(Dispatchers.IO) {
@@ -253,32 +261,64 @@ internal class PinnedPublicHttpTransport(
         targetFile: File,
         maxBytes: Long,
     ): Boolean =
-        if (maxBytes <= 0L) {
-            false
-        } else {
-            withContext(Dispatchers.IO) { streamValidatedRequest(request, targetFile, maxBytes) }
-        }
+        streamToFileDetailed(
+            request = request,
+            targetFile = targetFile,
+            maxBytes = maxBytes,
+        ) is
+            StreamToFileResult.Success
 
-    private suspend fun streamValidatedRequest(
+    override suspend fun streamToFileDetailed(
         request: HttpRequest,
         targetFile: File,
         maxBytes: Long,
-    ): Boolean {
+        onProgress: StreamProgressListener?,
+    ): StreamToFileResult =
+        if (maxBytes <= 0L) {
+            StreamToFileResult.Failure(StreamFailureReason.FILE_TOO_LARGE)
+        } else {
+            withContext(Dispatchers.IO) {
+                streamValidatedRequestDetailed(request, targetFile, maxBytes, onProgress)
+            }
+        }
+
+    private suspend fun streamValidatedRequestDetailed(
+        request: HttpRequest,
+        targetFile: File,
+        maxBytes: Long,
+        onProgress: StreamProgressListener?,
+    ): StreamToFileResult {
         currentCoroutineContext().ensureActive()
         return try {
             val validated = validateAndUpgradePublicUrl(request.url, isCleartextPermitted)
             val okRequest =
                 buildOkHttpRequest(request.copy(expectBinary = true), validated.canonicalUrl)
-            executeCancellably(streamClient.newCall(okRequest)) { res ->
-                handleStreamResponse(res, request, targetFile, maxBytes)
+            val result =
+                executeCancellably(streamClient.newCall(okRequest)) { res ->
+                    handleStreamResponseDetailed(res, request, targetFile, maxBytes, onProgress)
+                }
+            if (result is StreamToFileResult.Failure) {
+                RocheLog.warn(
+                    PUBLIC_TRANSPORT_LOG_TAG,
+                    "Public stream failed for ${redactUrlForLog(request.url)}: " +
+                        "${result.reason} status=${result.httpStatusCode} detail=${result.detail}",
+                )
             }
-        } catch (_: IOException) {
+            result
+        } catch (err: IOException) {
             currentCoroutineContext().ensureActive()
-            false
+            val classified = classifyStreamIoException(err)
+            RocheLog.warn(
+                PUBLIC_TRANSPORT_LOG_TAG,
+                "Public stream I/O error for ${redactUrlForLog(request.url)}: ${classified.reason}",
+                err,
+            )
+            classified
         }
     }
 }
 
+private const val PUBLIC_TRANSPORT_LOG_TAG = "PinnedPublicHttp"
 private const val PUBLIC_CONNECT_TIMEOUT_MS = 10_000
 private const val PUBLIC_READ_TIMEOUT_MS = 15_000
 private const val PUBLIC_STREAM_READ_TIMEOUT_MS = 60_000

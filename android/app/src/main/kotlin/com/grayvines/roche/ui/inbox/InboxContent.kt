@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,6 +31,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
@@ -54,6 +56,8 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -74,6 +78,7 @@ import com.grayvines.roche.data.BATCH_DISMISS_OLDER_THAN_7_DAYS
 import com.grayvines.roche.data.InboxBatchDismissSummary
 import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
 import com.grayvines.roche.data.feeds.cursorForFeed
+import com.grayvines.roche.media.OfflineDownloadProgress
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.DisplayViewMode
@@ -99,6 +104,7 @@ import com.grayvines.roche.ui.components.FilterChipPill
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.LocalHasLiveSyncProgressBanner
 import com.grayvines.roche.ui.components.MoreDotsIcon
+import com.grayvines.roche.ui.components.OfflineDownloadRingIndicator
 import com.grayvines.roche.ui.components.PlayPauseIcon
 import com.grayvines.roche.ui.components.RocheActiveFiltersBar
 import com.grayvines.roche.ui.components.RocheDropdownMenu
@@ -117,7 +123,9 @@ import com.grayvines.roche.ui.components.StarIcon
 import com.grayvines.roche.ui.components.ViewModeMenuButton
 import com.grayvines.roche.ui.components.ViewModePresentation
 import com.grayvines.roche.ui.components.drawLeftAccentBar
+import com.grayvines.roche.ui.components.formatHumanByteSize
 import com.grayvines.roche.ui.components.formatIntegerCount
+import com.grayvines.roche.ui.components.formatOfflineDownloadStatusLabel
 import com.grayvines.roche.ui.components.rememberDeArrowEnabled
 import com.grayvines.roche.ui.components.rememberInboxEntryDeArrow
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
@@ -382,6 +390,7 @@ private fun InboxEntryLazyList(
         val ultraDense = state.settings.ultraDenseRows
         val swipeToArchive = state.settings.swipeToArchive
         val inFlightOfflineEntryIds = state.inFlightOfflineEntryIds
+        val offlineDownloadProgressByEntryId = state.offlineDownloadProgressByEntryId
         val deArrowEnabled = rememberDeArrowEnabled()
         val feedAffinityById =
             remember(state.feeds, isSingleFeedScope) {
@@ -406,6 +415,7 @@ private fun InboxEntryLazyList(
                     swipeToArchiveEnabled = swipeToArchive,
                     isCompactWidth = isCompactWidth,
                     isDownloadingOffline = entry.id in inFlightOfflineEntryIds,
+                    downloadProgress = offlineDownloadProgressByEntryId[entry.id],
                     deArrowEnabled = deArrowEnabled,
                     activeAudioEntryId = activeAudioEntryId,
                     nextQueuedAudioId = nextQueuedAudioId,
@@ -433,6 +443,7 @@ private fun InboxEntryListItemBlock(
     swipeToArchiveEnabled: Boolean,
     isCompactWidth: Boolean,
     isDownloadingOffline: Boolean,
+    downloadProgress: OfflineDownloadProgress?,
     deArrowEnabled: Boolean,
     activeAudioEntryId: String?,
     nextQueuedAudioId: String?,
@@ -454,6 +465,7 @@ private fun InboxEntryListItemBlock(
             isPlayingAudio = entry.id == activeAudioEntryId,
             isQueuedNextAudio = entry.id == nextQueuedAudioId,
             isDownloadingOffline = isDownloadingOffline,
+            downloadProgress = downloadProgress,
             deArrowEnabled = deArrowEnabled,
             onOpen =
                 resolveInboxEntryOpenAction(
@@ -467,6 +479,7 @@ private fun InboxEntryListItemBlock(
             onToggleArchive = { onAction(MainAction.ToggleArchive(entry)) },
             onPlayAudio = { onAction(MainAction.PlayAudioEntry(entry.id, openFullscreen = false)) },
             onDownloadOffline = { onAction(MainAction.ToggleOfflineCache(entry.id)) },
+            onCancelDownloadOffline = { onAction(MainAction.CancelOfflineDownload(entry.id)) },
         )
         RocheHairlineDivider(inset = 14.dp)
     }
@@ -1518,9 +1531,11 @@ internal fun InboxEntryRowItem(
     isPlayingAudio: Boolean = false,
     isQueuedNextAudio: Boolean = false,
     isDownloadingOffline: Boolean = false,
+    downloadProgress: OfflineDownloadProgress? = null,
     deArrowEnabled: Boolean? = null,
     onPlayAudio: (() -> Unit)? = null,
     onDownloadOffline: (() -> Unit)? = null,
+    onCancelDownloadOffline: (() -> Unit)? = null,
 ) {
     val layout =
         resolveInboxRowLayout(
@@ -1538,6 +1553,7 @@ internal fun InboxEntryRowItem(
             isPlayingAudio = isPlayingAudio,
             isQueuedNextAudio = isQueuedNextAudio,
             isDownloadingOffline = isDownloadingOffline,
+            downloadProgress = downloadProgress,
             deArrowEnabled = deArrowEnabled,
             onOpen = onOpen,
             onLongPress = onLongPress,
@@ -1545,6 +1561,7 @@ internal fun InboxEntryRowItem(
             onToggleArchive = onToggleArchive,
             onPlayAudio = onPlayAudio,
             onDownloadOffline = onDownloadOffline,
+            onCancelDownloadOffline = onCancelDownloadOffline,
         )
     }
     RocheSwipeToDismissRow(
@@ -1567,6 +1584,7 @@ private fun InboxEntryRowSurface(
     isPlayingAudio: Boolean,
     isQueuedNextAudio: Boolean,
     isDownloadingOffline: Boolean,
+    downloadProgress: OfflineDownloadProgress?,
     deArrowEnabled: Boolean?,
     onOpen: () -> Unit,
     onLongPress: () -> Unit,
@@ -1574,6 +1592,7 @@ private fun InboxEntryRowSurface(
     onToggleArchive: () -> Unit,
     onPlayAudio: (() -> Unit)?,
     onDownloadOffline: (() -> Unit)?,
+    onCancelDownloadOffline: (() -> Unit)?,
 ) {
     val deArrow = rememberInboxEntryDeArrow(entry, enabledOverride = deArrowEnabled)
     val hasThumb = rememberHasThumbnailSource(entry) || !deArrow.primaryThumbnailUrl.isNullOrBlank()
@@ -1615,8 +1634,10 @@ private fun InboxEntryRowSurface(
             isPlayingAudio = isPlayingAudio,
             showArchiveButton = layout.showTrailingArchiveButton,
             isDownloadingOffline = isDownloadingOffline,
+            downloadProgress = downloadProgress,
             onPlayAudio = onPlayAudio,
             onDownloadOffline = onDownloadOffline,
+            onCancelDownloadOffline = onCancelDownloadOffline,
             onToggleArchive = onToggleArchive,
         )
     }
@@ -1796,8 +1817,10 @@ private fun EntryTrailingActionButtons(
     isPlayingAudio: Boolean,
     showArchiveButton: Boolean,
     isDownloadingOffline: Boolean,
+    downloadProgress: OfflineDownloadProgress?,
     onPlayAudio: (() -> Unit)?,
     onDownloadOffline: (() -> Unit)?,
+    onCancelDownloadOffline: (() -> Unit)?,
     onToggleArchive: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
@@ -1828,7 +1851,9 @@ private fun EntryTrailingActionButtons(
                 entry = entry,
                 cleanTitle = cleanTitle,
                 isDownloadingOffline = isDownloadingOffline,
+                downloadProgress = downloadProgress,
                 onDownloadOffline = onDownloadOffline,
+                onCancelDownloadOffline = onCancelDownloadOffline,
             )
         }
         if (showArchiveButton) {
@@ -1875,21 +1900,19 @@ private fun EntryDownloadActionButton(
     entry: InboxEntry,
     cleanTitle: String,
     isDownloadingOffline: Boolean,
+    downloadProgress: OfflineDownloadProgress?,
     onDownloadOffline: () -> Unit,
+    onCancelDownloadOffline: (() -> Unit)?,
 ) {
-    val colors = LocalRocheColors.current
     if (isDownloadingOffline) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.size(48.dp).testTag("download_spinner_${entry.id}"),
-        ) {
-            CircularProgressIndicator(
-                color = colors.accentBlue,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(16.dp),
-            )
-        }
+        EntryDownloadingProgressButton(
+            entryId = entry.id,
+            cleanTitle = cleanTitle,
+            downloadProgress = downloadProgress,
+            onCancelDownloadOffline = onCancelDownloadOffline,
+        )
     } else {
+        val colors = LocalRocheColors.current
         RocheIconActionButton(
             contentDescription = "Download $cleanTitle",
             onClick = onDownloadOffline,
@@ -1899,6 +1922,77 @@ private fun EntryDownloadActionButton(
             DownloadTrayIcon(tint = colors.accentBlue, size = 16.dp)
         }
     }
+}
+
+@Composable
+private fun EntryDownloadingProgressButton(
+    entryId: String,
+    cleanTitle: String,
+    downloadProgress: OfflineDownloadProgress?,
+    onCancelDownloadOffline: (() -> Unit)?,
+) {
+    val colors = LocalRocheColors.current
+    val statusText = formatOfflineDownloadStatusLabel(downloadProgress)
+    val badgeText = resolveEntryDownloadBadgeText(downloadProgress)
+    val clickModifier =
+        if (onCancelDownloadOffline != null) {
+            Modifier.clickable(
+                role = Role.Button,
+                onClickLabel = "Cancel download",
+                onClick = onCancelDownloadOffline,
+            )
+        } else {
+            Modifier
+        }
+    val accessibilityLabel =
+        if (onCancelDownloadOffline != null) {
+            "Cancel download of $cleanTitle, $statusText"
+        } else {
+            "$statusText $cleanTitle"
+        }
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier =
+            Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .clip(RocheShapes.Small)
+                .then(clickModifier)
+                .semantics { contentDescription = accessibilityLabel }
+                .padding(horizontal = 4.dp, vertical = 2.dp)
+                .testTag("download_spinner_$entryId"),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            OfflineDownloadRingIndicator(
+                progress = downloadProgress,
+                size = 22.dp,
+                strokeWidth = 2.dp,
+            )
+            if (onCancelDownloadOffline != null) {
+                Box(
+                    modifier =
+                        Modifier.size(7.dp)
+                            .clip(RoundedCornerShape(1.5.dp))
+                            .background(colors.accentBlue)
+                )
+            }
+        }
+        if (badgeText != null) {
+            Text(
+                text = badgeText,
+                color = colors.accentBlue,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                maxLines = 1,
+                modifier = Modifier.padding(top = 2.dp).clearAndSetSemantics {},
+            )
+        }
+    }
+}
+
+private fun resolveEntryDownloadBadgeText(progress: OfflineDownloadProgress?): String? {
+    val active = progress?.takeIf { it.bytesDownloaded > 0L } ?: return null
+    return active.percent?.let { "$it%" } ?: formatHumanByteSize(active.bytesDownloaded)
 }
 
 @Composable

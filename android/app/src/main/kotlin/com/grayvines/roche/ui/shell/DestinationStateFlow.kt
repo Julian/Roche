@@ -9,6 +9,7 @@ import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.data.settings.redactedForUi
 import com.grayvines.roche.data.sync.SyncProgressState
+import com.grayvines.roche.media.OfflineDownloadProgress
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.InboxFilter
@@ -127,6 +128,22 @@ internal fun <T, S> Flow<Pair<T, S>>.stateInTrackedDestination(
         onCommitted = onCommitted,
     )
 
+internal fun filterOfflineDownloadProgress(
+    progressByEntryId: Map<String, OfflineDownloadProgress>,
+    isRelevant: (String) -> Boolean,
+): Map<String, OfflineDownloadProgress> {
+    if (progressByEntryId.isEmpty()) return emptyMap()
+    val filtered = LinkedHashMap<String, OfflineDownloadProgress>()
+    for ((entryId, progress) in progressByEntryId) {
+        if (isRelevant(entryId)) {
+            filtered[entryId] = progress
+        }
+    }
+    return if (filtered.isEmpty()) emptyMap() else filtered
+}
+
+private val UNSET_COMMITTED_STAMP = Any()
+
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalForInheritanceCoroutinesApi::class)
 private class DestinationStateFlow<T, S>(
     private val upstream: Flow<Pair<T, S>>,
@@ -150,11 +167,15 @@ private class DestinationStateFlow<T, S>(
                     if (command == SharingCommand.START) {
                         synchronized(stateLock) { isUpstreamActive = true }
                         onActiveChanged?.invoke(true)
+                        var lastCommittedStamp: Any? = UNSET_COMMITTED_STAMP
                         try {
                             upstream.collect { (next, stamp) ->
                                 state.value = next
                                 synchronized(stateLock) { writeGeneration++ }
-                                onCommitted?.invoke(stamp)
+                                if (stamp != lastCommittedStamp) {
+                                    lastCommittedStamp = stamp
+                                    onCommitted?.invoke(stamp)
+                                }
                             }
                         } finally {
                             synchronized(stateLock) { isUpstreamActive = false }

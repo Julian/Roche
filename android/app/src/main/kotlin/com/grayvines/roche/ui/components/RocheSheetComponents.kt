@@ -104,9 +104,11 @@ internal fun RocheSheetActionRow(
     modifier: Modifier = Modifier,
     textColor: Color = LocalRocheColors.current.textPrimary,
     isLoading: Boolean = false,
+    allowClickWhenLoading: Boolean = false,
     enabled: Boolean = true,
+    content: (@Composable () -> Unit)? = null,
 ) {
-    val isClickable = enabled && !isLoading
+    val isClickable = enabled && (!isLoading || allowClickWhenLoading)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -123,7 +125,9 @@ internal fun RocheSheetActionRow(
                 }
                 .padding(horizontal = 16.dp, vertical = 13.dp),
     ) {
-        if (isLoading) {
+        if (content != null) {
+            content()
+        } else if (isLoading) {
             CircularProgressIndicator(
                 modifier = Modifier.size(16.dp),
                 strokeWidth = 2.dp,
@@ -139,7 +143,9 @@ internal data class RocheSheetActionSpec(
     val onClick: () -> Unit,
     val textColor: Color? = null,
     val isLoading: Boolean = false,
+    val allowClickWhenLoading: Boolean = false,
     val enabled: Boolean = true,
+    val leadingContent: (@Composable () -> Unit)? = null,
     val modifier: Modifier = Modifier,
 )
 
@@ -156,7 +162,9 @@ internal fun RocheSheetActionCardGroup(actions: List<RocheSheetActionSpec>) {
                 label = spec.label,
                 textColor = spec.textColor ?: colors.textPrimary,
                 isLoading = spec.isLoading,
+                allowClickWhenLoading = spec.allowClickWhenLoading,
                 enabled = spec.enabled,
+                content = spec.leadingContent,
                 onClick = spec.onClick,
                 modifier = spec.modifier,
             )

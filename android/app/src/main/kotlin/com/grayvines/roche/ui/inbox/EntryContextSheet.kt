@@ -36,6 +36,7 @@ import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.sanitizeFoundInExternalUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.media.OfflineDownloadProgress
 import com.grayvines.roche.media.isFetchableFullReaderUrl
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
@@ -48,6 +49,7 @@ import com.grayvines.roche.ui.boards.visibleExternalDiscussions
 import com.grayvines.roche.ui.components.CompactStarAndArchiveButtons
 import com.grayvines.roche.ui.components.DeArrowUiResult
 import com.grayvines.roche.ui.components.EntryLandscapeThumbnail
+import com.grayvines.roche.ui.components.OfflineDownloadRingIndicator
 import com.grayvines.roche.ui.components.PodcastArtworkBox
 import com.grayvines.roche.ui.components.RocheAlertDialog
 import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
@@ -57,6 +59,7 @@ import com.grayvines.roche.ui.components.SheetUnsavedGuardScope
 import com.grayvines.roche.ui.components.SiteFaviconBadge
 import com.grayvines.roche.ui.components.TagChipsEditor
 import com.grayvines.roche.ui.components.addSmartTubeSheetActions
+import com.grayvines.roche.ui.components.formatCompactDownloadActionLabel
 import com.grayvines.roche.ui.components.rememberInboxEntryDeArrow
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.shell.LinkEntrySheetMode
@@ -151,6 +154,7 @@ fun EntryContextBottomSheet(
     isInQueue: Boolean = false,
     isInAudioUpNext: Boolean = false,
     isDownloadingOffline: Boolean = false,
+    downloadProgress: OfflineDownloadProgress? = null,
     isSmartTubeConnected: Boolean = false,
     hasFeedSettings: Boolean = false,
     isViewingFeed: Boolean = false,
@@ -184,6 +188,7 @@ fun EntryContextBottomSheet(
             isInQueue = isInQueue,
             isInAudioUpNext = isInAudioUpNext,
             isDownloadingOffline = isDownloadingOffline,
+            downloadProgress = downloadProgress,
             isSmartTubeConnected = isSmartTubeConnected,
             hasFeedSettings = hasFeedSettings,
             isViewingFeed = isViewingFeed,
@@ -204,6 +209,7 @@ private fun EntryContextSheetBody(
     isInQueue: Boolean,
     isInAudioUpNext: Boolean,
     isDownloadingOffline: Boolean,
+    downloadProgress: OfflineDownloadProgress?,
     isSmartTubeConnected: Boolean,
     hasFeedSettings: Boolean,
     isViewingFeed: Boolean,
@@ -238,6 +244,7 @@ private fun EntryContextSheetBody(
             isInQueue = isInQueue,
             isInAudioUpNext = isInAudioUpNext,
             isDownloadingOffline = isDownloadingOffline,
+            downloadProgress = downloadProgress,
             isSmartTubeConnected = isSmartTubeConnected,
             hasFeedSettings = hasFeedSettings,
             isViewingFeed = isViewingFeed,
@@ -409,6 +416,7 @@ private fun ContextSheetActionsList(
     isInQueue: Boolean,
     isInAudioUpNext: Boolean,
     isDownloadingOffline: Boolean,
+    downloadProgress: OfflineDownloadProgress?,
     isSmartTubeConnected: Boolean,
     hasFeedSettings: Boolean,
     isViewingFeed: Boolean,
@@ -429,6 +437,7 @@ private fun ContextSheetActionsList(
             isInQueue = isInQueue,
             isInAudioUpNext = isInAudioUpNext,
             isDownloadingOffline = isDownloadingOffline,
+            downloadProgress = downloadProgress,
             isSmartTubeConnected = isSmartTubeConnected,
             accentBlue = colors.accentBlue,
             accentVerdigris = colors.accentVerdigris,
@@ -678,6 +687,7 @@ private fun buildEntryPrimaryActions(
     onAction: (MainAction) -> Unit,
     onDismissAndAction: (MainAction) -> Unit,
     onOpenVideo: (SmartTubeVideoRequest) -> Unit,
+    downloadProgress: OfflineDownloadProgress? = null,
 ): List<RocheSheetActionSpec> = buildList {
     val isPlayableAudio = entry.isPlayableAudio
     val isAudioOnly = entry.contentType == ContentType.AUDIO
@@ -710,6 +720,7 @@ private fun buildEntryPrimaryActions(
                 entry = entry,
                 isAudio = isPlayableAudio,
                 isDownloadingOffline = isDownloadingOffline,
+                downloadProgress = downloadProgress,
                 accentBlue = accentBlue,
                 onDismissAndAction = onDismissAndAction,
             )
@@ -828,24 +839,48 @@ private fun buildOfflineActionSpec(
     entry: InboxEntry,
     isAudio: Boolean,
     isDownloadingOffline: Boolean,
+    downloadProgress: OfflineDownloadProgress?,
     accentBlue: Color,
     onDismissAndAction: (MainAction) -> Unit,
 ): RocheSheetActionSpec {
     val label =
         if (isDownloadingOffline) {
-            if (isAudio) "Downloading Audio…" else "Saving Offline Copy…"
+            val status =
+                formatCompactDownloadActionLabel(
+                    progress = downloadProgress,
+                    verb = if (isAudio) "Downloading Audio" else "Saving Offline",
+                )
+            "$status · Cancel"
         } else {
             resolveOfflineActionLabel(entry, isAudio)
         }
     return RocheSheetActionSpec(
         label = label,
         onClick = {
-            if (!isDownloadingOffline) {
-                onDismissAndAction(MainAction.ToggleOfflineCache(entry.id))
-            }
+            val action =
+                if (isDownloadingOffline) {
+                    MainAction.CancelOfflineDownload(entry.id)
+                } else {
+                    MainAction.ToggleOfflineCache(entry.id)
+                }
+            onDismissAndAction(action)
         },
         textColor = if (isDownloadingOffline) accentBlue else null,
         isLoading = isDownloadingOffline,
+        allowClickWhenLoading = isDownloadingOffline,
+        leadingContent =
+            if (isDownloadingOffline) {
+                {
+                    OfflineDownloadRingIndicator(
+                        progress = downloadProgress,
+                        size = 16.dp,
+                        strokeWidth = 2.dp,
+                    )
+                }
+            } else {
+                null
+            },
+        modifier = Modifier.testTag("context_offline_action_btn"),
     )
 }
 

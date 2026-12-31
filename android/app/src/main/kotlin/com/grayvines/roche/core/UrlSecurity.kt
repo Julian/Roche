@@ -9,6 +9,7 @@ import uniffi.roche_core_ffi.urlIsDisallowedServerIpBytes
 import uniffi.roche_core_ffi.urlIsLoopbackHost
 import uniffi.roche_core_ffi.urlIsPublicHost
 import uniffi.roche_core_ffi.urlIsPublicIpBytes
+import uniffi.roche_core_ffi.urlIsPublicResolvedIpBytes
 import uniffi.roche_core_ffi.urlIsSyncableItem
 import uniffi.roche_core_ffi.urlIsSyncablePublic
 import uniffi.roche_core_ffi.urlIsSyncableTombstone
@@ -40,6 +41,9 @@ internal fun isScopedIpv6Address(addr: InetAddress): Boolean =
 
 internal fun isPublicInetAddress(addr: InetAddress): Boolean =
     !isScopedIpv6Address(addr) && urlIsPublicIpBytes(addr.address)
+
+internal fun isPublicResolvedInetAddress(addr: InetAddress): Boolean =
+    !isScopedIpv6Address(addr) && urlIsPublicResolvedIpBytes(addr.address)
 
 internal fun isDisallowedServerInetAddress(addr: InetAddress): Boolean =
     isScopedIpv6Address(addr) || urlIsDisallowedServerIpBytes(addr.address)

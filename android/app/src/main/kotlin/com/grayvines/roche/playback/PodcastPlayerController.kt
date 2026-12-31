@@ -70,6 +70,10 @@ interface AudioBackendListener {
     fun onCompletion()
 
     fun onError()
+
+    fun onError(detail: String?) {
+        onError()
+    }
 }
 
 data class PodcastPlayerState(
@@ -109,11 +113,17 @@ data class PodcastPlayerState(
     val formattedElapsed: String
         get() = formatPlaybackClock(positionMs)
 
-    val formattedRemaining: String
+    val formattedRemainingDuration: String
         get() {
+            if (durationMs <= 0L) return "--:--"
             val rem = (durationMs - positionMs).coerceAtLeast(0L)
-            return "-${formatPlaybackClock(rem)}"
+            val adjustedMs = computeSpeedAdjustedRemainingMs(rem, playbackSpeed)
+            val roundedUpMs = if (adjustedMs > 0L) (adjustedMs + 999L) / 1_000L * 1_000L else 0L
+            return formatPlaybackClock(roundedUpMs)
         }
+
+    val formattedRemaining: String
+        get() = if (durationMs <= 0L) "--:--" else "-$formattedRemainingDuration"
 
     val formattedMiniRemaining: String
         get() =
@@ -121,9 +131,6 @@ data class PodcastPlayerState(
                 remMs = (durationMs - positionMs).coerceAtLeast(0L),
                 speed = playbackSpeed,
             )
-
-    val formattedSpeedAdjustedRemaining: String
-        get() = "$formattedMiniRemaining (at ${formatPlaybackSpeedLabel(playbackSpeed)})"
 
     val sleepTimerRemainingMinutes: Int?
         get() = sleepTimerRemainingSec?.let { ((it + 59) / 60).coerceAtLeast(1) }
@@ -188,6 +195,7 @@ class PodcastPlayerController(
         { _, _ ->
         },
     private val onPlaybackError: (String) -> Unit = {},
+    private val isEntryDownloading: (String) -> Boolean = { false },
 ) {
     private val _state = MutableStateFlow(PodcastPlayerState())
     val state: StateFlow<PodcastPlayerState> = _state.asStateFlow()
@@ -206,6 +214,12 @@ class PodcastPlayerController(
 
     val activeRemoteAudioUrl: String?
         get() = runtime.activeRemoteAudioUrl
+
+    internal val activeSourceUriOrPath: String
+        get() = runtime.activeSourceUriOrPath
+
+    internal val isBackendFailed: Boolean
+        get() = runtime.backendFailed
 
     init {
         backend.bindListener(backendListener)
@@ -314,64 +328,76 @@ class PodcastPlayerController(
         announceIntroSkip: Boolean = true,
         volumeBoost: VolumeBoost = _state.value.volumeBoost,
         globalVolumeBoost: VolumeBoost = _state.value.globalVolumeBoost,
+        initialPositionMsOverride: Long? = null,
+        durationMsOverride: Long? = null,
     ) {
         tickerJob?.cancel()
-        val clampedSpeed = clampPlaybackSpeed(speed)
-        val bounds = resolveInitialPlaybackBounds(entry, skipIntroSecs)
-        val hasStructuredChapters = parseMetadataJsonChapters(entry.metadataJson).isNotEmpty()
-        val parsedChapters = extractBestChaptersFromEntry(entry)
-        val resolvedArtworkUrl = resolvePlayerArtworkUrl(entry)
-        val publicArtworkUrl = resolvePlayerPublicArtworkUrl(entry)
-        runtime.prepareForEntry(
-            entry = entry,
-            bounds = bounds,
-            skipEndingMs = clampSkipTrimMs(skipEndingSecs),
-            sleepTimerMode = _state.value.sleepTimerMode,
-            parsedChapters = parsedChapters,
-            hasStructuredChapters = hasStructuredChapters,
-            sourceUriOrPath = sourceUriOrPath,
-            remoteAudioUrl = remoteAudioUrl,
-            publicArtworkUrl = publicArtworkUrl,
-            announceIntroSkip = announceIntroSkip,
-        )
+        val prepared =
+            prepareRuntimeForPlayEntry(
+                runtime = runtime,
+                entry = entry,
+                sourceUriOrPath = sourceUriOrPath,
+                remoteAudioUrl = remoteAudioUrl,
+                skipIntroSecs = skipIntroSecs,
+                skipEndingSecs = skipEndingSecs,
+                sleepTimerMode = _state.value.sleepTimerMode,
+                announceIntroSkip = announceIntroSkip,
+                initialPositionMsOverride = initialPositionMsOverride,
+                durationMsOverride = durationMsOverride,
+            )
         var nextState = _state.value
         _state.update { current ->
             buildPlayEntryState(
                     current = current,
                     entry = entry,
-                    bounds = bounds,
-                    resolvedArtworkUrl = resolvedArtworkUrl,
-                    clampedSpeed = clampedSpeed,
+                    bounds = prepared.bounds,
+                    resolvedArtworkUrl = prepared.resolvedArtworkUrl,
+                    clampedSpeed = clampPlaybackSpeed(speed),
                     skipSilenceEnabled = skipSilenceEnabled,
                     globalSkipSilenceEnabled = globalSkipSilenceEnabled,
                     hasNextQueuedAudio = hasNextQueuedAudio,
                     smartRewindEnabled = smartRewindEnabled,
-                    parsedChapters = parsedChapters,
+                    parsedChapters = prepared.parsedChapters,
                     volumeBoost = volumeBoost,
                     globalVolumeBoost = globalVolumeBoost,
                 )
                 .also { nextState = it }
         }
-        if (announceIntroSkip && bounds.initialPositionMs > 0L && entry.readProgress < 0.01) {
-            emitUiMessage(formatSkippedIntroMessage((bounds.initialPositionMs / 1_000L).toInt()))
+        val announceIntro =
+            shouldAnnounceInitialIntroSkip(
+                announceIntroSkip,
+                initialPositionMsOverride != null,
+                prepared.bounds,
+                entry,
+            )
+        if (announceIntro) {
+            emitUiMessage(
+                formatSkippedIntroMessage((prepared.bounds.initialPositionMs / 1_000L).toInt())
+            )
         }
         backend.loadAndPlay(
             buildRetryLoadRequest(
-                state = nextState,
-                entryId = entry.id,
-                source = sourceUriOrPath,
-                remoteAudioUrl = remoteAudioUrl,
-                publicArtworkUrl = publicArtworkUrl,
+                nextState,
+                entry.id,
+                sourceUriOrPath,
+                remoteAudioUrl,
+                prepared.publicArtworkUrl,
             )
         )
     }
 
-    internal fun handleBackendError(entryId: String) {
+    internal fun handleBackendError(entryId: String, detail: String? = null) {
         if (_state.value.currentEntryId != entryId) return
         runtime.backendFailed = true
         tickerJob?.cancel()
         _state.update { it.copy(isBuffering = false, isPlaying = false) }
-        emitUiMessage(DEFAULT_PLAYBACK_ERROR_MESSAGE)
+        emitUiMessage(
+            formatPlaybackErrorMessage(
+                isLocalFileSource = isLocalAudioSource(runtime.activeSourceUriOrPath),
+                isDownloading = isEntryDownloading(entryId),
+                detail = detail,
+            )
+        )
     }
 
     internal fun handleBackendPrepared(entryId: String, durationMs: Long) {
@@ -778,21 +804,13 @@ class PodcastPlayerController(
         updatedDuration: Long,
         nextSleep: Int?,
     ): Boolean {
-        val needsChapterArm =
-            s.sleepTimerMode == SleepTimerMode.EndOfChapter &&
-                runtime.sleepTimerChapterIndex == null
-        if (needsChapterArm) {
-            syncSleepTimerChapterForPosition(s, nextPos)
-        }
         val action =
-            evaluateTickEarlyStop(
-                s,
-                nextPos,
-                updatedDuration,
-                nextSleep,
-                runtime.sleepTimerChapterIndex,
-                runtime.activeSkipEndingMs,
-                runtime.skipEndingBypassed,
+            resolveTickEarlyStopAction(
+                state = s,
+                nextPos = nextPos,
+                updatedDuration = updatedDuration,
+                nextSleep = nextSleep,
+                runtime = runtime,
             )
         return when (action) {
             TickEarlyStopAction.NONE -> {
@@ -830,16 +848,17 @@ class PodcastPlayerController(
         internal const val SLEEP_TIMER_END_OF_EPISODE_MESSAGE =
             "Sleep timer: paused at end of episode"
         internal const val PERIODIC_CHECKPOINT_TICKS = 15
-        private const val MIN_PERIODIC_PROGRESS_DELTA = 0.005
-        private const val EXTERNAL_SEEK_DELTA_MS = 1_000L
-        private const val SPEED_CHANGE_EPSILON = 0.001f
-        private const val MAX_CAST_SPEED = 2.0f
 
         internal fun isCastClampedSpeedEcho(requestedSpeed: Float, reportedSpeed: Float): Boolean =
             requestedSpeed > MAX_CAST_SPEED + SPEED_CHANGE_EPSILON &&
                 abs(reportedSpeed - MAX_CAST_SPEED) <= SPEED_CHANGE_EPSILON
     }
 }
+
+private const val MIN_PERIODIC_PROGRESS_DELTA = 0.005
+private const val EXTERNAL_SEEK_DELTA_MS = 1_000L
+private const val SPEED_CHANGE_EPSILON = 0.001f
+private const val MAX_CAST_SPEED = 2.0f
 
 internal class PlaybackSessionRuntime {
     @Volatile var pausedAtEpochMs: Long? = null

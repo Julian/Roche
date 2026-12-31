@@ -535,6 +535,15 @@ const fn is_global_ipv6(v6: Ipv6Addr) -> bool {
         || (s[0] & 0xffc0) == 0xfec0)
 }
 
+const fn nat64_well_known_embedded_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
+    match v6.octets() {
+        [0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0, a, b, c, d] => {
+            Some(Ipv4Addr::new(a, b, c, d))
+        }
+        _ => None,
+    }
+}
+
 /// Returns `true` if `ip` is globally routable (blocking loopback, private, link-local,
 /// CGNAT, ULA, NAT64, Teredo, 6to4, ORCHIDv1/v2, `SRv6`, documentation, and IPv4-mapped/compatible
 /// private targets).
@@ -543,6 +552,27 @@ pub const fn is_global_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_global_ipv4(v4),
         IpAddr::V6(v6) => is_global_ipv6(v6),
+    }
+}
+
+/// Returns `true` if a DNS-resolved `ip` for an already-validated public hostname is globally
+/// routable.
+///
+/// Matches [`is_global_ip`] plus RFC 6052 Well-Known NAT64 (`64:ff9b::/96`) when the embedded
+/// 32-bit IPv4 address is itself globally routable, so IPv4-only hosts work on IPv6-only/DNS64
+/// mobile networks while keeping private/loopback/link-local embedded IPv4 targets and raw
+/// `[64:ff9b::...]` URL literals blocked.
+#[must_use]
+pub const fn is_global_resolved_ip(ip: IpAddr) -> bool {
+    if is_global_ip(ip) {
+        return true;
+    }
+    match ip {
+        IpAddr::V4(_) => false,
+        IpAddr::V6(v6) => match nat64_well_known_embedded_ipv4(v6) {
+            Some(v4) => is_global_ipv4(v4),
+            None => false,
+        },
     }
 }
 
@@ -562,14 +592,23 @@ const fn is_disallowed_server_ipv6(v6: Ipv6Addr) -> bool {
         return is_disallowed_server_ipv4(v4);
     }
     let s = v6.segments();
+    if s[0] == 0x0064 && s[1] == 0xff9b {
+        // Allow only RFC 6052 Well-Known NAT64 (`64:ff9b::/96`) embedding a globally routable
+        // IPv4 address (so public IPv4-only self-hosted servers work on IPv6-only/DNS64 mobile
+        // networks). Block RFC 8215 Local-Use NAT64 (`64:ff9b:1::/48`) and non-global embedded
+        // IPv4 targets.
+        return match nat64_well_known_embedded_ipv4(v6) {
+            Some(v4) => !is_global_ipv4(v4),
+            None => true,
+        };
+    }
     // Reject link-local (`fe80::/10`), deprecated site-local (`fec0::/10`), deprecated
-    // IPv4-compatible (`::/96`), SIIT (`::ffff:0:0:0/96`, RFC 2765), NAT64 well-known
-    // (`64:ff9b::/96`, RFC 6052), Teredo (`2001:0::/32`, RFC 4380), and 6to4 (`2002::/16`,
-    // RFC 3056) while allowing ULA (`fc00::/7`) and global IPv6 servers.
+    // IPv4-compatible (`::/96`), SIIT (`::ffff:0:0:0/96`, RFC 2765), Teredo (`2001:0::/32`,
+    // RFC 4380), and 6to4 (`2002::/16`, RFC 3056) while allowing ULA (`fc00::/7`) and global
+    // IPv6 servers.
     (s[0] & 0xffc0) == 0xfe80
         || (s[0] & 0xffc0) == 0xfec0
         || matches!(s, [0, 0, 0, 0, 0 | 0xffff, 0, _, _])
-        || matches!(s, [0x0064, 0xff9b, 0, 0, 0, 0, _, _])
         || (s[0] == 0x2001 && s[1] == 0x0000)
         || s[0] == 0x2002
 }
@@ -577,8 +616,9 @@ const fn is_disallowed_server_ipv6(v6: Ipv6Addr) -> bool {
 /// Returns `true` when `ip` is disallowed as a resolved self-hosted Roche server endpoint address.
 ///
 /// Rejects loopback, unspecified, link-local, deprecated site-local, multicast, reserved, `::/96`,
-/// SIIT `::ffff:0:0:0/96`, NAT64 well-known `64:ff9b::/96`, Teredo `2001:0::/32`, 6to4
-/// `2002::/16`, and IPv4-mapped disallowed IPv4 targets while permitting global, RFC 1918 LAN,
+/// SIIT `::ffff:0:0:0/96`, local-use NAT64 `64:ff9b:1::/48`, NAT64 `64:ff9b::/96` embedding
+/// non-global IPv4, Teredo `2001:0::/32`, 6to4 `2002::/16`, and IPv4-mapped disallowed IPv4
+/// targets while permitting global, NAT64 `64:ff9b::/96` embedding global IPv4, RFC 1918 LAN,
 /// Tailscale CGNAT, and IPv6 ULA server addresses.
 #[must_use]
 const fn is_disallowed_server_ip(ip: IpAddr) -> bool {
@@ -601,6 +641,15 @@ fn decode_ip_bytes(bytes: &[u8]) -> Option<IpAddr> {
 #[must_use]
 pub fn is_global_ip_bytes(bytes: &[u8]) -> bool {
     decode_ip_bytes(bytes).is_some_and(is_global_ip)
+}
+
+/// Returns `true` when raw IP octets represent a globally routable DNS-resolved IP address.
+///
+/// Matches [`is_global_ip_bytes`] plus RFC 6052 `64:ff9b::/96` NAT64 addresses whose embedded
+/// IPv4 address is globally routable.
+#[must_use]
+pub fn is_global_resolved_ip_bytes(bytes: &[u8]) -> bool {
+    decode_ip_bytes(bytes).is_some_and(is_global_resolved_ip)
 }
 
 /// Returns `true` when raw 4-byte IPv4 or 16-byte IPv6 octets represent a disallowed server
@@ -1191,6 +1240,7 @@ mod tests {
             "fd7a:115c:a1e0::1",
             "::ffff:192.168.1.50",
             "::ffff:93.184.216.34",
+            "64:ff9b::93.184.216.34",
         ] {
             let ip: IpAddr = allowed.parse().expect("valid test ip");
             assert!(!is_disallowed_server_ip(ip), "expected allowed server IP: {allowed}");
@@ -1225,6 +1275,10 @@ mod tests {
             "feff::1",
             "64:ff9b::127.0.0.1",
             "64:ff9b::192.0.2.1",
+            "64:ff9b::10.0.0.1",
+            "64:ff9b:1::127.0.0.1",
+            "64:ff9b:1::169.254.169.254",
+            "64:ff9b:1::93.184.216.34",
             "2001:0::1",
             "2001:0:ffff::1",
             "2002::1",
@@ -1372,5 +1426,44 @@ mod tests {
         assert!(!is_global_ip_bytes(&Ipv6Addr::LOCALHOST.octets()));
         assert!(!is_global_ip_bytes(&[1, 2, 3]));
         assert!(!is_global_ip_bytes(&[]));
+    }
+
+    #[test]
+    fn test_is_global_resolved_ip_allows_nat64_public_ipv4_and_blocks_private_nat64() {
+        // Well-known NAT64 (64:ff9b::/96) embedding public IPv4 is allowed for DNS resolution,
+        // while strict `is_global_ip` still rejects raw NAT64 literals.
+        for allowed in ["64:ff9b::93.184.216.34", "64:ff9b::1.2.3.4", "64:ff9b::3.226.15.8"] {
+            let ip: IpAddr = allowed.parse().expect("valid test ip");
+            assert!(!is_global_ip(ip), "raw URL literal must remain blocked: {allowed}");
+            assert!(is_global_resolved_ip(ip), "DNS NAT64 public IPv4 should pass: {allowed}");
+            let IpAddr::V6(v6) = ip else { unreachable!() };
+            assert!(is_global_resolved_ip_bytes(&v6.octets()));
+        }
+
+        // Well-known NAT64 embedding non-global IPv4 and local-use NAT64 (64:ff9b:1::/48)
+        // must remain strictly blocked even for DNS resolution.
+        for blocked in [
+            "64:ff9b::0.0.0.0",
+            "64:ff9b::10.0.0.1",
+            "64:ff9b::100.64.0.1",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b::169.254.169.254",
+            "64:ff9b::172.16.0.1",
+            "64:ff9b::192.0.2.1",
+            "64:ff9b::192.168.1.1",
+            "64:ff9b::224.0.0.1",
+            "64:ff9b:1::93.184.216.34",
+            "64:ff9b:0:1::93.184.216.34",
+            "64:ff9b:ffff:ffff::93.184.216.34",
+        ] {
+            let ip: IpAddr = blocked.parse().expect("valid test ip");
+            assert!(!is_global_resolved_ip(ip), "unsafe NAT64 must remain blocked: {blocked}");
+            let IpAddr::V6(v6) = ip else { unreachable!() };
+            assert!(!is_global_resolved_ip_bytes(&v6.octets()));
+        }
+
+        assert!(is_global_resolved_ip_bytes(&[93, 184, 216, 34]));
+        assert!(!is_global_resolved_ip_bytes(&[127, 0, 0, 1]));
+        assert!(!is_global_resolved_ip_bytes(&[]));
     }
 }

@@ -56,6 +56,8 @@ import com.grayvines.roche.data.local.setItemReadProgress
 import com.grayvines.roche.data.local.setItemStatusAndReadAt
 import com.grayvines.roche.data.local.upsertTag
 import com.grayvines.roche.media.OfflineCacheManager
+import com.grayvines.roche.media.OfflineCacheResult
+import com.grayvines.roche.media.OfflineDownloadProgress
 import com.grayvines.roche.media.resolveCachedAudioFile
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.FeedItem
@@ -83,6 +85,12 @@ internal constructor(
     private val dao = database.dao()
 
     val inFlightOfflineEntryIds: StateFlow<Set<String>> = offlineCacheManager.inFlightEntryIds
+
+    val offlineDownloadProgressByEntryId: StateFlow<Map<String, OfflineDownloadProgress>> =
+        offlineCacheManager.downloadProgressByEntryId
+
+    internal fun isOfflineDownloadInFlight(itemId: String): Boolean =
+        offlineCacheManager.isInFlight(itemId)
 
     internal suspend fun loadInboxEntry(entryId: String): InboxEntry? =
         withContext(dispatchers.default) {
@@ -317,25 +325,47 @@ internal constructor(
         }
 
     suspend fun toggleOfflineCache(itemId: String): Boolean =
+        toggleOfflineCacheDetailed(itemId).isCached
+
+    internal suspend fun toggleOfflineCacheDetailed(itemId: String): OfflineCacheResult =
         withContext(dispatchers.default) {
             val current = dao.getItemStateById(itemId)
             if (current == null) {
-                false
+                OfflineCacheResult(isCached = false)
             } else {
-                val cached =
-                    offlineCacheManager.setOfflineCacheState(
+                val targetEnabled = !current.isCachedOffline
+                val result =
+                    offlineCacheManager.setOfflineCacheStateDetailed(
                         itemId = itemId,
-                        enabled = !current.isCachedOffline,
+                        enabled = targetEnabled,
                     )
-                mutationNotifier.notifyLocalMutation()
-                cached
+                if (result.isCached != current.isCachedOffline) {
+                    mutationNotifier.notifyLocalMutation()
+                }
+                result
             }
         }
 
     suspend fun cacheEntryOffline(itemId: String): Boolean =
+        cacheEntryOfflineDetailed(itemId).isCached
+
+    internal suspend fun cacheEntryOfflineDetailed(itemId: String): OfflineCacheResult =
         withContext(dispatchers.default) {
-            offlineCacheManager.setOfflineCacheState(itemId = itemId, enabled = true).also {
-                mutationNotifier.notifyLocalMutation()
+            offlineCacheManager
+                .setOfflineCacheStateDetailed(itemId = itemId, enabled = true)
+                .also { result ->
+                    if (result.isCached) {
+                        mutationNotifier.notifyLocalMutation()
+                    }
+                }
+        }
+
+    suspend fun cancelOfflineDownload(itemId: String): Boolean =
+        withContext(dispatchers.default) {
+            offlineCacheManager.cancelInFlightDownload(itemId).also { cancelled ->
+                if (cancelled) {
+                    mutationNotifier.notifyLocalMutation()
+                }
             }
         }
 

@@ -178,6 +178,16 @@ fun SkipNextIcon(
     RocheVectorIcon(R.drawable.ic_skip_next, tint = tint, modifier = modifier, size = size)
 }
 
+/** Speedometer gauge icon for playback speed controls. */
+@Composable
+internal fun SpeedometerIcon(
+    tint: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 20.dp,
+) {
+    RocheVectorIcon(R.drawable.ic_speedometer, tint = tint, modifier = modifier, size = size)
+}
+
 /** Three-dot horizontal overflow (`•••`) icon for quiet toolbar menus. */
 @Composable
 fun MoreDotsIcon(

@@ -2,34 +2,25 @@ package com.grayvines.roche.playback.cast
 
 import androidx.media3.common.MediaItem
 import com.grayvines.roche.core.isHttpOrHttpsUrl
-import com.grayvines.roche.data.remote.PublicUrlValidator
-import java.net.URI
+import com.grayvines.roche.data.remote.validatePublicHttpTarget
 import java.util.Locale
 
 internal const val EXTRA_CAST_REMOTE_AUDIO_URL = "com.grayvines.roche.cast.REMOTE_AUDIO_URL"
 internal const val EXTRA_CAST_PUBLIC_ARTWORK_URL = "com.grayvines.roche.cast.PUBLIC_ARTWORK_URL"
 
 internal object CastAudioSourceResolver {
-    fun isValidPublicCastUrl(rawUrl: String?): Boolean {
-        val trimmed = rawUrl?.trim().orEmpty()
-        if (trimmed.isEmpty() || !isHttpOrHttpsUrl(trimmed)) return false
-        return runCatching {
-                PublicUrlValidator.ensurePublicUrlSyntax(trimmed)
-                val parsed = URI.create(trimmed.replace(" ", "%20"))
-                val scheme = parsed.scheme?.lowercase(Locale.ROOT)
-                (scheme == "https" || scheme == "http") && !parsed.host.isNullOrBlank()
-            }
-            .getOrDefault(false)
+    fun canonicalizePublicCastUrl(rawUrl: String?): String? {
+        if (rawUrl.isNullOrBlank() || !isHttpOrHttpsUrl(rawUrl.trim())) return null
+        return runCatching { validatePublicHttpTarget(rawUrl).canonicalUrl }.getOrNull()
     }
 
-    fun resolvePublicAudioUrl(remoteAudioUrl: String?, fallbackSource: String?): String? {
-        val preferred = remoteAudioUrl?.trim()?.takeIf(::isValidPublicCastUrl)
-        if (preferred != null) return preferred
-        return fallbackSource?.trim()?.takeIf(::isValidPublicCastUrl)
-    }
+    fun isValidPublicCastUrl(rawUrl: String?): Boolean = canonicalizePublicCastUrl(rawUrl) != null
+
+    fun resolvePublicAudioUrl(remoteAudioUrl: String?, fallbackSource: String?): String? =
+        canonicalizePublicCastUrl(remoteAudioUrl) ?: canonicalizePublicCastUrl(fallbackSource)
 
     fun resolvePublicArtworkUrl(artworkUrl: String?): String? =
-        artworkUrl?.trim()?.takeIf(::isValidPublicCastUrl)
+        canonicalizePublicCastUrl(artworkUrl)
 
     fun resolveMediaItemCastUrl(mediaItem: MediaItem): String? {
         val extraUrl =

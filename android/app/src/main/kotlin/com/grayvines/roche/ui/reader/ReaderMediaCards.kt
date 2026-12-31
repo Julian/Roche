@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -51,6 +50,7 @@ import com.grayvines.roche.core.formatAudioDurationEstimate
 import com.grayvines.roche.core.isArxivPaperUrl
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.media.OfflineDownloadProgress
 import com.grayvines.roche.media.RocheImageModel
 import com.grayvines.roche.media.TARGET_INLINE_IMAGE_PX
 import com.grayvines.roche.media.buildEntryImageModels
@@ -60,6 +60,9 @@ import com.grayvines.roche.playback.PodcastPlayerState
 import com.grayvines.roche.playback.smarttube.shouldCastVideoToSmartTube
 import com.grayvines.roche.ui.components.DeArrowToggleButton
 import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.OfflineDownloadCancelPill
+import com.grayvines.roche.ui.components.OfflineDownloadLinearBar
+import com.grayvines.roche.ui.components.OfflineDownloadRingIndicator
 import com.grayvines.roche.ui.components.PlayPauseIcon
 import com.grayvines.roche.ui.components.PodcastArtworkBox
 import com.grayvines.roche.ui.components.RocheActionPillVisual
@@ -67,6 +70,8 @@ import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheHairlineDivider
 import com.grayvines.roche.ui.components.RocheInlineActionCue
 import com.grayvines.roche.ui.components.RocheSurfaceCard
+import com.grayvines.roche.ui.components.formatCompactDownloadActionLabel
+import com.grayvines.roche.ui.components.formatOfflineDownloadStatusLabel
 import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.rememberFallbackImagePainter
 import com.grayvines.roche.ui.theme.LocalRocheColors
@@ -370,6 +375,8 @@ internal fun ReaderUncachedPdfCard(
     onDownloadPdf: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
+    downloadProgress: OfflineDownloadProgress? = null,
+    onCancelDownloadPdf: (() -> Unit)? = null,
     canFetchFullPaper: Boolean = false,
     onFetchFullPaper: (() -> Unit)? = null,
 ) {
@@ -378,7 +385,9 @@ internal fun ReaderUncachedPdfCard(
         Column(modifier = Modifier.fillMaxWidth()) {
             ReaderUncachedPdfDownloadArea(
                 isDownloading = isDownloading,
+                downloadProgress = downloadProgress,
                 onDownloadPdf = onDownloadPdf,
+                onCancelDownloadPdf = onCancelDownloadPdf,
             )
             if (canFetchFullPaper && onFetchFullPaper != null) {
                 HorizontalDivider(color = colors.border, thickness = 1.dp)
@@ -437,7 +446,9 @@ private fun ReaderUncachedPdfLinkRow(
 @Composable
 private fun ReaderUncachedPdfDownloadArea(
     isDownloading: Boolean,
+    downloadProgress: OfflineDownloadProgress?,
     onDownloadPdf: () -> Unit,
+    onCancelDownloadPdf: (() -> Unit)?,
 ) {
     val colors = LocalRocheColors.current
     val clickMod =
@@ -461,35 +472,66 @@ private fun ReaderUncachedPdfDownloadArea(
             fontSize = 13.5.sp,
             lineHeight = 19.sp,
         )
-        ReaderUncachedPdfActionPill(isDownloading = isDownloading)
+        ReaderUncachedPdfActionPill(
+            isDownloading = isDownloading,
+            downloadProgress = downloadProgress,
+            onCancelDownloadPdf = onCancelDownloadPdf,
+        )
     }
 }
 
 @Composable
-private fun ReaderUncachedPdfActionPill(isDownloading: Boolean) {
+private fun ReaderUncachedPdfActionPill(
+    isDownloading: Boolean,
+    downloadProgress: OfflineDownloadProgress?,
+    onCancelDownloadPdf: (() -> Unit)?,
+) {
     val colors = LocalRocheColors.current
     if (isDownloading) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        val statusLabel =
+            formatOfflineDownloadStatusLabel(progress = downloadProgress, verb = "Downloading PDF")
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier =
-                Modifier.clip(RocheShapes.Control)
-                    .background(colors.accentBlueFilled.copy(alpha = 0.22f))
-                    .border(1.dp, colors.accentBlue, RocheShapes.Control)
+                Modifier.fillMaxWidth()
+                    .clip(RocheShapes.Control)
+                    .background(colors.accentBlueFilled.copy(alpha = 0.14f))
+                    .border(1.dp, colors.accentBlue.copy(alpha = 0.45f), RocheShapes.Control)
                     .padding(horizontal = 12.dp, vertical = 10.dp)
                     .testTag("reader_downloading_pdf_indicator"),
         ) {
-            CircularProgressIndicator(
-                color = colors.accentBlue,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(14.dp),
-            )
-            Text(
-                text = "Downloading PDF…",
-                color = colors.textPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                OfflineDownloadRingIndicator(
+                    progress = downloadProgress,
+                    size = 14.dp,
+                    strokeWidth = 2.dp,
+                )
+                Text(
+                    text = statusLabel,
+                    color = colors.textPrimary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (onCancelDownloadPdf != null) {
+                    HeaderActionButton(
+                        label = "Cancel",
+                        contentDescription = "Cancel PDF download",
+                        style = RocheButtonStyle.SECONDARY,
+                        horizontalPadding = 10.dp,
+                        onClick = onCancelDownloadPdf,
+                        modifier = Modifier.testTag("reader_cancel_pdf_download_btn"),
+                    )
+                }
+            }
+            OfflineDownloadLinearBar(progress = downloadProgress)
         }
     } else {
         RocheActionPillVisual(
@@ -512,6 +554,8 @@ internal fun ReaderAudioPlayerCard(
     onPlayNext: () -> Unit,
     onToggleAudioUpNext: () -> Unit,
     modifier: Modifier = Modifier,
+    downloadProgress: OfflineDownloadProgress? = null,
+    onCancelOffline: (() -> Unit)? = null,
     transcriptUrl: String? = null,
     onOpenExternalUrl: (String) -> Unit = {},
 ) {
@@ -538,11 +582,13 @@ internal fun ReaderAudioPlayerCard(
                     canQueueAudio = canQueueAudio,
                     isInAudioUpNext = isInAudioUpNext,
                     isDownloadingOffline = isDownloadingOffline,
+                    downloadProgress = downloadProgress,
                     isCachedOffline = entry.isCachedOffline,
                     transcriptUrl = transcriptUrl,
                     onPlayNext = onPlayNext,
                     onToggleAudioUpNext = onToggleAudioUpNext,
                     onToggleOffline = onToggleOffline,
+                    onCancelOffline = onCancelOffline,
                     onOpenExternalUrl = onOpenExternalUrl,
                 )
             }
@@ -637,11 +683,13 @@ private fun ReaderAudioQueueActionStrip(
     canQueueAudio: Boolean,
     isInAudioUpNext: Boolean,
     isDownloadingOffline: Boolean,
+    downloadProgress: OfflineDownloadProgress?,
     isCachedOffline: Boolean,
     transcriptUrl: String?,
     onPlayNext: () -> Unit,
     onToggleAudioUpNext: () -> Unit,
     onToggleOffline: () -> Unit,
+    onCancelOffline: (() -> Unit)?,
     onOpenExternalUrl: (String) -> Unit,
 ) {
     FlowRow(
@@ -667,8 +715,10 @@ private fun ReaderAudioQueueActionStrip(
         }
         ReaderAudioOfflineActionChip(
             isDownloadingOffline = isDownloadingOffline,
+            downloadProgress = downloadProgress,
             isCachedOffline = isCachedOffline,
             onToggleOffline = onToggleOffline,
+            onCancelOffline = onCancelOffline,
         )
         if (transcriptUrl != null) {
             HeaderActionButton(
@@ -702,17 +752,15 @@ private fun ReaderAudioUpNextChip(
 @Composable
 private fun ReaderAudioOfflineActionChip(
     isDownloadingOffline: Boolean,
+    downloadProgress: OfflineDownloadProgress?,
     isCachedOffline: Boolean,
     onToggleOffline: () -> Unit,
+    onCancelOffline: (() -> Unit)?,
 ) {
-    val colors = LocalRocheColors.current
     if (isDownloadingOffline) {
-        Text(
-            text = "Saving…",
-            color = colors.textMuted,
-            fontSize = 11.5.sp,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 4.dp).testTag("reader_audio_saving_indicator"),
+        ReaderAudioDownloadingChip(
+            downloadProgress = downloadProgress,
+            onCancelOffline = onCancelOffline,
         )
     } else if (!isCachedOffline) {
         HeaderActionButton(
@@ -723,6 +771,24 @@ private fun ReaderAudioOfflineActionChip(
             modifier = Modifier.testTag("reader_audio_offline_btn"),
         )
     }
+}
+
+@Composable
+private fun ReaderAudioDownloadingChip(
+    downloadProgress: OfflineDownloadProgress?,
+    onCancelOffline: (() -> Unit)?,
+) {
+    OfflineDownloadCancelPill(
+        progress = downloadProgress,
+        label = formatCompactDownloadActionLabel(downloadProgress),
+        onCancel = onCancelOffline,
+        shape = RocheShapes.Control,
+        horizontalPadding = 10.dp,
+        verticalPadding = 6.dp,
+        minVisualHeight = 34.dp,
+        spacing = 6.dp,
+        modifier = Modifier.testTag("reader_audio_saving_indicator"),
+    )
 }
 
 private fun resolveReaderAudioSubtitle(

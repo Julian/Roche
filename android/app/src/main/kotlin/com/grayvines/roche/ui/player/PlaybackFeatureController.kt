@@ -204,7 +204,7 @@ internal class PlaybackFeatureController(
         openFullscreen: Boolean,
         toggleIfCurrent: Boolean = !openFullscreen,
         forceReload: Boolean = false,
-    ) {
+    ): Boolean =
         playbackOrchestrator.playAudioEntry(
             playerController = playerController,
             entryId = entryId,
@@ -218,9 +218,20 @@ internal class PlaybackFeatureController(
                 }
             },
         )
-    }
 
     private suspend fun performTogglePlayPause() {
+        val current = playerController.state.value
+        val entryId = current.currentEntryId
+        if (entryId != null && !current.isPlaying) {
+            val handled =
+                playAudioEntryInternal(
+                    entryId = entryId,
+                    openFullscreen = false,
+                    toggleIfCurrent = false,
+                    forceReload = playerController.isBackendFailed,
+                )
+            if (handled) return
+        }
         val smartRewind = settingsRepository.settings.first().smartRewindEnabled
         playerController.togglePlayPause(smartRewindEnabled = smartRewind)
     }

@@ -13,6 +13,7 @@ import com.grayvines.roche.data.catalog.DiaryEntryItem
 import com.grayvines.roche.data.feeds.YoutubeBackfillCursor
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.sync.SyncProgressState
+import com.grayvines.roche.media.OfflineDownloadProgress
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.FeedLinksOverviewState
@@ -114,6 +115,7 @@ data class InboxUiState(
     val isManualRefreshing: Boolean = false,
     val isSyncing: Boolean = false,
     val inFlightOfflineEntryIds: Set<String> = emptySet(),
+    val offlineDownloadProgressByEntryId: Map<String, OfflineDownloadProgress> = emptyMap(),
     val refreshingFeedIds: Set<String> = emptySet(),
     val backfillingFeedId: String? = null,
     val feedBackfillCursors: Map<String, YoutubeBackfillCursor> = emptyMap(),
@@ -177,6 +179,7 @@ data class StarredUiState(
     val readableEntryIds: Set<String> = entryById.keys,
     val subscribedFeedIds: Set<String> = emptySet(),
     val inFlightOfflineEntryIds: Set<String> = emptySet(),
+    val offlineDownloadProgressByEntryId: Map<String, OfflineDownloadProgress> = emptyMap(),
     val isManualRefreshing: Boolean = false,
     val settings: Settings = Settings(),
 )
@@ -201,6 +204,7 @@ data class OfflineUiState(
     val offlineBytesByEntryId: Map<String, Long> = emptyMap(),
     val totalOfflineCacheBytes: Long = 0L,
     val inFlightOfflineEntryIds: Set<String> = emptySet(),
+    val offlineDownloadProgressByEntryId: Map<String, OfflineDownloadProgress> = emptyMap(),
     val isManualRefreshing: Boolean = false,
     val settings: Settings = Settings(),
 )
@@ -224,6 +228,7 @@ data class ModalUiState(
     val boardPaginationByBoardId: Map<String, BoardPaginationState> = emptyMap(),
     val refreshingBoardIds: Set<String> = emptySet(),
     val inFlightOfflineEntryIds: Set<String> = emptySet(),
+    val offlineDownloadProgressByEntryId: Map<String, OfflineDownloadProgress> = emptyMap(),
     val audioQueueEntryIds: List<String> = emptyList(),
     val backfillingFeedId: String? = null,
     val feedBackfillCursors: Map<String, YoutubeBackfillCursor> = emptyMap(),

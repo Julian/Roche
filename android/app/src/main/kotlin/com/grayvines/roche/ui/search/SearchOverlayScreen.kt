@@ -1049,6 +1049,7 @@ private fun SearchInboxMatchRow(
         swipeToArchiveEnabled = state.settings.swipeToArchive,
         isCompactWidth = isCompactWidth,
         isDownloadingOffline = entry.id in state.inFlightOfflineEntryIds,
+        downloadProgress = state.offlineDownloadProgressByEntryId[entry.id],
         isPlayingAudio = playingEntryId == entry.id,
         isQueuedNextAudio = nextQueuedAudioEntryId == entry.id && playingEntryId != entry.id,
         onOpen = openEntry,
@@ -1056,6 +1057,7 @@ private fun SearchInboxMatchRow(
         onToggleStar = { onAction(MainAction.ToggleStar(entry.id)) },
         onToggleArchive = { onAction(MainAction.ToggleArchive(entry)) },
         onDownloadOffline = { onAction(MainAction.ToggleOfflineCache(entry.id)) },
+        onCancelDownloadOffline = { onAction(MainAction.CancelOfflineDownload(entry.id)) },
         onPlayAudio = { onAction(MainAction.PlayAudioEntry(entry.id, openFullscreen = false)) },
     )
     val ftsSnippet = state.workspaceSearch.snippetsByEntryId[entry.id]
