@@ -15,6 +15,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.grayvines.roche.core.isCanonicalFileWithinDirs
 import com.grayvines.roche.core.isHttpOrHttpsUrl
@@ -32,8 +33,6 @@ import java.io.File
 import java.net.URI
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -41,8 +40,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
 internal fun isSafeAudioPlaybackSource(
@@ -193,7 +192,6 @@ internal constructor(
     private val customClientConnector:
         ((onDisconnected: () -> Unit) -> ListenableFuture<Media3SessionClient>)? =
         null,
-    private val callbackExecutor: Executor? = null,
 ) : AudioPlayerBackend {
     private val parentJob: Job? = parentScope?.coroutineContext?.get(Job)
     private val scopeLock = Any()
@@ -244,7 +242,6 @@ internal constructor(
         mainDispatcher = Dispatchers.Main.immediate,
         uriResolver = ::defaultPlaybackUri,
         customClientConnector = null,
-        callbackExecutor = context.applicationContext.mainExecutor,
     )
 
     override fun bindListener(listener: AudioBackendListener?) {
@@ -483,7 +480,7 @@ internal constructor(
             val future = client?.sendCastBridgeCommand(command)
             if (future != null) {
                 runSuspendCatching {
-                        awaitListenableFuture(future, callbackExecutor ?: Executor(Runnable::run))
+                        future.await()
                         Unit
                     }
                     .getOrDefault(Unit)
@@ -553,12 +550,10 @@ internal constructor(
     private suspend fun connectNewClientOnMain(): Media3SessionClient? {
         val future = getOrStartClientFutureOnMain() ?: return null
         val client = runCatching {
-            awaitListenableFuture(future, callbackExecutor ?: Executor(Runnable::run))
+            Futures.nonCancellationPropagating(future).await()
         }
             .getOrElse { err ->
-                if (clientFuture === future) {
-                    clientFuture = null
-                }
+                handleClientConnectFailureOnMain(future)
                 throw err
             }
         return if (clientFuture !== future) {
@@ -571,6 +566,18 @@ internal constructor(
                 client.player.addListener(playerListener)
             }
             client
+        }
+    }
+
+    private fun handleClientConnectFailureOnMain(future: ListenableFuture<Media3SessionClient>) {
+        if (clientFuture !== future) return
+        val parentCancelled = parentJob?.isCancelled == true
+        val futureFailedOrCancelled =
+            future.isCancelled || future.isDone && runCatching { future.get() }.isFailure
+        if (parentCancelled) {
+            disconnectClientOnMain()
+        } else if (futureFailedOrCancelled) {
+            clientFuture = null
         }
     }
 
@@ -867,29 +874,6 @@ private class AdaptingControllerFuture(private val delegate: ListenableFuture<Me
 
     override fun addListener(listener: Runnable, executor: Executor) {
         delegate.addListener(listener, executor)
-    }
-}
-
-internal suspend fun <T> awaitListenableFuture(
-    future: ListenableFuture<T>,
-    executor: Executor,
-): T {
-    if (future.isDone) {
-        return future.get()
-    }
-    return suspendCancellableCoroutine { cont ->
-        future.addListener(
-            {
-                runCatching { future.get() }
-                    .onSuccess { if (cont.isActive) cont.resume(it) }
-                    .onFailure { err ->
-                        if (cont.isActive) {
-                            cont.resumeWithException(err.cause ?: err)
-                        }
-                    }
-            },
-            executor,
-        )
     }
 }
 

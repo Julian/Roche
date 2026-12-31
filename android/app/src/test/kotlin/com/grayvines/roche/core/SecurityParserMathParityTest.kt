@@ -1,7 +1,6 @@
 package com.grayvines.roche.core
 
 import com.grayvines.roche.data.feeds.LocalFeedPoller
-import com.grayvines.roche.data.feeds.MAX_PARSED_FEED_ENTRIES
 import com.grayvines.roche.data.feeds.extractWebPageSnapshot
 import com.grayvines.roche.reader.parseHtmlArticleDocument
 import com.grayvines.roche.reader.sanitizeRocheHtml
@@ -120,8 +119,9 @@ class SecurityParserMathParityTest {
     }
 
     @Test
-    fun `LocalFeedPoller caps parsed RSS and Atom entries at MAX_PARSED_FEED_ENTRIES`() {
-        val total = MAX_PARSED_FEED_ENTRIES + 50
+    fun `LocalFeedPoller caps parsed RSS and Atom entries at 1000`() {
+        val maxEntries = 1_000
+        val total = maxEntries + 50
         val rssXml = buildString {
             append("""<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel>""")
             append("<title>Huge Feed</title>")
@@ -131,7 +131,7 @@ class SecurityParserMathParityTest {
             append("</channel></rss>")
         }
         val rssBatch = LocalFeedPoller.parseFeedXml(rssXml, "https://example.com/rss.xml", "rss")
-        assertEquals(MAX_PARSED_FEED_ENTRIES, rssBatch.items.size)
+        assertEquals(maxEntries, rssBatch.items.size)
         assertEquals("Item 0", rssBatch.items.first().title)
 
         val atomXml = buildString {
@@ -144,7 +144,7 @@ class SecurityParserMathParityTest {
             append("</feed>")
         }
         val atomBatch = LocalFeedPoller.parseFeedXml(atomXml, "https://example.com/atom.xml", "rss")
-        assertEquals(MAX_PARSED_FEED_ENTRIES, atomBatch.items.size)
+        assertEquals(maxEntries, atomBatch.items.size)
         assertEquals("Atom 0", atomBatch.items.first().title)
     }
 

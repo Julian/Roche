@@ -54,19 +54,6 @@ internal suspend fun RocheDao.upsertTag(
     }
 }
 
-internal suspend fun RocheDao.upsertTags(
-    tags: List<TagRow>,
-    markDirty: Boolean = false,
-    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
-) {
-    if (tags.isEmpty()) return
-    executeInTransaction {
-        for (tag in tags) {
-            upsertTag(tag, markDirty = markDirty, nodeId = nodeId)
-        }
-    }
-}
-
 internal suspend fun RocheDao.insertItemTag(
     itemTag: ItemTagRow,
     markDirty: Boolean = false,
@@ -97,19 +84,6 @@ internal suspend fun RocheDao.insertItemTag(
             isLocalDirty = markDirty,
         )
     )
-}
-
-internal suspend fun RocheDao.insertItemTags(
-    itemTags: List<ItemTagRow>,
-    markDirty: Boolean = false,
-    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
-) {
-    if (itemTags.isEmpty()) return
-    executeInTransaction {
-        for (it in itemTags) {
-            insertItemTag(it, markDirty = markDirty, nodeId = nodeId)
-        }
-    }
 }
 
 internal suspend fun RocheDao.removeItemTag(

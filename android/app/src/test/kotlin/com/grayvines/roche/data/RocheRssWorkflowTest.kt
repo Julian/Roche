@@ -452,7 +452,7 @@ class RocheRssWorkflowTest {
                         titleOverride = null,
                     )
                     .getOrThrow()
-            assertTrue(subResult.isFeed)
+            assertEquals(SavedResourceKind.FEED, subResult.kind)
             assertEquals("Systems Engineering Blog", subResult.title)
 
             val offlineEntries = peerRepo.loadTestWorkspaceSnapshot().entries
@@ -1044,7 +1044,7 @@ class RocheRssWorkflowTest {
             val result = discRepo.feeds.discoverAndSubscribeFeed("systems.example.com").getOrThrow()
             assertTrue(sawSyncActiveDuringFetch.get())
             assertFalse(discRepo.sync.isSyncActive.value)
-            assertTrue(result.isFeed)
+            assertEquals(SavedResourceKind.FEED, result.kind)
             assertEquals("Systems Notes", result.title)
             assertEquals(1, rssFetches)
 

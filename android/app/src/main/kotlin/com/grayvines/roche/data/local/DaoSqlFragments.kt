@@ -814,13 +814,6 @@ internal const val LIVE_INBOX_IDS_CTE_BODY =
 
 internal const val LIVE_INBOX_IDS_CTE = "WITH $LIVE_INBOX_IDS_CTE_BODY "
 
-internal const val INBOX_CTE_FROM_WHERE =
-    "FROM live_inbox_ids l " +
-        "CROSS JOIN entries e ON e.id = l.id " +
-        "LEFT JOIN entry_state es ON es.entryId = e.id " +
-        "LEFT JOIN entry_content ec ON ec.entryId = e.id " +
-        "WHERE +e.mergedIntoId IS NULL AND COALESCE(es.inboxState, 'none') != 'deleted'"
-
 private const val INBOX_COMMON_LEAD_COLUMNS =
     "SELECT e.id AS id, " +
         "$FEED_ID_SUBQUERY AS feedId, " +

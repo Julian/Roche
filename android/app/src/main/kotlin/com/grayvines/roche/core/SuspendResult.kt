@@ -23,8 +23,3 @@ internal inline fun <T> runSuspendCatching(block: () -> T): Result<T> =
 internal inline fun runCatchingIgnoring(block: () -> Unit) {
     if (runSuspendCatching(block).isFailure) return
 }
-
-/** Rethrows any failure inside this [Result] without returning a value. */
-internal fun Result<*>.throwIfFailure() {
-    exceptionOrNull()?.let { throw it }
-}

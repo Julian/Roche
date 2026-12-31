@@ -1,23 +1,19 @@
 package com.grayvines.roche.ui.components
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -95,44 +91,6 @@ private fun ViewModeOptionIcon(
     when (mode) {
         DisplayViewMode.LIST -> ListViewIcon(tint = tint, size = size)
         DisplayViewMode.GRID -> GridViewIcon(tint = tint, size = size)
-    }
-}
-
-/**
- * Compact filter-strip row pinning an optional trailing action (e.g., [ViewModeMenuButton]) at the
- * right edge while horizontally scrolling tabs in `weight(1f)` on the left.
- */
-@Composable
-internal fun RocheFilterStripRow(
-    modifier: Modifier = Modifier,
-    topPadding: Dp = 0.dp,
-    bottomPadding: Dp = 0.dp,
-    startPadding: Dp = 10.dp,
-    endPadding: Dp? = null,
-    scrollState: ScrollState = rememberScrollState(),
-    trailingAction: (@Composable () -> Unit)? = null,
-    content: @Composable RowScope.() -> Unit,
-) {
-    val resolvedEndPadding = endPadding ?: if (trailingAction != null) 4.dp else 10.dp
-    Row(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .padding(
-                    start = startPadding,
-                    end = resolvedEndPadding,
-                    top = topPadding,
-                    bottom = bottomPadding,
-                ),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(
-            modifier = Modifier.weight(1f).horizontalScroll(scrollState),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            content = content,
-        )
-        trailingAction?.invoke()
     }
 }
 

@@ -16,6 +16,7 @@ import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.TagRow
 import com.grayvines.roche.data.local.insertItemTag
 import com.grayvines.roche.data.local.upsertFeed
+import com.grayvines.roche.data.local.upsertRebroadcastLink
 import com.grayvines.roche.data.local.upsertTag
 import java.io.File
 import kotlinx.coroutines.test.runTest

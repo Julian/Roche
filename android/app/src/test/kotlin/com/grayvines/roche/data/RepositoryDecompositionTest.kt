@@ -20,11 +20,6 @@ import com.grayvines.roche.model.EntryKind
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -32,7 +27,6 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
-import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -106,40 +100,6 @@ class RepositoryDecompositionTest {
         inbox.updateReadProgress("item-remote", progress = 0.99, syncRemote = true)
         assertEquals(3, probe.count)
         assertFalse(probe.observedLocked)
-    }
-
-    @Test
-    fun `subscribeFeedInBackground requires managed scope and runs on injected scope`() = runTest {
-        assertThrows(IllegalStateException::class.java) {
-            env.repository.feeds.subscribeFeedInBackground("https://example.com/feed.xml")
-        }
-
-        val managedScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        try {
-            val rssXml =
-                "<rss version=\"2.0\"><channel>" +
-                    "<title>Managed Scope Feed</title>" +
-                    "<link>https://example.com</link>" +
-                    "<item><title>Post</title><link>https://example.com/post</link></item>" +
-                    "</channel></rss>"
-            val repo =
-                mockRepository(
-                    database = env.database,
-                    settings = env.settings,
-                    transport = { HttpResponse(statusCode = 200, body = rssXml) },
-                    backgroundScope = managedScope,
-                )
-            val completed = CompletableDeferred<Result<SaveUrlResult>>()
-            repo.feeds.subscribeFeedInBackground(
-                inputUrl = "https://example.com/feed.xml",
-                onComplete = { completed.complete(it) },
-            )
-            val result = completed.await()
-            assertTrue(result.isSuccess)
-            assertEquals("Managed Scope Feed", result.getOrThrow().title)
-        } finally {
-            managedScope.cancel()
-        }
     }
 
     @Test

@@ -3,15 +3,10 @@
 package com.grayvines.roche.ui.player
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,10 +23,14 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,32 +43,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import com.grayvines.roche.core.sanitizePublicHttpUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.settings.Settings
@@ -109,6 +99,7 @@ import com.grayvines.roche.ui.theme.RocheShapes
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import sh.calvin.reorderable.ReorderableItem
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -743,67 +734,47 @@ private fun PlayerUpNextTabBody(
         }
         LazyColumn(
             state = listState,
-            userScrollEnabled = dragState.draggedEntryId == null,
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier.fillMaxWidth().testTag("player_up_next_list"),
         ) {
             itemsIndexed(items = displayEntries, key = { _, item -> item.id }) { index, item ->
-                val isDragging = dragState.draggedEntryId == item.id
-                AudioUpNextEpisodeRow(
-                    position = index + 1,
-                    entry = item,
-                    isActive = false,
-                    isAudioPlaying = false,
-                    canReorder = canReorder,
-                    canMoveUp = index > 0,
-                    canMoveDown = index < currentIds.lastIndex,
-                    isDragging = isDragging,
-                    dragState = dragState,
-                    rowTestTag = "player_up_next_row_${item.id}",
-                    moreTestTag = "player_up_next_more_${item.id}",
-                    onPlay = { onPlayEntry(item.id) },
-                    onMoveToTop = { onMoveToTop(item.id) },
-                    onMoveToEnd = { onMoveToEnd(item.id) },
-                    onMoveUp = { onReorderQueue(moveItemInList(currentIds, index, index - 1)) },
-                    onMoveDown = { onReorderQueue(moveItemInList(currentIds, index, index + 1)) },
-                    onRemove = { onRemoveFromQueue(item.id) },
-                    modifier =
-                        Modifier.fillMaxWidth()
-                            .zIndex(if (isDragging) 1f else 0f)
-                            .graphicsLayer {
+                ReorderableItem(
+                    state = dragState.reorderableState,
+                    key = item.id,
+                    enabled = canReorder,
+                ) { isDragging ->
+                    AudioUpNextEpisodeRow(
+                        position = index + 1,
+                        entry = item,
+                        isActive = false,
+                        isAudioPlaying = false,
+                        canReorder = canReorder,
+                        canMoveUp = index > 0,
+                        canMoveDown = index < currentIds.lastIndex,
+                        isDragging = isDragging,
+                        dragState = dragState,
+                        rowTestTag = "player_up_next_row_${item.id}",
+                        moreTestTag = "player_up_next_more_${item.id}",
+                        onPlay = { onPlayEntry(item.id) },
+                        onMoveToTop = { onMoveToTop(item.id) },
+                        onMoveToEnd = { onMoveToEnd(item.id) },
+                        onMoveUp = { onReorderQueue(moveItemInList(currentIds, index, index - 1)) },
+                        onMoveDown = {
+                            onReorderQueue(moveItemInList(currentIds, index, index + 1))
+                        },
+                        onRemove = { onRemoveFromQueue(item.id) },
+                        modifier =
+                            Modifier.fillMaxWidth().graphicsLayer {
                                 if (isDragging) {
-                                    translationY = dragState.dragOffsetY
                                     shadowElevation = 8.dp.toPx()
                                 }
-                            }
-                            .animateItem(
-                                placementSpec =
-                                    if (isDragging) {
-                                        null
-                                    } else {
-                                        spring<IntOffset>(stiffness = Spring.StiffnessMediumLow)
-                                    }
-                            ),
-                )
+                            },
+                        reorderScope = this,
+                    )
+                }
             }
         }
-    }
-}
-
-internal fun computeSliderThumbCenterX(
-    width: Float,
-    fraction: Float,
-    thumbRadius: Float,
-): Float {
-    if (width <= 0f) return 0f
-    val clampedFraction = fraction.coerceIn(0f, 1f)
-    val activeWidth = (width * clampedFraction).coerceIn(0f, width)
-    val maxCenter = (width - thumbRadius).coerceAtLeast(thumbRadius)
-    return if (width <= thumbRadius * 2f) {
-        width * 0.5f
-    } else {
-        activeWidth.coerceIn(thumbRadius, maxCenter)
     }
 }
 
@@ -832,6 +803,7 @@ private fun SliderSeekHoldEffect(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RocheInteractiveSlider(
     fraction: Float,
@@ -860,100 +832,60 @@ internal fun RocheInteractiveSlider(
     )
 
     val displayFraction = (dragFraction ?: pendingSeekFraction ?: fraction).coerceIn(0f, 1f)
-    Canvas(
+    val sliderState = remember { SliderState(value = displayFraction) }
+    sliderState.value = displayFraction
+    val sliderColors =
+        SliderDefaults.colors(
+            thumbColor = colors.accentBlue,
+            activeTrackColor = colors.accentBlue,
+            inactiveTrackColor = colors.controlOutline,
+        )
+
+    Slider(
+        state = sliderState,
+        onValueChange = { next ->
+            val clamped = next.coerceIn(0f, 1f)
+            sliderState.value = clamped
+            pendingSeekFraction = null
+            dragFraction = clamped
+            currentOnPreview?.invoke(clamped)
+        },
+        onValueChangeFinished = {
+            val committed = dragFraction
+            dragFraction = null
+            if (committed != null) {
+                pendingSeekFraction = committed
+                currentOnPreview?.invoke(committed)
+                currentOnFinished(committed)
+            } else {
+                currentOnPreview?.invoke(null)
+            }
+        },
+        colors = sliderColors,
+        thumb = {
+            Box(modifier = Modifier.size(14.dp).background(colors.accentBlue, CircleShape))
+        },
+        track = { state ->
+            SliderDefaults.Track(
+                sliderState = state,
+                trackCornerSize = 2.dp,
+                colors = sliderColors,
+                drawStopIndicator = null,
+                thumbTrackGapSize = 0.dp,
+                trackInsideCornerSize = 2.dp,
+                modifier = Modifier.height(4.dp),
+            )
+        },
         modifier =
-            modifier
-                .height(48.dp)
-                .semantics {
-                    if (contentDescription != null) {
-                        this.contentDescription = contentDescription
-                    }
-                    if (stateDescription != null) {
-                        this.stateDescription = stateDescription
-                    }
-                    progressBarRangeInfo = ProgressBarRangeInfo(displayFraction, 0f..1f)
-                    setProgress { targetValue ->
-                        val target = targetValue.coerceIn(0f, 1f)
-                        dragFraction = null
-                        pendingSeekFraction = target
-                        currentOnPreview?.invoke(target)
-                        currentOnFinished(target)
-                        true
-                    }
+            modifier.height(48.dp).semantics {
+                if (contentDescription != null) {
+                    this.contentDescription = contentDescription
                 }
-                .pointerInput(Unit) {
-                    detectTapGestures { offset ->
-                        if (size.width > 0) {
-                            val target = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                            dragFraction = null
-                            pendingSeekFraction = target
-                            currentOnPreview?.invoke(target)
-                            currentOnFinished(target)
-                        }
-                    }
+                if (stateDescription != null) {
+                    this.stateDescription = stateDescription
                 }
-                .pointerInput(Unit) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { startOffset ->
-                            if (size.width > 0) {
-                                val next = (startOffset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                                pendingSeekFraction = null
-                                dragFraction = next
-                                currentOnPreview?.invoke(next)
-                            }
-                        },
-                        onDragEnd = {
-                            val committed = dragFraction
-                            dragFraction = null
-                            if (committed != null) {
-                                pendingSeekFraction = committed
-                                currentOnPreview?.invoke(committed)
-                                currentOnFinished(committed)
-                            } else {
-                                currentOnPreview?.invoke(null)
-                            }
-                        },
-                        onDragCancel = {
-                            dragFraction = null
-                            pendingSeekFraction = null
-                            currentOnPreview?.invoke(null)
-                        },
-                    ) { change, _ ->
-                        change.consume()
-                        if (size.width > 0) {
-                            val next = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                            dragFraction = next
-                            currentOnPreview?.invoke(next)
-                        }
-                    }
-                }
-    ) {
-        if (size.width > 0f) {
-            val trackHeight = 4.dp.toPx()
-            val thumbRadius = 7.dp.toPx()
-            val centerY = size.height * 0.5f
-            val activeWidth = (size.width * displayFraction).coerceIn(0f, size.width)
-            val thumbCenterX = computeSliderThumbCenterX(size.width, displayFraction, thumbRadius)
-            val corner = CornerRadius(trackHeight * 0.5f, trackHeight * 0.5f)
-            drawRoundRect(
-                color = colors.controlOutline,
-                topLeft = Offset(0f, centerY - trackHeight * 0.5f),
-                size = Size(size.width, trackHeight),
-                cornerRadius = corner,
-            )
-            drawRoundRect(
-                color = colors.accentBlue,
-                topLeft = Offset(0f, centerY - trackHeight * 0.5f),
-                size = Size(activeWidth, trackHeight),
-                cornerRadius = corner,
-            )
-            drawCircle(
-                color = colors.accentBlue,
-                radius = thumbRadius,
-                center = Offset(thumbCenterX, centerY),
-            )
-        }
-    }
+            },
+    )
 }
 
 private const val SEEK_SETTLE_TOLERANCE = 0.02f

@@ -1,6 +1,5 @@
 package com.grayvines.roche.ranking
 
-import com.grayvines.roche.data.catalog.EP_CACHE_BLOB_VERSION
 import com.grayvines.roche.data.catalog.EpScoreCache
 import com.grayvines.roche.data.catalog.computeComponentDigest
 import com.grayvines.roche.data.catalog.decodeComponentScores
@@ -192,12 +191,13 @@ class EpParallelAndComponentCacheTest {
             )
         assertEquals(
             "dd07aebc18b0e00b8a99c5b049b5c8c5c9fb7b94dfab9e5fb31bdb03041848d4",
-            computeComponentDigest(comp).toHexString(),
+            computeComponentDigest(comp).bytes.toHexString(),
         )
     }
 
     @Test
     fun `component score blob decoder rejects corrupt truncated and non-finite inputs`() {
+        val blobVersion: Byte = 1
         val scores =
             listOf(
                 EpRankingEngine.Score(mean = 1.25, variance = 0.5),
@@ -210,10 +210,8 @@ class EpParallelAndComponentCacheTest {
         )
 
         assertNull(decodeComponentScores(ByteArray(0), 2, 2))
-        assertNull(decodeComponentScores(byteArrayOf(EP_CACHE_BLOB_VERSION, 0), 2, 2))
-        assertNull(
-            decodeComponentScores(byteArrayOf((EP_CACHE_BLOB_VERSION + 1).toByte(), 1), 2, 2)
-        )
+        assertNull(decodeComponentScores(byteArrayOf(blobVersion, 0), 2, 2))
+        assertNull(decodeComponentScores(byteArrayOf((blobVersion + 1).toByte(), 1), 2, 2))
         assertNull(decodeComponentScores(blob, 1, 2))
         assertNull(decodeComponentScores(blob, 2, 1))
         assertNull(decodeComponentScores(blob.copyOf(blob.size - 1), 2, 2))

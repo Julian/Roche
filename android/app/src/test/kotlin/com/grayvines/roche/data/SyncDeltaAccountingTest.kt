@@ -29,7 +29,6 @@ import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 
@@ -214,7 +213,7 @@ class SyncDeltaAccountingTest {
         val snap = acc.snapshot()
         assertEquals(2, snap.entryCount)
         assertEquals(3, snap.otherUpdateCount)
-        assertTrue(snap.hasChanges)
+        assertEquals(2, snap.reportedCount)
     }
 
     @Test

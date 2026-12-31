@@ -14,8 +14,8 @@ import com.grayvines.roche.core.deterministicItemId
 import com.grayvines.roche.core.itemNaturalKey
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
+import com.grayvines.roche.data.feeds.SharedPdfCacheStore
 import com.grayvines.roche.data.feeds.sanitizeFeedHtml
-import com.grayvines.roche.data.feeds.writeSharedPdfToItemDir
 import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.ComparisonEntity
 import com.grayvines.roche.data.local.ConsumptionLogEntity
@@ -130,14 +130,12 @@ class DataSyncRemediationTest {
     @Test
     fun `writeSharedPdfToItemDir confines path cleans temp file and handles zero-byte reads`() =
         runTest {
+            val pdfStore = SharedPdfCacheStore(cacheDir = tempDir)
             val pdfBytes = "%PDF-1.4\nhello world\n".toByteArray(Charsets.UTF_8)
-            assertFalse(
-                writeSharedPdfToItemDir(tempDir, "../escape", ByteArrayInputStream(pdfBytes))
-            )
+            assertFalse(pdfStore.writeToItemDir("../escape", ByteArrayInputStream(pdfBytes)))
 
             val invalidResult =
-                writeSharedPdfToItemDir(
-                    tempDir,
+                pdfStore.writeToItemDir(
                     "item-bad",
                     ByteArrayInputStream("NOT-A-PDF-DATA".toByteArray(Charsets.UTF_8)),
                 )
@@ -165,7 +163,7 @@ class DataSyncRemediationTest {
                         return count
                     }
                 }
-            assertTrue(writeSharedPdfToItemDir(tempDir, "item-good", zeroReturningStream))
+            assertTrue(pdfStore.writeToItemDir("item-good", zeroReturningStream))
             val saved = File(File(File(tempDir, "items"), "item-good"), "shared_document.pdf")
             assertTrue(saved.exists())
             assertEquals(String(pdfBytes, Charsets.UTF_8), saved.readText(Charsets.UTF_8))

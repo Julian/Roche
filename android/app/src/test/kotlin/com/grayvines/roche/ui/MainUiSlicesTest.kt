@@ -326,7 +326,7 @@ class MainUiSlicesTest {
                 )
             env.repository.prewarmColdStart()
             env.repository.domainStreams.boards.first()
-            env.repository.domainStreams.inbox(flowOf(InboxWindowQuery())).first()
+            env.repository.domainStreams.inboxStamped(flowOf(InboxWindowQuery())).first()
             val warmVm = createViewModel()
             assertFalse(warmVm.shellState.value.isInitialLoading)
             assertFalse(warmVm.homeState.value.isInitialLoading)

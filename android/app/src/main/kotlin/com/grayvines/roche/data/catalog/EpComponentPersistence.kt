@@ -16,14 +16,10 @@ import uniffi.roche_core_ffi.rankingDecodeEpComponentScores
 import uniffi.roche_core_ffi.rankingEncodeEpComponentScores
 import uniffi.roche_core_ffi.rankingEpComponentDigest
 
-internal const val EP_CACHE_BLOB_VERSION: Byte = 1
 internal const val MAX_PERSISTED_EP_COMPONENTS: Int = 1024
 internal const val EP_CACHE_TOUCH_INTERVAL_SECS: Long = 3_600L
 
-private val HEX_CHARS: CharArray = "0123456789abcdef".toCharArray()
 private const val DIGEST_BYTE_LEN = 32
-private const val NIBBLE_MASK = 0x0f
-private const val HIGH_NIBBLE_SHIFT = 4
 
 /**
  * Compact 32-byte SHA-256 component digest keyed by 4 `Long` words for O(1) equality/hashing
@@ -48,16 +44,6 @@ internal class ComponentDigest(
         result = 31 * result + h2.hashCode()
         result = 31 * result + h3.hashCode()
         return result
-    }
-
-    fun toHexString(): String {
-        val chars = CharArray(bytes.size * 2)
-        for (i in bytes.indices) {
-            val v = bytes[i].toInt()
-            chars[i * 2] = HEX_CHARS[v ushr HIGH_NIBBLE_SHIFT and NIBBLE_MASK]
-            chars[i * 2 + 1] = HEX_CHARS[v and NIBBLE_MASK]
-        }
-        return String(chars)
     }
 
     companion object {

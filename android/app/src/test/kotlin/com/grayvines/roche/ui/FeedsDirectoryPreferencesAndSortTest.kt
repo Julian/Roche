@@ -6,7 +6,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.collectInBackground
-import com.grayvines.roche.data.loadFeedsAndTagsDomainData
+import com.grayvines.roche.data.loadFeedsAndTagsDomainDataWithStats
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.data.remote.NetworkTier
@@ -205,7 +205,7 @@ class FeedsDirectoryPreferencesAndSortTest {
             )
             assertEquals("2026-01-10T08:00:00.000Z", dao.getFeedById("feed-early")?.createdAt)
 
-            val domain = loadFeedsAndTagsDomainData(dao)
+            val domain = loadFeedsAndTagsDomainDataWithStats(dao).first
             val ordered = sortFeeds(domain.feeds, FeedSortOrder.RECENTLY_SUBSCRIBED)
             assertEquals(listOf("feed-late", "feed-early"), ordered.map(FeedItem::id))
             assertEquals("2026-05-20T18:30:00.000Z", ordered[0].createdAt)

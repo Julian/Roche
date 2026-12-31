@@ -2,11 +2,10 @@
 
 package com.grayvines.roche.ui.reader
 
+import androidx.compose.animation.core.SnapSpec
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,23 +19,21 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -48,7 +45,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -56,6 +52,12 @@ import androidx.compose.ui.window.DialogProperties
 import com.grayvines.roche.media.PdfRendererSession
 import com.grayvines.roche.ui.theme.RocheShapes
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
+import me.saket.telephoto.zoomable.DoubleClickToZoomListener
+import me.saket.telephoto.zoomable.ZoomSpec
+import me.saket.telephoto.zoomable.ZoomableState
+import me.saket.telephoto.zoomable.rememberZoomableState
+import me.saket.telephoto.zoomable.zoomable
 
 internal sealed interface ReaderLightboxTarget {
     data class InlineImage(
@@ -70,83 +72,12 @@ internal sealed interface ReaderLightboxTarget {
     ) : ReaderLightboxTarget
 }
 
-internal data class LightboxZoomTransform(
-    val scale: Float = MIN_LIGHTBOX_SCALE,
-    val offsetX: Float = 0f,
-    val offsetY: Float = 0f,
-) {
-    val isZoomed: Boolean
-        get() = scale > DOUBLE_TAP_RESET_THRESHOLD
-}
-
-internal fun applyLightboxGesture(
-    current: LightboxZoomTransform,
-    zoomChange: Float,
-    panX: Float,
-    panY: Float,
-    containerWidthPx: Float,
-    containerHeightPx: Float,
-    centroidX: Float = containerWidthPx / 2f,
-    centroidY: Float = containerHeightPx / 2f,
-): LightboxZoomTransform {
-    val oldScale = current.scale
-    val nextScale = (oldScale * zoomChange).coerceIn(MIN_LIGHTBOX_SCALE, MAX_LIGHTBOX_SCALE)
-    if (nextScale <= MIN_LIGHTBOX_SCALE + ZOOM_EPSILON) {
-        return LightboxZoomTransform()
+private fun initialLightboxPage(target: ReaderLightboxTarget): Int =
+    when (target) {
+        is ReaderLightboxTarget.PdfPage ->
+            target.initialPageIndex.coerceIn(0, (target.session.pageCount - 1).coerceAtLeast(0))
+        is ReaderLightboxTarget.InlineImage -> 0
     }
-    val scaleFactor = nextScale / oldScale
-    val relCentroidX = centroidX - containerWidthPx / 2f
-    val relCentroidY = centroidY - containerHeightPx / 2f
-    val rawOffsetX = (current.offsetX - relCentroidX) * scaleFactor + relCentroidX + panX
-    val rawOffsetY = (current.offsetY - relCentroidY) * scaleFactor + relCentroidY + panY
-    return clampLightboxTransform(
-        scale = nextScale,
-        rawOffsetX = rawOffsetX,
-        rawOffsetY = rawOffsetY,
-        containerWidthPx = containerWidthPx,
-        containerHeightPx = containerHeightPx,
-    )
-}
-
-internal fun toggleLightboxDoubleTapZoom(
-    current: LightboxZoomTransform,
-    tapX: Float,
-    tapY: Float,
-    containerWidthPx: Float,
-    containerHeightPx: Float,
-): LightboxZoomTransform {
-    if (current.isZoomed) {
-        return LightboxZoomTransform()
-    }
-    val targetScale = DOUBLE_TAP_ZOOM_SCALE
-    val centerX = containerWidthPx / 2f
-    val centerY = containerHeightPx / 2f
-    val rawOffsetX = (centerX - tapX) * (targetScale - 1f)
-    val rawOffsetY = (centerY - tapY) * (targetScale - 1f)
-    return clampLightboxTransform(
-        scale = targetScale,
-        rawOffsetX = rawOffsetX,
-        rawOffsetY = rawOffsetY,
-        containerWidthPx = containerWidthPx,
-        containerHeightPx = containerHeightPx,
-    )
-}
-
-private fun clampLightboxTransform(
-    scale: Float,
-    rawOffsetX: Float,
-    rawOffsetY: Float,
-    containerWidthPx: Float,
-    containerHeightPx: Float,
-): LightboxZoomTransform {
-    val maxX = ((scale - 1f) * containerWidthPx / 2f).coerceAtLeast(0f)
-    val maxY = ((scale - 1f) * containerHeightPx / 2f).coerceAtLeast(0f)
-    return LightboxZoomTransform(
-        scale = scale,
-        offsetX = rawOffsetX.coerceIn(-maxX, maxX),
-        offsetY = rawOffsetY.coerceIn(-maxY, maxY),
-    )
-}
 
 @Composable
 internal fun ReaderMediaLightboxDialog(
@@ -154,19 +85,16 @@ internal fun ReaderMediaLightboxDialog(
     onDismiss: () -> Unit,
     onPdfPageChanged: (Int) -> Unit = {},
 ) {
-    val initialPage =
-        when (target) {
-            is ReaderLightboxTarget.PdfPage ->
-                target.initialPageIndex.coerceIn(0, (target.session.pageCount - 1).coerceAtLeast(0))
-            is ReaderLightboxTarget.InlineImage -> 0
-        }
-    var currentPage by remember(target) { mutableIntStateOf(initialPage) }
-    var transform by remember(target, currentPage) { mutableStateOf(LightboxZoomTransform()) }
+    var currentPage by remember(target) { mutableIntStateOf(initialLightboxPage(target)) }
+    val zoomState = rememberZoomableState(zoomSpec = ZoomSpec(maxZoomFactor = MAX_LIGHTBOX_SCALE))
+    val coroutineScope = rememberCoroutineScope()
+    val currentOnPdfPageChanged by rememberUpdatedState(onPdfPageChanged)
 
     LaunchedEffect(target, currentPage) {
         if (target is ReaderLightboxTarget.PdfPage) {
-            onPdfPageChanged(currentPage)
+            currentOnPdfPageChanged(currentPage)
         }
+        zoomState.resetZoom(animationSpec = SnapSpec())
     }
 
     Dialog(
@@ -188,15 +116,14 @@ internal fun ReaderMediaLightboxDialog(
             LightboxTopBar(
                 target = target,
                 currentPage = currentPage,
-                transform = transform,
-                onResetZoom = { transform = LightboxZoomTransform() },
+                zoomState = zoomState,
+                onResetZoom = { coroutineScope.launch { zoomState.resetZoom() } },
                 onDismiss = onDismiss,
             )
             LightboxZoomViewport(
                 target = target,
                 currentPage = currentPage,
-                transform = transform,
-                onTransformChange = { transform = it },
+                zoomState = zoomState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
             LightboxBottomBar(
@@ -208,21 +135,28 @@ internal fun ReaderMediaLightboxDialog(
     }
 }
 
+private fun ZoomableState.displayedZoomPercent(): Int? {
+    val userZoom = contentTransformation.takeIf { it.isSpecified }?.scaleMetadata?.userZoom ?: 1f
+    return if (userZoom > DOUBLE_TAP_RESET_THRESHOLD) (userZoom * 100f).roundToInt() else null
+}
+
+private fun lightboxTitle(target: ReaderLightboxTarget, currentPage: Int): String =
+    when (target) {
+        is ReaderLightboxTarget.PdfPage -> "Page ${currentPage + 1} of ${target.session.pageCount}"
+        is ReaderLightboxTarget.InlineImage -> target.alt?.takeIf { it.isNotBlank() } ?: "Image"
+    }
+
 @Composable
 private fun LightboxTopBar(
     target: ReaderLightboxTarget,
     currentPage: Int,
-    transform: LightboxZoomTransform,
+    zoomState: ZoomableState,
     onResetZoom: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val title =
-        when (target) {
-            is ReaderLightboxTarget.PdfPage ->
-                "Page ${currentPage + 1} of ${target.session.pageCount}"
-            is ReaderLightboxTarget.InlineImage -> target.alt?.takeIf { it.isNotBlank() } ?: "Image"
-        }
-    val zoomLabel = if (transform.isZoomed) "${(transform.scale * 100f).roundToInt()}%" else null
+    val title = lightboxTitle(target, currentPage)
+    val zoomPercent by remember(zoomState) { derivedStateOf { zoomState.displayedZoomPercent() } }
+    val zoomLabel = zoomPercent?.let { "$it%" }
 
     Row(
         modifier =
@@ -257,7 +191,7 @@ private fun LightboxTopBar(
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (transform.isZoomed) {
+            if (zoomPercent != null) {
                 LightboxActionPill(
                     label = "1×",
                     contentDescription = "Reset zoom",
@@ -281,98 +215,36 @@ private fun LightboxTopBar(
 private fun LightboxZoomViewport(
     target: ReaderLightboxTarget,
     currentPage: Int,
-    transform: LightboxZoomTransform,
-    onTransformChange: (LightboxZoomTransform) -> Unit,
+    zoomState: ZoomableState,
     modifier: Modifier = Modifier,
 ) {
-    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
-    var currentTransform by remember(target, currentPage) { mutableStateOf(transform) }
-    currentTransform = transform
-
     Box(
         contentAlignment = Alignment.Center,
         modifier =
-            modifier
-                .clipToBounds()
-                .onSizeChanged { viewportSize = it }
-                .lightboxZoomGestures(
-                    key1 = target,
-                    key2 = currentPage,
-                    viewportSize = { viewportSize },
-                    readTransform = { currentTransform },
-                    onUpdate = { next ->
-                        currentTransform = next
-                        onTransformChange(next)
-                    },
-                ),
+            modifier.zoomable(
+                state = zoomState,
+                onDoubleClick =
+                    DoubleClickToZoomListener.cycle(maxZoomFactor = DOUBLE_TAP_ZOOM_SCALE),
+            ),
     ) {
-        val graphicsModifier =
-            Modifier.graphicsLayer(
-                scaleX = transform.scale,
-                scaleY = transform.scale,
-                translationX = transform.offsetX,
-                translationY = transform.offsetY,
-            )
         when (target) {
             is ReaderLightboxTarget.InlineImage -> {
                 Image(
                     bitmap = target.bitmap,
                     contentDescription = target.alt ?: "Zoomed article image",
                     contentScale = ContentScale.Fit,
-                    modifier = graphicsModifier.fillMaxSize().padding(8.dp),
+                    modifier = Modifier.fillMaxSize().padding(8.dp),
                 )
             }
             is ReaderLightboxTarget.PdfPage -> {
                 LightboxPdfPageCanvas(
                     session = target.session,
                     pageIndex = currentPage,
-                    modifier = graphicsModifier,
                 )
             }
         }
     }
 }
-
-private fun Modifier.lightboxZoomGestures(
-    key1: Any,
-    key2: Any,
-    viewportSize: () -> IntSize,
-    readTransform: () -> LightboxZoomTransform,
-    onUpdate: (LightboxZoomTransform) -> Unit,
-): Modifier =
-    this.pointerInput(key1, key2) {
-            detectTapGestures(
-                onDoubleTap = { tapOffset ->
-                    val size = viewportSize()
-                    onUpdate(
-                        toggleLightboxDoubleTapZoom(
-                            current = readTransform(),
-                            tapX = tapOffset.x,
-                            tapY = tapOffset.y,
-                            containerWidthPx = size.width.toFloat(),
-                            containerHeightPx = size.height.toFloat(),
-                        )
-                    )
-                }
-            )
-        }
-        .pointerInput(key1, key2) {
-            detectTransformGestures { centroid, pan, zoom, _ ->
-                val size = viewportSize()
-                onUpdate(
-                    applyLightboxGesture(
-                        current = readTransform(),
-                        zoomChange = zoom,
-                        panX = pan.x,
-                        panY = pan.y,
-                        containerWidthPx = size.width.toFloat(),
-                        containerHeightPx = size.height.toFloat(),
-                        centroidX = centroid.x,
-                        centroidY = centroid.y,
-                    )
-                )
-            }
-        }
 
 @Composable
 private fun rememberLightboxPdfRenderState(
@@ -423,15 +295,13 @@ private fun rememberLightboxPdfRenderState(
 private fun LightboxPdfPageCanvas(
     session: PdfRendererSession,
     pageIndex: Int,
-    modifier: Modifier = Modifier,
 ) {
     when (val state = rememberLightboxPdfRenderState(session = session, pageIndex = pageIndex)) {
         is PdfPageRenderState.Success -> {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier =
-                    modifier
-                        .padding(6.dp)
+                    Modifier.padding(6.dp)
                         .aspectRatio(state.aspectRatio)
                         .clip(RocheShapes.Small)
                         .background(Color.White),
@@ -592,10 +462,8 @@ private val LIGHTBOX_SCRIM = Color(0xF510100F)
 private val LIGHTBOX_BAR_BG = Color(0xCC181817)
 private val LIGHTBOX_INK = Color(0xFFE4DFDA)
 private val LIGHTBOX_MUTED_INK = Color(0xFFA7A29C)
-private const val MIN_LIGHTBOX_SCALE = 1f
 private const val MAX_LIGHTBOX_SCALE = 4f
 private const val DOUBLE_TAP_ZOOM_SCALE = 2.5f
 private const val DOUBLE_TAP_RESET_THRESHOLD = 1.05f
-private const val ZOOM_EPSILON = 0.01f
 private const val PDF_ZOOM_SUPERSAMPLE_FACTOR = 2.2f
 private const val ZOOM_GESTURE_HINT = "Pinch or double-tap to zoom"

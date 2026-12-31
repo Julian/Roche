@@ -438,7 +438,7 @@ class RocheRepositoryTest {
                         titleOverride = "Rust Blog",
                     )
                     .getOrThrow()
-            assertTrue(savedFeed.isFeed)
+            assertEquals(SavedResourceKind.FEED, savedFeed.kind)
             assertEquals("Rust Blog", savedFeed.title)
             assertFalse(requests.any { it.endsWith("/api/v1/items/save") })
             assertFalse(requests.any { it.endsWith("/api/v1/feeds") })
@@ -583,7 +583,7 @@ class RocheRepositoryTest {
                         titleOverride = "Google Developers",
                     )
                     .getOrThrow()
-            assertTrue(savedChannel.isFeed)
+            assertEquals(SavedResourceKind.FEED, savedChannel.kind)
             assertEquals("Google Developers", savedChannel.title)
             val feed = ytRepo.loadTestWorkspaceSnapshot().feeds.first()
             assertEquals("youtube", feed.feedType.wireValue)
@@ -821,7 +821,7 @@ class RocheRepositoryTest {
                     networkTierProvider = { NetworkTier.OFFLINE },
                 )
 
-            renameRepo.feeds.renameFeed("feed-arxiv-cs-lg", "  Custom ML Papers  ")
+            renameRepo.feeds.renameFeedWithOutcome("feed-arxiv-cs-lg", "  Custom ML Papers  ")
             assertTrue(database.dao().getFeedSourceById("feed-arxiv-cs-lg")?.isLocalDirty == true)
             assertEquals(
                 "Custom ML Papers",
@@ -858,7 +858,7 @@ class RocheRepositoryTest {
                     .title,
             )
 
-            renameRepo.feeds.renameFeed("feed-arxiv-cs-lg", "Online Direct Title")
+            renameRepo.feeds.renameFeedWithOutcome("feed-arxiv-cs-lg", "Online Direct Title")
             renameRepo.sync.syncWithServer().throwIfFailure()
             assertTrue(syncBodies.last().contains("Online Direct Title"))
             assertEquals(
@@ -1124,7 +1124,7 @@ class RocheRepositoryTest {
             assertTrue(extractFtsTokenQueries("--- () *** \"\"").isEmpty())
             assertTrue(repository.inbox.searchWorkspace("--- () ***").entries.isEmpty())
 
-            repository.feeds.renameFeed("feed-arxiv-cs-lg", "RenamedCustomFeed77")
+            repository.feeds.renameFeedWithOutcome("feed-arxiv-cs-lg", "RenamedCustomFeed77")
             assertEquals(
                 listOf("item-deep"),
                 repository.inbox.searchWorkspace("RenamedCustomFeed77").entries.map { it.id },

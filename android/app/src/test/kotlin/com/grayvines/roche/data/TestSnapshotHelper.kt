@@ -42,7 +42,7 @@ internal suspend fun RocheRepository.loadTestWorkspaceSnapshot(): TestWorkspaceS
             knownFeedsById = rawFeeds.associateBy { it.id },
             preserveOrder = true,
         )
-    val feedsData = loadFeedsAndTagsDomainData(dao)
+    val feedsData = loadFeedsAndTagsDomainDataWithStats(dao).first
     val catalogSnap = catalog.getSnapshot()
     val boardsProj =
         domainStreams.loadBoardsProjected(dao.getRepositoryStamp().toBoardsInputStamp())

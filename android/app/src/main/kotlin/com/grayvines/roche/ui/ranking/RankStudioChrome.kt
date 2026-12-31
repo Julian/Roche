@@ -366,7 +366,11 @@ private fun ProvisionalRankBadgeRow(provisional: ProvisionalFocusRank) {
     Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.semantics(mergeDescendants = true) {}.testTag("rank_provisional_badge"),
+        modifier =
+            Modifier.semantics(mergeDescendants = true) {
+                    contentDescription = provisionalRankAccessibilityText(provisional)
+                }
+                .testTag("rank_provisional_badge"),
     ) {
         Text(
             text = provisionalRankSummaryText(provisional),

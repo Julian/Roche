@@ -23,7 +23,6 @@ import kotlin.random.Random
 
 internal const val DEFAULT_DIARY_PAGE_SIZE = 100
 internal const val DEFAULT_ENTRY_DETAIL_LOGS_LIMIT = 50
-internal const val RECENT_DIARY_PREVIEW_LIMIT = 12
 private const val MAX_ISO_TS_BOUND = "\uFFFF"
 private const val MIN_DIARY_YEAR = 1
 private const val MAX_DIARY_YEAR = 9_998

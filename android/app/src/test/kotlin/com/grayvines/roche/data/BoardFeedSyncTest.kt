@@ -94,7 +94,10 @@ class BoardFeedSyncTest {
             )
 
             val readerDomain =
-                repo.domainStreams.reader(flowOf(setOf(deepId)), flowOf(null)).first()
+                repo.domainStreams
+                    .readerStamped(flowOf(ReaderTargetSpec(readerEntryId = deepId)), flowOf(null))
+                    .first()
+                    .first
             val readerEntry = requireNotNull(readerDomain.entryById[deepId])
             assertEquals(1, readerEntry.discussions.size)
             assertEquals(

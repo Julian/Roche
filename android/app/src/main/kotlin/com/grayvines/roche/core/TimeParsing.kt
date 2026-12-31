@@ -98,8 +98,8 @@ internal fun Instant.toSafeEpochMilli(): Long = runCatching {
     .getOrElse { if (isBefore(Instant.EPOCH)) Long.MIN_VALUE else Long.MAX_VALUE }
 
 /**
- * Clamps an incoming peer wall-clock ISO timestamp into `[1970-01-01T00:00:00Z, now +
- * MAX_CLOCK_DRIFT_MS]`, delegating to `roche_core::hlc::clamp_incoming_timestamp_iso`.
+ * Clamps an incoming peer wall-clock ISO timestamp into `[1970-01-01T00:00:00Z, now + 1h]`,
+ * delegating to `roche_core::hlc::clamp_incoming_timestamp_iso`.
  */
 internal fun clampIncomingTimestampIso(rawIso: String?, nowInstant: Instant): String? =
     hlcClampIncomingTimestampIso(rawIso, nowInstant.toSafeEpochMilli())

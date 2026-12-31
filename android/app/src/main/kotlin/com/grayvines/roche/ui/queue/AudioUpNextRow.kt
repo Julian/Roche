@@ -48,6 +48,7 @@ import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheCornerRadius
 import com.grayvines.roche.ui.theme.RocheShapes
 import kotlin.math.roundToLong
+import sh.calvin.reorderable.ReorderableCollectionItemScope
 
 private const val SECONDS_PER_MINUTE = 60L
 private const val MINUTES_PER_HOUR = 60L
@@ -130,6 +131,7 @@ internal fun AudioUpNextEpisodeRow(
     onMoveDown: () -> Unit,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
+    reorderScope: ReorderableCollectionItemScope? = null,
 ) {
     val colors = LocalRocheColors.current
     val subtitle = formatEpisodeQueueSubtitle(entry)
@@ -146,12 +148,9 @@ internal fun AudioUpNextEpisodeRow(
     Row(
         modifier =
             modifier.audioUpNextRowModifier(
-                entryId = entry.id,
                 isActive = isActive,
                 isAudioPlaying = isAudioPlaying,
-                canReorder = canReorder,
                 isDragging = isDragging,
-                dragState = dragState,
                 dragBg = colors.surfaceElevated,
                 a11yActions = a11yActions,
                 rowTestTag = rowTestTag,
@@ -160,11 +159,17 @@ internal fun AudioUpNextEpisodeRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        AudioUpNextPositionBadge(position, isActive, isAudioPlaying)
-        PodcastArtworkBox(entry = entry, size = 40.dp, cornerRadius = RocheCornerRadius.Micro)
-        AudioUpNextTitleColumn(entry.title, subtitle, isActive, Modifier.weight(1f))
-        if (canReorder && dragState != null) {
-            QueueDragGripHandle(entry.id, isDragging, dragState)
+        AudioUpNextLeadContent(
+            position = position,
+            entry = entry,
+            subtitle = subtitle,
+            isActive = isActive,
+            isAudioPlaying = isAudioPlaying,
+            modifier =
+                Modifier.weight(1f).queueRowLongPressModifier(canReorder, dragState, reorderScope),
+        )
+        if (canReorder && dragState != null && reorderScope != null) {
+            with(reorderScope) { QueueDragGripHandle(entry.id, isDragging, dragState) }
         }
         AudioUpNextRowOverflowMenu(
             entryId = entry.id,
@@ -183,30 +188,56 @@ internal fun AudioUpNextEpisodeRow(
     }
 }
 
-private fun Modifier.audioUpNextRowModifier(
-    entryId: String,
+@Composable
+private fun AudioUpNextLeadContent(
+    position: Int,
+    entry: InboxEntry,
+    subtitle: String,
     isActive: Boolean,
     isAudioPlaying: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        AudioUpNextPositionBadge(position, isActive, isAudioPlaying)
+        PodcastArtworkBox(entry = entry, size = 40.dp, cornerRadius = RocheCornerRadius.Micro)
+        AudioUpNextTitleColumn(entry.title, subtitle, isActive, Modifier.weight(1f))
+    }
+}
+
+private fun Modifier.queueRowLongPressModifier(
     canReorder: Boolean,
-    isDragging: Boolean,
     dragState: QueueDragReorderState?,
+    reorderScope: ReorderableCollectionItemScope?,
+): Modifier =
+    if (canReorder && dragState != null && reorderScope != null) {
+        with(reorderScope) {
+            longPressDraggableHandle(
+                onDragStarted = { dragState.onDragStarted() },
+                onDragStopped = { dragState.onDragStopped() },
+            )
+        }
+    } else {
+        this
+    }
+
+private fun Modifier.audioUpNextRowModifier(
+    isActive: Boolean,
+    isAudioPlaying: Boolean,
+    isDragging: Boolean,
     dragBg: Color,
     a11yActions: List<CustomAccessibilityAction>,
     rowTestTag: String,
     onPlay: () -> Unit,
 ): Modifier {
     val activeStateDesc = if (isAudioPlaying) "Currently playing" else "Paused in player"
-    val dragMod =
-        if (canReorder && dragState != null) {
-            Modifier.queueLongPressDrag(enabled = true, entryId = entryId, dragState = dragState)
-        } else {
-            Modifier
-        }
     return heightIn(min = ROW_MIN_HEIGHT)
         .clip(RocheShapes.Control)
         .background(if (isDragging) dragBg else Color.Transparent)
         .clickable(onClick = onPlay)
-        .then(dragMod)
         .semantics {
             role = Role.Button
             if (isActive) {

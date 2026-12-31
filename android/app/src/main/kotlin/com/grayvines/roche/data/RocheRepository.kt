@@ -69,10 +69,7 @@ data class SaveUrlResult(
     val queueCollectionId: String? = null,
     val feedId: String? = null,
     val subscribeOutcome: FeedSubscribeOutcome? = null,
-) {
-    val isFeed: Boolean
-        get() = kind == SavedResourceKind.FEED
-}
+)
 
 data class ArchiveStateSnapshot(
     val itemId: String,

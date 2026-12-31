@@ -1,7 +1,5 @@
 package com.grayvines.roche.ui.queue
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,10 +20,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.RocheAlertDialog
@@ -35,6 +31,8 @@ import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheColors
+import sh.calvin.reorderable.ReorderableCollectionItemScope
+import sh.calvin.reorderable.ReorderableItem
 
 internal const val AUDIO_UP_NEXT_KEY_PREFIX = "audio_up_next_"
 private val HEADER_BOTTOM_SPACER = 8.dp
@@ -72,29 +70,26 @@ internal fun LazyListScope.audioUpNextSectionItems(
     itemsIndexed(items = displayEntries, key = { _, item -> audioUpNextItemKey(item.id) }) {
         idx,
         item ->
-        val isDragging = dragState.draggedEntryId == item.id
-        AudioUpNextGroupedRow(
-            index = idx,
-            lastIndex = displayEntries.lastIndex,
-            item = item,
-            currentIds = currentIds,
-            isActive = item.id == activeAudioEntryId,
-            isAudioPlaying = isAudioPlaying,
-            isDragging = isDragging,
-            dragState = dragState,
-            colors = colors,
-            onAction = onAction,
-            modifier =
-                Modifier.fillMaxWidth()
-                    .animateItem(
-                        placementSpec =
-                            if (isDragging) {
-                                null
-                            } else {
-                                spring<IntOffset>(stiffness = Spring.StiffnessMediumLow)
-                            }
-                    ),
-        )
+        ReorderableItem(
+            state = dragState.reorderableState,
+            key = audioUpNextItemKey(item.id),
+            enabled = currentIds.size > 1,
+        ) { isDragging ->
+            AudioUpNextGroupedRow(
+                index = idx,
+                lastIndex = displayEntries.lastIndex,
+                item = item,
+                currentIds = currentIds,
+                isActive = item.id == activeAudioEntryId,
+                isAudioPlaying = isAudioPlaying,
+                isDragging = isDragging,
+                dragState = dragState,
+                reorderScope = this,
+                colors = colors,
+                onAction = onAction,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
     item(key = "audio_up_next_spacer") { Spacer(modifier = Modifier.height(SECTION_BOTTOM_SPACER)) }
 }
@@ -109,6 +104,7 @@ private fun AudioUpNextGroupedRow(
     isAudioPlaying: Boolean,
     isDragging: Boolean,
     dragState: QueueDragReorderState,
+    reorderScope: ReorderableCollectionItemScope,
     colors: RocheColors,
     onAction: (MainAction) -> Unit,
     modifier: Modifier = Modifier,
@@ -116,10 +112,8 @@ private fun AudioUpNextGroupedRow(
     Column(
         modifier =
             modifier
-                .zIndex(if (isDragging) 1f else 0f)
                 .graphicsLayer {
                     if (isDragging) {
-                        translationY = dragState.dragOffsetY
                         shadowElevation = 8.dp.toPx()
                     }
                 }
@@ -156,6 +150,7 @@ private fun AudioUpNextGroupedRow(
             },
             onRemove = { onAction(MainAction.RemoveFromQueue(item.id)) },
             modifier = Modifier.fillMaxWidth(),
+            reorderScope = reorderScope,
         )
     }
 }

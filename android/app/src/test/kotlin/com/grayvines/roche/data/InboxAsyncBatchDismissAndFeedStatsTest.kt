@@ -43,6 +43,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -139,8 +140,12 @@ class InboxAsyncBatchDismissAndFeedStatsTest {
                 val tagScope =
                     InboxBatchDismissScopeKey(filter = InboxFilter.UNREAD, selectedTag = "systems")
                 val scopeFlow = MutableStateFlow(unscoped)
+                val summaryFlow =
+                    streams.inboxBatchDismissSummaryForSettledWindow(
+                        combine(scopeFlow, streams.inboxInputStampFlow(), ::Pair)
+                    )
 
-                val firstEmission = streams.inboxBatchDismissSummary(scopeFlow).first()
+                val firstEmission = summaryFlow.first()
                 assertEquals(unscoped, firstEmission.scope)
                 assertEquals(2, firstEmission.summary?.dismissibleCount)
                 assertEquals(1, firstEmission.summary?.olderThan7DaysCount)
@@ -148,7 +153,7 @@ class InboxAsyncBatchDismissAndFeedStatsTest {
                 assertEquals(1, streams.inboxBatchDismissSummaryLoadCount.get())
 
                 // Re-subscribing at the same DB revision hits the stamp-keyed cache (0 SQL calls).
-                val secondEmission = streams.inboxBatchDismissSummary(scopeFlow).first()
+                val secondEmission = summaryFlow.first()
                 assertEquals(firstEmission.summary, secondEmission.summary)
                 assertEquals(1, spyDao.unreadSummaryCalls.get())
                 assertEquals(1, streams.inboxBatchDismissSummaryLoadCount.get())
@@ -156,14 +161,12 @@ class InboxAsyncBatchDismissAndFeedStatsTest {
                 // Switching to a tag scope queries tag summary, then flipping back to unscoped at
                 // the same stamp serves unscoped from cache with 0 extra unread summary queries.
                 scopeFlow.value = tagScope
-                val tagEmission =
-                    streams.inboxBatchDismissSummary(scopeFlow).first { it.scope == tagScope }
+                val tagEmission = summaryFlow.first { it.scope == tagScope }
                 assertEquals(1, tagEmission.summary?.dismissibleCount)
                 assertEquals(1, spyDao.tagSummaryCalls.get())
 
                 scopeFlow.value = unscoped
-                val cachedBackEmission =
-                    streams.inboxBatchDismissSummary(scopeFlow).first { it.scope == unscoped }
+                val cachedBackEmission = summaryFlow.first { it.scope == unscoped }
                 assertEquals(2, cachedBackEmission.summary?.dismissibleCount)
                 assertEquals(1, spyDao.unreadSummaryCalls.get())
 
@@ -171,8 +174,7 @@ class InboxAsyncBatchDismissAndFeedStatsTest {
                 // FINISHED return empty InboxBatchDismissSummary()).
                 val feedScope = InboxBatchDismissScopeKey(selectedFeedId = FEED_A)
                 scopeFlow.value = feedScope
-                val feedEmission =
-                    streams.inboxBatchDismissSummary(scopeFlow).first { it.scope == feedScope }
+                val feedEmission = summaryFlow.first { it.scope == feedScope }
                 assertNull(feedEmission.summary)
                 for (terminal in
                     listOf(
@@ -180,8 +182,7 @@ class InboxAsyncBatchDismissAndFeedStatsTest {
                         InboxBatchDismissScopeKey(filter = InboxFilter.FINISHED),
                     )) {
                     scopeFlow.value = terminal
-                    val terminalEmission =
-                        streams.inboxBatchDismissSummary(scopeFlow).first { it.scope == terminal }
+                    val terminalEmission = summaryFlow.first { it.scope == terminal }
                     assertEquals(InboxBatchDismissSummary(), terminalEmission.summary)
                 }
                 assertEquals(1, spyDao.unreadSummaryCalls.get())
@@ -192,10 +193,9 @@ class InboxAsyncBatchDismissAndFeedStatsTest {
                 scopeFlow.value = unscoped
                 val stateBefore = realDao.getEntryStateById("e-fresh")!!
                 realDao.upsertEntryState(stateBefore.copy(inboxState = "dismissed"))
-                val afterDismiss =
-                    streams.inboxBatchDismissSummary(scopeFlow).first {
-                        it.scope == unscoped && it.summary?.dismissibleCount == 1
-                    }
+                val afterDismiss = summaryFlow.first {
+                    it.scope == unscoped && it.summary?.dismissibleCount == 1
+                }
                 assertEquals(1, afterDismiss.summary?.dismissibleCount)
                 assertEquals(2, spyDao.unreadSummaryCalls.get())
 
@@ -203,10 +203,9 @@ class InboxAsyncBatchDismissAndFeedStatsTest {
                 // ALSO invalidates the cache!
                 val feedSource = realDao.getFeedSourceById(FEED_A)!!
                 realDao.upsertFeedSource(feedSource.copy(showInInbox = false))
-                val afterHideFeed =
-                    streams.inboxBatchDismissSummary(scopeFlow).first {
-                        it.scope == unscoped && it.summary?.dismissibleCount == 0
-                    }
+                val afterHideFeed = summaryFlow.first {
+                    it.scope == unscoped && it.summary?.dismissibleCount == 0
+                }
                 assertEquals(0, afterHideFeed.summary?.dismissibleCount)
                 assertEquals(3, spyDao.unreadSummaryCalls.get())
             } finally {

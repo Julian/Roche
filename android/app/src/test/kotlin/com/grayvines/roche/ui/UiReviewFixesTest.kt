@@ -35,7 +35,6 @@ import com.grayvines.roche.playback.createAudioOkHttpClient
 import com.grayvines.roche.playback.parseChaptersFromEpisodeNotes
 import com.grayvines.roche.reader.ArticleBlock
 import com.grayvines.roche.reader.parseHtmlArticleDocument
-import com.grayvines.roche.ui.player.computeSliderThumbCenterX
 import com.grayvines.roche.ui.reader.ReaderFeatureModel
 import com.grayvines.roche.ui.reader.ReaderFeatureState
 import com.grayvines.roche.ui.reader.ReaderUiState
@@ -201,19 +200,6 @@ class UiReviewFixesTest {
         assertTrue(err is IOException)
         assertEquals(listOf("https://pod.example.com/start.mp3"), connectedUrls)
         assertEquals(1, closedRedirectBodies.get())
-    }
-
-    @Test
-    fun `computeSliderThumbCenterX handles zero and narrow widths without throwing`() {
-        assertEquals(0f, computeSliderThumbCenterX(width = 0f, fraction = 0.5f, thumbRadius = 7f))
-        assertEquals(0f, computeSliderThumbCenterX(width = -10f, fraction = 0.5f, thumbRadius = 7f))
-        assertEquals(5f, computeSliderThumbCenterX(width = 10f, fraction = 0.2f, thumbRadius = 7f))
-        assertEquals(7f, computeSliderThumbCenterX(width = 100f, fraction = 0f, thumbRadius = 7f))
-        assertEquals(93f, computeSliderThumbCenterX(width = 100f, fraction = 1f, thumbRadius = 7f))
-        assertEquals(
-            50f,
-            computeSliderThumbCenterX(width = 100f, fraction = 0.5f, thumbRadius = 7f),
-        )
     }
 
     @Test

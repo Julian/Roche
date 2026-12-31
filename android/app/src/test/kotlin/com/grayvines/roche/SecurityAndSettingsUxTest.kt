@@ -12,7 +12,7 @@ import com.grayvines.roche.core.isValidArxivId
 import com.grayvines.roche.core.normalizeIdentifierValueRaw
 import com.grayvines.roche.core.resolveFaviconCandidates
 import com.grayvines.roche.data.enrichment.parseOdesliLinksPayload
-import com.grayvines.roche.data.feeds.writeSharedPdfToItemDir
+import com.grayvines.roche.data.feeds.SharedPdfCacheStore
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.remote.PeerNodeDto
 import com.grayvines.roche.data.remote.PublicUrlValidator
@@ -363,18 +363,18 @@ class SecurityAndSettingsUxTest {
         val otherPdfBytes =
             listOf("%PDF-1.7", "2 0 obj", "<<>>", "endobj", "").joinToString("\n").toByteArray()
 
+        val pdfStore = SharedPdfCacheStore(cacheDir = tempDir)
+
         // First write succeeds
         assertTrue(
-            writeSharedPdfToItemDir(
-                rootDir = tempDir,
+            pdfStore.writeToItemDir(
                 itemId = "entry-1",
                 stream = ByteArrayInputStream(validPdfBytes),
             )
         )
         // Silent overwrite refused by default
         assertFalse(
-            writeSharedPdfToItemDir(
-                rootDir = tempDir,
+            pdfStore.writeToItemDir(
                 itemId = "entry-1",
                 stream = ByteArrayInputStream(otherPdfBytes),
                 allowOverwriteExisting = false,
@@ -390,8 +390,7 @@ class SecurityAndSettingsUxTest {
 
         // Total disk quota enforced
         assertFalse(
-            writeSharedPdfToItemDir(
-                rootDir = tempDir,
+            pdfStore.writeToItemDir(
                 itemId = "entry-2",
                 stream = ByteArrayInputStream(otherPdfBytes),
                 maxTotalPdfBytes = validPdfBytes.size.toLong() + 5L,

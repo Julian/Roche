@@ -23,7 +23,6 @@ import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.ranking.RankClusterCandidate
 import com.grayvines.roche.ui.ranking.ActiveClusterRankBody
 import com.grayvines.roche.ui.ranking.ActiveRankSessionUiState
-import com.grayvines.roche.ui.ranking.FocusedRankBottomSheet
 import com.grayvines.roche.ui.ranking.FocusedRankScreen
 import com.grayvines.roche.ui.ranking.RankSessionAction
 import com.grayvines.roche.ui.theme.RocheTheme
@@ -45,7 +44,7 @@ class FocusedRankSheetTest {
 
         composeRule.setContent {
             RocheTheme {
-                FocusedRankBottomSheet(
+                FocusedRankScreen(
                     session = sessionState,
                     onAction = { action ->
                         sessionState =
@@ -97,7 +96,7 @@ class FocusedRankSheetTest {
 
         composeRule.setContent {
             RocheTheme {
-                FocusedRankBottomSheet(
+                FocusedRankScreen(
                     session = session,
                     onAction = { action ->
                         if (action is RankSessionAction.SubmitCluster) {

@@ -42,14 +42,11 @@ import com.grayvines.roche.reader.applyMarkBackgroundHex
 import com.grayvines.roche.reader.parseHtmlArticleDocument
 import com.grayvines.roche.reader.prepareInlineHtmlForCompose
 import com.grayvines.roche.reader.sanitizeRocheHtml
-import com.grayvines.roche.ui.reader.LightboxZoomTransform
-import com.grayvines.roche.ui.reader.applyLightboxGesture
 import com.grayvines.roche.ui.reader.applyRichInlineSpanStyles
 import com.grayvines.roche.ui.reader.computeReaderBodyItemCount
 import com.grayvines.roche.ui.reader.computeTableColumnWidthsDp
 import com.grayvines.roche.ui.reader.isPdfLikeEntry
 import com.grayvines.roche.ui.reader.resolveReaderHorizontalPadding
-import com.grayvines.roche.ui.reader.toggleLightboxDoubleTapZoom
 import com.grayvines.roche.ui.reader.youtubeFallbackThumbnailUrl
 import java.io.File
 import java.io.IOException
@@ -393,64 +390,6 @@ internal class ReaderPipelineAndMediaTest {
             dataStoreScope.coroutineContext[Job]?.cancelAndJoin()
             tempDir.deleteRecursively()
         }
-    }
-
-    @Test
-    fun `lightbox zoom and double-tap math clamps scale and bounds`() {
-        val initial = LightboxZoomTransform()
-        val zoomed =
-            toggleLightboxDoubleTapZoom(
-                current = initial,
-                tapX = 100f,
-                tapY = 200f,
-                containerWidthPx = 400f,
-                containerHeightPx = 800f,
-            )
-        assertEquals(2.5f, zoomed.scale)
-        assertTrue(zoomed.isZoomed)
-        assertEquals(150f, zoomed.offsetX)
-        assertEquals(300f, zoomed.offsetY)
-
-        // Pinching beyond 4x clamps at 4x and clamps pan within bounds
-        val overZoomed =
-            applyLightboxGesture(
-                current = zoomed,
-                zoomChange = 3f,
-                panX = 5_000f,
-                panY = -5_000f,
-                containerWidthPx = 400f,
-                containerHeightPx = 800f,
-            )
-        assertEquals(4f, overZoomed.scale)
-        assertEquals(600f, overZoomed.offsetX)
-        assertEquals(-1_200f, overZoomed.offsetY)
-
-        // Off-center pinch anchors zoom around the pinch centroid
-        val centroidPinch =
-            applyLightboxGesture(
-                current = initial,
-                zoomChange = 2f,
-                panX = 0f,
-                panY = 0f,
-                containerWidthPx = 400f,
-                containerHeightPx = 800f,
-                centroidX = 300f,
-                centroidY = 600f,
-            )
-        assertEquals(2f, centroidPinch.scale)
-        assertEquals(-100f, centroidPinch.offsetX)
-        assertEquals(-200f, centroidPinch.offsetY)
-
-        // Double-tap while zoomed resets cleanly to 1x
-        val reset =
-            toggleLightboxDoubleTapZoom(
-                current = overZoomed,
-                tapX = 200f,
-                tapY = 400f,
-                containerWidthPx = 400f,
-                containerHeightPx = 800f,
-            )
-        assertEquals(LightboxZoomTransform(), reset)
     }
 
     @Test

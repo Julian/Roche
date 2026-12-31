@@ -4,7 +4,7 @@ import androidx.media3.common.Player
 import com.google.common.util.concurrent.Futures
 import com.grayvines.roche.core.hasPdfMagicHeader
 import com.grayvines.roche.core.isNonThumbnailUrl
-import com.grayvines.roche.data.feeds.writeSharedPdfToItemDir
+import com.grayvines.roche.data.feeds.SharedPdfCacheStore
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
 import com.grayvines.roche.data.local.upsertFeed
@@ -33,7 +33,6 @@ import com.grayvines.roche.playback.PodcastPlayerController
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.lang.reflect.Proxy
-import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
@@ -210,11 +209,11 @@ class MediaAndPlaybackCleanupTest {
 
             val traversalRoot = File(tempDir, "shared_pdf_traversal")
             assertFalse(
-                writeSharedPdfToItemDir(
-                    rootDir = traversalRoot,
-                    itemId = "../escape",
-                    stream = ByteArrayInputStream("%PDF-1.7\n".toByteArray()),
-                )
+                SharedPdfCacheStore(cacheDir = traversalRoot)
+                    .writeToItemDir(
+                        itemId = "../escape",
+                        stream = ByteArrayInputStream("%PDF-1.7\n".toByteArray()),
+                    )
             )
             assertFalse(File(traversalRoot, ITEMS_SUBDIR).exists())
 
@@ -455,7 +454,6 @@ class MediaAndPlaybackCleanupTest {
                 mainDispatcher = immediateMain,
                 uriResolver = { null },
                 customClientConnector = { Futures.immediateFuture(client) },
-                callbackExecutor = Executor(Runnable::run),
             )
         val controller = PodcastPlayerController(scope = backgroundScope, backend = backend)
         env.database.dao().upsertItem(audioTestItem("ep-detach"))

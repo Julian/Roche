@@ -10,9 +10,7 @@ import uniffi.roche_core_ffi.hlcParse
 import uniffi.roche_core_ffi.hlcResolveOrSynthesize
 import uniffi.roche_core_ffi.hlcWitnessBatch
 
-internal const val MAX_HLC_WALL_MS = 999_999_999_999_999L
 internal const val MAX_HLC_COUNTER = 0xFFFF
-internal const val MAX_CLOCK_DRIFT_MS = 3_600_000L
 
 internal class HlcClock(
     private val rawNodeId: String,

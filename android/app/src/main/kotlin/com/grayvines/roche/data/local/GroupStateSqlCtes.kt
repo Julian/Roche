@@ -194,18 +194,6 @@ private const val CTE_PROT =
         "SELECT r.orig FROM _reb_raw r " +
         "WHERE r.has_updates = 0 AND r.reb IN (SELECT id FROM _prot_self))"
 
-private const val CTE_IN_PROGRESS_CANDIDATES =
-    "_in_progress_candidates(id) AS (" +
-        "SELECT entryId FROM entry_state WHERE progress > 0.0 AND progress < 1.0 " +
-        "UNION " +
-        "SELECT r.orig FROM _reb_raw r " +
-        "CROSS JOIN entry_state es_p ON es_p.entryId = r.reb " +
-        "WHERE r.has_updates = 0 AND es_p.progress > 0.0 AND es_p.progress < 1.0 " +
-        "UNION " +
-        "SELECT r.reb FROM _reb_raw r " +
-        "CROSS JOIN entry_state es_p ON es_p.entryId = r.orig " +
-        "WHERE r.has_updates = 0 AND es_p.progress > 0.0 AND es_p.progress < 1.0)"
-
 private const val CTE_ALL_CONSUMED_IDS =
     "_all_consumed_ids(id) AS (" +
         "SELECT DISTINCT cl.entryId FROM consumption_log cl " +
@@ -281,8 +269,6 @@ internal const val GROUP_TAG_CTES = "WITH $CTE_BASE_PROP, $CTE_REB_SH_TAG "
 
 internal const val GROUP_TAG_BATCH_CTES = "WITH $CTE_BASE_PROP, $CTE_REB_SH_TAG, $CTE_PROT "
 
-internal const val GROUP_IN_PROGRESS_CTES = "WITH $CTE_BASE_PROP, $CTE_IN_PROGRESS_CANDIDATES "
-
 internal const val IS_PROPAGATED_DISMISSED_CTE_EXPR = "(e.id IN (SELECT id FROM _prop_d))"
 
 internal const val IS_GROUP_DISMISSED_CTE_EXPR =
@@ -297,9 +283,6 @@ internal const val IS_ARCHIVED_CTE_EXPR =
     "($IS_GROUP_DISMISSED_CTE_EXPR OR $READ_NON_WANT_ARCHIVED_E_EXPR)"
 
 internal const val IS_SHADOWED_BY_NEWER_REBROADCAST_CTE_EXPR = "(e.id IN (SELECT id FROM _reb_sh))"
-
-internal const val IS_SHADOWED_BY_TAG_REBROADCAST_CE_CTE_EXPR =
-    "((e.id || char(31) || ce.collectionId) IN (SELECT key FROM _reb_sh_tag))"
 
 internal const val IS_SHADOWED_BY_TAG_REBROADCAST_CS_TG_CTE_EXPR =
     "((e.id || char(31) || cs_tg.collectionId) IN (SELECT key FROM _reb_sh_tag))"

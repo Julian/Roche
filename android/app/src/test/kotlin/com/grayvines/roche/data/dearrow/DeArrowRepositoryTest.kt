@@ -217,20 +217,21 @@ class DeArrowRepositoryTest {
                 repo.requestVideoId(TEST_VIDEO_ID)
                 repo.requestVideoId(MISS_VIDEO_ID)
 
-                val settled =
+                val hitState =
                     withTimeout(WAIT_TIMEOUT_MS) {
-                        repo.uiSnapshot.first {
-                            it.brandingByVideoId.containsKey(TEST_VIDEO_ID) &&
-                                it.brandingByVideoId.containsKey(MISS_VIDEO_ID)
-                        }
+                        repo.observeVideoState(TEST_VIDEO_ID).first { it.brandingLoaded }
                     }
-                val hit = settled.brandingByVideoId[TEST_VIDEO_ID]
+                val missState =
+                    withTimeout(WAIT_TIMEOUT_MS) {
+                        repo.observeVideoState(MISS_VIDEO_ID).first { it.brandingLoaded }
+                    }
+                val hit = hitState.branding
                 assertEquals("Clean Crowdsourced Title", hit?.title)
                 assertEquals(
                     "https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=$TEST_VIDEO_ID&time=42.5",
                     hit?.thumbnailUrl,
                 )
-                assertNull(settled.brandingByVideoId[MISS_VIDEO_ID])
+                assertNull(missState.branding)
                 assertEquals(2, callCount.get())
 
                 repo.requestVideoId(TEST_VIDEO_ID)

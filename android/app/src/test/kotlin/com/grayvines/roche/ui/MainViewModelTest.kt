@@ -406,7 +406,7 @@ class MainViewModelTest {
             viewModel.dispatch(MainAction.OpenReader("item-1"))
             val afterRead =
                 viewModel.inboxState.first { state ->
-                    state.allEntries.any { it.id == "item-1" && it.isRead && !it.isUnread }
+                    state.allEntries.any { it.id == "item-1" && it.isRead }
                 }
             assertTrue(afterRead.visibleEntries.any { it.id == "item-1" })
             assertTrue(!afterRead.allEntries.first { it.id == "item-1" }.readAt.isNullOrBlank())
@@ -1843,7 +1843,7 @@ class MainViewModelTest {
             database.dao().upsertItems(SeedData.items)
             settings.prewarm()
             repository.prewarmColdStart()
-            repository.domainStreams.inbox(flowOf(InboxWindowQuery())).first()
+            repository.domainStreams.inboxStamped(flowOf(InboxWindowQuery())).first()
 
             val warmViewModel =
                 MainViewModel(
@@ -2129,7 +2129,7 @@ class MainViewModelTest {
                 assertEquals(2, tiedGroups[0].size)
                 assertEquals(
                     listOf(1, 1),
-                    tiedBoard.displayRanks(),
+                    tiedBoard.rows().map { it.displayRank },
                 )
 
                 viewModel.dispatchRank(RankSessionAction.Close)

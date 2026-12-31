@@ -155,18 +155,3 @@ internal class SharedPdfCacheStore(
         return header
     }
 }
-
-internal suspend fun writeSharedPdfToItemDir(
-    rootDir: File,
-    itemId: String,
-    stream: InputStream,
-    allowOverwriteExisting: Boolean = false,
-    maxTotalPdfBytes: Long = MAX_TOTAL_SHARED_PDF_BYTES,
-): Boolean =
-    SharedPdfCacheStore(cacheDir = rootDir)
-        .writeToItemDir(
-            itemId = itemId,
-            stream = stream,
-            allowOverwriteExisting = allowOverwriteExisting,
-            maxTotalPdfBytes = maxTotalPdfBytes,
-        )

@@ -138,7 +138,7 @@ class RankBoardAndGate5UiLogicTest {
                 )
             }
         var board = RankBoardState.fromCandidates(candidates)
-        assertEquals(listOf(1, 2, 3, 4, 5), board.displayRanks())
+        assertEquals(listOf(1, 2, 3, 4, 5), board.rows().map { it.displayRank })
 
         // Form a 3-way tie [b, c, d]: buckets = [[a], [b, c, d], [e]]
         board = board.toggleTieWithAbove("c").toggleTieWithAbove("d")
@@ -146,7 +146,7 @@ class RankBoardAndGate5UiLogicTest {
             listOf(listOf("a"), listOf("b", "c", "d"), listOf("e")),
             board.toOrderingGroups(),
         )
-        assertEquals(listOf(1, 2, 2, 2, 5), board.displayRanks())
+        assertEquals(listOf(1, 2, 2, 2, 5), board.rows().map { it.displayRank })
 
         // Moving "c" up extracts "c" into its own bucket above [b, d] without breaking [b, d]
         val extractedUp = board.moveUp("c")
@@ -154,7 +154,7 @@ class RankBoardAndGate5UiLogicTest {
             listOf(listOf("a"), listOf("c"), listOf("b", "d"), listOf("e")),
             extractedUp.toOrderingGroups(),
         )
-        assertEquals(listOf(1, 2, 3, 3, 5), extractedUp.displayRanks())
+        assertEquals(listOf(1, 2, 3, 3, 5), extractedUp.rows().map { it.displayRank })
 
         // Moving solo "e" up swaps [e] across the entire tied [b, d] bucket
         val swappedAcrossTie = extractedUp.moveUp("e")
@@ -162,7 +162,7 @@ class RankBoardAndGate5UiLogicTest {
             listOf(listOf("a"), listOf("c"), listOf("e"), listOf("b", "d")),
             swappedAcrossTie.toOrderingGroups(),
         )
-        assertEquals(listOf(1, 2, 3, 4, 4), swappedAcrossTie.displayRanks())
+        assertEquals(listOf(1, 2, 3, 4, 4), swappedAcrossTie.rows().map { it.displayRank })
 
         // Untying middle item of 3-way tie [b, c, d] splits into [b] and [c, d]
         val splitTie = board.toggleTieWithAbove("c")
@@ -175,7 +175,7 @@ class RankBoardAndGate5UiLogicTest {
         val allTied = splitTie.toggleTieAll()
         assertTrue(allTied.isAllTied)
         assertEquals(listOf(listOf("a", "b", "c", "d", "e")), allTied.toOrderingGroups())
-        assertEquals(listOf(1, 1, 1, 1, 1), allTied.displayRanks())
+        assertEquals(listOf(1, 1, 1, 1, 1), allTied.rows().map { it.displayRank })
     }
 
     @Test

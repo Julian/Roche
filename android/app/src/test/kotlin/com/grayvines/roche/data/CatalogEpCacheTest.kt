@@ -353,9 +353,9 @@ class CatalogEpCacheTest {
             val catalogLatest = MutableStateFlow<Pair<Int, CatalogSnapshot>?>(null)
             val inboxJob =
                 launch(Dispatchers.Default) {
-                    repository.domainStreams.inbox(flowOf(InboxWindowQuery())).collect { (_, data)
-                        ->
-                        inboxLatest.value = data
+                    repository.domainStreams.inboxStamped(flowOf(InboxWindowQuery())).collect {
+                        emission ->
+                        inboxLatest.value = emission.data
                     }
                 }
             val catalogJob =

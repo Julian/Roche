@@ -64,7 +64,6 @@ import uniffi.roche_core_ffi.crdtPickRicherText
 import uniffi.roche_core_ffi.feedParseXml
 import uniffi.roche_core_ffi.urlExtractFirstImageFromHtml
 
-internal const val MAX_PARSED_FEED_ENTRIES = 1_000
 private const val MAX_FULL_ARTICLE_ENRICH_PER_POLL = 15
 private const val ENRICHMENT_MAX_CONCURRENCY = 4
 private const val ENRICHMENT_ITEM_TIMEOUT_MS = 15_000L

@@ -1,7 +1,7 @@
 package com.grayvines.roche.ui
 
 import com.grayvines.roche.data.TestRocheEnv
-import com.grayvines.roche.data.loadFeedsAndTagsDomainData
+import com.grayvines.roche.data.loadFeedsAndTagsDomainDataWithStats
 import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.ConsumptionLogEntity
 import com.grayvines.roche.data.local.EntryContentEntity
@@ -282,7 +282,7 @@ class FeedSortingAndStatsTest {
                     )
                 )
 
-                val domain = loadFeedsAndTagsDomainData(dao)
+                val domain = loadFeedsAndTagsDomainDataWithStats(dao).first
                 val feedA = domain.feeds.first { it.id == "feed-a" }
                 val feedB = domain.feeds.first { it.id == "feed-b" }
 

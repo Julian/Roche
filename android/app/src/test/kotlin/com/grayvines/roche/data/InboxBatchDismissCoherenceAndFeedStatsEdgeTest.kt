@@ -37,7 +37,9 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -160,9 +162,11 @@ class InboxBatchDismissCoherenceAndFeedStatsEdgeTest {
                         nowMillis = clockMs::get,
                     )
                 val unscoped = InboxBatchDismissScopeKey(filter = InboxFilter.UNREAD)
-                val scopeFlow = MutableStateFlow(unscoped)
+                val settledWindowFlow =
+                    combine(MutableStateFlow(unscoped), streams.inboxInputStampFlow(), ::Pair)
 
-                val beforeExpiry = streams.inboxBatchDismissSummary(scopeFlow).first()
+                val beforeExpiry =
+                    streams.inboxBatchDismissSummaryForSettledWindow(settledWindowFlow).first()
                 assertEquals(1, beforeExpiry.summary?.dismissibleCount)
                 assertEquals(0, beforeExpiry.summary?.olderThan7DaysCount)
                 assertEquals(1, spyDao.unreadSummaryCalls.get())
@@ -170,7 +174,8 @@ class InboxBatchDismissCoherenceAndFeedStatsEdgeTest {
                 // Advance fake clock by 10 min (TTL boundary) at the EXACT SAME DB stamp -> must
                 // re-query SQLite with the new clock and flip olderThan7DaysCount 0 -> 1!
                 clockMs.addAndGet(MAX_BATCH_DISMISS_SUMMARY_AGE_MS)
-                val afterExpiry = streams.inboxBatchDismissSummary(scopeFlow).first()
+                val afterExpiry =
+                    streams.inboxBatchDismissSummaryForSettledWindow(settledWindowFlow).first()
                 assertEquals(1, afterExpiry.summary?.dismissibleCount)
                 assertEquals(1, afterExpiry.summary?.olderThan7DaysCount)
                 assertEquals(2, spyDao.unreadSummaryCalls.get())
@@ -185,10 +190,7 @@ class InboxBatchDismissCoherenceAndFeedStatsEdgeTest {
 
                 val emissionDuringPull =
                     streams
-                        .inboxBatchDismissSummary(
-                            scopeFlow = MutableStateFlow(unscoped),
-                            stampFlow = MutableStateFlow(frozenStampS1),
-                        )
+                        .inboxBatchDismissSummaryForSettledWindow(flowOf(unscoped to frozenStampS1))
                         .first()
                 assertEquals(liveStampS2, emissionDuringPull.inputStamp)
                 assertEquals(2, emissionDuringPull.summary?.dismissibleCount)
@@ -588,23 +590,27 @@ class InboxBatchDismissCoherenceAndFeedStatsEdgeTest {
                         filter = InboxFilter.UNREAD,
                         formatFilter = InboxFormatFilter.ARTICLES,
                     )
-                val scopeFlow = MutableStateFlow(articlesScope)
+                val settledWindowFlow =
+                    combine(MutableStateFlow(articlesScope), streams.inboxInputStampFlow(), ::Pair)
 
-                val initial = streams.inboxBatchDismissSummary(scopeFlow).first()
+                val initial =
+                    streams.inboxBatchDismissSummaryForSettledWindow(settledWindowFlow).first()
                 assertEquals(2, initial.summary?.dismissibleCount)
                 assertEquals(1, spyDao.unreadSummaryCalls.get())
 
                 // 1. entry_links mutation invalidates cache (linking video e-a2 to article e-a1
                 // shadows e-a2 while keeping e-a1 & e-a3 visible; forces re-query).
                 linkCteTestSim(dao, "e-a1", "e-a2")
-                val afterSim = streams.inboxBatchDismissSummary(scopeFlow).first()
+                val afterSim =
+                    streams.inboxBatchDismissSummaryForSettledWindow(settledWindowFlow).first()
                 assertEquals(2, spyDao.unreadSummaryCalls.get())
                 assertEquals(2, afterSim.summary?.dismissibleCount)
 
                 // 2. rebroadcast_links mutation invalidates cache (e-a3 rebroadcasting e-a1 shadows
                 // e-a1 -> count drops 2 -> 1).
                 linkCteTestReb(dao, "e-a1", "e-a3", hasUpdates = false)
-                val afterReb = streams.inboxBatchDismissSummary(scopeFlow).first()
+                val afterReb =
+                    streams.inboxBatchDismissSummaryForSettledWindow(settledWindowFlow).first()
                 assertEquals(3, spyDao.unreadSummaryCalls.get())
                 assertEquals(1, afterReb.summary?.dismissibleCount)
 
@@ -612,7 +618,7 @@ class InboxBatchDismissCoherenceAndFeedStatsEdgeTest {
                 dao.upsertEntryContent(
                     EntryContentEntity(entryId = "e-a2", contentType = "article")
                 )
-                streams.inboxBatchDismissSummary(scopeFlow).first()
+                streams.inboxBatchDismissSummaryForSettledWindow(settledWindowFlow).first()
                 assertEquals(4, spyDao.unreadSummaryCalls.get())
 
                 // 4. collection_specs mutation invalidates cache.
@@ -629,7 +635,7 @@ class InboxBatchDismissCoherenceAndFeedStatsEdgeTest {
                 dao.upsertCollectionSpec(
                     CollectionSpecEntity(collectionId = "spec-col", role = "tag")
                 )
-                streams.inboxBatchDismissSummary(scopeFlow).first()
+                streams.inboxBatchDismissSummaryForSettledWindow(settledWindowFlow).first()
                 assertEquals(5, spyDao.unreadSummaryCalls.get())
             } finally {
                 env.close()

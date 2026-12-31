@@ -216,19 +216,6 @@ private fun RankActivePhaseSlot(
     )
 }
 
-@Composable
-internal fun FocusedRankBottomSheet(
-    session: ActiveRankSessionUiState,
-    onAction: (RankSessionAction) -> Unit,
-    onPlayMusicDraw: (CollectionDrawSnapshot) -> Unit = {},
-) {
-    FocusedRankScreen(
-        session = session,
-        onAction = onAction,
-        onPlayMusicDraw = onPlayMusicDraw,
-    )
-}
-
 private fun rankBoardStateSaver(
     candidates: List<RankClusterCandidate>
 ): Saver<RankBoardState, ArrayList<ArrayList<String>>> =

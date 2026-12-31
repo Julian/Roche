@@ -395,8 +395,6 @@ internal constructor(
             }
             .flowOn(dispatchers.default)
 
-    internal val search: Flow<SearchDomainData> = searchStamped.map { it.first }
-
     internal val settings: Flow<SettingsDomainData> =
         combine(
                 throttledStampFlow.map { it.toSettingsStamp() }.distinctUntilChanged(),
@@ -539,19 +537,6 @@ internal constructor(
                 )
             }
 
-    internal fun inboxBatchDismissSummary(
-        scopeFlow: Flow<InboxBatchDismissScopeKey>,
-        stampFlow: Flow<InboxInputStamp> = inboxInputStampFlow(),
-    ): Flow<InboxBatchDismissSummaryEmission> =
-        inboxBatchDismissSummaryForSettledWindow(
-            combine(
-                stampFlow.distinctUntilChanged(),
-                scopeFlow.distinctUntilChanged(),
-            ) { stamp, scope ->
-                scope to stamp
-            }
-        )
-
     internal fun inboxBatchDismissSummaryForSettledWindow(
         settledWindowFlow: Flow<Pair<InboxBatchDismissScopeKey, InboxInputStamp>>
     ): Flow<InboxBatchDismissSummaryEmission> =
@@ -580,11 +565,6 @@ internal constructor(
             expectedInputStamp = expectedInputStamp,
             minArchiveStamp = latestInboxEmission?.archiveStamp ?: ArchiveRevisionStamp.ZERO,
         )
-
-    internal fun inbox(
-        queryFlow: Flow<InboxWindowQuery>
-    ): Flow<Pair<InboxWindowQuery, InboxWindowData>> =
-        inboxStamped(queryFlow).map { emission -> emission.query to emission.data }
 
     internal fun offlineStamped(
         inFlightIdsFlow: Flow<Set<String>>
@@ -632,21 +612,6 @@ internal constructor(
                 loaded to stamp.toArchiveRevisionStamp()
             }
             .flowOn(dispatchers.default)
-
-    internal fun reader(
-        targetEntryIdsFlow: Flow<Set<String>>,
-        selectedFeedIdFlow: Flow<String?>,
-    ): Flow<ReaderDomainData> =
-        readerStamped(
-                targetSpecFlow =
-                    targetEntryIdsFlow.map { ids ->
-                        val first = ids.firstOrNull()
-                        val second = ids.drop(1).firstOrNull()
-                        ReaderTargetSpec(readerEntryId = first, playerEntryId = second)
-                    },
-                selectedFeedIdFlow = selectedFeedIdFlow,
-            )
-            .map { it.first }
 
     internal fun playbackAudio(
         currentEntryIdFlow: Flow<String?> = flowOf(null)

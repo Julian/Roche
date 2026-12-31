@@ -18,6 +18,7 @@ import com.grayvines.roche.data.local.replaceUpNextEntryInPlaceInTx
 import com.grayvines.roche.data.local.setItemReadProgress
 import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.data.local.upsertItem
+import com.grayvines.roche.data.local.upsertRebroadcastLink
 import com.grayvines.roche.data.remote.PeerSyncResponseDto
 import com.grayvines.roche.data.remote.SyncCollectionEntryDto
 import com.grayvines.roche.data.remote.SyncConsumptionLogDto

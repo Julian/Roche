@@ -816,7 +816,6 @@ private fun UnifiedQueueLazyList(
     }
     LazyColumn(
         state = listState,
-        userScrollEnabled = audioDragState.draggedEntryId == null,
         contentPadding = PaddingValues(14.dp, 12.dp, 14.dp, STACKED_FAB_LIST_BOTTOM_PADDING),
         modifier = Modifier.fillMaxSize().testTag("queue_list"),
     ) {

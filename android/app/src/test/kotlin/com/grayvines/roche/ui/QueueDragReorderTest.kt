@@ -1,12 +1,15 @@
 package com.grayvines.roche.ui
 
-import com.grayvines.roche.ui.queue.QueueItemSlot
-import com.grayvines.roche.ui.queue.QueueSwapMatch
+import com.grayvines.roche.model.ContentType
+import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.ItemStatus
+import com.grayvines.roche.ui.queue.QueueDragReorderCoordinator
 import com.grayvines.roche.ui.queue.applyVisibleQueueReorder
-import com.grayvines.roche.ui.queue.findQueueSwapTarget
+import com.grayvines.roche.ui.queue.audioUpNextItemKey
 import com.grayvines.roche.ui.queue.moveItemInList
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class QueueDragReorderTest {
@@ -44,61 +47,80 @@ class QueueDragReorderTest {
     }
 
     @Test
-    fun `findQueueSwapTarget resolves adjacent and multi-slot drags with unequal heights`() {
-        val slots =
-            listOf(
-                QueueItemSlot(index = 0, key = "a", offset = 0, size = 100),
-                QueueItemSlot(index = 1, key = "b", offset = 100, size = 120),
-                QueueItemSlot(index = 2, key = "c", offset = 220, size = 80),
+    fun `QueueDragReorderCoordinator tracks prefixed keys ignores non-queue items and commits on stop`() {
+        val entries = listOf(queueEntry("a"), queueEntry("b"), queueEntry("c"))
+        val commits = mutableListOf<List<String>>()
+        var grabHaptics = 0
+        var moveHaptics = 0
+        val coordinator =
+            QueueDragReorderCoordinator(
+                getSourceEntries = { entries },
+                onCommitReorder = { commits.add(it) },
+                onHapticGrab = { grabHaptics++ },
+                onHapticMove = { moveHaptics++ },
+                keyForEntry = ::audioUpNextItemKey,
             )
 
-        // Not past b's midpoint (160): dragged center = 0 + 100 + 50 = 150
-        assertNull(
-            findQueueSwapTarget(
-                currentIndex = 0,
-                draggedOffset = 0,
-                draggedSize = 100,
-                dragOffsetY = 100f,
-                visibleSlots = slots,
-            )
+        // Moves before onDragStarted are ignored.
+        assertFalse(coordinator.onMoveKeys(audioUpNextItemKey("a"), audioUpNextItemKey("c")))
+        assertEquals(0, moveHaptics)
+        assertEquals(
+            listOf("a", "b", "c"),
+            coordinator.resolveDisplayEntries(entries).map { it.id },
         )
 
-        // Past b's midpoint (160) but not c's (260): dragged center = 0 + 170 + 50 = 220
+        coordinator.onDragStarted()
+        assertEquals(1, grabHaptics)
+        assertFalse(coordinator.onMoveKeys(audioUpNextItemKey("a"), "audio_up_next_head"))
+        assertTrue(coordinator.onMoveKeys(audioUpNextItemKey("a"), audioUpNextItemKey("c")))
+        assertEquals(1, moveHaptics)
         assertEquals(
-            QueueSwapMatch(targetIndex = 1, layoutOffsetDelta = 120f),
-            findQueueSwapTarget(
-                currentIndex = 0,
-                draggedOffset = 0,
-                draggedSize = 100,
-                dragOffsetY = 170f,
-                visibleSlots = slots,
-            ),
+            listOf("b", "c", "a"),
+            coordinator.resolveDisplayEntries(entries).map { it.id },
         )
+        // Duplicate onDragStarted while already dragging is a no-op and preserves initialOrderIds.
+        coordinator.onDragStarted()
+        assertEquals(1, grabHaptics)
+        assertTrue(commits.isEmpty())
 
-        // Fast drag past c's midpoint (260): dragged center = 0 + 230 + 50 = 280 -> moves to offset
-        // 200
+        coordinator.onDragStopped()
+        assertEquals(listOf(listOf("b", "c", "a")), commits)
+        // Moves after onDragStopped are ignored.
+        assertFalse(coordinator.onMoveKeys(audioUpNextItemKey("b"), audioUpNextItemKey("a")))
+        assertEquals(1, moveHaptics)
+        // Optimistic order stays until external source catches up or diverges in membership.
         assertEquals(
-            QueueSwapMatch(targetIndex = 2, layoutOffsetDelta = 200f),
-            findQueueSwapTarget(
-                currentIndex = 0,
-                draggedOffset = 0,
-                draggedSize = 100,
-                dragOffsetY = 230f,
-                visibleSlots = slots,
-            ),
+            listOf("b", "c", "a"),
+            coordinator.resolveDisplayEntries(entries).map { it.id },
         )
-
-        // Dragging c up past a's midpoint (50): dragged center = 220 - 220 + 40 = 40 -> moves to
-        // offset 0
+        val committedEntries = listOf(queueEntry("b"), queueEntry("c"), queueEntry("a"))
+        coordinator.syncWithExternalEntries(committedEntries)
         assertEquals(
-            QueueSwapMatch(targetIndex = 0, layoutOffsetDelta = -220f),
-            findQueueSwapTarget(
-                currentIndex = 2,
-                draggedOffset = 220,
-                draggedSize = 80,
-                dragOffsetY = -220f,
-                visibleSlots = slots,
-            ),
+            listOf("a", "b", "c"),
+            coordinator.resolveDisplayEntries(entries).map { it.id },
         )
     }
+
+    private fun queueEntry(id: String): InboxEntry =
+        InboxEntry(
+            id = id,
+            feedId = "feed-1",
+            feedTitle = "Podcast",
+            title = "Episode $id",
+            url = "https://example.com/$id",
+            author = null,
+            summary = "",
+            contentText = null,
+            contentHtml = null,
+            contentType = ContentType.AUDIO,
+            status = ItemStatus.UNREAD,
+            isFavorite = false,
+            isCachedOffline = false,
+            publishedAt = null,
+            createdAt = "2026-01-01T00:00:00Z",
+            readProgress = 0.0,
+            thumbnailMediaId = null,
+            duration = null,
+            tags = emptyList(),
+        )
 }

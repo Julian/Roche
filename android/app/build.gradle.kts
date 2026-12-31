@@ -287,7 +287,10 @@ dependencies {
     implementation(libs.androidx.navigation3.ui)
 
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.coroutines.guava)
     implementation(libs.guava)
+    implementation(libs.reorderable)
+    implementation(libs.telephoto.zoomable)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)

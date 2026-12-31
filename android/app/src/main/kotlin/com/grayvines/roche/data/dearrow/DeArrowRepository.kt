@@ -46,7 +46,7 @@ private const val HTTP_NOT_FOUND = 404
 private const val HTTP_TOO_MANY_REQUESTS = 429
 private const val HTTP_SERVICE_UNAVAILABLE = 503
 
-data class DeArrowUiSnapshot(
+private data class DeArrowUiSnapshot(
     val enabled: Boolean = false,
     val brandingByVideoId: Map<String, DeArrowBranding?> = emptyMap(),
     val showOriginalVideoIds: Set<String> = emptySet(),
@@ -131,7 +131,6 @@ internal constructor(
     val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
 
     private val _uiSnapshot = MutableStateFlow(DeArrowUiSnapshot(enabled = initialEnabled))
-    val uiSnapshot: StateFlow<DeArrowUiSnapshot> = _uiSnapshot.asStateFlow()
 
     init {
         if (initialEnabled) {

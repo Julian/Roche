@@ -50,8 +50,6 @@ internal class ServerSyncBackoff(private val clockMs: () -> Long = System::curre
             nextAllowedAtMs = 0L
         }
     }
-
-    fun failureCount(): Int = synchronized(lock) { consecutiveFailures }
 }
 
 /**

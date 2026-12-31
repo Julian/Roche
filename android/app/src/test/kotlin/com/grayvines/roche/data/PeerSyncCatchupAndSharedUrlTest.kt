@@ -251,13 +251,13 @@ class PeerSyncCatchupAndSharedUrlTest {
         assertTrue(repo.sync.isMultiPagePullActive.value)
 
         // Cold-start collector must NOT suspend waiting for page 2.
-        val coldSearch = repo.domainStreams.search.first()
+        val coldSearch = repo.domainStreams.searchStamped.first().first
         assertNotNull(coldSearch)
 
         releasePage2.complete(Unit)
         assertTrue(syncJob.await().isSuccess)
         assertFalse(repo.sync.isMultiPagePullActive.value)
-        assertEquals(2, repo.domainStreams.search.first().totalLiveEntryCount)
+        assertEquals(2, repo.domainStreams.searchStamped.first().first.totalLiveEntryCount)
     }
 
     @Test

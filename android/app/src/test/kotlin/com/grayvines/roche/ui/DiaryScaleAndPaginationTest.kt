@@ -5,7 +5,6 @@ import com.grayvines.roche.data.TestRocheEnv
 import com.grayvines.roche.data.catalog.DEFAULT_DIARY_PAGE_SIZE
 import com.grayvines.roche.data.catalog.DEFAULT_ENTRY_DETAIL_LOGS_LIMIT
 import com.grayvines.roche.data.catalog.DiaryKindFilter
-import com.grayvines.roche.data.catalog.RECENT_DIARY_PREVIEW_LIMIT
 import com.grayvines.roche.data.catalog.UpsertCatalogEntryInput
 import com.grayvines.roche.data.insertConsumptionLogsIgnore
 import com.grayvines.roche.data.local.ConsumptionLogEntity
@@ -87,9 +86,9 @@ class DiaryScaleAndPaginationTest {
             val diaryPage =
                 env.repository.catalog.loadDiaryPage(
                     status = ConsumptionStatus.CONSUMED,
-                    limit = RECENT_DIARY_PREVIEW_LIMIT,
+                    limit = 12,
                 )
-            assertEquals(RECENT_DIARY_PREVIEW_LIMIT, diaryPage.entries.size)
+            assertEquals(12, diaryPage.entries.size)
             assertTrue(diaryPage.entries.none { it.kind == EntryKind.SONG })
             assertTrue(diaryPage.entries.all { it.url != null })
         }

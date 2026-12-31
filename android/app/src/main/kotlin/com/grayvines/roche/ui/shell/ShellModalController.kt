@@ -139,9 +139,6 @@ internal class ShellModalController(
     val state: StateFlow<ModalUiState> =
         modalQueryFlow
             .flatMapLatest { key ->
-                if (key !is ActiveModalSheet.EditCatalogEntry) {
-                    catalogDetailFeature.clearEditingEntryState()
-                }
                 if (key !is ActiveModalSheet.CatalogEntryContext) {
                     catalogDetailFeature.clearContextMembershipState()
                 }

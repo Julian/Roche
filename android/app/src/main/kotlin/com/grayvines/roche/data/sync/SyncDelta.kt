@@ -51,9 +51,6 @@ data class SyncDelta(
     val entryCount: Int = 0,
     val otherUpdateCount: Int = 0,
 ) {
-    val hasChanges: Boolean
-        get() = entryCount > 0 || otherUpdateCount > 0
-
     val reportedCount: Int
         get() = if (entryCount > 0) entryCount else otherUpdateCount
 

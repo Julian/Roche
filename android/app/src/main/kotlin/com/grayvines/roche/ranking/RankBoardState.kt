@@ -58,8 +58,6 @@ internal data class RankBoardState(
         }
     }
 
-    fun displayRanks(): List<Int> = rows().map { it.displayRank }
-
     fun toOrderingGroups(): List<List<String>> =
         buckets.filter { it.isNotEmpty() }.map { bucket -> bucket.map { it.entryId } }
 

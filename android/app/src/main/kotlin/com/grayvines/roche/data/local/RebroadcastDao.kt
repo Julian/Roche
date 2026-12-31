@@ -315,9 +315,6 @@ interface RebroadcastDao {
     suspend fun getDirectSatisfyingRebroadcastIds(entryId: String): List<String>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertRebroadcastLink(link: RebroadcastLinkEntity)
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertRebroadcastLinks(links: List<RebroadcastLinkEntity>)
 
     @Query(

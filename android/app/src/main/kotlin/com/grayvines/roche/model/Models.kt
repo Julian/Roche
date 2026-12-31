@@ -351,9 +351,6 @@ data class InboxEntry(
                 .roundToInt()
                 .coerceIn(1, MAX_PARTIAL_PCT)
 
-    val isUnread: Boolean
-        get() = status == ItemStatus.UNREAD && !isRead && !isFinished
-
     val effectiveThumbnailUrl: String?
         get() =
             thumbnailUrl?.trim()?.takeIf { it.isNotBlank() && !isNonThumbnailUrl(it) }

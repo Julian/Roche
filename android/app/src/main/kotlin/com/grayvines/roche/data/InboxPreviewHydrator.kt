@@ -147,11 +147,6 @@ private suspend fun loadDomainTags(
  * `GROUP BY` queries (~100 rows total), completely decoupled from entries, boards, catalog
  * overview, and EP scores.
  */
-internal suspend fun loadFeedsAndTagsDomainData(
-    dao: RocheDao,
-    preloadedFeedStatsById: Map<String, FeedStatsRow>? = null,
-): FeedsDomainData = loadFeedsAndTagsDomainDataWithStats(dao, preloadedFeedStatsById).first
-
 internal suspend fun loadFeedsAndTagsDomainDataWithStats(
     dao: RocheDao,
     preloadedFeedStatsById: Map<String, FeedStatsRow>? = null,

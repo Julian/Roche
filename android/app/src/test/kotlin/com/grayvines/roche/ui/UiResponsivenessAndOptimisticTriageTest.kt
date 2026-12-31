@@ -314,9 +314,9 @@ class UiResponsivenessAndOptimisticTriageTest {
                 val observedIds = MutableStateFlow<List<String>>(emptyList())
                 val inboxCollector = backgroundScope.launch {
                     repo.domainStreams
-                        .inbox(flowOf(InboxWindowQuery(filter = InboxFilter.UNREAD)))
-                        .collect { (_, data) ->
-                            observedIds.value = data.visibleEntries.map { it.id }
+                        .inboxStamped(flowOf(InboxWindowQuery(filter = InboxFilter.UNREAD)))
+                        .collect { emission ->
+                            observedIds.value = emission.data.visibleEntries.map { it.id }
                         }
                 }
                 try {

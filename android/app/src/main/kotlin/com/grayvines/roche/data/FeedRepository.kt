@@ -53,7 +53,6 @@ import java.io.File
 import java.io.InputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal const val FEED_LOG_TAG = "FeedRepository"
@@ -281,9 +280,6 @@ internal constructor(
                     }
             }
         }
-
-    internal suspend fun renameFeed(feedId: String, newTitle: String): String? =
-        renameFeedWithOutcome(feedId = feedId, newTitle = newTitle)?.first
 
     internal suspend fun isFeedActive(feedId: String): Boolean =
         withContext(dispatchers.default) { dao.getFeedById(feedId)?.isActive == true }
@@ -597,29 +593,6 @@ internal constructor(
                     subscribeOutcome = subscribed.outcome,
                 )
             }
-        }
-    }
-
-    fun subscribeFeedInBackground(
-        inputUrl: String,
-        titleOverride: String? = null,
-        feedType: FeedType? = null,
-        showInInbox: Boolean? = null,
-        onComplete: (Result<SaveUrlResult>) -> Unit = {},
-    ) {
-        val scope =
-            checkNotNull(backgroundScope) {
-                "subscribeFeedInBackground requires a managed backgroundScope"
-            }
-        scope.launch {
-            val result =
-                discoverAndSubscribeFeed(
-                    inputUrl = inputUrl,
-                    titleOverride = titleOverride,
-                    feedType = feedType,
-                    showInInbox = showInInbox,
-                )
-            onComplete(result)
         }
     }
 

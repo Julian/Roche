@@ -6,6 +6,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 import com.grayvines.roche.data.collectInBackground
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
@@ -33,6 +34,7 @@ import com.grayvines.roche.playback.Media3SessionClient
 import com.grayvines.roche.playback.PlayerDrawerTab
 import com.grayvines.roche.playback.PodcastPlayerController
 import com.grayvines.roche.playback.PodcastPlayerState
+import com.grayvines.roche.playback.cast.CastBridgeCommand
 import com.grayvines.roche.playback.createAudioOkHttpClient
 import com.grayvines.roche.playback.createManagedPlayerController
 import com.grayvines.roche.playback.formatAdjustedRemaining
@@ -81,6 +83,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -607,6 +610,219 @@ class PodcastMedia3PlaybackTest {
     }
 
     @Test
+    fun `Media3AudioBackend single waiter cancellation preserves shared connecting future across release reload and cast handoff`() {
+        val mainDispatcher = EventLoopMainDispatcher(mainThread = Thread.currentThread())
+        val parentScope = CoroutineScope(SupervisorJob() + mainDispatcher)
+        val pendingFuture = CompletableSessionFuture()
+        val harness = FakeSessionClientHarness(durationMs = 420_000L)
+        val connectAttempts = AtomicInteger(0)
+        val errorCount = AtomicInteger(0)
+        val backend =
+            Media3AudioBackend(
+                appContext = null,
+                allowedLocalDirs = listOf(tempDir),
+                parentScope = parentScope,
+                mainDispatcher = mainDispatcher,
+                uriResolver = { null },
+                customClientConnector = {
+                    connectAttempts.incrementAndGet()
+                    pendingFuture
+                },
+            )
+        backend.bindListener(
+            object : AudioBackendListener {
+                override fun onPrepared(durationMs: Long) = Unit
+
+                override fun onPlayStateChanged(
+                    isPlaying: Boolean,
+                    isBuffering: Boolean,
+                    positionMs: Long,
+                    durationMs: Long,
+                ) = Unit
+
+                override fun onPositionSeeked(positionMs: Long) = Unit
+
+                override fun onSpeedChanged(speed: Float) = Unit
+
+                override fun onCompletion() = Unit
+
+                override fun onError() {
+                    errorCount.incrementAndGet()
+                }
+            }
+        )
+        try {
+            // Scenario 1: off-main release() immediately superseded by loadAndPlay(ep2) while
+            // ep1 is still connecting cancels ep1's waiter without cancelling the shared future.
+            startEpisodeOnBackend(backend, "https://pod.example.com/ep1.mp3", "ep-1", "Ep 1")
+            mainDispatcher.drainQueue()
+            assertEquals(1, connectAttempts.get())
+
+            runOffMain {
+                backend.release()
+                startEpisodeOnBackend(backend, "https://pod.example.com/ep2.mp3", "ep-2", "Ep 2")
+            }
+            mainDispatcher.drainQueue()
+
+            assertFalse(pendingFuture.isCancelled)
+            assertEquals(0, pendingFuture.cancelCalls.get())
+            assertSame(pendingFuture, backend.clientFuture)
+            assertEquals(1, connectAttempts.get())
+
+            // Scenario 2: concurrent FORCE_CAST_HANDOFF waiter cancelled while ep2 is connecting
+            val castJob = parentScope.launch {
+                backend.sendCastBridgeCommand(CastBridgeCommand.FORCE_CAST_HANDOFF)
+            }
+            mainDispatcher.drainQueue()
+            castJob.cancel()
+            mainDispatcher.drainQueue()
+
+            assertFalse(pendingFuture.isCancelled)
+            assertEquals(0, pendingFuture.cancelCalls.get())
+            assertSame(pendingFuture, backend.clientFuture)
+
+            pendingFuture.complete(harness)
+            mainDispatcher.drainQueue()
+
+            assertEquals(0, errorCount.get())
+            assertEquals(1, connectAttempts.get())
+            assertEquals("ep-2", backend.activeEntryId)
+            assertSame(harness, backend.connectedClient)
+        } finally {
+            parentScope.coroutineContext[Job]?.cancel()
+            mainDispatcher.drainQueue()
+            runBlocking { parentScope.coroutineContext[Job]?.cancelAndJoin() }
+        }
+    }
+
+    @Test
+    fun `Media3AudioBackend cancels pending connecting future when parentScope cancels`() {
+        val mainDispatcher = EventLoopMainDispatcher(mainThread = Thread.currentThread())
+        val parentScope = CoroutineScope(SupervisorJob() + mainDispatcher)
+        val pendingFuture = CompletableSessionFuture()
+        val backend =
+            Media3AudioBackend(
+                appContext = null,
+                allowedLocalDirs = listOf(tempDir),
+                parentScope = parentScope,
+                mainDispatcher = mainDispatcher,
+                uriResolver = { null },
+                customClientConnector = { pendingFuture },
+            )
+        startEpisodeOnBackend(backend, "https://pod.example.com/ep1.mp3", "ep-1", "Ep 1")
+        mainDispatcher.drainQueue()
+        assertFalse(pendingFuture.isCancelled)
+
+        parentScope.coroutineContext[Job]?.cancel()
+        mainDispatcher.drainQueue()
+        runBlocking { parentScope.coroutineContext[Job]?.cancelAndJoin() }
+
+        assertTrue(pendingFuture.isCancelled)
+        assertEquals(1, pendingFuture.cancelCalls.get())
+        assertNull(backend.clientFuture)
+    }
+
+    @Test
+    fun `Media3AudioBackend preserves clientFuture when waiter cancels after future already completed`() {
+        val mainDispatcher = EventLoopMainDispatcher(mainThread = Thread.currentThread())
+        val parentScope = CoroutineScope(SupervisorJob() + mainDispatcher)
+        val pendingFuture = CompletableSessionFuture()
+        val harness = FakeSessionClientHarness(durationMs = 420_000L)
+        val errorCount = AtomicInteger(0)
+        var capturedOnDisconnected: (() -> Unit)? = null
+        val backend =
+            Media3AudioBackend(
+                appContext = null,
+                allowedLocalDirs = listOf(tempDir),
+                parentScope = parentScope,
+                mainDispatcher = mainDispatcher,
+                uriResolver = { null },
+                customClientConnector = { onDisconnected ->
+                    capturedOnDisconnected = onDisconnected
+                    pendingFuture
+                },
+            )
+        backend.bindListener(
+            object : AudioBackendListener {
+                override fun onPrepared(durationMs: Long) = Unit
+
+                override fun onPlayStateChanged(
+                    isPlaying: Boolean,
+                    isBuffering: Boolean,
+                    positionMs: Long,
+                    durationMs: Long,
+                ) = Unit
+
+                override fun onPositionSeeked(positionMs: Long) = Unit
+
+                override fun onSpeedChanged(speed: Float) = Unit
+
+                override fun onCompletion() = Unit
+
+                override fun onError() {
+                    errorCount.incrementAndGet()
+                }
+            }
+        )
+        try {
+            startEpisodeOnBackend(backend, "https://pod.example.com/ep1.mp3", "ep-1", "Ep 1")
+            val castJob = parentScope.launch {
+                backend.sendCastBridgeCommand(CastBridgeCommand.FORCE_CAST_HANDOFF)
+            }
+            mainDispatcher.drainQueue()
+
+            // Binder completes the future off-main; castJob cancels before Main drains the queue.
+            runOffMain { pendingFuture.complete(harness) }
+            castJob.cancel()
+            mainDispatcher.drainQueue()
+
+            assertEquals(0, errorCount.get())
+            assertEquals(0, pendingFuture.cancelCalls.get())
+            assertSame(harness, backend.connectedClient)
+            assertSame(pendingFuture, backend.clientFuture)
+            assertEquals("ep-1", backend.activeEntryId)
+
+            // Subsequent onDisconnected still recognizes clientFuture === pendingFuture and clears.
+            checkNotNull(capturedOnDisconnected).invoke()
+            assertNull(backend.connectedClient)
+            assertNull(backend.clientFuture)
+        } finally {
+            parentScope.coroutineContext[Job]?.cancel()
+            mainDispatcher.drainQueue()
+            runBlocking { parentScope.coroutineContext[Job]?.cancelAndJoin() }
+        }
+    }
+
+    @Test
+    fun `Media3AudioBackend releases completed future when parentScope cancels before main resumes`() {
+        val mainDispatcher = EventLoopMainDispatcher(mainThread = Thread.currentThread())
+        val parentScope = CoroutineScope(SupervisorJob() + mainDispatcher)
+        val pendingFuture = CompletableSessionFuture()
+        val harness = FakeSessionClientHarness(durationMs = 420_000L)
+        val backend =
+            Media3AudioBackend(
+                appContext = null,
+                allowedLocalDirs = listOf(tempDir),
+                parentScope = parentScope,
+                mainDispatcher = mainDispatcher,
+                uriResolver = { null },
+                customClientConnector = { pendingFuture },
+            )
+        startEpisodeOnBackend(backend, "https://pod.example.com/ep1.mp3", "ep-1", "Ep 1")
+        mainDispatcher.drainQueue()
+
+        // Binder completes future off-main, then parentScope cancels before Main drains.
+        runOffMain { pendingFuture.complete(harness) }
+        parentScope.coroutineContext[Job]?.cancel()
+        mainDispatcher.drainQueue()
+        runBlocking { parentScope.coroutineContext[Job]?.cancelAndJoin() }
+
+        assertEquals(1, pendingFuture.cancelCalls.get())
+        assertNull(backend.clientFuture)
+        assertNull(backend.connectedClient)
+    }
+
+    @Test
     fun `background playback observers sync settings and queue state without MainViewModel`() =
         runTest {
             seedPodcastEpisode()
@@ -1080,31 +1296,29 @@ private const val PEER_SYNC_OK_BODY =
     """{"server_peer_id":"server","sync_seq":1,"server_hlc":"001780000000000-0001-server","sync_timestamp":"2026-06-01T12:00:00Z","active_peers":[]}"""
 
 private class CompletableSessionFuture : ListenableFuture<Media3SessionClient> {
-    @Volatile private var value: Media3SessionClient? = null
-    private val listeners = CopyOnWriteArrayList<Pair<Runnable, Executor>>()
+    private val delegate = SettableFuture.create<Media3SessionClient>()
+    val cancelCalls = AtomicInteger(0)
 
     fun complete(client: Media3SessionClient) {
-        value = client
-        listeners.forEach { (r, exec) -> exec.execute(r) }
-        listeners.clear()
+        delegate.set(client)
     }
 
-    override fun cancel(mayInterruptIfRunning: Boolean): Boolean = false
+    override fun cancel(mayInterruptIfRunning: Boolean): Boolean {
+        cancelCalls.incrementAndGet()
+        return delegate.cancel(mayInterruptIfRunning)
+    }
 
-    override fun isCancelled(): Boolean = false
+    override fun isCancelled(): Boolean = delegate.isCancelled
 
-    override fun isDone(): Boolean = value != null
+    override fun isDone(): Boolean = delegate.isDone
 
-    override fun get(): Media3SessionClient = checkNotNull(value)
+    override fun get(): Media3SessionClient = delegate.get()
 
-    override fun get(timeout: Long, unit: TimeUnit): Media3SessionClient = checkNotNull(value)
+    override fun get(timeout: Long, unit: TimeUnit): Media3SessionClient =
+        delegate.get(timeout, unit)
 
     override fun addListener(listener: Runnable, executor: Executor) {
-        if (value != null) {
-            executor.execute(listener)
-        } else {
-            listeners.add(listener to executor)
-        }
+        delegate.addListener(listener, executor)
     }
 }
 

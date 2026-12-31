@@ -106,19 +106,12 @@ internal class CatalogDetailFeatureModel(
     private val _loadedState = MutableStateFlow(CatalogDetailLoadedState())
     val loadedState: StateFlow<CatalogDetailLoadedState> = _loadedState.asStateFlow()
 
-    private val _editingEntryState = MutableStateFlow<CatalogEntryItem?>(null)
-    val editingEntryState: StateFlow<CatalogEntryItem?> = _editingEntryState.asStateFlow()
-
     private val _contextMembershipState = MutableStateFlow<CatalogEntryContextMembership?>(null)
     val contextMembershipState: StateFlow<CatalogEntryContextMembership?> =
         _contextMembershipState.asStateFlow()
 
     fun clearDetailState() {
         _loadedState.value = CatalogDetailLoadedState()
-    }
-
-    fun clearEditingEntryState() {
-        _editingEntryState.value = null
     }
 
     fun clearContextMembershipState() {
@@ -208,16 +201,10 @@ internal class CatalogDetailFeatureModel(
             .distinctUntilChanged()
             .flatMapLatest { entryId ->
                 if (entryId == null) {
-                    _editingEntryState.value = null
                     flowOf(null)
                 } else {
                     catalogRevisionFlow.conflate().map {
-                        val loaded = runSuspendCatching {
-                            catalog.loadCatalogEntry(entryId)
-                        }
-                            .getOrNull()
-                        _editingEntryState.value = loaded
-                        loaded
+                        runSuspendCatching { catalog.loadCatalogEntry(entryId) }.getOrNull()
                     }
                 }
             }

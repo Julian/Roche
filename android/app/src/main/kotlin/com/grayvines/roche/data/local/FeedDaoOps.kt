@@ -225,19 +225,6 @@ private fun buildUpsertFeedSource(
         volumeBoost = VolumeBoost.fromWireValueOrNull(feed.volumeBoost)?.wireValue,
     )
 
-internal suspend fun RocheDao.upsertFeeds(
-    feeds: List<FeedRow>,
-    markDirty: Boolean = false,
-    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
-) {
-    if (feeds.isEmpty()) return
-    executeInTransaction {
-        for (feed in feeds) {
-            upsertFeed(feed, markDirty = markDirty, nodeId = nodeId)
-        }
-    }
-}
-
 internal suspend fun RocheDao.copyItemTombstonesForFeedUrl(
     oldFeedUrl: String,
     newFeedUrl: String,

@@ -121,7 +121,6 @@ class PeerIndependenceSyncFallbackTest {
         val backoff = ServerSyncBackoff { nowMs }
 
         assertFalse(backoff.isInBackoff())
-        assertEquals(0, backoff.failureCount())
 
         val expectedSchedule =
             listOf(
@@ -132,9 +131,8 @@ class PeerIndependenceSyncFallbackTest {
                 BACKOFF_CAP_MS,
                 BACKOFF_CAP_MS,
             )
-        expectedSchedule.forEachIndexed { index, expectedDelayMs ->
+        expectedSchedule.forEach { expectedDelayMs ->
             assertEquals(expectedDelayMs, backoff.recordFailure())
-            assertEquals(index + 1, backoff.failureCount())
             assertTrue(backoff.isInBackoff())
 
             nowMs += expectedDelayMs - 1L
@@ -152,7 +150,6 @@ class PeerIndependenceSyncFallbackTest {
 
         backoff.reset()
         assertFalse(backoff.isInBackoff())
-        assertEquals(0, backoff.failureCount())
         assertEquals(BACKOFF_STEP_1_MS, backoff.recordFailure())
     }
 

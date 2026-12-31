@@ -118,11 +118,13 @@ class ReaderSimulcastProjectionTest {
 
                 val readerData =
                     env.repository.domainStreams
-                        .reader(
-                            targetEntryIdsFlow = MutableStateFlow(setOf(ENTRY_YT)),
+                        .readerStamped(
+                            targetSpecFlow =
+                                MutableStateFlow(ReaderTargetSpec(readerEntryId = ENTRY_YT)),
                             selectedFeedIdFlow = MutableStateFlow(null),
                         )
-                        .first { ENTRY_YT in it.simulcastBundlesByEntryId }
+                        .first { ENTRY_YT in it.first.simulcastBundlesByEntryId }
+                        .first
 
                 val bundle = readerData.simulcastBundlesByEntryId[ENTRY_YT]
                 assertNotNull(bundle)
