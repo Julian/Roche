@@ -93,7 +93,6 @@ describe('rebroadcast formatting helpers', () => {
       is_latest: true,
       is_consumed: false,
       has_updates: false,
-      update_reasons: [],
       link_origin: null,
     };
     expect(formatRebroadcastEditionMeta(base)).toBe('Aug 21, 2026 · 40m');
@@ -106,7 +105,6 @@ describe('rebroadcast formatting helpers', () => {
       dry_run: false,
       feeds_scanned: 10,
       entries_scanned: 500,
-      feeds_with_findings: 0,
       matches_found: 0,
       chains_found: 0,
       standalone_found: 0,

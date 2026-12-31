@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
-    sync::{Arc, Mutex, Weak},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -64,26 +64,6 @@ const HOST_COOLDOWN_IDLE_TTL: Duration = Duration::from_mins(30);
 type CachedPreview = StaleWhileErrorEntry<String>;
 type PreviewFetchOutcome = StaleCacheOutcome<String>;
 
-#[derive(Debug, Default)]
-struct HostSemaphores {
-    inner: Mutex<HashMap<String, Weak<Semaphore>>>,
-}
-
-impl HostSemaphores {
-    fn get_or_create(&self, host: &str) -> Arc<Semaphore> {
-        let mut guard = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(existing) = guard.get(host).and_then(Weak::upgrade) {
-            return existing;
-        }
-        if guard.len() >= 256 {
-            guard.retain(|_, weak| weak.strong_count() > 0);
-        }
-        let sem = Arc::new(Semaphore::new(MAX_PER_HOST_PREVIEW_CONCURRENCY));
-        guard.insert(host.to_owned(), Arc::downgrade(&sem));
-        sem
-    }
-}
-
 /// Memory-bounded ephemeral cache for on-demand board link preview thumbnails.
 ///
 /// Enforces single-flight canonical-URL locking, global and per-host concurrency caps,
@@ -93,7 +73,7 @@ pub struct LinkPreviewCache {
     entries: StaleWhileErrorCache<String, String>,
     url_locks: KeyedAsyncLocks<String, ()>,
     fetch_semaphore: Arc<Semaphore>,
-    host_semaphores: Arc<HostSemaphores>,
+    host_semaphores: Cache<String, Arc<Semaphore>>,
     host_cooldowns: Cache<String, HostCooldownCircuit>,
     clock: MonotonicTestClock,
 }
@@ -121,7 +101,10 @@ impl LinkPreviewCache {
             ),
             url_locks: KeyedAsyncLocks::new(),
             fetch_semaphore: Arc::new(Semaphore::new(MAX_GLOBAL_PREVIEW_CONCURRENCY)),
-            host_semaphores: Arc::new(HostSemaphores::default()),
+            host_semaphores: Cache::builder()
+                .max_capacity(MAX_TRACKED_COOLDOWN_HOSTS)
+                .time_to_idle(HOST_COOLDOWN_IDLE_TTL)
+                .build(),
             host_cooldowns: Cache::builder()
                 .max_capacity(MAX_TRACKED_COOLDOWN_HOSTS)
                 .time_to_idle(HOST_COOLDOWN_IDLE_TTL)
@@ -462,7 +445,9 @@ impl LinkPreviewService<'_> {
             return cache.entries.serve_stale_read_only(existing, now);
         }
 
-        let host_sem = cache.host_semaphores.get_or_create(&host);
+        let host_sem = cache
+            .host_semaphores
+            .get_with_by_ref(&host, || Arc::new(Semaphore::new(MAX_PER_HOST_PREVIEW_CONCURRENCY)));
         let Some(Ok(host_permit)) = await_within_deadline(deadline, host_sem.acquire_owned()).await
         else {
             return cache.entries.serve_stale_read_only(existing, cache.now());

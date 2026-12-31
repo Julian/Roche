@@ -43,7 +43,6 @@ describe('entryDetail utilities', () => {
       release_type: 'ep',
       thumbnail_url: null,
       apple_music_id: 'am-1',
-      track_count: 4,
     };
     const extSingle: DiscographyAlbum = {
       title: 'Alpha Single',
@@ -51,7 +50,6 @@ describe('entryDetail utilities', () => {
       release_type: 'single',
       thumbnail_url: null,
       apple_music_id: null,
-      track_count: 1,
     };
 
     const payload = {
@@ -82,7 +80,6 @@ describe('entryDetail utilities', () => {
       release_type: 'album',
       thumbnail_url: null,
       apple_music_id: null,
-      track_count: 5,
     };
     const taggedPayload = {
       child_release_types: { t1: 'album', t2: 'album' },
@@ -113,7 +110,6 @@ describe('entryDetail utilities', () => {
           release_type: 'album',
           thumbnail_url: null,
           apple_music_id: '12345',
-          track_count: 10,
         },
         0,
       ),

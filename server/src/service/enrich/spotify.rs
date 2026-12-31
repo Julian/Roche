@@ -171,12 +171,16 @@ pub fn parse_spotify_embed_album(html: &str) -> SpotifyAlbumEmbed {
 }
 
 pub(super) fn extract_spotify_embed_entity(html: &str) -> Option<Value> {
-    let script_idx = html.find("id=\"__NEXT_DATA__\"")?;
-    let after_id = &html[script_idx..];
-    let open_end = after_id.find('>')?;
-    let json_start = &after_id[open_end + 1..];
-    let close_idx = json_start.find("</script>")?;
-    let val = serde_json::from_str::<Value>(json_start[..close_idx].trim()).ok()?;
+    let doc = parse_html_document(html);
+    let mut next_data: Option<String> = None;
+    walk_elements(&doc.nodes, &[], &mut |el| {
+        if el.tag == "script" && el.attr("id") == Some("__NEXT_DATA__") {
+            next_data = Some(el.plain_text());
+            return false;
+        }
+        true
+    });
+    let val = serde_json::from_str::<Value>(next_data?.trim()).ok()?;
     val.pointer("/props/pageProps/state/data/entity").cloned()
 }
 

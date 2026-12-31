@@ -20,10 +20,12 @@ use serde_json::Value;
 use url::Url;
 
 pub use self::document::{
-    HtmlEnrichPolicy, SavedItemBackgroundEnrichSpec, can_refresh_document_metadata,
-    classify_snapshot_error_for_entry, enrich_document_detail_with_fetcher,
-    enrich_saved_item_in_background, extract_cached_pdf_reader_html, extract_paper_reader_html,
-    has_cached_pdf_for_item, should_auto_enrich_document,
+    HtmlEnrichPolicy, SavedItemBackgroundEnrichSpec, classify_snapshot_error_for_entry,
+    enrich_saved_item_in_background, extract_cached_pdf_reader_html, has_cached_pdf_for_item,
+};
+use self::document::{
+    can_refresh_document_metadata, enrich_document_detail_with_fetcher, extract_paper_reader_html,
+    should_auto_enrich_document,
 };
 pub use self::itunes::{
     AlbumTrack, DiscographyAlbum, extract_album_tracks, extract_artist_discography,

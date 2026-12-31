@@ -151,7 +151,7 @@ export type AttachFoundInResponse = { detail: ItemDetail, in_queue: boolean, fou
 
 export type UndoInlineQueueRequest = { was_newly_inserted?: boolean, };
 
-export type UndoInlineQueueResponse = { removed_from_queue: boolean, deleted_entry: boolean, };
+export type UndoInlineQueueResponse = { deleted_entry: boolean, };
 
 export type UpdateItemRequest = { status?: ItemStatus | null, is_favorite?: boolean | null, read_progress?: number | null, progress_source?: ProgressSource | null, };
 
@@ -204,7 +204,7 @@ export type EntryListAppearance = { slug: string, title: string, rank: number | 
 
 export type AlbumTrack = { number: number, disc: number, title: string, duration_ms: number | null, artists: Array<string>, spotify_uri: string | null, entry_id: string | null, };
 
-export type DiscographyAlbum = { title: string, release_year: number | null, release_type: string, track_count: number | null, thumbnail_url: string | null, apple_music_id: string | null, };
+export type DiscographyAlbum = { title: string, release_year: number | null, release_type: string, thumbnail_url: string | null, apple_music_id: string | null, };
 
 export type EntryParentListLink = { id: string, slug: string, title: string, has_generator: boolean, is_editable_manual: boolean, };
 
@@ -248,7 +248,7 @@ export type Board = { id: string, adapter_type: BoardType, source_key: string, s
 
 export type BoardsListResponse = { boards: Array<Board>, title_plain: { [key in string]: string }, };
 
-export type CreateBoardRequest = { adapter_type?: BoardType | null, url?: string | null, section?: string | null, source_config?: Record<string, unknown> | null, title?: string | null, order_mode?: BoardOrderMode | null, poll_interval?: number | null, };
+export type CreateBoardRequest = { adapter_type?: BoardType | null, url?: string | null, section?: string | null, title?: string | null, order_mode?: BoardOrderMode | null, poll_interval?: number | null, };
 
 export type UpdateBoardRequest = { title?: string | null, order_mode?: BoardOrderMode | null, poll_interval?: number | null, is_active?: boolean | null, };
 
@@ -309,13 +309,13 @@ export type ReaderLinkedSource = { entry_id: string, feed_id: string | null, fee
 
 export type RebroadcastLinkOrigin = "auto_match" | "manual";
 
-export type ReaderRebroadcastEdition = { entry_id: string, title: string, published_at: string | null, duration: number | null, is_current: boolean, is_latest: boolean, is_consumed: boolean, has_updates: boolean, update_reasons: Array<string>, link_origin: RebroadcastLinkOrigin | null, };
+export type ReaderRebroadcastEdition = { entry_id: string, title: string, published_at: string | null, duration: number | null, is_current: boolean, is_latest: boolean, is_consumed: boolean, has_updates: boolean, link_origin: RebroadcastLinkOrigin | null, };
 
 export type ReaderNewerEditionHint = { entry_id: string, title: string, published_at: string | null, has_updates: boolean, };
 
 export type ReaderRebroadcastInfo = { requested_entry_id: string, resolved_entry_id: string, redirected_to_latest: boolean, original_published_at: string | null, editions: Array<ReaderRebroadcastEdition>, newer_unconsumed_edition?: ReaderNewerEditionHint | null, notes_fallback_entry_id?: string | null, notes_fallback_published_at?: string | null, };
 
-export type ReaderStandaloneRebroadcast = { cues: Array<string>, has_updates: boolean, update_reasons: Array<string>, original_air_hint?: string | null, };
+export type ReaderStandaloneRebroadcast = { cues: Array<string>, has_updates: boolean, original_air_hint?: string | null, };
 
 export type ReaderAudioSource = { entry_id: string, feed_id: string | null, feed_title: string | null, audio_url: string | null, audio_media_id: string | null, artwork_url: string | null, duration: number | null, read_progress: number, in_audio_queue: boolean, };
 
@@ -333,7 +333,7 @@ export type EntryRebroadcastResponse = { entry_id: string, rebroadcast?: ReaderR
 
 export type RebroadcastScanRequest = { dry_run: boolean, feed_id?: string | null, all_feeds: boolean, min_confidence?: number | null, };
 
-export type RebroadcastScanSummary = { dry_run: boolean, feeds_scanned: number, entries_scanned: number, feeds_with_findings: number, matches_found: number, chains_found: number, standalone_found: number, links_created: number, links_updated: number, cues_created: number, queue_swapped: number, queue_pruned: number, };
+export type RebroadcastScanSummary = { dry_run: boolean, feeds_scanned: number, entries_scanned: number, matches_found: number, chains_found: number, standalone_found: number, links_created: number, links_updated: number, cues_created: number, queue_swapped: number, queue_pruned: number, };
 
 export type LinkCandidateItem = { entry_id: string, title: string, url: string | null, thumbnail_url: string | null, feed_id: string | null, feed_title: string | null, feed_type: FeedType | null, feed_thumbnail_url: string | null, favicon_candidates: Array<string>, entry_kind: EntryKind, content_type: ContentType, published_at: string | null, duration: number | null, };
 
@@ -378,8 +378,6 @@ export type RankSubmitRequest = { ordering: Array<Array<string>>, want?: boolean
 export type RankSubmitResponse = { comparison: ComparisonRecord, next_covered: string, next_excluded: string, undo_excluded: string | null, want: boolean, };
 
 export type BackgroundQuery = { background?: boolean, };
-
-export type ItemLookupQuery = { url: string, };
 
 export type ItemFilter = { status?: ItemStatusFilter | null, feed_id?: string | null, tag_id?: string | null, collection_id?: string | null, inbox_only?: boolean | null, in_progress_only?: boolean | null, content_type?: ContentType | null, has_audio?: boolean | null, podcast_only?: boolean | null, include_content?: boolean | null, search?: string | null, sort?: ItemSortField | null, order?: SortOrder | null, page?: number | null, per_page?: number | null, };
 

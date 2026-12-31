@@ -39,9 +39,9 @@ use super::{
     feeds::{BackfillFeedRequest, CreateFeedRequest, FeedsListResponse, OpmlImportResponse},
     items::{
         AddItemTagRequest, ArchiveBatchRequest, ArchiveBatchResponse, AttachFoundInRequest,
-        AttachFoundInResponse, ItemLookupQuery, ItemLookupResponse, RestoreBatchRequest,
-        RestoreBatchResponse, SaveItemRequest, SaveItemResponse, UndoInlineQueueRequest,
-        UndoInlineQueueResponse, UpdateItemRequest,
+        AttachFoundInResponse, ItemLookupResponse, RestoreBatchRequest, RestoreBatchResponse,
+        SaveItemRequest, SaveItemResponse, UndoInlineQueueRequest, UndoInlineQueueResponse,
+        UpdateItemRequest,
     },
     previews::BoardPreviewsRequest,
     rebroadcast::{EntryRebroadcastResponse, LinkRebroadcastRequest, RebroadcastScanRequest},
@@ -346,7 +346,6 @@ fn render_web_ts_bindings() -> GeneratedBundle {
 
     // --- API Query Parameters ---
     push_decl::<BackgroundQuery>(&cfg, &mut bundle);
-    push_decl::<ItemLookupQuery>(&cfg, &mut bundle);
     push_decl::<ItemFilter>(&cfg, &mut bundle);
     push_decl::<BoardItemsQuery>(&cfg, &mut bundle);
     push_decl::<ItemReaderQuery>(&cfg, &mut bundle);

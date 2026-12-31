@@ -291,7 +291,6 @@ pub struct SaveManualItemOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UndoInlineQueueOutcome {
     pub resolved_id: String,
-    pub removed_from_queue: bool,
     pub deleted_entry: bool,
 }
 
@@ -773,15 +772,11 @@ impl ItemRepo<'_> {
         .fetch_all(tx.conn())
         .await?;
 
-        let mut removed_from_queue = false;
         for col_id in want_col_ids {
-            if CatalogRepo::remove_collection_member_by_id_in_tx(
+            let _ = CatalogRepo::remove_collection_member_by_id_in_tx(
                 &mut tx, &col_id, &canon_id, now, true,
             )
-            .await?
-            {
-                removed_from_queue = true;
-            }
+            .await?;
         }
 
         let deleted_entry = was_newly_inserted
@@ -789,11 +784,7 @@ impl ItemRepo<'_> {
                 .await?;
 
         tx.commit().await?;
-        Ok(Some(UndoInlineQueueOutcome {
-            resolved_id: canon_id,
-            removed_from_queue,
-            deleted_entry,
-        }))
+        Ok(Some(UndoInlineQueueOutcome { resolved_id: canon_id, deleted_entry }))
     }
 
     #[cfg(test)]

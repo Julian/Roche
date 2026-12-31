@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 /// Returns `true` for Unicode bidirectional overrides, isolates, marks, and line/paragraph
 /// separators that can visually reorder or spoof terminal output.
 #[must_use]
@@ -13,81 +15,26 @@ const fn is_bidi_or_invisible_format_char(ch: char) -> bool {
     )
 }
 
-/// Consumes an ECMA-48 CSI parameter/intermediate/final sequence after `\x1b[` or `\u{009B}`.
-fn consume_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    while let Some(&c) = chars.peek() {
-        match c {
-            '\x30'..='\x3F' | '\x20'..='\x2F' => {
-                chars.next();
-            }
-            '\x40'..='\x7E' => {
-                chars.next();
-                break;
-            }
-            _ => break,
+/// Maps 8-bit ECMA-48 C1 sequence introducers/terminators to their 7-bit `ESC` equivalents so
+/// UTF-8 `vte` / `strip-ansi-escapes` parses them identically to 7-bit escape sequences.
+fn normalize_c1_escapes(input: &str) -> Cow<'_, str> {
+    if !input.chars().any(|c| matches!(c, '\u{0090}' | '\u{0098}' | '\u{009B}'..='\u{009F}')) {
+        return Cow::Borrowed(input);
+    }
+    let mut out = String::with_capacity(input.len() + 8);
+    for ch in input.chars() {
+        match ch {
+            '\u{0090}' => out.push_str("\x1bP"),
+            '\u{0098}' => out.push_str("\x1bX"),
+            '\u{009B}' => out.push_str("\x1b["),
+            '\u{009C}' => out.push_str("\x1b\\"),
+            '\u{009D}' => out.push_str("\x1b]"),
+            '\u{009E}' => out.push_str("\x1b^"),
+            '\u{009F}' => out.push_str("\x1b_"),
+            c => out.push(c),
         }
     }
-}
-
-/// Consumes an OSC/DCS/SOS/PM/APC control string until BEL (`\x07`), CAN (`\x18`), SUB (`\x1a`),
-/// C1 ST (`\u{009C}`), 7-bit ST (`\x1b\\`), or another `ESC` (`\x1b`) starting a new escape
-/// sequence.
-///
-/// Returns `true` if a new `ESC` (not followed by `\\`) interrupted the control string so the
-/// caller can iteratively parse that next escape sequence.
-fn consume_string_escape_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> bool {
-    while let Some(c) = chars.next() {
-        match c {
-            '\x07' | '\x18' | '\x1a' | '\u{009C}' => return false,
-            '\x1b' => {
-                if chars.peek() == Some(&'\\') {
-                    chars.next();
-                    return false;
-                }
-                return true;
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-/// Consumes a 7-bit escape sequence after `ESC` (`\x1b`), looping iteratively if an unterminated
-/// OSC/DCS/SOS/PM/APC control string is interrupted by another `ESC`.
-fn consume_escape_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    loop {
-        match chars.peek().copied() {
-            Some('[') => {
-                chars.next();
-                consume_csi_sequence(chars);
-                return;
-            }
-            Some(']' | 'P' | 'X' | '^' | '_') => {
-                chars.next();
-                if !consume_string_escape_sequence(chars) {
-                    return;
-                }
-            }
-            Some('\x20'..='\x2F') => {
-                while let Some(&c) = chars.peek() {
-                    if ('\x20'..='\x2F').contains(&c) {
-                        chars.next();
-                    } else {
-                        if ('\x30'..='\x7E').contains(&c) {
-                            chars.next();
-                        }
-                        break;
-                    }
-                }
-                return;
-            }
-            Some('\x30'..='\x7E') => {
-                chars.next();
-                return;
-            }
-            _ => return,
-        }
-    }
+    Cow::Owned(out)
 }
 
 /// Strips ANSI CSI/OSC/DCS/ESC escape sequences, ASCII/Unicode control characters, and Unicode
@@ -95,22 +42,9 @@ fn consume_escape_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>)
 /// or TUI buffer.
 #[must_use]
 pub fn sanitize_terminal_text(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\x1b' => consume_escape_sequence(&mut chars),
-            '\u{009B}' => consume_csi_sequence(&mut chars),
-            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
-                if consume_string_escape_sequence(&mut chars) {
-                    consume_escape_sequence(&mut chars);
-                }
-            }
-            c if c.is_control() || is_bidi_or_invisible_format_char(c) => {}
-            c => out.push(c),
-        }
-    }
-    out
+    let normalized = normalize_c1_escapes(input);
+    let stripped = strip_ansi_escapes::strip_str(normalized.as_ref());
+    stripped.chars().filter(|&c| !c.is_control() && !is_bidi_or_invisible_format_char(c)).collect()
 }
 
 #[cfg(test)]

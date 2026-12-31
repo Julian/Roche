@@ -110,9 +110,6 @@ pub struct CreateBoardInput {
     #[cfg_attr(test, ts(optional = nullable))]
     pub section: Option<String>,
     #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable, type = "Record<string, unknown> | null"))]
-    pub source_config: Option<serde_json::Value>,
-    #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     pub title: Option<String>,
     #[serde(default)]
@@ -226,7 +223,7 @@ impl BoardService<'_> {
             input.adapter_type,
             input.url.as_deref(),
             input.section.as_deref(),
-            input.source_config.as_ref(),
+            None,
         )
         .map_err(|err| {
             map_source_url_error(&err, "Invalid board URL", "Invalid board configuration")

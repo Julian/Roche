@@ -2006,7 +2006,6 @@ async fn undo_queue_deletes_untouched_newly_inserted_and_preserves_touched_or_ex
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(undo_art["removed_from_queue"], true);
     assert_eq!(undo_art["deleted_entry"], true);
 
     let (st, _) = send_json(&app, "GET", &format!("/api/v1/items/{art_id}"), &auth, None).await;
@@ -2055,7 +2054,6 @@ async fn undo_queue_deletes_untouched_newly_inserted_and_preserves_touched_or_ex
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(undo_vid["removed_from_queue"], true);
     assert_eq!(undo_vid["deleted_entry"], true);
     assert!(db.catalog().get_entry(&vid_id).await.unwrap().is_none());
 
@@ -2082,7 +2080,6 @@ async fn undo_queue_deletes_untouched_newly_inserted_and_preserves_touched_or_ex
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(undo_starred["removed_from_queue"], true);
     assert_eq!(undo_starred["deleted_entry"], false);
     let survived_starred = db.items().get(&starred_id).await.unwrap().unwrap();
     assert!(!survived_starred.in_want_to_read);
@@ -2119,7 +2116,6 @@ async fn undo_queue_deletes_untouched_newly_inserted_and_preserves_touched_or_ex
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(undo_edited["removed_from_queue"], true);
     assert_eq!(undo_edited["deleted_entry"], false);
     assert!(db.items().get(&edited_id).await.unwrap().is_some());
 
@@ -2169,7 +2165,6 @@ async fn undo_queue_deletes_untouched_newly_inserted_and_preserves_touched_or_ex
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(undo_feed["removed_from_queue"], true);
     assert_eq!(undo_feed["deleted_entry"], false);
     let surviving_feed_post = db.items().get(&feed_post.id).await.unwrap().unwrap();
     assert!(!surviving_feed_post.in_want_to_read);
@@ -2198,7 +2193,6 @@ async fn undo_queue_deletes_untouched_newly_inserted_and_preserves_touched_or_ex
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(undo_merged["removed_from_queue"], true);
     assert_eq!(undo_merged["deleted_entry"], false);
     assert!(!db.items().get(&canon.id).await.unwrap().unwrap().in_want_to_read);
 

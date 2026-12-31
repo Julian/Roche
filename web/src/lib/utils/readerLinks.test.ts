@@ -244,7 +244,6 @@ function setupHarness(opts: {
   const undoQueue = vi.fn<NonNullable<ReaderLinksApi['undoQueue']>>(
     opts.undoQueueImpl ??
       (async (_id, body): Promise<UndoInlineQueueResponse> => ({
-        removed_from_queue: true,
         deleted_entry: Boolean(body.was_newly_inserted),
       })),
   );
@@ -1034,7 +1033,7 @@ describe('ReaderLinksController', () => {
 
     // Undo while popover is still open with deleted_entry: true resets both cache AND active lookup to found: false
     const ytUndo = h.notifyToast.mock.calls.at(-1)?.[1]?.onUndo;
-    h.undoQueue.mockResolvedValueOnce({ removed_from_queue: true, deleted_entry: true });
+    h.undoQueue.mockResolvedValueOnce({ deleted_entry: true });
     await ytUndo?.();
     expect(h.undoQueue).toHaveBeenCalledWith('yt-canon-1', { was_newly_inserted: true });
     expect(h.ctrl.lookup?.found).toBe(false);
@@ -1055,7 +1054,7 @@ describe('ReaderLinksController', () => {
     await vi.waitFor(() => expect(h.ctrl.lookupLoading).toBe(false));
     expect(await h.ctrl.queueCurrentLink()).toBe(true);
     const touchedUndo = h.notifyToast.mock.calls.at(-1)?.[1]?.onUndo;
-    h.undoQueue.mockResolvedValueOnce({ removed_from_queue: true, deleted_entry: false });
+    h.undoQueue.mockResolvedValueOnce({ deleted_entry: false });
     await touchedUndo?.();
     expect(h.undoQueue).toHaveBeenLastCalledWith('touched-1', { was_newly_inserted: false });
     expect(h.ctrl.lookup?.found).toBe(true);

@@ -6,9 +6,8 @@ use roche_core::{
         MAX_REBROADCAST_CHAIN_SIZE, RebroadcastCueMergeSnapshot, RebroadcastCueStatus,
         RebroadcastLinkMergeSnapshot, RebroadcastLinkOrigin, canonical_directed_rebroadcast_pair,
         is_forward_rebroadcast_cycle_winner, order_directed_rebroadcast_pair,
-        parse_rebroadcast_reason_json, resolve_merged_rebroadcast_cue,
-        resolve_merged_rebroadcast_link, sanitize_original_air_hint,
-        sanitize_rebroadcast_reason_json,
+        resolve_merged_rebroadcast_cue, resolve_merged_rebroadcast_link,
+        sanitize_original_air_hint, sanitize_rebroadcast_reason_json,
     },
     rebroadcast_match::RebroadcastTier,
     simulcast::{LinkStatus, sanitize_link_confidence},
@@ -99,7 +98,6 @@ pub struct RebroadcastEditionSummary {
     pub interaction_updated_at: Option<UtcDateTime>,
     pub is_consumed: bool,
     pub has_updates: bool,
-    pub update_reasons: Vec<String>,
     pub link_origin: Option<RebroadcastLinkOrigin>,
 }
 
@@ -2657,8 +2655,6 @@ fn build_edition_summaries(
                 None
             };
             let has_updates = incoming_edge.is_some_and(|e| e.has_updates);
-            let update_reasons = incoming_edge
-                .map_or_default(|e| parse_rebroadcast_reason_json(&e.update_reasons_json));
             RebroadcastEditionSummary {
                 entry_id: row.entry_id.clone(),
                 url: row.url.clone(),
@@ -2670,7 +2666,6 @@ fn build_edition_summaries(
                 interaction_updated_at: row.interaction_updated_at,
                 is_consumed: row.is_consumed,
                 has_updates,
-                update_reasons,
                 link_origin: incoming_edge.map(|e| e.origin),
             }
         })

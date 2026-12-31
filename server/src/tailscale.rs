@@ -26,7 +26,6 @@ const MACOS_APP_TAILSCALE_BIN: &str = "/Applications/Tailscale.app/Contents/MacO
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeIdentity {
-    pub hostname: String,
     pub dns_name: Option<String>,
     pub magic_dns_suffix: Option<String>,
     pub ipv4: Option<String>,
@@ -112,8 +111,6 @@ struct RawStatusResponse {
 
 #[derive(Debug, Clone, Deserialize)]
 struct RawNode {
-    #[serde(rename = "HostName", default)]
-    host_name: String,
     #[serde(rename = "DNSName", default)]
     dns_name: String,
     #[serde(rename = "TailscaleIPs", default)]
@@ -248,11 +245,7 @@ fn parse_self_identity(
     let service_name =
         configured_service.map(normalize_service_name).filter(|s| is_valid_service_name(s));
 
-    let clean_host = self_node.host_name.trim().to_ascii_lowercase();
-    let hostname = if is_valid_dns_label(&clean_host) { clean_host } else { String::new() };
-
     Ok(Some(NodeIdentity {
-        hostname,
         dns_name,
         magic_dns_suffix,
         ipv4,
@@ -782,7 +775,6 @@ mod tests {
     #[test]
     fn test_parse_self_identity_and_https_candidate_urls() {
         let mut identity = parse_self_identity(SAMPLE_STATUS_JSON, Some("roche")).unwrap().unwrap();
-        assert_eq!(identity.hostname, "mac-mini");
         assert_eq!(identity.dns_name.as_deref(), Some("mac-mini.tail9876.ts.net"));
         assert_eq!(identity.magic_dns_suffix.as_deref(), Some("tail9876.ts.net"));
         assert_eq!(identity.ipv4.as_deref(), Some("100.64.0.12"));
@@ -998,7 +990,6 @@ mod tests {
           }
         }"#;
         let identity = parse_self_identity(malicious_json, Some("roche")).unwrap().unwrap();
-        assert_eq!(identity.hostname, "");
         assert!(identity.dns_name.is_none());
         assert!(identity.magic_dns_suffix.is_none());
         // No cleartext IP fallback is emitted when DNS names are invalid

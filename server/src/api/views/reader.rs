@@ -136,7 +136,6 @@ pub(in crate::api) struct ReaderRebroadcastEdition {
     pub(in crate::api) is_latest: bool,
     pub(in crate::api) is_consumed: bool,
     pub(in crate::api) has_updates: bool,
-    pub(in crate::api) update_reasons: Vec<String>,
     pub(in crate::api) link_origin: Option<RebroadcastLinkOrigin>,
 }
 
@@ -173,7 +172,6 @@ pub(in crate::api) struct ReaderRebroadcastInfo {
 pub(in crate::api) struct ReaderStandaloneRebroadcast {
     pub(in crate::api) cues: Vec<String>,
     pub(in crate::api) has_updates: bool,
-    pub(in crate::api) update_reasons: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional = nullable))]
     pub(in crate::api) original_air_hint: Option<String>,
@@ -725,7 +723,6 @@ pub(in crate::api) fn build_reader_rebroadcast_info(
             is_latest: ed.entry_id == chain.canonical_latest_id,
             is_consumed: ed.is_consumed,
             has_updates: ed.has_updates,
-            update_reasons: ed.update_reasons.clone(),
             link_origin: ed.link_origin,
         })
         .collect();
@@ -1359,7 +1356,6 @@ async fn build_item_reader_payload(
     let standalone_rebroadcast = standalone_cue.map(|cue| ReaderStandaloneRebroadcast {
         cues: parse_rebroadcast_reason_json(&cue.cues_json),
         has_updates: cue.has_updates,
-        update_reasons: parse_rebroadcast_reason_json(&cue.update_reasons_json),
         original_air_hint: cue.original_air_hint,
     });
 

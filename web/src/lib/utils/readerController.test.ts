@@ -900,7 +900,6 @@ describe('ReaderController', () => {
                 is_latest: false,
                 is_consumed: true,
                 has_updates: false,
-                update_reasons: [],
                 link_origin: null,
               },
               {
@@ -912,7 +911,6 @@ describe('ReaderController', () => {
                 is_latest: true,
                 is_consumed: false,
                 has_updates: true,
-                update_reasons: ['title_update_tag:update'],
                 link_origin: 'auto_match',
               },
             ],
@@ -932,7 +930,6 @@ describe('ReaderController', () => {
           standalone_rebroadcast: {
             cues: ['rebroadcast'],
             has_updates: false,
-            update_reasons: [],
             original_air_hint: '2018',
           },
         }),
@@ -979,7 +976,6 @@ describe('ReaderController', () => {
       standalone_rebroadcast: {
         cues: ['rebroadcast'],
         has_updates: false,
-        update_reasons: [],
         original_air_hint: null,
       },
     });
@@ -1003,7 +999,6 @@ describe('ReaderController', () => {
       is_latest: opts.is_latest ?? false,
       is_consumed: opts.is_consumed ?? false,
       has_updates: opts.has_updates ?? false,
-      update_reasons: [],
       link_origin: 'manual' as const,
     });
 
@@ -1170,7 +1165,6 @@ describe('ReaderController', () => {
               is_latest: false,
               is_consumed: false,
               has_updates: false,
-              update_reasons: [],
               link_origin: null,
             },
             {
@@ -1182,7 +1176,6 @@ describe('ReaderController', () => {
               is_latest: false,
               is_consumed: false,
               has_updates: true,
-              update_reasons: ['title_update_tag:update'],
               link_origin: 'auto_match',
             },
             {
@@ -1194,7 +1187,6 @@ describe('ReaderController', () => {
               is_latest: true,
               is_consumed: false,
               has_updates: false,
-              update_reasons: [],
               link_origin: 'auto_match',
             },
           ],

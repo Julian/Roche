@@ -515,7 +515,6 @@ pub struct DiscographyAlbum {
     pub title: String,
     pub release_year: Option<i32>,
     pub release_type: String,
-    pub track_count: Option<u32>,
     pub thumbnail_url: Option<String>,
     pub apple_music_id: Option<String>,
 }
@@ -571,11 +570,6 @@ pub fn extract_artist_discography(entry: &CatalogEntry) -> Vec<DiscographyAlbum>
                 .and_then(Value::as_str)
                 .and_then(canonical_release_type)
                 .map_or_else(|| classify_and_clean_release_title(title).1, ToOwned::to_owned);
-            let track_count = item
-                .get("track_count")
-                .and_then(Value::as_u64)
-                .and_then(|v| u32::try_from(v).ok())
-                .filter(|&n| n > 0);
             let thumbnail_url = item
                 .get("thumbnail_url")
                 .and_then(Value::as_str)
@@ -591,7 +585,6 @@ pub fn extract_artist_discography(entry: &CatalogEntry) -> Vec<DiscographyAlbum>
                 title: title.to_owned(),
                 release_year,
                 release_type,
-                track_count,
                 thumbnail_url,
                 apple_music_id,
             })
@@ -609,9 +602,6 @@ pub(super) fn serialize_discography(albums: &[DiscographyAlbum]) -> Vec<Value> {
                 obj.insert("release_year".to_owned(), Value::from(yr));
             }
             obj.insert("release_type".to_owned(), Value::from(a.release_type.clone()));
-            if let Some(tc) = a.track_count {
-                obj.insert("track_count".to_owned(), Value::from(tc));
-            }
             if let Some(thumb) = &a.thumbnail_url {
                 obj.insert("thumbnail_url".to_owned(), Value::from(thumb.clone()));
             }
@@ -704,11 +694,6 @@ fn parse_itunes_artist_discography_bundle_checked(
             .and_then(|d| d.get(..4))
             .and_then(|y| y.parse::<i32>().ok())
             .filter(|&y| (1900..=2100).contains(&y));
-        let track_count = item
-            .get("trackCount")
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-            .filter(|&n| n > 0);
         let thumbnail_url = upgrade_itunes_artwork_url(item);
         let apple_music_id =
             item.get("collectionId").and_then(Value::as_u64).map(|id| id.to_string());
@@ -718,7 +703,6 @@ fn parse_itunes_artist_discography_bundle_checked(
             title: display_title,
             release_year,
             release_type,
-            track_count,
             thumbnail_url,
             apple_music_id,
         };
@@ -738,18 +722,12 @@ fn parse_itunes_artist_discography_bundle_checked(
                     if candidate.thumbnail_url.is_some() {
                         existing.thumbnail_url = candidate.thumbnail_url;
                     }
-                    if candidate.track_count.is_some() {
-                        existing.track_count = candidate.track_count;
-                    }
                 } else {
                     if existing.thumbnail_url.is_none() && candidate.thumbnail_url.is_some() {
                         existing.thumbnail_url = candidate.thumbnail_url;
                     }
                     if existing.apple_music_id.is_none() && candidate.apple_music_id.is_some() {
                         existing.apple_music_id = candidate.apple_music_id;
-                    }
-                    if existing.track_count.is_none() && candidate.track_count.is_some() {
-                        existing.track_count = candidate.track_count;
                     }
                 }
             }
@@ -894,16 +872,10 @@ pub fn parse_itunes_album_search_match(
             item.get("collectionId").and_then(Value::as_u64).map(|id| id.to_string());
 
         let (display_title, release_type) = classify_and_clean_release_title(raw_title);
-        let track_count = item
-            .get("trackCount")
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-            .filter(|&n| n > 0);
         let candidate = DiscographyAlbum {
             title: display_title,
             release_year: found_year,
             release_type,
-            track_count,
             thumbnail_url,
             apple_music_id,
         };

@@ -19,7 +19,6 @@ use crate::{
 };
 
 #[derive(Debug, Default, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct ItemLookupQuery {
     #[serde(default)]
     url: String,
@@ -101,7 +100,6 @@ pub(super) struct UndoInlineQueueRequest {
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct UndoInlineQueueResponse {
-    removed_from_queue: bool,
     deleted_entry: bool,
 }
 
@@ -260,10 +258,7 @@ pub(super) async fn items_undo_queue(
     OptionalProblemJson(req): OptionalProblemJson<UndoInlineQueueRequest>,
 ) -> Result<Json<UndoInlineQueueResponse>, ApiError> {
     let outcome = service.items().undo_inline_queue(&id, req.was_newly_inserted).await?;
-    Ok(Json(UndoInlineQueueResponse {
-        removed_from_queue: outcome.removed_from_queue,
-        deleted_entry: outcome.deleted_entry,
-    }))
+    Ok(Json(UndoInlineQueueResponse { deleted_entry: outcome.deleted_entry }))
 }
 
 pub(super) async fn items_attach_found_in(

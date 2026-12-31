@@ -390,44 +390,16 @@ enum CompressedJsonEncoding {
     Gzip,
 }
 
-const fn is_http_token_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric()
-        || matches!(
-            b,
-            b'!' | b'#'
-                | b'$'
-                | b'%'
-                | b'&'
-                | b'\''
-                | b'*'
-                | b'+'
-                | b'-'
-                | b'.'
-                | b'^'
-                | b'_'
-                | b'`'
-                | b'|'
-                | b'~'
-        )
-}
-
 fn has_json_content_type(headers: &HeaderMap) -> bool {
-    headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|ct| {
-        let essence = ct.split(';').next().map_or("", str::trim);
-        let Some((ty, sub)) = essence.split_once('/') else {
-            return false;
-        };
-        if !ty.eq_ignore_ascii_case("application")
-            || sub.is_empty()
-            || !sub.bytes().all(is_http_token_char)
-        {
-            return false;
-        }
-        sub.eq_ignore_ascii_case("json")
-            || sub.rsplit_once('+').is_some_and(|(prefix, suffix)| {
-                !prefix.is_empty() && suffix.eq_ignore_ascii_case("json")
-            })
-    })
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|ct| ct.parse::<mime::Mime>().ok())
+        .is_some_and(|m| {
+            m.type_() == mime::APPLICATION
+                && (m.subtype() == mime::JSON
+                    || (m.suffix() == Some(mime::JSON) && !m.subtype().as_str().starts_with('+')))
+        })
 }
 
 fn parse_compressed_json_encoding(headers: &HeaderMap) -> Result<CompressedJsonEncoding, ApiError> {

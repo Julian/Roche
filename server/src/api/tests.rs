@@ -671,7 +671,6 @@ async fn test_save_article_snapshot_and_arxiv_pdf_ingestion() {
 async fn test_health_exposes_tailscale_discovery_urls() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let identity = crate::tailscale::NodeIdentity {
-        hostname: "mac-mini".to_string(),
         dns_name: Some("mac-mini.tail9876.ts.net".to_string()),
         magic_dns_suffix: Some("tail9876.ts.net".to_string()),
         ipv4: Some("100.64.0.12".to_string()),
