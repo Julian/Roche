@@ -10,6 +10,7 @@ pub mod dearrow;
 pub mod discography;
 pub mod document_meta;
 pub mod domain;
+pub mod epub;
 pub mod external_links;
 pub mod feeds;
 pub mod fetch_error;

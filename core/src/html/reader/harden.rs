@@ -571,3 +571,119 @@ fn harden_parsed_dom_nodes(
     serialize_nodes(&hardened, &mut out);
     out
 }
+
+/// Applies reader accessibility/hygiene hardening directly to semantically preprocessed EPUB
+/// chapter DOM nodes (deduplicating `id`s, dropping empty `<p>` blocks, stripping untrusted
+/// `<span>` classes before syntax highlighting, normalizing `<code>` language classes, setting
+/// `tabindex="0"` on `<pre>`, ensuring `alt=""` on `<img>`, and running an optional code
+/// highlighter).
+#[must_use]
+pub fn harden_epub_dom_nodes(
+    nodes: Vec<DomNode>,
+    mut highlight_code: Option<CodeHighlightHook<'_>>,
+) -> Vec<DomNode> {
+    let mut seen_ids = HashSet::new();
+    harden_epub_nodes_recursive(nodes, &mut seen_ids, &mut highlight_code, false, false)
+}
+
+fn harden_epub_nodes_recursive(
+    nodes: Vec<DomNode>,
+    seen_ids: &mut HashSet<String>,
+    highlight_code: &mut Option<CodeHighlightHook<'_>>,
+    in_pre: bool,
+    in_math: bool,
+) -> Vec<DomNode> {
+    let mut out = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        match node {
+            DomNode::Text(_) | DomNode::TrustedRawHtml(_) => out.push(node),
+            DomNode::Element(mut el) => {
+                let mut inserted_id: Option<String> = None;
+                if let Some(raw_id) = el.attr("id").map(str::to_owned) {
+                    if let Some(norm_id) = normalize_prose_id(&raw_id) {
+                        let owned = norm_id.into_owned();
+                        if seen_ids.insert(owned.clone()) {
+                            el.set_attr("id", owned.clone());
+                            inserted_id = Some(owned);
+                        } else {
+                            el.remove_attrs(&["id"]);
+                        }
+                    } else {
+                        el.remove_attrs(&["id"]);
+                    }
+                }
+
+                if el.tag == "img" {
+                    if !el.has_attr("alt") {
+                        el.attrs.push(("alt".to_owned(), String::new()));
+                    }
+                    out.push(DomNode::Element(el));
+                    continue;
+                }
+
+                if el.tag == "span" {
+                    // Strip untrusted author `span[class]` (including `syn-*` tokens) before
+                    // `highlight_code` inserts trusted syntax highlight spans, while preserving
+                    // equation number spans (`paper-eqno`) outside `<pre>` / `<math>`.
+                    if in_pre || in_math {
+                        el.remove_attrs(&["class"]);
+                    } else if el.attr("class").is_some_and(|c| {
+                        c.split_whitespace().any(|t| t.eq_ignore_ascii_case("paper-eqno"))
+                    }) {
+                        el.set_attr("class", "paper-eqno".to_owned());
+                    } else {
+                        el.remove_attrs(&["class"]);
+                    }
+                } else if in_math {
+                    el.remove_attrs(&["class"]);
+                } else if el.tag == "code"
+                    && let Some(raw_cls) = el.attr("class").map(str::to_owned)
+                {
+                    if let Some(norm_cls) = normalize_code_class_attr(&raw_cls) {
+                        el.set_attr("class", norm_cls);
+                    } else {
+                        el.remove_attrs(&["class"]);
+                    }
+                }
+
+                let next_pre = in_pre || el.tag == "pre";
+                let next_math = in_math || el.tag == "math";
+                el.children = harden_epub_nodes_recursive(
+                    el.children,
+                    seen_ids,
+                    highlight_code,
+                    next_pre,
+                    next_math,
+                );
+
+                if el.tag == "p"
+                    && el
+                        .children
+                        .iter()
+                        .all(|c| matches!(c, DomNode::Text(t) if !has_non_ws_text(t)))
+                {
+                    if let Some(id) = inserted_id {
+                        seen_ids.remove(&id);
+                    }
+                    continue;
+                }
+
+                if el.tag == "pre" {
+                    el.set_attr("tabindex", "0".to_owned());
+                    if let Some(hook) = highlight_code.as_deref_mut() {
+                        let pre_lang = el.attr("class").and_then(extract_language_hint_from_class);
+                        for child in &mut el.children {
+                            if let DomNode::Element(code_el) = child
+                                && code_el.tag == "code"
+                            {
+                                hook(code_el, pre_lang.as_deref());
+                            }
+                        }
+                    }
+                }
+                out.push(DomNode::Element(el));
+            }
+        }
+    }
+    out
+}

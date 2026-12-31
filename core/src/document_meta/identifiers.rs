@@ -69,11 +69,12 @@ pub fn normalize_isbn(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let stripped = strip_prefix_ignore_ascii_case(trimmed, "isbn-13:")
-        .or_else(|| strip_prefix_ignore_ascii_case(trimmed, "isbn-10:"))
-        .or_else(|| strip_prefix_ignore_ascii_case(trimmed, "isbn:"))
-        .or_else(|| strip_prefix_ignore_ascii_case(trimmed, "isbn "))
-        .unwrap_or(trimmed);
+    let without_urn = strip_prefix_ignore_ascii_case(trimmed, "urn:isbn:").unwrap_or(trimmed);
+    let stripped = strip_prefix_ignore_ascii_case(without_urn, "isbn-13:")
+        .or_else(|| strip_prefix_ignore_ascii_case(without_urn, "isbn-10:"))
+        .or_else(|| strip_prefix_ignore_ascii_case(without_urn, "isbn:"))
+        .or_else(|| strip_prefix_ignore_ascii_case(without_urn, "isbn "))
+        .unwrap_or(without_urn);
     let compact: String = stripped
         .chars()
         .filter(|c| !matches!(c, '-' | ' ' | '\t' | '\u{2010}' | '\u{2013}'))
@@ -86,6 +87,39 @@ pub fn normalize_isbn(raw: &str) -> Option<String> {
         && compact.as_bytes()[..9].iter().all(u8::is_ascii_digit)
         && matches!(compact.as_bytes()[9], b'0'..=b'9' | b'X');
     (is_isbn13 || is_isbn10).then_some(compact)
+}
+
+/// Validates the ISBN-10 (mod 11) or ISBN-13 (mod 10) check digit of a normalized ISBN string.
+#[must_use]
+pub fn is_valid_isbn_checksum(normalized: &str) -> bool {
+    let bytes = normalized.as_bytes();
+    if bytes.len() == 13 && bytes.iter().all(u8::is_ascii_digit) {
+        let sum: u32 = bytes
+            .iter()
+            .enumerate()
+            .map(|(i, &b)| {
+                let d = u32::from(b - b'0');
+                if i % 2 == 0 { d } else { d * 3 }
+            })
+            .sum();
+        return sum.is_multiple_of(10);
+    }
+    if bytes.len() == 10
+        && bytes[..9].iter().all(u8::is_ascii_digit)
+        && matches!(bytes[9], b'0'..=b'9' | b'X')
+    {
+        let sum: u32 = bytes
+            .iter()
+            .enumerate()
+            .map(|(i, &b)| {
+                let val = if b == b'X' { 10 } else { u32::from(b - b'0') };
+                let weight = u32::try_from(10 - i).unwrap_or(0);
+                val * weight
+            })
+            .sum();
+        return sum.is_multiple_of(11);
+    }
+    false
 }
 
 /// Percent-encodes a normalized DOI for safe inclusion in a `https://doi.org/{encoded}` or

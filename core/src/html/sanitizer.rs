@@ -31,6 +31,7 @@ pub const MAX_SUMMARY_CHARS: usize = 320;
 
 thread_local! {
     static ACTIVE_BASE_URL: RefCell<Option<Url>> = const { RefCell::new(None) };
+    static ACTIVE_EPUB_ASSET_PREFIX: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 struct ActiveBaseUrlGuard {
@@ -48,6 +49,26 @@ impl Drop for ActiveBaseUrlGuard {
     fn drop(&mut self) {
         let prev = self.prev.take();
         ACTIVE_BASE_URL.with(|cell| {
+            let _ = cell.replace(prev);
+        });
+    }
+}
+
+struct ActiveEpubAssetPrefixGuard {
+    prev: Option<String>,
+}
+
+impl ActiveEpubAssetPrefixGuard {
+    fn push(prefix: Option<String>) -> Self {
+        let prev = ACTIVE_EPUB_ASSET_PREFIX.with(|cell| cell.replace(prefix));
+        Self { prev }
+    }
+}
+
+impl Drop for ActiveEpubAssetPrefixGuard {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        ACTIVE_EPUB_ASSET_PREFIX.with(|cell| {
             let _ = cell.replace(prev);
         });
     }
@@ -87,7 +108,7 @@ fn base_sanitizer_builder() -> ammonia::Builder<'static> {
     builder.url_schemes(HashSet::from(["http", "https", "mailto"]));
     builder.add_clean_content_tags(PROSE_CLEAN_CONTENT_TAGS);
     configure_safe_mathml(&mut builder);
-    builder.add_allowed_classes("figure", ["paper-equation", "video-embed"]);
+    builder.add_allowed_classes("figure", ["paper-equation"]);
     builder.add_allowed_classes("span", ["paper-eqno"]);
     builder.add_tag_attributes("code", ["class"]);
     builder.add_generic_attributes(["id"]);
@@ -98,29 +119,121 @@ fn base_sanitizer_builder() -> ammonia::Builder<'static> {
     builder
 }
 
+enum CommonAttrFilter<'a> {
+    Keep(Cow<'a, str>),
+    Drop,
+    NotHandled,
+}
+
+fn filter_common_non_url_attr<'a>(
+    element: &str,
+    attribute: &str,
+    value: &'a str,
+) -> CommonAttrFilter<'a> {
+    if attribute.eq_ignore_ascii_case("id") {
+        return normalize_prose_id(value).map_or(CommonAttrFilter::Drop, CommonAttrFilter::Keep);
+    }
+    if element.eq_ignore_ascii_case("code") && attribute.eq_ignore_ascii_case("class") {
+        return normalize_code_class_attr(value)
+            .map_or(CommonAttrFilter::Drop, |v| CommonAttrFilter::Keep(Cow::Owned(v)));
+    }
+    match filter_mathml_layout_attr(element, attribute, value) {
+        MathMlAttrFilter::Keep(v) => CommonAttrFilter::Keep(v),
+        MathMlAttrFilter::Drop => CommonAttrFilter::Drop,
+        MathMlAttrFilter::NotHandled => CommonAttrFilter::NotHandled,
+    }
+}
+
 fn filter_common_sanitized_attr<'a>(
     element: &str,
     attribute: &str,
     value: &'a str,
 ) -> Option<Cow<'a, str>> {
-    if attribute.eq_ignore_ascii_case("id") {
-        return normalize_prose_id(value);
-    }
-    if element.eq_ignore_ascii_case("code") && attribute.eq_ignore_ascii_case("class") {
-        return normalize_code_class_attr(value).map(Cow::Owned);
-    }
-    match filter_mathml_layout_attr(element, attribute, value) {
-        MathMlAttrFilter::Keep(v) => return Some(v),
-        MathMlAttrFilter::Drop => return None,
-        MathMlAttrFilter::NotHandled => {}
+    match filter_common_non_url_attr(element, attribute, value) {
+        CommonAttrFilter::Keep(v) => return Some(v),
+        CommonAttrFilter::Drop => return None,
+        CommonAttrFilter::NotHandled => {}
     }
     ACTIVE_BASE_URL.with(|cell| {
         HtmlSanitizer::filter_sanitized_url_attr(element, attribute, value, cell.borrow().as_ref())
     })
 }
 
+fn filter_epub_sanitized_attr<'a>(
+    element: &str,
+    attribute: &str,
+    value: &'a str,
+) -> Option<Cow<'a, str>> {
+    if element.eq_ignore_ascii_case("a") && attribute.eq_ignore_ascii_case("rel") {
+        return (value == "noopener noreferrer").then_some(Cow::Borrowed("noopener noreferrer"));
+    }
+    if element.eq_ignore_ascii_case("pre") && attribute.eq_ignore_ascii_case("tabindex") {
+        return (value == "0").then_some(Cow::Borrowed("0"));
+    }
+    match filter_common_non_url_attr(element, attribute, value) {
+        CommonAttrFilter::Keep(v) => return Some(v),
+        CommonAttrFilter::Drop => return None,
+        CommonAttrFilter::NotHandled => {}
+    }
+    if element.eq_ignore_ascii_case("img") && attribute.eq_ignore_ascii_case("src") {
+        let archive_path = crate::epub::parse_epub_asset_path(value)?;
+        let encoded = crate::epub::encode_epub_archive_path(&archive_path);
+        return ACTIVE_EPUB_ASSET_PREFIX.with(|cell| {
+            let borrowed = cell.borrow();
+            let prefix = borrowed.as_deref().unwrap_or(crate::epub::EPUB_ASSET_SCHEME);
+            Some(Cow::Owned(format!("{prefix}{encoded}")))
+        });
+    }
+    if element.eq_ignore_ascii_case("a") && attribute.eq_ignore_ascii_case("href") {
+        let trimmed = value.trim();
+        if let Some(crate::epub::EpubLinkTarget::Spine { spine_index, fragment }) =
+            crate::epub::parse_epub_internal_href(trimmed)
+        {
+            return Some(Cow::Owned(crate::epub::format_epub_spine_href(
+                spine_index,
+                fragment.as_deref(),
+            )));
+        }
+        if let Some(frag) = trimmed.strip_prefix('#') {
+            return normalize_prose_id(frag).map(|id| Cow::Owned(format!("#{id}")));
+        }
+        if !crate::url_guard::has_ascii_control_byte(trimmed)
+            && strip_prefix_ignore_ascii_case(trimmed, "mailto:")
+                .is_some_and(|rest| !rest.is_empty())
+        {
+            return Some(Cow::Borrowed(trimmed));
+        }
+        return sanitize_public_http_href(trimmed).map(|clean| Cow::Owned(clean.to_owned()));
+    }
+    if attribute.eq_ignore_ascii_case("src")
+        || attribute.eq_ignore_ascii_case("poster")
+        || attribute.eq_ignore_ascii_case("cite")
+        || attribute.eq_ignore_ascii_case("href")
+    {
+        return None;
+    }
+    Some(Cow::Borrowed(value))
+}
+
+fn build_epub_sanitizer_builder(allow_highlight_spans: bool) -> ammonia::Builder<'static> {
+    let mut builder = base_sanitizer_builder();
+    builder.url_schemes(HashSet::from(["http", "https", "mailto", "epub-asset"]));
+    builder.url_relative(ammonia::UrlRelative::PassThrough);
+    builder.rm_tags(["area", "map"]);
+    builder.link_rel(None);
+    builder.add_tag_attributes("a", ["rel"]);
+    builder.add_tag_attributes("pre", ["tabindex"]);
+    builder.add_allowed_classes("a", ["epub-noteref", "epub-backlink"]);
+    if allow_highlight_spans {
+        builder.add_allowed_classes("span", READER_HIGHLIGHT_SPAN_CLASSES);
+    }
+    builder.attribute_filter(filter_epub_sanitized_attr);
+    builder
+}
+
 fn build_reader_sanitizer_builder(allow_highlight_spans: bool) -> ammonia::Builder<'static> {
     let mut builder = base_sanitizer_builder();
+    builder.add_allowed_classes("figure", ["video-embed"]);
     builder.url_relative(ammonia::UrlRelative::Custom(Box::new(ReaderThreadLocalUrlRelative)));
     builder.link_rel(None);
     builder.add_tag_attributes("a", ["rel"]);
@@ -143,6 +256,7 @@ fn build_reader_sanitizer_builder(allow_highlight_spans: bool) -> ammonia::Build
 
 static SANITIZER_BUILDER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
     let mut builder = base_sanitizer_builder();
+    builder.add_allowed_classes("figure", ["video-embed"]);
     builder.attribute_filter(filter_common_sanitized_attr);
     builder
 });
@@ -152,6 +266,12 @@ static READER_SANITIZER_BUILDER: LazyLock<ammonia::Builder<'static>> =
 
 static READER_HIGHLIGHT_SANITIZER_BUILDER: LazyLock<ammonia::Builder<'static>> =
     LazyLock::new(|| build_reader_sanitizer_builder(true));
+
+static EPUB_SANITIZER_BUILDER: LazyLock<ammonia::Builder<'static>> =
+    LazyLock::new(|| build_epub_sanitizer_builder(false));
+
+static EPUB_HIGHLIGHT_SANITIZER_BUILDER: LazyLock<ammonia::Builder<'static>> =
+    LazyLock::new(|| build_epub_sanitizer_builder(true));
 
 static READER_ALLOWED_TAGS: LazyLock<HashSet<&'static str>> =
     LazyLock::new(|| READER_SANITIZER_BUILDER.clone_tags());
@@ -269,6 +389,20 @@ impl HtmlSanitizer {
 
     pub(super) fn is_reader_clean_content_tag(tag: &str) -> bool {
         READER_CLEAN_CONTENT_TAGS.contains(tag)
+    }
+
+    pub(crate) fn sanitize_epub_chapter_html(
+        html: &str,
+        asset_url_prefix: Option<String>,
+        allow_highlight_spans: bool,
+    ) -> String {
+        let _guard = ActiveEpubAssetPrefixGuard::push(asset_url_prefix);
+        let builder = if allow_highlight_spans {
+            &*EPUB_HIGHLIGHT_SANITIZER_BUILDER
+        } else {
+            &*EPUB_SANITIZER_BUILDER
+        };
+        builder.clean(html).to_string()
     }
 
     pub(super) fn sanitize_reader_html_with_valid_base(
@@ -592,6 +726,7 @@ impl HtmlSanitizer {
                 find_first_image: meta_image.is_none(),
                 extract_summary_fallbacks: meta_summary.is_none(),
                 preserve_img_class: false,
+                ..semantic::PreprocessDomOptions::default()
             },
         );
         let sanitized =
@@ -2684,7 +2819,7 @@ mod tests {
         builder.url_schemes(HashSet::from(["http", "https", "mailto"]));
         builder.add_clean_content_tags(PROSE_CLEAN_CONTENT_TAGS);
         configure_safe_mathml(&mut builder);
-        builder.add_allowed_classes("figure", ["paper-equation", "video-embed"]);
+        builder.add_allowed_classes("figure", ["paper-equation"]);
         builder.add_allowed_classes("span", ["paper-eqno"]);
         builder.add_tag_attributes("code", ["class"]);
         builder.add_generic_attributes(["id"]);

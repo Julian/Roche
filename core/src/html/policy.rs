@@ -101,7 +101,7 @@ pub(super) const SAFE_MATHML_TAGS: [&str; 22] = [
 ];
 
 /// Result of inspecting a candidate `MathML` layout attribute during `ammonia` attribute filtering.
-pub(super) enum MathMlAttrFilter<'a> {
+pub(crate) enum MathMlAttrFilter<'a> {
     Keep(Cow<'a, str>),
     Drop,
     NotHandled,
@@ -109,7 +109,7 @@ pub(super) enum MathMlAttrFilter<'a> {
 
 /// Configures an `ammonia::Builder` to preserve strictly safe presentation `MathML` tags and
 /// non-URL layout attributes while stripping `<annotation>` / `<annotation-xml>` subtrees.
-pub(super) fn configure_safe_mathml(builder: &mut ammonia::Builder<'_>) {
+pub(crate) fn configure_safe_mathml(builder: &mut ammonia::Builder<'_>) {
     builder.add_clean_content_tags(["annotation", "annotation-xml"]);
     builder.add_tags(SAFE_MATHML_TAGS);
     builder.add_tag_attributes("math", ["display"]);
@@ -145,7 +145,7 @@ pub(super) fn configure_safe_mathml(builder: &mut ammonia::Builder<'_>) {
 /// Validates and clamps presentation `MathML` layout attributes so untrusted markup cannot inject
 /// invalid variants, scripts, or unbounded CSS lengths.
 #[must_use]
-pub(super) fn filter_mathml_layout_attr<'a>(
+pub(crate) fn filter_mathml_layout_attr<'a>(
     element: &str,
     attribute: &str,
     value: &'a str,
@@ -240,7 +240,7 @@ fn is_safe_mathml_length(raw: &str) -> bool {
 /// Validates a DOM `id` attribute and prefixes it with `prose-` (idempotently) so article anchors
 /// can never collide with Roche's own page element IDs.
 #[must_use]
-pub(super) fn normalize_prose_id(raw: &str) -> Option<Cow<'_, str>> {
+pub(crate) fn normalize_prose_id(raw: &str) -> Option<Cow<'_, str>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_PROSE_ID_LEN {
         return None;
@@ -385,7 +385,7 @@ pub(crate) fn is_core_prose_block_tag_ignore_ascii_case(tag: &str) -> bool {
 /// Parses a non-negative HTML pixel dimension attribute (e.g. `"32"`, `"32px"`, `"0"`), rejecting
 /// percentages, negative numbers, and values overflowing `i32`.
 #[must_use]
-pub(super) fn parse_non_negative_html_pixel_dimension(raw: &str) -> Option<u32> {
+pub(crate) fn parse_non_negative_html_pixel_dimension(raw: &str) -> Option<u32> {
     let trimmed = raw.trim();
     if trimmed.ends_with('%') {
         return None;

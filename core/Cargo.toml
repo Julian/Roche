@@ -39,6 +39,7 @@ ts-rs = { version = "12", features = ["no-serde-warnings"], optional = true }
 uniffi = { version = "0.33", default-features = false, features = ["macro-scaffolding"], optional = true }
 url = "2"
 uuid = { version = "1", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [lints.rust]
 # Optional `uniffi` macro scaffolding emits `unsafe` FFI glue; `#![cfg_attr(not(feature = "uniffi"), forbid(unsafe_code))]`

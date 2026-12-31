@@ -85,7 +85,7 @@ impl ParsedHtmlDocument {
     /// Extracts the children of the document's `<body>` element (falling back to non-`<head>`
     /// children when no explicit `<body>` exists).
     #[must_use]
-    pub(super) fn into_body_children(mut self) -> Vec<DomNode> {
+    pub(crate) fn into_body_children(mut self) -> Vec<DomNode> {
         if let Some(body) = take_first_element(&mut self.nodes, "body") {
             return body.children;
         }
@@ -257,7 +257,7 @@ fn collect_paragraph_text(nodes: &[DomNode], buf: &mut String) {
 /// Extracts whitespace-normalized plain text from parsed DOM nodes, skipping subtrees rooted at
 /// tags in `skip_tags` and inserting spaces across `<br>` and block-element boundaries.
 #[must_use]
-pub(super) fn extract_plain_text(nodes: &[DomNode], skip_tags: &[&str]) -> String {
+pub(crate) fn extract_plain_text(nodes: &[DomNode], skip_tags: &[&str]) -> String {
     let mut state = ExcerptCollector {
         collapsed: String::new(),
         target_scan_chars: usize::MAX,

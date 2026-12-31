@@ -113,6 +113,12 @@ pub struct ParsedArticleDocument {
     pub anchor_block_indices: HashMap<String, u32>,
 }
 
+#[derive(Clone, Copy)]
+struct AstWalkCtx<'a> {
+    base_url: Option<&'a Url>,
+    allow_epub_internal: bool,
+}
+
 /// Parses raw or sanitized article HTML into a structured `Compose`-ready block AST.
 ///
 /// Runs in a single `html5ever` DOM pass, stripping duplicate leading `<h1>` headings matching
@@ -122,6 +128,25 @@ pub fn parse_html_article_document(
     raw_html: &str,
     base_url: Option<&str>,
     article_title: Option<&str>,
+) -> ParsedArticleDocument {
+    parse_html_article_document_internal(raw_html, base_url, article_title, false)
+}
+
+/// Parses sanitized EPUB chapter HTML into a `Compose`-ready block AST, additionally preserving
+/// validated `epub-asset://` image URLs and `#epub-spine-...` cross-chapter links.
+#[must_use]
+pub fn parse_epub_chapter_article_document(
+    sanitized_chapter_html: &str,
+    chapter_title: Option<&str>,
+) -> ParsedArticleDocument {
+    parse_html_article_document_internal(sanitized_chapter_html, None, chapter_title, true)
+}
+
+fn parse_html_article_document_internal(
+    raw_html: &str,
+    base_url: Option<&str>,
+    article_title: Option<&str>,
+    allow_epub_internal: bool,
 ) -> ParsedArticleDocument {
     if raw_html.trim().is_empty() {
         return ParsedArticleDocument {
@@ -133,10 +158,12 @@ pub fn parse_html_article_document(
     }
 
     let parsed_base = parse_optional_base_url(base_url);
-    let body_nodes = parse_preprocessed_article_nodes(raw_html, parsed_base.as_ref());
+    let body_nodes =
+        parse_preprocessed_article_nodes(raw_html, parsed_base.as_ref(), allow_epub_internal);
+    let ctx = AstWalkCtx { base_url: parsed_base.as_ref(), allow_epub_internal };
     let mut blocks = Vec::new();
     let mut anchor_block_indices = HashMap::new();
-    walk_dom_nodes(&body_nodes, parsed_base.as_ref(), &mut blocks, Some(&mut anchor_block_indices));
+    walk_dom_nodes(&body_nodes, ctx, &mut blocks, Some(&mut anchor_block_indices));
 
     if strip_duplicate_leading_heading(&mut blocks, article_title) {
         shift_anchor_block_indices(&mut anchor_block_indices);
@@ -265,7 +292,7 @@ fn is_block_level_tag(tag: &str) -> bool {
 
 fn walk_dom_nodes(
     nodes: &[DomNode],
-    base_url: Option<&Url>,
+    ctx: AstWalkCtx<'_>,
     out: &mut Vec<ArticleBlock>,
     mut anchor_block_indices: Option<&mut HashMap<String, u32>>,
 ) {
@@ -274,19 +301,19 @@ fn walk_dom_nodes(
         if let DomNode::Element(el) = node
             && is_block_level_tag(&el.tag)
         {
-            flush_tracked_inline_nodes(&inline_nodes, base_url, out, &mut anchor_block_indices);
+            flush_tracked_inline_nodes(&inline_nodes, ctx, out, &mut anchor_block_indices);
             inline_nodes.clear();
-            append_block_element(el, base_url, out, &mut anchor_block_indices);
+            append_block_element(el, ctx, out, &mut anchor_block_indices);
         } else {
             inline_nodes.push(node);
         }
     }
-    flush_tracked_inline_nodes(&inline_nodes, base_url, out, &mut anchor_block_indices);
+    flush_tracked_inline_nodes(&inline_nodes, ctx, out, &mut anchor_block_indices);
 }
 
 fn flush_tracked_inline_nodes(
     inline_nodes: &[&DomNode],
-    base_url: Option<&Url>,
+    ctx: AstWalkCtx<'_>,
     out: &mut Vec<ArticleBlock>,
     anchor_block_indices: &mut Option<&mut HashMap<String, u32>>,
 ) {
@@ -294,7 +321,7 @@ fn flush_tracked_inline_nodes(
         return;
     }
     let start_idx = out.len();
-    flush_inline_node_refs(inline_nodes, base_url, out, true, anchor_block_indices);
+    flush_inline_node_refs(inline_nodes, ctx, out, true, anchor_block_indices);
     if out.len() > start_idx && anchor_block_indices.is_some() {
         for node in inline_nodes {
             if let DomNode::Element(el) = node {
@@ -306,13 +333,13 @@ fn flush_tracked_inline_nodes(
 
 fn append_block_element(
     element: &DomElement,
-    base_url: Option<&Url>,
+    ctx: AstWalkCtx<'_>,
     out: &mut Vec<ArticleBlock>,
     anchor_block_indices: &mut Option<&mut HashMap<String, u32>>,
 ) {
     let start_idx = out.len();
     let is_leaf_block =
-        dispatch_block_element(element, base_url, out, anchor_block_indices.as_deref_mut());
+        dispatch_block_element(element, ctx, out, anchor_block_indices.as_deref_mut());
     if out.len() > start_idx {
         if is_leaf_block {
             register_element_anchors(element, start_idx, anchor_block_indices);
@@ -324,7 +351,7 @@ fn append_block_element(
 
 fn dispatch_block_element(
     element: &DomElement,
-    base_url: Option<&Url>,
+    ctx: AstWalkCtx<'_>,
     out: &mut Vec<ArticleBlock>,
     anchor_block_indices: Option<&mut HashMap<String, u32>>,
 ) -> bool {
@@ -340,15 +367,15 @@ fn dispatch_block_element(
             true
         }
         "blockquote" => {
-            append_quote_blocks(element, base_url, out);
+            append_quote_blocks(element, ctx, out);
             true
         }
         "ul" | "ol" => {
-            append_list_blocks(element, element.tag == "ol", base_url, out);
+            append_list_blocks(element, element.tag == "ol", ctx, out);
             true
         }
         "dl" => {
-            append_definition_list_blocks(element, base_url, out);
+            append_definition_list_blocks(element, ctx, out);
             true
         }
         "dt" => {
@@ -360,13 +387,13 @@ fn dispatch_block_element(
             true
         }
         "figure" => {
-            parse_figure_element(element, base_url, out);
+            parse_figure_element(element, ctx, out);
             true
         }
         "p" => {
             let refs: Vec<&DomNode> = element.children.iter().collect();
             let mut no_anchors: Option<&mut HashMap<String, u32>> = None;
-            flush_inline_node_refs(&refs, base_url, out, false, &mut no_anchors);
+            flush_inline_node_refs(&refs, ctx, out, false, &mut no_anchors);
             true
         }
         "table" => {
@@ -374,7 +401,7 @@ fn dispatch_block_element(
             true
         }
         _ => {
-            walk_dom_nodes(&element.children, base_url, out, anchor_block_indices);
+            walk_dom_nodes(&element.children, ctx, out, anchor_block_indices);
             false
         }
     }
@@ -399,13 +426,13 @@ fn parse_heading_element(element: &DomElement) -> Option<ArticleBlock> {
 
 fn append_quote_blocks(
     quote_element: &DomElement,
-    base_url: Option<&Url>,
+    ctx: AstWalkCtx<'_>,
     out: &mut Vec<ArticleBlock>,
 ) {
     let mut clone = quote_element.clone();
     let attribution = extract_quote_attribution(&mut clone).filter(|h| has_visible_html_text(h));
     if contains_any_tag(&clone.children, &EMBEDDED_QUOTE_BLOCK_TAGS) {
-        append_complex_quote_blocks(&clone, attribution, base_url, out);
+        append_complex_quote_blocks(&clone, attribution, ctx, out);
     } else {
         let clean_body = normalize_dom_element_inline_html(&clone, false);
         if has_visible_html_text(&clean_body) {
@@ -417,11 +444,11 @@ fn append_quote_blocks(
 fn append_complex_quote_blocks(
     quote_clone: &DomElement,
     attribution: Option<String>,
-    base_url: Option<&Url>,
+    ctx: AstWalkCtx<'_>,
     out: &mut Vec<ArticleBlock>,
 ) {
     let mut inner_blocks = Vec::new();
-    walk_dom_nodes(&quote_clone.children, base_url, &mut inner_blocks, None);
+    walk_dom_nodes(&quote_clone.children, ctx, &mut inner_blocks, None);
     let mut coalesced = coalesce_quote_inner_blocks(inner_blocks);
     if let Some(attr) = attribution {
         attach_attribution_to_quote(&mut coalesced, attr);
@@ -576,12 +603,12 @@ fn strip_attribution_dash_prefix(text: &str) -> &str {
 fn append_list_blocks(
     list_element: &DomElement,
     ordered: bool,
-    base_url: Option<&Url>,
+    ctx: AstWalkCtx<'_>,
     out: &mut Vec<ArticleBlock>,
 ) {
     let li_items = select_own_list_items(list_element);
     if li_items.is_empty() {
-        walk_dom_nodes(&list_element.children, base_url, out, None);
+        walk_dom_nodes(&list_element.children, ctx, out, None);
         return;
     }
     let mut next_index = list_element
@@ -596,7 +623,7 @@ fn append_list_blocks(
             current_items.push(item_html);
         }
         let mut li_imgs = Vec::new();
-        collect_parsed_imgs(&item.element.children, base_url, &mut li_imgs);
+        collect_parsed_imgs(&item.element.children, ctx, &mut li_imgs);
         if !li_imgs.is_empty() {
             next_index = flush_list_items(ordered, next_index, &mut current_items, out);
             out.extend(li_imgs);
@@ -626,7 +653,7 @@ fn flush_list_items(
 
 fn append_definition_list_blocks(
     dl_element: &DomElement,
-    base_url: Option<&Url>,
+    ctx: AstWalkCtx<'_>,
     out: &mut Vec<ArticleBlock>,
 ) {
     let mut children = Vec::with_capacity(dl_element.children.len());
@@ -653,10 +680,10 @@ fn append_definition_list_blocks(
                 pending_term_html = has_visible_html_text(&html).then_some(html);
             }
             "dd" => {
-                append_definition_desc_blocks(el, pending_term_html.take(), base_url, out);
+                append_definition_desc_blocks(el, pending_term_html.take(), ctx, out);
             }
             _ => {
-                walk_dom_nodes(&el.children, base_url, out, None);
+                walk_dom_nodes(&el.children, ctx, out, None);
             }
         }
     }
@@ -668,11 +695,11 @@ fn append_definition_list_blocks(
 fn append_definition_desc_blocks(
     dd_element: &DomElement,
     pending_term_html: Option<String>,
-    base_url: Option<&Url>,
+    ctx: AstWalkCtx<'_>,
     out: &mut Vec<ArticleBlock>,
 ) {
     let mut dd_blocks = Vec::new();
-    walk_dom_nodes(&dd_element.children, base_url, &mut dd_blocks, None);
+    walk_dom_nodes(&dd_element.children, ctx, &mut dd_blocks, None);
     if let Some(term) = pending_term_html {
         let term_html = ensure_strong_html(&term);
         if let Some(ArticleBlock::Paragraph { html }) = dd_blocks.first_mut() {
@@ -915,27 +942,26 @@ fn find_first_anchor_href(nodes: &[DomNode]) -> Option<&str> {
     None
 }
 
-fn parse_figure_element(figure: &DomElement, base_url: Option<&Url>, out: &mut Vec<ArticleBlock>) {
+fn parse_figure_element(figure: &DomElement, ctx: AstWalkCtx<'_>, out: &mut Vec<ArticleBlock>) {
     let is_video_embed = figure.attr("class").is_some_and(|cls| {
         cls.split_whitespace().any(|tok| tok.eq_ignore_ascii_case(VIDEO_EMBED_FIGURE_CLASS))
     });
     let figcaption = find_first_descendant_tag(&figure.children, "figcaption");
-    let (explicit_caption, trailing_caption_blocks) =
-        split_figcaption_content(figcaption, base_url);
+    let (explicit_caption, trailing_caption_blocks) = split_figcaption_content(figcaption, ctx);
 
     let mut without_caption = figure.clone();
     remove_descendant_tag(&mut without_caption.children, "figcaption");
 
     let mut images = Vec::new();
-    collect_parsed_imgs(&without_caption.children, base_url, &mut images);
+    collect_parsed_imgs(&without_caption.children, ctx, &mut images);
     let has_composite_blocks = contains_any_tag(&without_caption.children, &COMPOSITE_FIGURE_TAGS);
     if images.is_empty() || has_composite_blocks {
-        append_composite_figure_blocks(&without_caption, explicit_caption.as_ref(), base_url, out);
+        append_composite_figure_blocks(&without_caption, explicit_caption.as_ref(), ctx, out);
     } else {
         let figure_video_link = if is_video_embed {
             find_first_anchor_href(&without_caption.children)
                 .or_else(|| figcaption.and_then(|fc| find_first_anchor_href(&fc.children)))
-                .and_then(|href| resolve_safe_public_http_href_with_url(href, base_url))
+                .and_then(|href| resolve_safe_public_http_href_with_url(href, ctx.base_url))
         } else {
             None
         };
@@ -990,7 +1016,7 @@ fn append_simple_figure_images(
 
 fn split_figcaption_content(
     figcaption: Option<&DomElement>,
-    base_url: Option<&Url>,
+    ctx: AstWalkCtx<'_>,
 ) -> (Option<NormalizedInlineContent>, Vec<ArticleBlock>) {
     let Some(fc) = figcaption else {
         return (None, Vec::new());
@@ -1020,7 +1046,7 @@ fn split_figcaption_content(
     let norm = normalize_dom_nodes_inline_content(&caption_nodes, false);
     let caption = (!norm.plain_text.is_empty()).then_some(norm);
     let mut trailing_blocks = Vec::new();
-    walk_dom_nodes(&remainder_nodes, base_url, &mut trailing_blocks, None);
+    walk_dom_nodes(&remainder_nodes, ctx, &mut trailing_blocks, None);
     (caption, trailing_blocks)
 }
 
@@ -1036,11 +1062,11 @@ fn should_break_figcaption(node: &DomNode, has_caption_already: bool) -> bool {
 fn append_composite_figure_blocks(
     without_caption: &DomElement,
     explicit_caption: Option<&NormalizedInlineContent>,
-    base_url: Option<&Url>,
+    ctx: AstWalkCtx<'_>,
     out: &mut Vec<ArticleBlock>,
 ) {
     let mut figure_blocks = Vec::new();
-    walk_dom_nodes(&without_caption.children, base_url, &mut figure_blocks, None);
+    walk_dom_nodes(&without_caption.children, ctx, &mut figure_blocks, None);
     if figure_blocks.is_empty() {
         if let Some(cap) = explicit_caption {
             out.push(italic_caption_paragraph(&cap.html));
@@ -1079,7 +1105,7 @@ fn attach_figure_caption(blocks: &mut Vec<ArticleBlock>, caption: &NormalizedInl
 
 fn flush_inline_node_refs(
     nodes: &[&DomNode],
-    base_url: Option<&Url>,
+    ctx: AstWalkCtx<'_>,
     out: &mut Vec<ArticleBlock>,
     split_double_br: bool,
     anchor_block_indices: &mut Option<&mut HashMap<String, u32>>,
@@ -1097,7 +1123,7 @@ fn flush_inline_node_refs(
                     split_double_br,
                     anchor_block_indices,
                 );
-                if let Some(img_block) = parse_img_element(el, base_url) {
+                if let Some(img_block) = parse_img_element(el, ctx) {
                     let block_idx = out.len();
                     out.push(img_block);
                     register_anchor_id(el.attr("id"), block_idx, anchor_block_indices);
@@ -1105,7 +1131,7 @@ fn flush_inline_node_refs(
             }
             DomNode::Element(el) if contains_any_tag(&el.children, &["img"]) => {
                 let mut images = Vec::new();
-                collect_parsed_imgs(&el.children, base_url, &mut images);
+                collect_parsed_imgs(&el.children, ctx, &mut images);
                 if has_visible_dom_text(&el.children) {
                     let mut text_clone = el.clone();
                     remove_descendant_tag(&mut text_clone.children, "img");
@@ -1152,23 +1178,23 @@ fn flush_inline_scratch_buffer(
     }
 }
 
-fn collect_parsed_imgs(nodes: &[DomNode], base_url: Option<&Url>, out: &mut Vec<ArticleBlock>) {
+fn collect_parsed_imgs(nodes: &[DomNode], ctx: AstWalkCtx<'_>, out: &mut Vec<ArticleBlock>) {
     for node in nodes {
         let DomNode::Element(el) = node else {
             continue;
         };
         if el.tag == "img" {
-            if let Some(img_block) = parse_img_element(el, base_url) {
+            if let Some(img_block) = parse_img_element(el, ctx) {
                 out.push(img_block);
             }
         } else {
-            collect_parsed_imgs(&el.children, base_url, out);
+            collect_parsed_imgs(&el.children, ctx, out);
         }
     }
 }
 
-fn parse_img_element(img: &DomElement, base_url: Option<&Url>) -> Option<ArticleBlock> {
-    let valid = validate_article_img_element(img, base_url)?;
+fn parse_img_element(img: &DomElement, ctx: AstWalkCtx<'_>) -> Option<ArticleBlock> {
+    let valid = validate_article_img_element(img, ctx.base_url, ctx.allow_epub_internal)?;
     Some(ArticleBlock::ImageBlock {
         url: valid.url,
         alt: valid.alt,

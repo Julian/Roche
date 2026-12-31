@@ -31,7 +31,7 @@ use crate::{
 
 /// Typographic styling flags lifted from stylesheet rules, semantic classes, or inline `style`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct TypographicFlags {
+pub struct TypographicFlags {
     italic: Option<bool>,
     bold: Option<bool>,
     underline: Option<bool>,
@@ -45,7 +45,7 @@ pub(super) struct TypographicFlags {
 }
 
 impl TypographicFlags {
-    const fn merge_over(&mut self, other: Self) {
+    pub const fn merge_over(&mut self, other: Self) {
         if other.italic.is_some() {
             self.italic = other.italic;
         }
@@ -191,7 +191,7 @@ fn element_media_bonus(el: &DomElement) -> usize {
 /// collected, and `display: none` / `visibility: hidden` are only honored from top-level rules
 /// (never from responsive `@media` blocks).
 #[must_use]
-pub(super) fn parse_stylesheet_typographic_rules_from_dom(
+pub fn parse_stylesheet_typographic_rules_from_dom(
     doc: &ParsedHtmlDocument,
 ) -> HashMap<String, TypographicFlags> {
     let mut rules: HashMap<String, TypographicFlags> = HashMap::new();
@@ -214,7 +214,7 @@ fn parse_stylesheet_typographic_rules(raw_html: &str) -> HashMap<String, Typogra
     parse_stylesheet_typographic_rules_from_dom(&doc)
 }
 
-fn parse_css_stylesheet_into(raw_css: &str, out: &mut HashMap<String, TypographicFlags>) {
+pub fn parse_css_stylesheet_into(raw_css: &str, out: &mut HashMap<String, TypographicFlags>) {
     parse_css_rules_into(&mut Parser::new(raw_css), false, 0, out);
 }
 
@@ -634,26 +634,44 @@ pub(super) fn contains_ascii_case_insensitive(haystack: &str, needle: &[u8]) -> 
     haystack.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
 }
 
-pub(super) struct PreprocessedHtml {
-    pub(super) html: String,
+pub struct PreprocessedHtml {
+    pub html: String,
     pub(super) first_thumbnail: Option<String>,
     pub(super) first_paragraph: Option<String>,
     pub(super) plain_text_fallback: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 #[allow(clippy::struct_excessive_bools)]
-pub(super) struct PreprocessDomOptions {
-    pub(super) extract_article: bool,
-    pub(super) find_first_image: bool,
-    pub(super) extract_summary_fallbacks: bool,
-    pub(super) preserve_img_class: bool,
+pub struct PreprocessDomOptions {
+    pub extract_article: bool,
+    pub find_first_image: bool,
+    pub extract_summary_fallbacks: bool,
+    pub preserve_img_class: bool,
+    pub rewrite_video_embeds: bool,
+    pub preserve_epub_anchor_classes: bool,
+}
+
+impl Default for PreprocessDomOptions {
+    fn default() -> Self {
+        Self {
+            extract_article: false,
+            find_first_image: false,
+            extract_summary_fallbacks: false,
+            preserve_img_class: false,
+            rewrite_video_embeds: true,
+            preserve_epub_anchor_classes: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)]
 struct TransformConfig<'a> {
     css_rules: &'a HashMap<String, TypographicFlags>,
     preserve_img_class: bool,
+    preserve_video_embed_class: bool,
+    preserve_epub_anchor_classes: bool,
 }
 
 /// Parses an HTML fragment via `html5ever`, lifts typographic styles/classes into semantic HTML
@@ -719,10 +737,15 @@ fn preprocess_fragment_nodes(
     let mut root = parse_html_fragment(raw_html);
     let empty_rules = HashMap::new();
     unwrap_semantic_buttons(&mut root, false, base_url, &empty_rules);
-    strip_clean_content_tags(&mut root);
+    strip_clean_content_tags(&mut root, true);
     rewrite_video_embeds(&mut root, base_url);
     pre_prose::reflow_prose_pre_nodes(&mut root);
-    let config = TransformConfig { css_rules: &empty_rules, preserve_img_class };
+    let config = TransformConfig {
+        css_rules: &empty_rules,
+        preserve_img_class,
+        preserve_video_embed_class: true,
+        preserve_epub_anchor_classes: false,
+    };
     let mut transformed = Vec::with_capacity(root.len());
     for node in root {
         transform_node(
@@ -759,6 +782,47 @@ pub(super) fn preprocess_reader_fragment_nodes(
     preprocess_fragment_nodes(raw_html, valid_base, true)
 }
 
+/// Runs semantic HTML rewriting directly on an already-parsed `html5ever` DOM tree and returns
+/// the transformed DOM nodes (avoiding an intermediate serialize/re-parse round-trip).
+#[must_use]
+pub fn preprocess_parsed_dom_nodes(
+    mut root: Vec<DomNode>,
+    css_rules: &HashMap<String, TypographicFlags>,
+    base_url: Option<&Url>,
+    options: PreprocessDomOptions,
+) -> Vec<DomNode> {
+    unwrap_semantic_buttons(&mut root, false, base_url, css_rules);
+    strip_clean_content_tags(&mut root, options.rewrite_video_embeds);
+    if options.extract_article {
+        strip_page_boilerplate(&mut root, false);
+    }
+    if options.rewrite_video_embeds {
+        rewrite_video_embeds(&mut root, base_url);
+    }
+    if options.extract_article {
+        root = select_primary_article_container(root);
+    }
+    pre_prose::reflow_prose_pre_nodes(&mut root);
+    let config = TransformConfig {
+        css_rules,
+        preserve_img_class: options.preserve_img_class,
+        preserve_video_embed_class: options.rewrite_video_embeds,
+        preserve_epub_anchor_classes: options.preserve_epub_anchor_classes,
+    };
+    let mut transformed = Vec::with_capacity(root.len());
+    for node in root {
+        transform_node(
+            node,
+            config,
+            TypographicFlags::default(),
+            AncestorContext::default(),
+            None,
+            &mut transformed,
+        );
+    }
+    transformed
+}
+
 /// Runs semantic HTML rewriting, optional readability extraction, thumbnail discovery, and
 /// fallback summary extraction directly on an already-parsed `html5ever` DOM tree — eliminating
 /// intermediate `ammonia` / `quick_xml` round-trips.
@@ -770,18 +834,25 @@ pub(super) fn preprocess_parsed_dom(
     options: PreprocessDomOptions,
 ) -> PreprocessedHtml {
     unwrap_semantic_buttons(&mut root, false, base_url, css_rules);
-    strip_clean_content_tags(&mut root);
+    strip_clean_content_tags(&mut root, options.rewrite_video_embeds);
     if options.extract_article {
         strip_page_boilerplate(&mut root, false);
     }
-    rewrite_video_embeds(&mut root, base_url);
+    if options.rewrite_video_embeds {
+        rewrite_video_embeds(&mut root, base_url);
+    }
     if options.extract_article {
         root = select_primary_article_container(root);
     }
     pre_prose::reflow_prose_pre_nodes(&mut root);
     let first_thumbnail =
         options.find_first_image.then(|| find_first_thumbnail_in_dom(&root, base_url)).flatten();
-    let config = TransformConfig { css_rules, preserve_img_class: options.preserve_img_class };
+    let config = TransformConfig {
+        css_rules,
+        preserve_img_class: options.preserve_img_class,
+        preserve_video_embed_class: options.rewrite_video_embeds,
+        preserve_epub_anchor_classes: options.preserve_epub_anchor_classes,
+    };
     let mut transformed = Vec::with_capacity(root.len());
     for node in root {
         transform_node(
@@ -887,18 +958,21 @@ fn unwrap_semantic_buttons(
     *nodes = out;
 }
 
-fn strip_clean_content_tags(nodes: &mut Vec<DomNode>) {
+fn strip_clean_content_tags(nodes: &mut Vec<DomNode>, keep_video_embeds: bool) {
     nodes.retain_mut(|node| {
         let DomNode::Element(el) = node else {
             return true;
         };
         let tag = el.tag.as_str();
-        if (tag != "iframe" && PROSE_CLEAN_CONTENT_TAGS.contains(&tag))
+        let drop_video_embed =
+            !keep_video_embeds && matches!(tag, "iframe" | "lite-youtube" | "lite-vimeo");
+        if drop_video_embed
+            || (tag != "iframe" && PROSE_CLEAN_CONTENT_TAGS.contains(&tag))
             || matches!(tag, "annotation" | "annotation-xml")
         {
             return false;
         }
-        strip_clean_content_tags(&mut el.children);
+        strip_clean_content_tags(&mut el.children, keep_video_embeds);
         true
     });
 }
@@ -1608,11 +1682,13 @@ fn normalize_pre_code_children(children: &mut [DomNode], pre_lang: Option<&str>)
 fn preserved_class_for_element(
     el: &DomElement,
     own_code_lang: Option<&str>,
-    preserve_img_class: bool,
+    config: TransformConfig<'_>,
 ) -> Option<String> {
     match el.tag.as_str() {
         "figure" => el.attr("class").and_then(|c| {
-            if c.split_whitespace().any(|t| t.eq_ignore_ascii_case("video-embed")) {
+            if config.preserve_video_embed_class
+                && c.split_whitespace().any(|t| t.eq_ignore_ascii_case("video-embed"))
+            {
                 Some("video-embed".to_owned())
             } else if c.split_whitespace().any(|t| t.eq_ignore_ascii_case("paper-equation")) {
                 Some("paper-equation".to_owned())
@@ -1627,8 +1703,17 @@ fn preserved_class_for_element(
         {
             Some("paper-eqno".to_owned())
         }
+        "a" if config.preserve_epub_anchor_classes => el.attr("class").and_then(|c| {
+            if c.split_whitespace().any(|t| t.eq_ignore_ascii_case("epub-noteref")) {
+                Some("epub-noteref".to_owned())
+            } else if c.split_whitespace().any(|t| t.eq_ignore_ascii_case("epub-backlink")) {
+                Some("epub-backlink".to_owned())
+            } else {
+                None
+            }
+        }),
         "code" => own_code_lang.map(|lang| format!("language-{lang}")),
-        "img" if preserve_img_class => {
+        "img" if config.preserve_img_class => {
             el.attr("class").map(str::trim).filter(|c| !c.is_empty()).map(str::to_owned)
         }
         _ => None,
@@ -1679,8 +1764,7 @@ fn transform_node(
     let mut effective = inherited;
     effective.merge_over(own);
 
-    let preserved_class =
-        preserved_class_for_element(&el, own_code_lang.as_deref(), config.preserve_img_class);
+    let preserved_class = preserved_class_for_element(&el, own_code_lang.as_deref(), config);
 
     el.remove_attrs(&[
         "class",

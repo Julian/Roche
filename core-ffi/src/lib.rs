@@ -1,6 +1,7 @@
 pub mod boards;
 pub mod dearrow;
 pub mod documents;
+pub mod epub;
 pub mod feeds;
 pub mod found_in;
 pub mod html;

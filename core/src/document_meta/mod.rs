@@ -8,6 +8,7 @@ mod verify;
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) use self::identifiers::is_valid_isbn_checksum;
 pub use self::{
     dates::{ParsedPublicationDate, parse_publication_date_str},
     external_apis::{

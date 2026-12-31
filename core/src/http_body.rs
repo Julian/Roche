@@ -573,6 +573,18 @@ pub fn decode_http_text_body_owned(
     Ok(decode_xml_or_text_owned(decoded_bytes, content_type))
 }
 
+/// Decodes a potentially truncated XML/HTML/text byte prefix into a `String`, trimming an
+/// incomplete trailing multi-byte UTF-8 sequence so valid UTF-8 prefixes do not fall back to
+/// `Windows-1252`.
+#[must_use]
+pub(crate) fn decode_xml_or_text_prefix_owned(
+    mut bytes: Vec<u8>,
+    content_type: Option<&str>,
+) -> String {
+    trim_truncated_trailing_utf8(&mut bytes, content_type);
+    decode_xml_or_text_owned(bytes, content_type)
+}
+
 /// Decompresses a potentially truncated HTTP response body prefix up to `max_bytes` and decodes
 /// the result to UTF-8 text, combining [`decompress_http_body_prefix`] and
 /// [`decode_xml_or_text_owned`].
@@ -585,9 +597,8 @@ pub fn decode_http_text_prefix(
     content_type: Option<&str>,
     max_bytes: usize,
 ) -> Result<String, HttpBodyError> {
-    let mut decoded_bytes = decompress_http_body_prefix(wire_bytes, content_encoding, max_bytes)?;
-    trim_truncated_trailing_utf8(&mut decoded_bytes, content_type);
-    Ok(decode_xml_or_text_owned(decoded_bytes, content_type))
+    let decoded_bytes = decompress_http_body_prefix(wire_bytes, content_encoding, max_bytes)?;
+    Ok(decode_xml_or_text_prefix_owned(decoded_bytes, content_type))
 }
 
 fn trim_truncated_trailing_utf8(bytes: &mut Vec<u8>, content_type: Option<&str>) {

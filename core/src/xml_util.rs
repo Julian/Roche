@@ -66,6 +66,31 @@ pub fn find_non_empty_attr(tag: &BytesStart<'_>, name: &str) -> Option<String> {
     })
 }
 
+/// Finds the first non-empty attribute matching `local_name` ASCII-case-insensitively.
+///
+/// Prefers an exact unprefixed match over a namespace-prefixed attribute (e.g. `id` over
+/// `xml:id`).
+#[must_use]
+pub fn find_non_empty_attr_local(tag: &BytesStart<'_>, local_name: &str) -> Option<String> {
+    let mut prefixed_match: Option<String> = None;
+    for (k, v) in iter_attrs(tag) {
+        let trimmed = v.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if k.eq_ignore_ascii_case(local_name) {
+            return Some(trimmed.to_owned());
+        }
+        if prefixed_match.is_none()
+            && let Some((_, local)) = k.rsplit_once(':')
+            && local.eq_ignore_ascii_case(local_name)
+        {
+            prefixed_match = Some(trimmed.to_owned());
+        }
+    }
+    prefixed_match
+}
+
 /// Decodes an XML/HTML text event using full XML + WHATWG HTML5 named + strict numeric entity
 /// decoding, leaving unrecognized entities and NUL character references untouched.
 #[must_use]

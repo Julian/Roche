@@ -45,18 +45,6 @@ fn strip_arxiv_scheme_prefix(trimmed: &str) -> Option<&str> {
         .or_else(|| strip_prefix_ignore_ascii_case(trimmed, "arxiv:"))
 }
 
-fn has_ascii_uri_scheme(candidate: &str) -> bool {
-    let Some((scheme, _)) = candidate.split_once(':') else {
-        return false;
-    };
-    let mut bytes = scheme.bytes();
-    let Some(first) = bytes.next() else {
-        return false;
-    };
-    first.is_ascii_alphabetic()
-        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
-}
-
 fn strip_optional_arxiv_version_suffix(rest: &str) -> Option<&str> {
     match rest.split_once(['v', 'V']) {
         Some((num_part, ver)) => ((1..=3).contains(&ver.len())
@@ -106,7 +94,7 @@ pub fn extract_arxiv_id(url_or_id: &str) -> Option<String> {
             return None;
         }
         std::borrow::Cow::Borrowed(rest)
-    } else if trimmed.contains("://") || has_ascii_uri_scheme(trimmed) {
+    } else if trimmed.contains("://") || crate::url_guard::has_ascii_uri_scheme(trimmed) {
         let parsed = Url::parse(trimmed).ok()?;
         if !matches!(parsed.scheme(), "http" | "https")
             || !parsed.username().is_empty()

@@ -11,7 +11,10 @@ use std::borrow::Cow;
 use url::Url;
 
 #[cfg(any(feature = "uniffi", test))]
+pub(crate) use ast::parse_epub_chapter_article_document;
+#[cfg(any(feature = "uniffi", test))]
 pub use ast::{ArticleBlock, ParsedArticleDocument, parse_html_article_document};
+pub(crate) use harden::harden_epub_dom_nodes;
 #[cfg(test)]
 use harden::harden_reader_prose_html_with_context;
 #[cfg(test)]
@@ -19,7 +22,8 @@ pub(in crate::html) use harden::sanitize_and_harden_reader_html;
 pub use harden::{CodeHighlightHook, sanitize_and_harden_reader_html_with_highlighter};
 #[cfg(any(feature = "uniffi", test))]
 pub use preprocess::{
-    apply_mark_background_hex, prepare_inline_html_for_compose, strip_inline_html_to_plain_text,
+    apply_mark_background_hex, prepare_epub_inline_html_for_compose,
+    prepare_inline_html_for_compose, strip_inline_html_to_plain_text,
 };
 
 use crate::{
@@ -29,8 +33,15 @@ use crate::{
     url_guard::{resolve_url_against_base, sanitize_public_http_href},
 };
 
-/// Shared reading-time rate (words per minute) used across web and Android readers.
+/// Shared reading-time rate (words per minute) used across web, Android, and EPUB readers.
 const ARTICLE_WORDS_PER_MINUTE: usize = 230;
+
+/// Estimates reading time in minutes for a precomputed word count using [`ARTICLE_WORDS_PER_MINUTE`].
+#[must_use]
+pub(crate) fn estimate_reading_minutes_for_words(words: usize) -> Option<u32> {
+    (words > 0)
+        .then(|| u32::try_from((words / ARTICLE_WORDS_PER_MINUTE).max(1)).unwrap_or(u32::MAX))
+}
 
 const PROSE_ID_PREFIX: &str = "prose-";
 const FOOTNOTE_BACKARROW_TEXT: &str = "↩\u{FE0E}";
@@ -370,25 +381,6 @@ fn is_valid_mailto_href(trimmed: &str) -> bool {
     strip_prefix_ignore_ascii_case(trimmed, "mailto:").is_some_and(|rest| !rest.is_empty())
 }
 
-fn has_explicit_uri_scheme(candidate: &str) -> bool {
-    let bytes = candidate.as_bytes();
-    let Some(&first) = bytes.first() else {
-        return false;
-    };
-    if !first.is_ascii_alphabetic() {
-        return false;
-    }
-    for &b in &bytes[1..] {
-        if b == b':' {
-            return true;
-        }
-        if !(b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')) {
-            return false;
-        }
-    }
-    false
-}
-
 /// Resolves an anchor `href` against an optional `base_url` and allows only public `http://`,
 /// `https://`, and `mailto:` targets without control characters or embedded credentials.
 #[must_use]
@@ -408,7 +400,7 @@ fn resolve_safe_public_http_href_with_url(
     if let Some(clean) = sanitize_public_http_href(trimmed) {
         return Some(clean.to_owned());
     }
-    if has_explicit_uri_scheme(trimmed) {
+    if crate::url_guard::has_ascii_uri_scheme(trimmed) {
         return None;
     }
     let joined = base_url?.join(trimmed).ok()?;

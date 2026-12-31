@@ -4,7 +4,7 @@ pub mod policy;
 mod pre_prose;
 pub mod reader;
 mod sanitizer;
-mod semantic;
+pub(crate) mod semantic;
 
 pub use sanitizer::{
     ExtractSnapshotOptions, ExtractedSnapshot, HtmlSanitizer, MAX_SUMMARY_CHARS,

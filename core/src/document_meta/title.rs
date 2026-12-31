@@ -25,10 +25,21 @@ pub fn is_placeholder_entry_title(title: &str, url: Option<&str>) -> bool {
     let lower = trimmed.to_ascii_lowercase();
     if matches!(
         lower.as_str(),
-        "untitled" | "shared pdf" | "local pdf" | "local pdf — pdf" | "document" | "document.pdf"
+        "untitled"
+            | "shared pdf"
+            | "local pdf"
+            | "local pdf — pdf"
+            | "shared epub"
+            | "local epub"
+            | "local epub — epub"
+            | "document"
+            | "document.pdf"
+            | "document.epub"
     ) || lower.ends_with(" — pdf")
+        || lower.ends_with(" — epub")
         || lower.ends_with(" — saved entry")
         || lower.ends_with(" - pdf")
+        || lower.ends_with(" - epub")
     {
         return true;
     }
@@ -37,10 +48,18 @@ pub fn is_placeholder_entry_title(title: &str, url: Option<&str>) -> bool {
     {
         return true;
     }
-    let has_pdf_ext = std::path::Path::new(trimmed)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
-    if has_pdf_ext && trimmed.len() > 4 {
+    let doc_ext_len = std::path::Path::new(trimmed).extension().and_then(|ext| {
+        if ext.eq_ignore_ascii_case("pdf") {
+            Some(4usize)
+        } else if ext.eq_ignore_ascii_case("epub") {
+            Some(5usize)
+        } else {
+            None
+        }
+    });
+    if let Some(ext_len) = doc_ext_len
+        && trimmed.len() > ext_len
+    {
         if !trimmed.chars().any(char::is_whitespace) {
             return true;
         }
@@ -50,13 +69,21 @@ pub fn is_placeholder_entry_title(title: &str, url: Option<&str>) -> bool {
             return true;
         }
     }
-    // Also detect stripped filename matching the URL's `.pdf` basename (e.g. `subnlogn` for `.../subnlogn.pdf`)
+    // Also detect stripped filename matching the URL's `.pdf`/`.epub` basename (e.g. `subnlogn` for `.../subnlogn.pdf`)
     if !trimmed.chars().any(char::is_whitespace)
         && let Some(u) = url
         && let Some(seg) = extract_decoded_url_last_segment(u)
-        && std::path::Path::new(&seg).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+        && let Some(ext_len) = std::path::Path::new(&seg).extension().and_then(|ext| {
+            if ext.eq_ignore_ascii_case("pdf") {
+                Some(4usize)
+            } else if ext.eq_ignore_ascii_case("epub") {
+                Some(5usize)
+            } else {
+                None
+            }
+        })
     {
-        let stem = &seg[..seg.len() - 4];
+        let stem = &seg[..seg.len() - ext_len];
         if !stem.is_empty() && trimmed.eq_ignore_ascii_case(stem) {
             return true;
         }

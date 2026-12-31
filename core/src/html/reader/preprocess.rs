@@ -184,17 +184,28 @@ fn push_escaped_compose_text(out: &mut String, text: &str) {
 pub(super) fn parse_preprocessed_article_nodes(
     raw_html: &str,
     base_url: Option<&Url>,
+    allow_epub_internal: bool,
 ) -> Vec<DomNode> {
-    let mut nodes = preprocess_reader_fragment_nodes(raw_html, base_url);
-    synthesize_footnote_ids(&mut nodes, base_url);
+    // EPUB chapter HTML is already semantically preprocessed, hardened, and sanitized by
+    // `core::epub::render_chapter`, so skip redundant `preprocess_reader_fragment_nodes`.
+    let mut nodes = if allow_epub_internal {
+        parse_html_fragment(raw_html)
+    } else {
+        preprocess_reader_fragment_nodes(raw_html, base_url)
+    };
+    if !allow_epub_internal {
+        synthesize_footnote_ids(&mut nodes, base_url);
+    }
     let known_ids = collect_local_anchor_ids(&nodes);
-    let _ = transform_inline_images(&mut nodes, base_url);
+    let _ = transform_inline_images(&mut nodes, base_url, allow_epub_internal);
     transform_mathml_elements(
         &mut nodes,
         MathWalkContext { inside_math: false, inside_pre: false, inside_inline_host: false },
     );
-    remove_orphan_backlinks(&mut nodes, base_url, &known_ids);
-    sanitize_anchor_links(&mut nodes, base_url, &known_ids);
+    remove_orphan_backlinks(&mut nodes, base_url, &known_ids, allow_epub_internal);
+    let anchor_mode =
+        if allow_epub_internal { AnchorLinkMode::EpubChapter } else { AnchorLinkMode::Article };
+    sanitize_anchor_links(&mut nodes, base_url, &known_ids, anchor_mode);
     unwrap_line_number_tables(&mut nodes);
     transform_details_elements(&mut nodes);
     nodes
@@ -210,6 +221,25 @@ pub fn prepare_inline_html_for_compose(
     base_url: Option<&str>,
     mark_background_hex: Option<&str>,
 ) -> String {
+    prepare_inline_html_for_compose_internal(html_fragment, base_url, mark_background_hex, false)
+}
+
+/// Normalizes an inline EPUB chapter HTML fragment for Android `Compose`, additionally preserving
+/// validated `#epub-spine-...` cross-chapter links.
+#[must_use]
+pub fn prepare_epub_inline_html_for_compose(
+    html_fragment: &str,
+    mark_background_hex: Option<&str>,
+) -> String {
+    prepare_inline_html_for_compose_internal(html_fragment, None, mark_background_hex, true)
+}
+
+fn prepare_inline_html_for_compose_internal(
+    html_fragment: &str,
+    base_url: Option<&str>,
+    mark_background_hex: Option<&str>,
+    allow_epub_internal: bool,
+) -> String {
     let valid_mark_hex = mark_background_hex.and_then(is_valid_css_hex_color);
     let has_mark =
         valid_mark_hex.is_some() && contains_ascii_case_insensitive(html_fragment, b"<mark");
@@ -218,7 +248,12 @@ pub fn prepare_inline_html_for_compose(
     }
     let parsed_base = parse_optional_base_url(base_url);
     let mut nodes = parse_html_fragment(html_fragment);
-    sanitize_anchor_links(&mut nodes, parsed_base.as_ref(), &HashMap::new());
+    let anchor_mode = if allow_epub_internal {
+        AnchorLinkMode::EpubInlineFragment
+    } else {
+        AnchorLinkMode::Article
+    };
+    sanitize_anchor_links(&mut nodes, parsed_base.as_ref(), &HashMap::new(), anchor_mode);
     transform_mathml_elements(
         &mut nodes,
         MathWalkContext { inside_math: false, inside_pre: false, inside_inline_host: false },
@@ -578,6 +613,7 @@ fn remove_orphan_backlinks(
     nodes: &mut Vec<DomNode>,
     base_url: Option<&Url>,
     known_ids: &HashMap<String, String>,
+    allow_epub_internal: bool,
 ) {
     let mut out = Vec::with_capacity(nodes.len());
     let mut trim_next_variation = false;
@@ -600,7 +636,9 @@ fn remove_orphan_backlinks(
                 trim_next_variation = false;
                 if el.tag == "a" && is_footnote_backlink(&el) {
                     let href = el.attr("href").unwrap_or("");
-                    if resolve_local_anchor_target(href, base_url, known_ids).is_some() {
+                    if resolve_local_anchor_target(href, base_url, known_ids).is_some()
+                        || (allow_epub_internal && crate::epub::is_valid_epub_spine_href(href))
+                    {
                         normalize_backlink_arrow_text(&mut el);
                         out.push(DomNode::Element(el));
                     } else if extract_same_page_fragment(href, base_url).is_some() {
@@ -609,7 +647,12 @@ fn remove_orphan_backlinks(
                         out.push(DomNode::Element(el));
                     }
                 } else {
-                    remove_orphan_backlinks(&mut el.children, base_url, known_ids);
+                    remove_orphan_backlinks(
+                        &mut el.children,
+                        base_url,
+                        known_ids,
+                        allow_epub_internal,
+                    );
                     out.push(DomNode::Element(el));
                 }
             }
@@ -618,10 +661,18 @@ fn remove_orphan_backlinks(
     *nodes = out;
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AnchorLinkMode {
+    Article,
+    EpubChapter,
+    EpubInlineFragment,
+}
+
 fn sanitize_anchor_links(
     nodes: &mut Vec<DomNode>,
     base_url: Option<&Url>,
     known_ids: &HashMap<String, String>,
+    mode: AnchorLinkMode,
 ) {
     let mut out = Vec::with_capacity(nodes.len());
     for node in std::mem::take(nodes) {
@@ -629,13 +680,36 @@ fn sanitize_anchor_links(
             out.push(node);
             continue;
         };
-        sanitize_anchor_links(&mut el.children, base_url, known_ids);
+        sanitize_anchor_links(&mut el.children, base_url, known_ids, mode);
         if el.tag == "a" {
             let raw_href = el.attr("href").unwrap_or("").to_owned();
             if let Some(local_target) = resolve_local_anchor_target(&raw_href, base_url, known_ids)
             {
                 el.set_attr("href", format!("#{local_target}"));
                 out.push(DomNode::Element(el));
+            } else if matches!(
+                mode,
+                AnchorLinkMode::EpubChapter | AnchorLinkMode::EpubInlineFragment
+            ) && let Some(target) = crate::epub::parse_epub_internal_href(&raw_href)
+            {
+                match target {
+                    crate::epub::EpubLinkTarget::Spine { spine_index, fragment } => {
+                        el.set_attr(
+                            "href",
+                            crate::epub::format_epub_spine_href(spine_index, fragment.as_deref()),
+                        );
+                        out.push(DomNode::Element(el));
+                    }
+                    crate::epub::EpubLinkTarget::SameChapter { fragment }
+                        if mode == AnchorLinkMode::EpubInlineFragment =>
+                    {
+                        el.set_attr("href", format!("#{fragment}"));
+                        out.push(DomNode::Element(el));
+                    }
+                    crate::epub::EpubLinkTarget::SameChapter { .. } => {
+                        out.extend(el.children);
+                    }
+                }
             } else if extract_same_page_fragment(&raw_href, base_url).is_some() {
                 out.extend(el.children);
             } else if let Some(safe_href) = resolve_safe_anchor_href_with_url(&raw_href, base_url) {
@@ -662,6 +736,7 @@ fn is_inline_latex_source(src: &str, class_lower: &str) -> bool {
 pub(super) fn validate_article_img_element(
     img: &DomElement,
     base_url: Option<&Url>,
+    allow_epub_internal: bool,
 ) -> Option<ValidatedArticleImg> {
     let raw_src = img.attr("src").map(str::trim).filter(|s| !s.is_empty())?;
     let width = img.attr("width").and_then(parse_non_negative_html_pixel_dimension);
@@ -674,6 +749,19 @@ pub(super) fn validate_article_img_element(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
+    if allow_epub_internal && let Some(archive_path) = crate::epub::parse_epub_asset_path(raw_src) {
+        let canonical = format!(
+            "{}{}",
+            crate::epub::EPUB_ASSET_SCHEME,
+            crate::epub::encode_epub_archive_path(&archive_path)
+        );
+        return Some(ValidatedArticleImg {
+            url: canonical,
+            alt: alt.map(str::to_owned),
+            width,
+            height,
+        });
+    }
     if is_rejected_content_img_attrs(width, height, class_attr, alt) || is_emoji_image_url(raw_src)
     {
         return None;
@@ -687,7 +775,11 @@ pub(super) fn validate_article_img_element(
     Some(ValidatedArticleImg { url: resolved_url, alt: alt.map(str::to_owned), width, height })
 }
 
-fn transform_inline_images(nodes: &mut Vec<DomNode>, base_url: Option<&Url>) -> bool {
+fn transform_inline_images(
+    nodes: &mut Vec<DomNode>,
+    base_url: Option<&Url>,
+    allow_epub_internal: bool,
+) -> bool {
     let mut out = Vec::with_capacity(nodes.len());
     let mut removed_any_img = false;
     let mut trim_next_variation = false;
@@ -736,13 +828,16 @@ fn transform_inline_images(nodes: &mut Vec<DomNode>, base_url: Option<&Url>) -> 
                         if !alt.is_empty() {
                             out.push(DomNode::Text(alt.to_owned()));
                         }
-                    } else if validate_article_img_element(&el, base_url).is_none() {
+                    } else if validate_article_img_element(&el, base_url, allow_epub_internal)
+                        .is_none()
+                    {
                         removed_any_img = true;
                     } else {
                         out.push(DomNode::Element(el));
                     }
                 } else {
-                    let child_removed = transform_inline_images(&mut el.children, base_url);
+                    let child_removed =
+                        transform_inline_images(&mut el.children, base_url, allow_epub_internal);
                     if el.tag == "a"
                         && child_removed
                         && !has_visible_dom_text(&el.children)

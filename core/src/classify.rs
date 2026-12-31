@@ -90,9 +90,9 @@ const NON_FEED_JSON_FILENAMES: [&str; 13] = [
     "oembed.json",
     "schema.json",
 ];
-pub(crate) const NON_FEED_WEB_EXTENSIONS: [&str; 21] = [
+pub(crate) const NON_FEED_WEB_EXTENSIONS: [&str; 22] = [
     "html", "htm", "xhtml", "php", "asp", "aspx", "jsp", "css", "js", "json", "png", "jpg", "jpeg",
-    "gif", "webp", "avif", "svg", "ico", "pdf", "txt", "zip",
+    "gif", "webp", "avif", "svg", "ico", "pdf", "epub", "txt", "zip",
 ];
 const DEFAULT_SAVED_HOST: &str = "Saved Link";
 
@@ -164,6 +164,8 @@ pub(crate) fn find_pdf_header_offset(bytes: &[u8], max_leading_offset: usize) ->
     let scan_end = bytes.len().min(max_leading_offset.saturating_add(PDF_MAGIC.len()));
     memchr::memmem::find(&bytes[..scan_end], PDF_MAGIC)
 }
+
+pub use crate::epub::is_valid_epub_bytes;
 
 #[must_use]
 pub fn is_valid_pdf_bytes(bytes: &[u8]) -> bool {

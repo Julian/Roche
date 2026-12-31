@@ -31,6 +31,20 @@ pub(crate) fn has_ascii_control_byte(s: &str) -> bool {
     s.bytes().any(|b| b <= 0x1F || b == 0x7F)
 }
 
+/// Returns `true` when `candidate` begins with an RFC 3986 URI scheme (`ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"`).
+#[must_use]
+pub(crate) fn has_ascii_uri_scheme(candidate: &str) -> bool {
+    let Some((scheme, _)) = candidate.split_once(':') else {
+        return false;
+    };
+    let mut bytes = scheme.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
 pub(crate) fn is_strict_decimal_ipv4(raw_host: &str) -> bool {
     let single_dot_trimmed = raw_host.strip_suffix('.').unwrap_or(raw_host);
     single_dot_trimmed.parse::<Ipv4Addr>().is_ok()
