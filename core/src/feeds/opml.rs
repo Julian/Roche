@@ -40,7 +40,7 @@ fn strip_illegal_xml_control_chars(raw: &str) -> String {
 /// `rocheShowInInbox="false"` (omitted when `true`), and optional `htmlUrl`.
 #[must_use]
 pub fn export_opml_xml(entries: &[OpmlExportEntry], head_title: &str) -> String {
-    let mut writer = Writer::new_with_indent(Cursor::new(Vec::new()), b' ', 2);
+    let mut writer = Writer::new_with_indent(Cursor::new(Vec::new()), ' ', 2);
     let _ = writer.write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), None)));
 
     let mut opml_start = BytesStart::new("opml");
