@@ -129,11 +129,11 @@ internal class BoardsDestinationController(
                 patches = optimisticDismiss,
             )
         val effectiveRetained =
-            if (isDisappearingActiveBoardReader(boardReader, boardExists, boards.readerState)) {
-                snapshotRetainedBoardReader(boards, projected) ?: boards.retainedBoardReader
-            } else {
-                boards.retainedBoardReader
-            }
+            resolveEffectiveRetainedBoardReader(
+                activeReader = activeReader,
+                boards = boards,
+                projected = projected,
+            )
         return BoardsUiState(
             isInitialLoading = isInitialLoading,
             boards = boardList,
@@ -150,14 +150,15 @@ internal class BoardsDestinationController(
             settings = settings,
         )
     }
-
-    private fun isDisappearingActiveBoardReader(
-        boardReader: RocheNavKey.BoardReader?,
-        boardExists: Boolean,
-        readerState: BoardReaderUiState?,
-    ): Boolean {
-        if (boardReader == null || boardExists || readerState == null) return false
-        return readerState.boardId == boardReader.boardId &&
-            readerState.externalId == boardReader.externalId
-    }
 }
+
+internal fun resolveEffectiveRetainedBoardReader(
+    activeReader: BoardReaderUiState?,
+    boards: BoardsFeatureState,
+    projected: ProjectedBoardsSnapshot?,
+): RetainedBoardReaderEntry? =
+    if (activeReader == null && boards.readerState != null) {
+        snapshotRetainedBoardReader(boards, projected) ?: boards.retainedBoardReader
+    } else {
+        boards.retainedBoardReader
+    }

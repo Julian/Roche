@@ -18,6 +18,7 @@ import com.grayvines.roche.model.BoardOrderMode
 import com.grayvines.roche.ui.boards.BoardReaderUiState
 import com.grayvines.roche.ui.boards.BoardsFeatureState
 import com.grayvines.roche.ui.boards.applyOpenBoardReaderSelection
+import com.grayvines.roche.ui.boards.resolveEffectiveRetainedBoardReader
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.MainChromeFlags
 import com.grayvines.roche.ui.shell.MainViewModel
@@ -249,6 +250,25 @@ class RocheNavigationTest {
             )
         val reopenedA = applyOpenBoardReaderSelection(closedB, projected, "board-hn", "story-a")
         assertNull(reopenedA.retainedBoardReader)
+
+        // When navBackStack pops BoardReader (or board disappears) before BoardsFeatureState
+        // clears readerState, projection must still synthesize a retained snapshot instead of
+        // flashing null.
+        val tornRetained =
+            resolveEffectiveRetainedBoardReader(
+                activeReader = null,
+                boards = stateA,
+                projected = ProjectedBoardsSnapshot(boards = emptyList(), boardItems = emptyMap()),
+            )
+        assertEquals(RocheNavKey.BoardReader("board-hn", "story-a"), tornRetained?.key)
+        assertEquals(itemA, tornRetained?.item)
+        assertNull(
+            resolveEffectiveRetainedBoardReader(
+                activeReader = readerA,
+                boards = stateA,
+                projected = projected,
+            )
+        )
     }
 
     @Test
