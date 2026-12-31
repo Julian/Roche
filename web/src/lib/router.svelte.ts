@@ -41,7 +41,7 @@ export function canonicalizePath(pathname: string): string {
   return pathname;
 }
 
-export function matchPath(pathname: string): PathRouteMatch {
+function matchPath(pathname: string): PathRouteMatch {
   const clean = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
 
   if (clean === '/' || clean === '' || clean === '/inbox') return { name: 'home' };
@@ -80,10 +80,6 @@ export function matchPath(pathname: string): PathRouteMatch {
   }
 
   return { name: 'not_found', path: clean };
-}
-
-export function matchRoute(pathname: string, search: string): RouteMatch {
-  return { ...matchPath(pathname), query: new URLSearchParams(search) };
 }
 
 function navSectionForReturnTo(

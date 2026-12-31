@@ -617,7 +617,7 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     const firstYtTile = page.locator('.stream-tile').first();
     await expect(firstYtTile.locator('.stream-card-actions > button[data-item-action="done"]')).toHaveCount(0);
     await firstYtTile.locator('button[data-item-action="more"]').click();
-    const ytTileMenu = firstYtTile.locator('[role="menu"]:popover-open');
+    const ytTileMenu = page.locator('[role="menu"][data-state="open"]');
     await expect(ytTileMenu).toBeVisible();
     await expect(ytTileMenu.locator('button[data-item-action="done"]')).toContainText('Mark watched');
     await page.keyboard.press('Escape');
@@ -821,7 +821,7 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     await expect(podcastRow.locator('.inbox-controls > button', { hasText: 'Play Next' })).toHaveCount(0);
     await expect(podcastRow.locator('.inbox-controls > button', { hasText: 'Up Next' })).toHaveCount(0);
     await podcastRow.locator('button[data-item-action="more"]').click();
-    const podcastRowMenu = podcastRow.locator('[role="menu"]:popover-open');
+    const podcastRowMenu = page.locator('[role="menu"][data-state="open"]');
     await expect(podcastRowMenu).toBeVisible();
     await expect(podcastRowMenu.locator('button[data-item-action="done"]')).toContainText('Mark finished');
     await expect(podcastRowMenu.locator('button[data-item-action="audio-play-next"]')).toContainText('Play Next');
@@ -883,7 +883,7 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     ).toBeVisible();
     const podcastTile = page.locator('.stream-tile').first();
     await podcastTile.locator('button[data-item-action="more"]').click();
-    const podcastTileMenu = podcastTile.locator('[role="menu"]:popover-open');
+    const podcastTileMenu = page.locator('[role="menu"][data-state="open"]');
     await expect(podcastTileMenu).toBeVisible();
     await expect(podcastTileMenu.locator('button[data-item-action="done"]')).toContainText('Mark finished');
     await expect(podcastTileMenu.locator('button[data-item-action="audio-play-next"]')).toContainText('Play Next');
@@ -901,7 +901,7 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
     const podcastWallMore = podcastWallTile.locator('button[data-item-action="more"]');
     await podcastWallMore.focus();
     await page.keyboard.press('Enter');
-    const podcastWallMenu = podcastWallTile.locator('[role="menu"]:popover-open');
+    const podcastWallMenu = page.locator('[role="menu"][data-state="open"]');
     await expect(podcastWallMenu).toBeVisible();
     await expect(podcastWallMenu.locator('button[data-item-action="queue"]')).toContainText('Add to Queue');
     await expect(podcastWallMenu.locator('button[data-item-action="audio-play-next"]')).toContainText('Play Next');
@@ -922,7 +922,7 @@ describeRocheA11y('Roche Web Accessibility — Unified List · Grid Views (Colum
         // Open ⋯ menu at 375px and verify compact bounding box stays inside viewport
         const narrowTile = page.locator('.stream-tile').first();
         await narrowTile.locator('button[data-item-action="more"]').click();
-        const narrowMenu = narrowTile.locator('[role="menu"]:popover-open');
+        const narrowMenu = page.locator('[role="menu"][data-state="open"]');
         await expect(narrowMenu).toBeVisible();
         const narrowBox = await narrowMenu.boundingBox();
         expect(narrowBox).toBeTruthy();

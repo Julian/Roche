@@ -1,15 +1,7 @@
 import { READER_AUTO_READ_THRESHOLD } from '../api/types';
 import { toast } from '../stores/toast.svelte';
 import { safeHttpHref } from '../utils/urlSecurity';
-import {
-  inferAudioMimeType,
-  type CastContext,
-  type CastMediaCustomData,
-  type CastRemotePlayer,
-  type CastRemotePlayerController,
-  type CastSession,
-  type CastWindow,
-} from './types';
+import { inferAudioMimeType, type CastMediaCustomData } from './types';
 
 export const CAST_SDK_URL =
   'https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1';
@@ -56,9 +48,9 @@ class ChromecastStore {
 
   #sdkLoaded = false;
   #loadPromise: Promise<boolean> | null = null;
-  #context: CastContext | null = null;
-  #remotePlayer: CastRemotePlayer | null = null;
-  #remoteController: CastRemotePlayerController | null = null;
+  #context: cast.framework.CastContext | null = null;
+  #remotePlayer: cast.framework.RemotePlayer | null = null;
+  #remoteController: cast.framework.RemotePlayerController | null = null;
   #hooks: ChromecastHooks = {};
   #lastKnownTime = 0;
   #endedSentForLoadId = 0;
@@ -127,7 +119,7 @@ class ChromecastStore {
     playbackRate?: number;
     autoplay?: boolean;
   }): Promise<boolean> {
-    const win = typeof window !== 'undefined' ? (window as CastWindow) : null;
+    const win = typeof window !== 'undefined' ? window : null;
     const chromeCast = win?.chrome?.cast;
     const session = this.#getSession();
     if (!chromeCast || !session) {
@@ -373,19 +365,25 @@ class ChromecastStore {
     this.#hooks.onRemoteMediaChanged?.(null);
   }
 
-  #readRemoteMedia(session: CastSession | null): CastRemoteMedia | null {
+  #readRemoteMedia(session: cast.framework.CastSession | null): CastRemoteMedia | null {
     const mediaSession = session?.getMediaSession() ?? null;
     const sessionMedia = mediaSession?.media ?? null;
     const playerMedia = this.#remotePlayer?.mediaInfo ?? null;
-    const playerState =
+    const playerState: string =
       mediaSession?.playerState ??
       (this.#remotePlayer?.isMediaLoaded ? (this.#remotePlayer.playerState ?? 'IDLE') : 'IDLE');
 
+    const meta = (sessionMedia?.metadata ?? playerMedia?.metadata ?? null) as {
+      title?: string;
+      subtitle?: string;
+      artist?: string;
+      albumName?: string;
+      images?: chrome.cast.Image[];
+    } | null;
     const hasMediaDescriptor = Boolean(
       sessionMedia?.contentId ||
-        sessionMedia?.metadata?.title ||
+        meta?.title ||
         playerMedia?.contentId ||
-        playerMedia?.metadata?.title ||
         this.#remotePlayer?.title,
     );
     if (!hasMediaDescriptor || playerState === 'IDLE') {
@@ -393,13 +391,14 @@ class ChromecastStore {
     }
 
     const contentId = sessionMedia?.contentId ?? playerMedia?.contentId ?? null;
-    const customData =
-      sessionMedia?.customData ?? mediaSession?.customData ?? playerMedia?.customData ?? null;
+    const customData = (sessionMedia?.customData ??
+      mediaSession?.customData ??
+      playerMedia?.customData ??
+      null) as CastMediaCustomData | null;
     const mediaId =
       typeof customData?.mediaId === 'string' && customData.mediaId.trim().length > 0
         ? customData.mediaId.trim()
         : null;
-    const meta = sessionMedia?.metadata ?? playerMedia?.metadata ?? null;
     const rawTitle = meta?.title ?? this.#remotePlayer?.title ?? '';
     const title = rawTitle.trim() || 'Playing on Chromecast';
     const rawSubtitle = meta?.subtitle ?? meta?.artist ?? meta?.albumName ?? '';
@@ -440,7 +439,9 @@ class ChromecastStore {
     };
   }
 
-  #syncRemoteMediaFromSession(session: CastSession | null = this.#getSession()): CastRemoteMedia | null {
+  #syncRemoteMediaFromSession(
+    session: cast.framework.CastSession | null = this.#getSession(),
+  ): CastRemoteMedia | null {
     const next = this.#readRemoteMedia(session);
     if (next?.isExternal) {
       // External media took over this Cast session — clear prior client load ownership so its
@@ -473,7 +474,7 @@ class ChromecastStore {
     this.#hooks.onPlayStateChange?.(isPlaying);
   }
 
-  #getSession(): CastSession | null {
+  #getSession(): cast.framework.CastSession | null {
     return this.#context?.getCurrentSession() ?? null;
   }
 
@@ -492,7 +493,7 @@ class ChromecastStore {
         return;
       }
 
-      const win = window as CastWindow;
+      const win = window;
       if (win.cast?.framework?.CastContext && win.chrome?.cast) {
         const ok = this.#initializeFramework(win);
         if (!ok) {
@@ -547,7 +548,7 @@ class ChromecastStore {
     return this.#loadPromise;
   }
 
-  #initializeFramework(win: CastWindow): boolean {
+  #initializeFramework(win: Window): boolean {
     const fw = win.cast?.framework;
     const chromeCast = win.chrome?.cast;
     if (!fw || !chromeCast) return false;
@@ -555,7 +556,9 @@ class ChromecastStore {
     try {
       const context = fw.CastContext.getInstance();
       const receiverAppId =
-        chromeCast.media?.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID || DEFAULT_MEDIA_RECEIVER_ID;
+        chromeCast.media?.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID ||
+        chromeCast.media?.DEFAULT_MEDIA_RECEIVER_APP_ID ||
+        DEFAULT_MEDIA_RECEIVER_ID;
       context.setOptions({
         receiverApplicationId: receiverAppId,
         autoJoinPolicy: chromeCast.AutoJoinPolicy.ORIGIN_SCOPED,

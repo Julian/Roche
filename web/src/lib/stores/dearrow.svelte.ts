@@ -38,7 +38,6 @@ export interface DeArrowResolvedItem {
   titleHtml: string | undefined;
   thumbnailUrl: string | null;
   fallbackThumbnailUrl: string | null;
-  titleSource: DeArrowTitleSource;
   activeTitleSource: DeArrowTitleSource;
   activeThumbnailSource: DeArrowThumbnailSource;
   hasTitleOverride: boolean;
@@ -131,7 +130,6 @@ function inactiveResult(input: DeArrowResolveInput): DeArrowResolvedItem {
     titleHtml: input.titleHtml,
     thumbnailUrl,
     fallbackThumbnailUrl,
-    titleSource: 'original',
     activeTitleSource: 'original',
     activeThumbnailSource: 'original',
     hasTitleOverride: false,
@@ -279,7 +277,6 @@ class DeArrowStore {
       ? originalThumbnailUrl
       : activePresentation.primary_thumbnail_url;
     const fallbackThumbnailUrl = showOriginal ? null : activePresentation.fallback_thumbnail_url;
-    const titleSource = showOriginal ? 'original' : activePresentation.title_source;
 
     return {
       videoId,
@@ -287,7 +284,6 @@ class DeArrowStore {
       titleHtml: title === input.originalTitle ? input.titleHtml : undefined,
       thumbnailUrl,
       fallbackThumbnailUrl,
-      titleSource,
       activeTitleSource: activePresentation.title_source,
       activeThumbnailSource: activePresentation.thumbnail_source,
       hasTitleOverride,

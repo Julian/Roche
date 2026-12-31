@@ -1,16 +1,12 @@
 <script lang="ts">
-  import { onDestroy, tick, untrack } from 'svelte';
+  import { Popover } from 'bits-ui';
+  import { untrack } from 'svelte';
   import { apiErrorMessage } from '../../lib/api/client';
   import { endpoints } from '../../lib/api/endpoints';
   import type { Board, BoardOrderMode } from '../../lib/api/types';
   import { confirmDialog } from '../../lib/stores/confirm.svelte';
   import { toast } from '../../lib/stores/toast.svelte';
-  import {
-    anchorPopoverFallback,
-    hasOpenModalDialog,
-    hasOpenNativeAutoPopover,
-    hidePopoverSafely,
-  } from '../../lib/utils/popover';
+  import { hasOpenModalDialog } from '../../lib/utils/popover';
   import {
     createDiscardGuard,
     isBoardSettingsDraftDirty,
@@ -28,7 +24,7 @@
   let { board, boardTitle, onBoardUpdated, onBoardDeleted }: Props = $props();
 
   let popoverEl = $state<HTMLElement | null>(null);
-  let triggerEl = $state<HTMLButtonElement | null>(null);
+  let triggerEl = $state<HTMLElement | null>(null);
   let open = $state(false);
   let busy = $state(false);
 
@@ -38,8 +34,6 @@
 
   let lastFocusedInsideEl: HTMLElement | null = null;
   let pendingRestoreFocus = false;
-  let suppressNextOutsideClick = false;
-  let suppressTimer: ReturnType<typeof setTimeout> | null = null;
 
   let dirty = $derived(
     isBoardSettingsDraftDirty(board, {
@@ -49,49 +43,16 @@
     }),
   );
 
-  function clearSuppressOutsideClick(): void {
-    suppressNextOutsideClick = false;
-    if (suppressTimer !== null) {
-      clearTimeout(suppressTimer);
-      suppressTimer = null;
-    }
-  }
-
   function syncDraftFromBoard(): void {
     editTitle = board.title;
     editOrderMode = board.order_mode;
     editPollInterval = String(board.poll_interval);
   }
 
-  function openPopover(): void {
-    syncDraftFromBoard();
-    lastFocusedInsideEl = null;
-    clearSuppressOutsideClick();
-    open = true;
-    if (popoverEl && typeof popoverEl.showPopover === 'function') {
-      try {
-        if (!popoverEl.matches(':popover-open')) {
-          popoverEl.showPopover();
-        }
-      } catch {
-        // Ignore if popover is already open or unsupported
-      }
-    }
-    void tick().then(() => {
-      if (open) {
-        popoverEl?.focus();
-      }
-    });
-  }
-
   function closePopover(restoreFocus = false): void {
-    hidePopoverSafely(popoverEl);
+    pendingRestoreFocus = restoreFocus;
     open = false;
     lastFocusedInsideEl = null;
-    clearSuppressOutsideClick();
-    if (restoreFocus) {
-      triggerEl?.focus();
-    }
   }
 
   const discardGuard = createDiscardGuard({
@@ -119,11 +80,70 @@
     await discardGuard.requestClose();
   }
 
-  function handleTriggerClick(): void {
-    if (open) {
+  function handleOpenChange(next: boolean): void {
+    if (next) {
+      syncDraftFromBoard();
+      lastFocusedInsideEl = null;
+      open = true;
+    } else if (dirty || busy) {
       void requestClose(true);
     } else {
-      openPopover();
+      closePopover(false);
+    }
+  }
+
+  function hasOpenNativeAutoPopover(): boolean {
+    if (typeof document === 'undefined') return false;
+    try {
+      return document.querySelector('[popover="auto"]:popover-open') !== null;
+    } catch {
+      return false;
+    }
+  }
+
+  function isOwnOrAuxiliaryTarget(target: EventTarget | null): boolean {
+    if (target instanceof Node && (popoverEl?.contains(target) || triggerEl?.contains(target))) {
+      return true;
+    }
+    if (!(target instanceof Element)) return false;
+    try {
+      return Boolean(
+        target.closest('#roche-toast-region') ||
+          target.closest('dialog') ||
+          target.closest('[popover="auto"]:popover-open'),
+      );
+    } catch {
+      return Boolean(target.closest('#roche-toast-region') || target.closest('dialog'));
+    }
+  }
+
+  function handleEscapeKeydown(e: KeyboardEvent): void {
+    if (
+      shouldIgnoreEscapeKey(e) ||
+      confirmDialog.open ||
+      hasOpenModalDialog() ||
+      hasOpenNativeAutoPopover()
+    ) {
+      e.preventDefault();
+      return;
+    }
+    e.preventDefault();
+    void requestClose(true);
+  }
+
+  function handleInteractOutside(e: PointerEvent): void {
+    if (
+      e.button !== 0 ||
+      confirmDialog.open ||
+      hasOpenModalDialog() ||
+      isOwnOrAuxiliaryTarget(e.target)
+    ) {
+      e.preventDefault();
+      return;
+    }
+    if (dirty || busy) {
+      e.preventDefault();
+      void requestClose(false);
     }
   }
 
@@ -160,85 +180,61 @@
     );
   });
 
+  // Intercept outside pointerdown/click in capture phase while dirty or busy so outside
+  // buttons/links never execute before the unsaved-changes confirmation prompt appears.
   $effect(() => {
-    if (!open || typeof window === 'undefined') return;
+    if (!open || (!dirty && !busy) || typeof window === 'undefined') return;
+    let suppressNextClick = false;
+    let clearTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const isInsideOwnControls = (target: EventTarget | null): boolean => {
-      if (!(target instanceof Node)) return false;
-      return Boolean(popoverEl?.contains(target) || triggerEl?.contains(target));
-    };
-
-    const isInsideAuxiliaryOverlay = (target: EventTarget | null): boolean => {
-      if (!(target instanceof Element)) return false;
-      try {
-        return Boolean(
-          target.closest('#roche-toast-region') ||
-            target.closest('[popover="auto"]:popover-open') ||
-            target.closest('dialog:modal'),
-        );
-      } catch {
-        return Boolean(target.closest('#roche-toast-region'));
+    const clearSuppress = () => {
+      suppressNextClick = false;
+      if (clearTimer !== null) {
+        clearTimeout(clearTimer);
+        clearTimer = null;
       }
-    };
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (shouldIgnoreEscapeKey(e)) return;
-      if (confirmDialog.open || hasOpenModalDialog() || hasOpenNativeAutoPopover()) return;
-      e.preventDefault();
-      e.stopPropagation();
-      void requestClose(true);
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      if (e.button !== 0) return;
-      if (confirmDialog.open || hasOpenModalDialog()) return;
-      if (isInsideOwnControls(e.target) || isInsideAuxiliaryOverlay(e.target)) {
-        clearSuppressOutsideClick();
-        return;
-      }
-      if (!dirty) {
-        closePopover(false);
+      if (e.button !== 0 || confirmDialog.open || hasOpenModalDialog()) return;
+      if (isOwnOrAuxiliaryTarget(e.target)) {
+        clearSuppress();
         return;
       }
       e.preventDefault();
       e.stopPropagation();
-      suppressNextOutsideClick = true;
-      if (suppressTimer !== null) clearTimeout(suppressTimer);
-      suppressTimer = setTimeout(() => {
-        suppressNextOutsideClick = false;
-        suppressTimer = null;
-      }, 250);
+      suppressNextClick = true;
       void requestClose(false);
     };
 
-    const onPointerCancel = () => {
-      clearSuppressOutsideClick();
+    const onPointerUp = () => {
+      if (!suppressNextClick) return;
+      if (clearTimer !== null) clearTimeout(clearTimer);
+      clearTimer = setTimeout(() => {
+        suppressNextClick = false;
+        clearTimer = null;
+      }, 0);
     };
 
     const onClick = (e: MouseEvent) => {
-      if (!suppressNextOutsideClick) return;
-      clearSuppressOutsideClick();
-      if (isInsideOwnControls(e.target) || isInsideAuxiliaryOverlay(e.target)) return;
+      if (!suppressNextClick) return;
+      clearSuppress();
+      if (isOwnOrAuxiliaryTarget(e.target)) return;
       e.preventDefault();
       e.stopPropagation();
     };
 
-    window.addEventListener('keydown', onKeyDown, false);
     window.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('pointercancel', onPointerCancel, true);
+    window.addEventListener('pointerup', onPointerUp, true);
+    window.addEventListener('pointercancel', clearSuppress, true);
     window.addEventListener('click', onClick, true);
     return () => {
-      clearSuppressOutsideClick();
-      window.removeEventListener('keydown', onKeyDown, false);
+      clearSuppress();
       window.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('pointercancel', onPointerCancel, true);
+      window.removeEventListener('pointerup', onPointerUp, true);
+      window.removeEventListener('pointercancel', clearSuppress, true);
       window.removeEventListener('click', onClick, true);
     };
-  });
-
-  onDestroy(() => {
-    clearSuppressOutsideClick();
-    hidePopoverSafely(popoverEl);
   });
 
   async function handleSaveSettings(e: SubmitEvent): Promise<void> {
@@ -314,81 +310,85 @@
 </script>
 
 <div class="popover-menu">
-  <button
-    bind:this={triggerEl}
-    type="button"
-    class="btn btn-small btn-ghost popover-trigger board-settings-trigger"
-    class:is-open={open}
-    aria-expanded={open}
-    aria-controls="roche-board-settings-popover"
-    onclick={handleTriggerClick}
-  >
-    Settings
-  </button>
-  <section
-    bind:this={popoverEl}
-    id="roche-board-settings-popover"
-    popover="manual"
-    data-popover-interactive="true"
-    class="popover-panel board-settings-panel"
-    tabindex="-1"
-    aria-label="Board settings"
-    use:anchorPopoverFallback={{ trigger: triggerEl, open, gap: 6, margin: 12, align: 'right' }}
-    onfocusin={handleFocusIn}
-  >
-    <form class="rail-form" onsubmit={handleSaveSettings}>
-      <div class="field">
-        <label for="board-edit-title">Title</label>
-        <input id="board-edit-title" type="text" required bind:value={editTitle} />
-      </div>
-      <div class="field">
-        <label for="board-edit-order">Order</label>
-        <select id="board-edit-order" bind:value={editOrderMode}>
-          <option value="ranked">Ranked</option>
-          <option value="chronological">Chronological</option>
-        </select>
-      </div>
-      <div class="field">
-        <label for="board-edit-poll">Poll Interval (min)</label>
-        <input
-          id="board-edit-poll"
-          type="number"
-          min="5"
-          max="10080"
-          bind:value={editPollInterval}
-        />
-      </div>
-      <div class="flex-row">
-        <button type="submit" class="btn btn-small btn-primary" disabled={busy}>
-          Save
-        </button>
-        <button
-          type="button"
-          class="btn btn-small btn-ghost"
-          disabled={busy}
-          onclick={() => void handleTogglePause()}
-        >
-          {board.is_active ? 'Pause' : 'Resume'}
-        </button>
-        <button
-          type="button"
-          class="btn btn-small btn-ghost btn-danger-quiet"
-          disabled={busy}
-          onclick={() => void handleDeleteBoard()}
-        >
-          Delete
-        </button>
-      </div>
-    </form>
-  </section>
+  <Popover.Root bind:open={() => open, handleOpenChange}>
+    <Popover.Trigger
+      bind:ref={triggerEl}
+      type="button"
+      class={`btn btn-small btn-ghost popover-trigger board-settings-trigger${open ? ' is-open' : ''}`}
+    >
+      Settings
+    </Popover.Trigger>
+    <Popover.Portal to="#roche-main">
+      <Popover.Content
+        bind:ref={popoverEl}
+        id="roche-board-settings-popover"
+        class="popover-panel board-settings-panel"
+        side="bottom"
+        align="end"
+        sideOffset={6}
+        collisionPadding={12}
+        strategy="fixed"
+        trapFocus={false}
+        aria-label="Board settings"
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          popoverEl?.focus();
+        }}
+        onCloseAutoFocus={(e) => {
+          if (!pendingRestoreFocus) {
+            e.preventDefault();
+          }
+          pendingRestoreFocus = false;
+        }}
+        onEscapeKeydown={handleEscapeKeydown}
+        onInteractOutside={handleInteractOutside}
+        onfocusin={handleFocusIn}
+      >
+        <form class="rail-form" onsubmit={handleSaveSettings}>
+          <div class="field">
+            <label for="board-edit-title">Title</label>
+            <input id="board-edit-title" type="text" required bind:value={editTitle} />
+          </div>
+          <div class="field">
+            <label for="board-edit-order">Order</label>
+            <select id="board-edit-order" bind:value={editOrderMode}>
+              <option value="ranked">Ranked</option>
+              <option value="chronological">Chronological</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="board-edit-poll">Poll Interval (min)</label>
+            <input
+              id="board-edit-poll"
+              type="number"
+              min="5"
+              max="10080"
+              bind:value={editPollInterval}
+            />
+          </div>
+          <div class="flex-row">
+            <button type="submit" class="btn btn-small btn-primary" disabled={busy}>
+              Save
+            </button>
+            <button
+              type="button"
+              class="btn btn-small btn-ghost"
+              disabled={busy}
+              onclick={() => void handleTogglePause()}
+            >
+              {board.is_active ? 'Pause' : 'Resume'}
+            </button>
+            <button
+              type="button"
+              class="btn btn-small btn-ghost btn-danger-quiet"
+              disabled={busy}
+              onclick={() => void handleDeleteBoard()}
+            >
+              Delete
+            </button>
+          </div>
+        </form>
+      </Popover.Content>
+    </Popover.Portal>
+  </Popover.Root>
 </div>
-
-<style>
-  .board-settings-trigger {
-    anchor-name: --board-settings-trigger;
-  }
-
-  .board-settings-panel {
-    position-anchor: --board-settings-trigger;
-  }
-</style>

@@ -35,10 +35,6 @@ export function tryParseFeedSortKey(raw: string | null | undefined): FeedSortKey
   }
 }
 
-export function parseFeedSortKey(raw: string | null | undefined): FeedSortKey {
-  return tryParseFeedSortKey(raw) ?? DEFAULT_FEED_SORT;
-}
-
 function defaultStorage(): Storage | null {
   try {
     return typeof localStorage !== 'undefined' ? localStorage : null;

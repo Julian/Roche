@@ -631,7 +631,6 @@ describe('SmartTubeStore', () => {
     });
     await smartTube.refreshStatus(TV_A.id);
     expect(smartTube.activePlayback?.origin).toBe('external');
-    expect(smartTube.activeVolume).toBe(45);
 
     // 1. Clicking video link with stale 20% readProgress must NOT seek backward!
     const handled = smartTube.tryPlayUrl({

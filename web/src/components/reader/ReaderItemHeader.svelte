@@ -49,7 +49,6 @@
     cast: ReaderHeaderCast;
     onOpenLinkModal: (triggerEl: HTMLElement | null) => void;
     onOpenRebroadcastLinkModal?: (triggerEl: HTMLElement | null) => void;
-    currentPath?: string;
     headingEl?: HTMLElement | null;
   }
 
@@ -64,15 +63,12 @@
     cast,
     onOpenLinkModal,
     onOpenRebroadcastLinkModal,
-    currentPath,
     headingEl = $bindable<HTMLElement | null>(null),
   }: Props = $props();
 
   let meta = $derived(ctrl.meta);
   let canLinkRebroadcast = $derived(Boolean(onOpenRebroadcastLinkModal && meta.canLinkRebroadcast));
-  let foundInLinks = $derived(
-    resolveFoundInLinks(data.found_in, currentPath ?? router.fullPath),
-  );
+  let foundInLinks = $derived(resolveFoundInLinks(data.found_in, router.fullPath));
 </script>
 
 {#snippet compactToolsExtra()}

@@ -1,11 +1,11 @@
 <script lang="ts">
+  import { Popover } from 'bits-ui';
   import { untrack } from 'svelte';
   import type { ReaderLinkedSource } from '../../lib/api/types';
   import { smartTube } from '../../lib/cast/smarttube.svelte';
   import { dearrow } from '../../lib/stores/dearrow.svelte';
   import { feedAllItemsHref } from '../../lib/utils/entryDetail';
   import { safeHttpHref } from '../../lib/utils/format';
-  import { anchorPopoverFallback, createPopoverHandlers } from '../../lib/utils/popover';
   import {
     formatLinkedSourceAccessibleLabel,
     formatLinkedSourceDuration,
@@ -50,31 +50,28 @@
   }: Props = $props();
 
   let popoverEl = $state<HTMLElement | null>(null);
-  let triggerEl = $state<HTMLButtonElement | null>(null);
+  let triggerEl = $state<HTMLElement | null>(null);
   let open = $state(false);
+  let pendingRestoreFocus = false;
 
   let currentEntryId = $derived(sources.find((s) => s.is_current)?.entry_id ?? null);
 
-  const popover = createPopoverHandlers({
-    getPopoverEl: () => popoverEl,
-    getTriggerEl: () => triggerEl,
-    isOpen: () => open,
-    setOpen: (next) => {
-      open = next;
-    },
-  });
+  function closePopover(restoreFocus = false): void {
+    pendingRestoreFocus = restoreFocus;
+    open = false;
+  }
 
   $effect(() => {
     void currentEntryId;
     untrack(() => {
-      popover.close(false);
+      closePopover(false);
     });
   });
 
   async function handleUnlink(entryId: string, label: string): Promise<void> {
     if (busy) return;
     const keepTriggerFocus = sources.length > 2;
-    popover.close(keepTriggerFocus);
+    closePopover(keepTriggerFocus);
     await onUnlinkSource(entryId, label);
     if (keepTriggerFocus && triggerEl?.isConnected) {
       triggerEl.focus();
@@ -83,12 +80,12 @@
 
   async function handleSplit(): Promise<void> {
     if (busy) return;
-    popover.close(false);
+    closePopover(false);
     await onSplitEntry();
   }
 
   function handleOpenLink(): void {
-    popover.close(false);
+    closePopover(false);
     onOpenLinkModal(triggerEl);
   }
 </script>
@@ -177,30 +174,42 @@
   {/each}
 
   <div class="popover-menu">
-    <button
-      bind:this={triggerEl}
-      type="button"
-      class="btn btn-small btn-ghost popover-trigger linked-sources-trigger"
-      class:is-open={open}
-      aria-expanded={open}
-      aria-controls="roche-linked-sources-popover"
-      popovertarget="roche-linked-sources-popover"
-      disabled={busy}
-    >
-      Linked ({sources.length}) · Split
-    </button>
+    <Popover.Root bind:open>
+      <Popover.Trigger
+        bind:ref={triggerEl}
+        type="button"
+        class={`btn btn-small btn-ghost popover-trigger linked-sources-trigger${open ? ' is-open' : ''}`}
+        disabled={busy}
+      >
+        Linked ({sources.length}) · Split
+      </Popover.Trigger>
 
-    <section
-      bind:this={popoverEl}
-      id="roche-linked-sources-popover"
-      popover="auto"
-      class="popover-panel popover-panel-left linked-sources-panel"
-      tabindex="-1"
-      aria-label="Manage linked sources"
-      use:anchorPopoverFallback={{ trigger: triggerEl, open, gap: 6, margin: 12, align: 'left' }}
-      onbeforetoggle={popover.onbeforetoggle}
-      ontoggle={popover.ontoggle}
-    >
+      <Popover.Portal to="#roche-main">
+        <Popover.Content
+          bind:ref={popoverEl}
+          id="roche-linked-sources-popover"
+          class="popover-panel linked-sources-panel"
+          side="bottom"
+          align="start"
+          sideOffset={6}
+          collisionPadding={12}
+          strategy="fixed"
+          trapFocus={false}
+          aria-label="Manage linked sources"
+          onOpenAutoFocus={(e) => {
+            e.preventDefault();
+            popoverEl?.focus();
+          }}
+          onCloseAutoFocus={(e) => {
+            if (!pendingRestoreFocus) {
+              e.preventDefault();
+            }
+            pendingRestoreFocus = false;
+          }}
+          onEscapeKeydown={() => {
+            pendingRestoreFocus = true;
+          }}
+        >
       <div class="linked-sources-panel-head">
         <span>Linked Sources ({sources.length})</span>
       </div>
@@ -262,7 +271,7 @@
                   <a
                     class="linked-source-row-feed"
                     href={feedAllItemsHref(src.feed_id)}
-                    onclick={() => popover.close(false)}
+                    onclick={() => closePopover(false)}
                   >
                     {#if rowFavicons.length > 0}
                       <FeedFavicon title={label} candidates={rowFavicons} size="sm" />
@@ -309,7 +318,7 @@
                     ? (e) => {
                         tvLink.onclick?.(e);
                         if (e.defaultPrevented) {
-                          popover.close(false);
+                          closePopover(false);
                           onBeforeCast?.();
                         }
                       }
@@ -359,7 +368,9 @@
           Split this entry
         </button>
       </div>
-    </section>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   </div>
 </div>
 
@@ -431,12 +442,7 @@
     background: var(--paper-deep);
   }
 
-  .linked-sources-trigger {
-    anchor-name: --linked-sources-trigger;
-  }
-
-  .linked-sources-panel {
-    position-anchor: --linked-sources-trigger;
+  :global(.linked-sources-panel) {
     --popover-width: 24rem;
     --popover-padding: 0.8rem 0.9rem;
   }

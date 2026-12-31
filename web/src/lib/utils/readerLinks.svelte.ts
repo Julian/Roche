@@ -415,17 +415,6 @@ export class ReaderLinksController {
     this.#popoverEl = el;
   };
 
-  refreshActiveRect = (): AnchorRectLike | null => {
-    if (!this.activeAnchorEl) return null;
-    if ('isConnected' in this.activeAnchorEl && !this.activeAnchorEl.isConnected) {
-      this.close();
-      return null;
-    }
-    const next = readAnchorRect(this.activeAnchorEl);
-    this.activeRect = next;
-    return next;
-  };
-
   handlePopoverPointerEnter = (): void => {
     this.#pointerInsidePopover = true;
     this.#clearCloseTimer();

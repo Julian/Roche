@@ -154,7 +154,7 @@ describe('dearrow store', () => {
       originalThumbnailUrl: 'https://i.ytimg.com/vi/9bZkp7q19f0/hqdefault.jpg',
     });
     expect(miss.title).toBe('Why This Dance Is Insane');
-    expect(miss.titleSource).toBe('formatted');
+    expect(miss.activeTitleSource).toBe('formatted');
     expect(miss.thumbnailUrl).toBe(
       'https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=9bZkp7q19f0',
     );

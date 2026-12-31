@@ -1,10 +1,6 @@
-<script module lang="ts">
-  let nextRowMenuSeq = 0;
-</script>
-
 <script lang="ts">
-  import { onDestroy, untrack } from 'svelte';
-  import { anchorPopoverFallback, createPopoverHandlers } from '../lib/utils/popover';
+  import { DropdownMenu } from 'bits-ui';
+  import { untrack } from 'svelte';
   import {
     normalizeRowMenuActions,
     type RowMenuAction,
@@ -31,15 +27,13 @@
     resetKey,
   }: Props = $props();
 
-  const menuSeq = ++nextRowMenuSeq;
-  const popoverId = `roche-row-menu-${menuSeq}`;
-  const anchorName = `--roche-row-menu-${menuSeq}`;
+  const isSsr = typeof window === 'undefined';
 
-  let menuContainerEl = $state<HTMLElement | null>(null);
-  let popoverEl = $state<HTMLElement | null>(null);
-  let triggerEl = $state<HTMLButtonElement | null>(null);
+  let triggerEl = $state<HTMLElement | null>(null);
+  let contentEl = $state<HTMLElement | null>(null);
   let open = $state(false);
-  let pendingInitialFocus: 'first' | 'last' = 'first';
+  let focusLastOnOpen = false;
+  let suppressNextCloseAutoFocus = false;
 
   let normalizedItems = $derived(normalizeRowMenuActions(items));
   let hasItems = $derived(normalizedItems.length > 0);
@@ -51,234 +45,168 @@
         : 'btn btn-small btn-ghost btn-icon btn-quiet popover-trigger row-action-trigger',
   );
 
-  function getEnabledMenuItems(): HTMLElement[] {
-    if (!popoverEl) return [];
-    return Array.from(
-      popoverEl.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)'),
-    );
-  }
-
-  const popover = createPopoverHandlers({
-    getPopoverEl: () => popoverEl,
-    getTriggerEl: () => triggerEl,
-    isOpen: () => open,
-    setOpen: (next) => {
-      open = next;
-    },
-  });
-
-  function handlePopoverToggle(e: ToggleEvent): void {
-    popover.ontoggle(e);
-    if (e.newState === 'open' && open) {
-      const focusables = getEnabledMenuItems();
-      const target =
-        pendingInitialFocus === 'last'
-          ? focusables[focusables.length - 1]
-          : focusables[0];
-      pendingInitialFocus = 'first';
-      (target ?? popoverEl)?.focus();
-    } else if (e.newState === 'closed') {
-      pendingInitialFocus = 'first';
-    }
-  }
-
   $effect(() => {
     void resetKey;
     untrack(() => {
-      popover.close(false);
+      open = false;
     });
   });
 
   $effect(() => {
     if (!hasItems || disabled) {
       untrack(() => {
-        popover.close(false);
+        open = false;
       });
     }
-  });
-
-  onDestroy(() => {
-    popover.close(false);
   });
 
   function invokeButton(item: Extract<RowMenuAction, { kind: 'button' }>): void {
     if (disabled || item.disabled) return;
-    const trigger = triggerEl;
-    const shouldRestore = item.restoreFocus !== false;
-    popover.close(shouldRestore);
-    void item.onSelect(trigger);
+    if (item.restoreFocus === false) {
+      suppressNextCloseAutoFocus = true;
+    }
+    void item.onSelect(triggerEl);
   }
 
   function handleTriggerKeyDown(e: KeyboardEvent): void {
-    if (disabled || !popoverEl) return;
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    if (disabled || open || e.key !== 'ArrowUp') return;
     e.preventDefault();
-    pendingInitialFocus = e.key === 'ArrowUp' ? 'last' : 'first';
-    if (!open && typeof popoverEl.showPopover === 'function') {
-      try {
-        popoverEl.showPopover();
-      } catch {
-        // Ignore if popover is already open or unsupported
-      }
-    } else if (open) {
-      const focusables = getEnabledMenuItems();
-      const target =
-        pendingInitialFocus === 'last'
-          ? focusables[focusables.length - 1]
-          : focusables[0];
-      pendingInitialFocus = 'first';
-      target?.focus();
-    }
+    focusLastOnOpen = true;
+    open = true;
   }
 
-  function handleMenuFocusOut(e: FocusEvent): void {
-    if (!open) return;
-    const next = e.relatedTarget;
-    if (next instanceof Node && menuContainerEl && !menuContainerEl.contains(next)) {
-      popover.close(false);
-    }
-  }
-
-  function handleMenuKeyDown(e: KeyboardEvent): void {
-    if (!popoverEl) return;
-    if (e.key === 'Tab') {
-      requestAnimationFrame(() => {
-        const active = document.activeElement;
-        if (open && (!active || !menuContainerEl?.contains(active))) {
-          popover.close(false);
-        }
-      });
-      return;
-    }
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') {
-      return;
-    }
-    const focusables = getEnabledMenuItems();
-    if (focusables.length === 0) return;
+  function handleOpenAutoFocus(e: Event): void {
     e.preventDefault();
-    const activeIdx = focusables.indexOf(document.activeElement as HTMLElement);
-    let targetIdx: number;
-    if (e.key === 'Home') {
-      targetIdx = 0;
-    } else if (e.key === 'End') {
-      targetIdx = focusables.length - 1;
-    } else if (e.key === 'ArrowDown') {
-      targetIdx = activeIdx < 0 ? 0 : (activeIdx + 1) % focusables.length;
-    } else {
-      targetIdx = activeIdx <= 0 ? focusables.length - 1 : activeIdx - 1;
-    }
-    focusables[targetIdx]?.focus();
+    const focusables = contentEl
+      ? Array.from(
+          contentEl.querySelectorAll<HTMLElement>(
+            '[role="menuitem"]:not(:disabled):not([data-disabled])',
+          ),
+        )
+      : [];
+    const target = focusLastOnOpen ? focusables[focusables.length - 1] : focusables[0];
+    focusLastOnOpen = false;
+    (target ?? contentEl)?.focus();
   }
 
-  function handleLinkKeyDown(e: KeyboardEvent): void {
-    if (e.key === ' ') {
+  function handleCloseAutoFocus(e: Event): void {
+    if (suppressNextCloseAutoFocus) {
+      suppressNextCloseAutoFocus = false;
       e.preventDefault();
-      (e.currentTarget as HTMLAnchorElement).click();
     }
   }
 </script>
 
 {#if normalizedItems.length > 0}
-  <div
-    bind:this={menuContainerEl}
-    class="popover-menu row-action-menu"
-    onfocusout={handleMenuFocusOut}
-  >
-    <button
-      bind:this={triggerEl}
-      type="button"
-      class={triggerClass}
-      class:is-open={open}
-      style:anchor-name={anchorName}
-      aria-label={ariaLabel}
-      aria-expanded={open}
-      aria-controls={popoverId}
-      aria-haspopup="menu"
-      popovertarget={popoverId}
-      data-item-action={dataAttr === 'data-item-action' ? triggerAction : undefined}
-      data-board-action={dataAttr === 'data-board-action' ? triggerAction : undefined}
-      {disabled}
-      onkeydown={handleTriggerKeyDown}
+  <div class="popover-menu row-action-menu">
+    <DropdownMenu.Root
+      bind:open
+      onOpenChange={(next) => {
+        if (!next) focusLastOnOpen = false;
+      }}
     >
-      <Icons name="more_dots" size={14} />
-    </button>
+      <DropdownMenu.Trigger
+        bind:ref={triggerEl}
+        type="button"
+        class={open ? `${triggerClass} is-open` : triggerClass}
+        aria-label={ariaLabel}
+        data-item-action={dataAttr === 'data-item-action' ? triggerAction : undefined}
+        data-board-action={dataAttr === 'data-board-action' ? triggerAction : undefined}
+        {disabled}
+        onkeydown={handleTriggerKeyDown}
+      >
+        <Icons name="more_dots" size={14} />
+      </DropdownMenu.Trigger>
 
-    <div
-      bind:this={popoverEl}
-      id={popoverId}
-      popover="auto"
-      role="menu"
-      tabindex="-1"
-      aria-label={ariaLabel}
-      class="popover-panel row-action-menu-panel"
-      style:position-anchor={anchorName}
-      use:anchorPopoverFallback={{ trigger: triggerEl, open, gap: 6, margin: 12, align: 'right' }}
-      onbeforetoggle={popover.onbeforetoggle}
-      ontoggle={handlePopoverToggle}
-      onkeydown={handleMenuKeyDown}
-    >
-      {#each normalizedItems as item (item.id)}
-        {#if item.kind === 'divider'}
-          <div class="row-action-divider" role="separator"></div>
-        {:else if item.kind === 'link'}
-          <a
-            role="menuitem"
-            class="row-action-item"
-            href={item.href}
-            target={item.external ? '_blank' : undefined}
-            rel={item.external ? 'noopener noreferrer' : undefined}
-            data-item-action={dataAttr === 'data-item-action' ? item.dataAction : undefined}
-            data-board-action={dataAttr === 'data-board-action' ? item.dataAction : undefined}
-            onkeydown={handleLinkKeyDown}
-            onclick={(e) => {
-              item.onClick?.(e);
-              popover.close(false);
-            }}
-          >
-            <span>{item.label}</span>
-            {#if item.external}
-              <span class="row-action-ext" aria-hidden="true">↗</span>
-              <span class="sr-only"> (opens in new tab)</span>
+      <DropdownMenu.Portal to="#roche-main" disabled={isSsr}>
+        <DropdownMenu.Content
+          bind:ref={contentEl}
+          forceMount={isSsr}
+          class="popover-panel row-action-menu-panel"
+          side="bottom"
+          align="end"
+          sideOffset={6}
+          collisionPadding={12}
+          strategy="fixed"
+          preventScroll={false}
+          aria-label={ariaLabel}
+          onOpenAutoFocus={handleOpenAutoFocus}
+          onCloseAutoFocus={handleCloseAutoFocus}
+        >
+          {#each normalizedItems as item (item.id)}
+            {#if item.kind === 'divider'}
+              <DropdownMenu.Separator class="row-action-divider" />
+            {:else if item.kind === 'link'}
+              <DropdownMenu.Item
+                onSelect={() => {
+                  suppressNextCloseAutoFocus = true;
+                }}
+              >
+                {#snippet child({ props })}
+                  <a
+                    {...props}
+                    class="row-action-item"
+                    href={item.href}
+                    target={item.external ? '_blank' : undefined}
+                    rel={item.external ? 'noopener noreferrer' : undefined}
+                    data-item-action={dataAttr === 'data-item-action' ? item.dataAction : undefined}
+                    data-board-action={dataAttr === 'data-board-action' ? item.dataAction : undefined}
+                    onclick={(e) => {
+                      item.onClick?.(e);
+                      (props.onclick as ((ev: MouseEvent) => void) | undefined)?.(e);
+                    }}
+                  >
+                    <span>{item.label}</span>
+                    {#if item.external}
+                      <span class="row-action-ext" aria-hidden="true">↗</span>
+                      <span class="sr-only"> (opens in new tab)</span>
+                    {/if}
+                  </a>
+                {/snippet}
+              </DropdownMenu.Item>
+            {:else}
+              <DropdownMenu.Item
+                disabled={disabled || item.disabled}
+                onSelect={() => invokeButton(item)}
+              >
+                {#snippet child({ props })}
+                  <button
+                    {...props}
+                    type="button"
+                    class="row-action-item"
+                    class:is-accent={item.tone === 'accent'}
+                    class:is-danger={item.tone === 'danger'}
+                    data-item-action={dataAttr === 'data-item-action' ? item.dataAction : undefined}
+                    data-board-action={dataAttr === 'data-board-action' ? item.dataAction : undefined}
+                    disabled={disabled || item.disabled}
+                  >
+                    <span>{item.label}</span>
+                  </button>
+                {/snippet}
+              </DropdownMenu.Item>
             {/if}
-          </a>
-        {:else}
-          <button
-            type="button"
-            role="menuitem"
-            class="row-action-item"
-            class:is-accent={item.tone === 'accent'}
-            class:is-danger={item.tone === 'danger'}
-            data-item-action={dataAttr === 'data-item-action' ? item.dataAction : undefined}
-            data-board-action={dataAttr === 'data-board-action' ? item.dataAction : undefined}
-            disabled={disabled || item.disabled}
-            onclick={() => invokeButton(item)}
-          >
-            <span>{item.label}</span>
-          </button>
-        {/if}
-      {/each}
-    </div>
+          {/each}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
   </div>
 {/if}
 
 <style>
-  .row-action-trigger-grid {
+  :global(.row-action-trigger-grid) {
     padding: 0.14rem 0.3rem;
     min-width: 24px;
     min-height: 24px;
     color: var(--ink-soft);
   }
 
-  .row-action-menu-panel {
+  :global(.row-action-menu-panel) {
     --popover-width: 13.75rem;
     --popover-padding: 0.3rem;
-    pointer-events: auto;
-  }
-
-  .row-action-menu-panel:popover-open {
     display: flex;
     flex-direction: column;
     gap: 0.1rem;
+    pointer-events: auto;
   }
 
   .row-action-item {
@@ -303,11 +231,13 @@
   }
 
   .row-action-item:hover:not(:disabled),
-  .row-action-item:focus-visible {
+  .row-action-item:focus-visible,
+  .row-action-item[data-highlighted]:not([data-disabled]) {
     background: var(--paper);
     border-color: var(--rule);
     color: var(--ink);
     text-decoration: none;
+    outline: none;
   }
 
   .row-action-item.is-accent {
@@ -316,7 +246,8 @@
   }
 
   .row-action-item.is-accent:hover:not(:disabled),
-  .row-action-item.is-accent:focus-visible {
+  .row-action-item.is-accent:focus-visible,
+  .row-action-item.is-accent[data-highlighted]:not([data-disabled]) {
     border-color: var(--status-success);
     color: var(--status-success);
   }
@@ -327,7 +258,8 @@
   }
 
   .row-action-item.is-danger:hover:not(:disabled),
-  .row-action-item.is-danger:focus-visible {
+  .row-action-item.is-danger:focus-visible,
+  .row-action-item.is-danger[data-highlighted]:not([data-disabled]) {
     border-color: var(--status-danger);
     color: var(--status-danger);
   }
@@ -338,44 +270,23 @@
     flex-shrink: 0;
   }
 
-  .row-action-divider {
+  :global(.row-action-divider) {
     height: 0;
     margin: 0.2rem 0.35rem;
     border-top: 1px solid var(--rule);
   }
 
-  @media (min-width: 481px) and (max-width: 880px) {
-    .row-action-menu {
-      position: relative;
-    }
-
-    .row-action-menu-panel {
-      left: auto;
-      right: var(--page-gutter);
-      width: min(var(--popover-width, 13.75rem), calc(100vw - 1.5rem));
-      max-width: calc(100vw - 1.5rem);
-    }
-
-    @supports (anchor-name: --popover) and (top: anchor(bottom)) {
-      .row-action-menu-panel {
-        inset: auto;
-        top: calc(anchor(bottom) + 0.35rem);
-        right: anchor(right);
-        position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
-      }
-    }
-  }
-
   @media (forced-colors: active) {
     .row-action-item:hover:not(:disabled),
-    .row-action-item:focus-visible {
+    .row-action-item:focus-visible,
+    .row-action-item[data-highlighted]:not([data-disabled]) {
       outline: 1px solid Highlight;
     }
   }
 
   @media (pointer: coarse) {
-    .row-action-trigger,
-    .row-action-trigger-grid {
+    :global(.row-action-trigger),
+    :global(.row-action-trigger-grid) {
       min-width: 44px;
       min-height: 44px;
     }

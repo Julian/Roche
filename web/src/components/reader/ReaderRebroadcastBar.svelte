@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Popover } from 'bits-ui';
   import { untrack } from 'svelte';
   import type {
     ReaderRebroadcastEdition,
@@ -6,7 +7,6 @@
     ReaderStandaloneRebroadcast,
   } from '../../lib/api/types';
   import { formatShortDate } from '../../lib/utils/format';
-  import { anchorPopoverFallback, createPopoverHandlers } from '../../lib/utils/popover';
   import {
     buildEditionReaderHref,
     formatRebroadcastEditionMeta,
@@ -35,17 +35,14 @@
   }: Props = $props();
 
   let popoverEl = $state<HTMLElement | null>(null);
-  let triggerEl = $state<HTMLButtonElement | null>(null);
+  let triggerEl = $state<HTMLElement | null>(null);
   let open = $state(false);
+  let pendingRestoreFocus = false;
 
-  const popover = createPopoverHandlers({
-    getPopoverEl: () => popoverEl,
-    getTriggerEl: () => triggerEl,
-    isOpen: () => open,
-    setOpen: (next) => {
-      open = next;
-    },
-  });
+  function closePopover(restoreFocus = false): void {
+    pendingRestoreFocus = restoreFocus;
+    open = false;
+  }
 
   let editions = $derived(rebroadcast?.editions ?? []);
   let hasChain = $derived(Boolean(rebroadcast && editions.length >= 2));
@@ -74,7 +71,7 @@
   $effect(() => {
     void rebroadcast?.resolved_entry_id;
     untrack(() => {
-      popover.close(false);
+      closePopover(false);
     });
   });
 
@@ -87,12 +84,12 @@
 
   async function handleUnlinkCurrent(): Promise<void> {
     if (busy) return;
-    popover.close(false);
+    closePopover(false);
     await onUnlinkEntry();
   }
 
   function handleOpenLink(): void {
-    popover.close(false);
+    closePopover(false);
     onOpenLinkModal(triggerEl);
   }
 </script>
@@ -173,30 +170,42 @@
       {/if}
 
       <div class="popover-menu">
-        <button
-          bind:this={triggerEl}
-          type="button"
-          class="btn btn-small btn-ghost popover-trigger rebroadcast-editions-trigger"
-          class:is-open={open}
-          aria-expanded={open}
-          aria-controls="roche-rebroadcast-editions-popover"
-          popovertarget="roche-rebroadcast-editions-popover"
-          disabled={busy}
-        >
-          Editions ({editions.length})
-        </button>
+        <Popover.Root bind:open>
+          <Popover.Trigger
+            bind:ref={triggerEl}
+            type="button"
+            class={`btn btn-small btn-ghost popover-trigger rebroadcast-editions-trigger${open ? ' is-open' : ''}`}
+            disabled={busy}
+          >
+            Editions ({editions.length})
+          </Popover.Trigger>
 
-        <section
-          bind:this={popoverEl}
-          id="roche-rebroadcast-editions-popover"
-          popover="auto"
-          class="popover-panel rebroadcast-editions-panel"
-          tabindex="-1"
-          aria-label="Manage episode editions"
-          use:anchorPopoverFallback={{ trigger: triggerEl, open, gap: 6, margin: 12, align: 'right' }}
-          onbeforetoggle={popover.onbeforetoggle}
-          ontoggle={popover.ontoggle}
-        >
+          <Popover.Portal to="#roche-main">
+            <Popover.Content
+              bind:ref={popoverEl}
+              id="roche-rebroadcast-editions-popover"
+              class="popover-panel rebroadcast-editions-panel"
+              side="bottom"
+              align="end"
+              sideOffset={6}
+              collisionPadding={12}
+              strategy="fixed"
+              trapFocus={false}
+              aria-label="Manage episode editions"
+              onOpenAutoFocus={(e) => {
+                e.preventDefault();
+                popoverEl?.focus();
+              }}
+              onCloseAutoFocus={(e) => {
+                if (!pendingRestoreFocus) {
+                  e.preventDefault();
+                }
+                pendingRestoreFocus = false;
+              }}
+              onEscapeKeydown={() => {
+                pendingRestoreFocus = true;
+              }}
+            >
           <div class="rebroadcast-panel-head">
             <span>Editions ({editions.length})</span>
           </div>
@@ -222,7 +231,7 @@
                   <a
                     class="rebroadcast-edition-link"
                     href={editionHref(ed)}
-                    onclick={() => popover.close(false)}
+                    onclick={() => closePopover(false)}
                   >
                     <span class="rebroadcast-edition-title">{ed.title}</span>
                     <span class="rebroadcast-edition-meta">
@@ -258,7 +267,9 @@
               Not a rebroadcast
             </button>
           </div>
-        </section>
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root>
       </div>
 
       {#if rebroadcast.redirected_to_latest}
@@ -373,12 +384,7 @@
     text-decoration: none;
   }
 
-  .rebroadcast-editions-trigger {
-    anchor-name: --rebroadcast-editions-trigger;
-  }
-
-  .rebroadcast-editions-panel {
-    position-anchor: --rebroadcast-editions-trigger;
+  :global(.rebroadcast-editions-panel) {
     --popover-width: 24rem;
     --popover-padding: 0.8rem 0.9rem;
   }

@@ -9,7 +9,6 @@
   import { player } from './lib/stores/player.svelte';
   import { refresh } from './lib/stores/refresh.svelte';
   import { modals } from './lib/stores/modals.svelte';
-  import { confirmDialog } from './lib/stores/confirm.svelte';
   import { pageSearch } from './lib/stores/pageSearch.svelte';
   import { chromecast } from './lib/cast/chromecast.svelte';
   import { smartTube } from './lib/cast/smarttube.svelte';

@@ -422,7 +422,7 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     // 6b. Mark finished directly from the Board ⋯ overflow menu (List, Grid & Gallery) + keyboard/focus + dark mode + Undo
     const linkedRow = page.locator('#roche-board-list .board-row[data-external-id="40005"]');
     const linkedMoreBtn = linkedRow.locator('button[data-board-action="board-more"]');
-    const linkedMenu = linkedRow.locator('[role="menu"]:popover-open');
+    const linkedMenu = page.locator('[role="menu"][data-state="open"]');
 
     // Keyboard: ArrowDown on trigger opens menu and focuses first menuitem; ArrowDown cycles; Escape restores trigger focus
     await linkedMoreBtn.focus();
@@ -488,7 +488,7 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     const linkedTile = page.locator('#roche-board-list .board-tile[data-external-id="40005"]');
     const linkedTileMoreBtn = linkedTile.locator('button[data-board-action="board-more"]');
     await linkedTileMoreBtn.click();
-    const tileMenu = linkedTile.locator('[role="menu"]:popover-open');
+    const tileMenu = page.locator('[role="menu"][data-state="open"]');
     await expect(tileMenu).toBeVisible();
     const gridMenuBox = await tileMenu.boundingBox();
     expect(gridMenuBox).toBeTruthy();
@@ -511,7 +511,7 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     const wallMoreBtn = wallTile.locator('button[data-board-action="board-more"]');
     await wallMoreBtn.focus();
     await page.keyboard.press('Enter');
-    const wallMenu = wallTile.locator('[role="menu"]:popover-open');
+    const wallMenu = page.locator('[role="menu"][data-state="open"]');
     await expect(wallMenu).toBeVisible();
     await expect(wallMenu.locator('a[data-board-action="board-discussion"]')).toContainText(
       'Open discussion'

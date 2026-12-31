@@ -402,7 +402,6 @@
   <p class="empty">Loading list…</p>
 {:else if data}
   {@const col = data.view.collection}
-  {@const canonicalSlug = col.slug ?? col.id}
   {@const showComparisons = !isStarredList && data.view.comparison_count > 0}
   <div class="layout-rail">
     <section class="lists-main" aria-label="List entries">

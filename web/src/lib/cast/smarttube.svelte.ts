@@ -95,7 +95,6 @@ class SmartTubeStore {
   activePlayback = $state<ActiveTvPlayback | null>(null);
   deviceOnline = $state<Record<string, boolean>>({});
   devicePlayback = $state<Record<string, TvPlaybackState | null>>({});
-  activeVolume = $state<number | null>(null);
   checkingStatusId = $state<string | null>(null);
   pendingConflict = $state<PendingTvCastConflict | null>(null);
   isCheckingBeforeCast = $state(false);
@@ -157,7 +156,6 @@ class SmartTubeStore {
     }
     this.#playRequestGen += 1;
     this.pendingConflict = null;
-    this.activeVolume = null;
     this.activeDeviceId = id;
     this.#persistActiveDeviceId(id);
     if (this.activePlayback && (id === null || this.activePlayback.deviceId !== id)) {
@@ -271,9 +269,6 @@ class SmartTubeStore {
         ...this.devicePlayback,
         [id]: res.online ? res.playback : null,
       };
-      if (this.activeDeviceId === id && typeof res.volume === 'number') {
-        this.activeVolume = res.volume;
-      }
       if (this.#playRequestGen === reqGen && this.activeDeviceId === id) {
         if (this.activePlayback && this.activePlayback.deviceId === id) {
           this.#applyStatusResponse(res);
@@ -644,7 +639,6 @@ class SmartTubeStore {
     this.#stopPolling();
     this.#removeVisibilityListener();
     this.activePlayback = null;
-    this.activeVolume = null;
     this.pendingConflict = null;
     this.isCheckingBeforeCast = false;
     this.devices = [];
@@ -855,9 +849,6 @@ class SmartTubeStore {
         ...this.devicePlayback,
         [pb.deviceId]: res.online ? res.playback : null,
       };
-      if (this.activeDeviceId === pb.deviceId && typeof res.volume === 'number') {
-        this.activeVolume = res.volume;
-      }
       if (
         this.#playRequestGen !== reqGen ||
         !this.activePlayback ||

@@ -2,34 +2,40 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api/client';
 import { player } from '../stores/player.svelte';
 import { CAST_SDK_URL, chromecast } from './chromecast.svelte';
-import type {
-  CastContext,
-  CastRemotePlayer,
-  CastRemotePlayerChangedEvent,
-  CastRemotePlayerController,
-  CastSession,
-  CastSessionStateEventData,
-  CastWindow,
-} from './types';
 
 interface FakeCastHarness {
-  emitSessionState: (state: string, session?: CastSession | null) => void;
+  emitSessionState: (state: string, session?: cast.framework.CastSession | null) => void;
   emitRemoteEvent: (type: string) => void;
-  remotePlayer: CastRemotePlayer;
-  loadMediaMock: ReturnType<typeof vi.fn<CastSession['loadMedia']>>;
-  endCurrentSessionMock: ReturnType<typeof vi.fn<CastContext['endCurrentSession']>>;
+  remotePlayer: {
+    isConnected: boolean;
+    isMediaLoaded: boolean;
+    isPaused: boolean;
+    currentTime: number;
+    duration: number;
+    playerState: string | null;
+  };
+  loadMediaMock: ReturnType<typeof vi.fn<cast.framework.CastSession['loadMedia']>>;
+  endCurrentSessionMock: ReturnType<typeof vi.fn<cast.framework.CastContext['endCurrentSession']>>;
   setIdleReason: (reason: string | null) => void;
 }
 
 function installFakeCastEnvironment(): FakeCastHarness {
-  const sessionListeners = new Map<string, Array<(e: CastSessionStateEventData) => void>>();
-  const remoteListeners = new Map<string, Array<(event: CastRemotePlayerChangedEvent) => void>>();
+  const sessionListeners = new Map<
+    string,
+    Array<(e: { sessionState: string; session?: cast.framework.CastSession | null }) => void>
+  >();
+  const remoteListeners = new Map<
+    string,
+    Array<(event: { field: string; value: unknown }) => void>
+  >();
 
   let idleReason: string | null = null;
-  const loadMediaMock = vi.fn<CastSession['loadMedia']>().mockResolvedValue(null);
-  const sendMessageMock = vi.fn<CastSession['sendMessage']>().mockResolvedValue(undefined);
+  const loadMediaMock = vi.fn<cast.framework.CastSession['loadMedia']>().mockResolvedValue(undefined);
+  const sendMessageMock = vi
+    .fn<cast.framework.CastSession['sendMessage']>()
+    .mockResolvedValue(undefined);
 
-  const session: CastSession = {
+  const session = {
     getCastDevice: () => ({ friendlyName: 'Living Room Speaker' }),
     getMediaSession: () => ({
       mediaSessionId: 1,
@@ -37,9 +43,9 @@ function installFakeCastEnvironment(): FakeCastHarness {
     }),
     loadMedia: loadMediaMock,
     sendMessage: sendMessageMock,
-  };
+  } as unknown as cast.framework.CastSession;
 
-  let currentSession: CastSession | null = null;
+  let currentSession: cast.framework.CastSession | null = null;
 
   const endCurrentSessionMock = vi.fn(() => {
     currentSession = null;
@@ -48,25 +54,28 @@ function installFakeCastEnvironment(): FakeCastHarness {
     }
   });
 
-  const context: CastContext = {
+  const context = {
     setOptions: vi.fn(),
     requestSession: vi.fn(async () => {
       currentSession = session;
       for (const cb of sessionListeners.get('sessionstatechanged') ?? []) {
         cb({ sessionState: 'SESSION_STARTED', session });
       }
-      return null;
+      return undefined;
     }),
     endCurrentSession: endCurrentSessionMock,
     getCurrentSession: () => currentSession,
-    addEventListener: (type, handler) => {
+    addEventListener: (
+      type: string,
+      handler: (e: { sessionState: string; session?: cast.framework.CastSession | null }) => void,
+    ) => {
       const list = sessionListeners.get(type) ?? [];
       list.push(handler);
       sessionListeners.set(type, list);
     },
   };
 
-  const remotePlayer: CastRemotePlayer = {
+  const remotePlayer: FakeCastHarness['remotePlayer'] = {
     isConnected: true,
     isMediaLoaded: true,
     isPaused: false,
@@ -81,11 +90,11 @@ function installFakeCastEnvironment(): FakeCastHarness {
     }
   }
 
-  class FakeRemotePlayerController implements CastRemotePlayerController {
+  class FakeRemotePlayerController {
     playOrPause = vi.fn();
     seek = vi.fn();
     stop = vi.fn();
-    addEventListener(type: string, handler: (event: CastRemotePlayerChangedEvent) => void): void {
+    addEventListener(type: string, handler: (event: { field: string; value: unknown }) => void): void {
       const list = remoteListeners.get(type) ?? [];
       list.push(handler);
       remoteListeners.set(type, list);
@@ -146,7 +155,7 @@ function installFakeCastEnvironment(): FakeCastHarness {
         },
       },
     },
-  } as unknown as CastWindow;
+  } as unknown as Window;
 
   vi.stubGlobal('window', fakeWin);
   vi.stubGlobal('document', {
@@ -211,7 +220,11 @@ describe('ChromecastStore & AudioPlayerStore integration', () => {
       remove: ReturnType<typeof vi.fn>;
     }> = [];
 
-    const fakeWin: Partial<CastWindow> = {
+    const fakeWin: {
+      isSecureContext: boolean;
+      chrome: Record<string, unknown>;
+      __onGCastApiAvailable?: (isAvailable: boolean, reason?: string) => void;
+    } = {
       isSecureContext: true,
       chrome: {},
     };
@@ -317,8 +330,8 @@ describe('ChromecastStore & AudioPlayerStore integration', () => {
     expect(fakeAudioEl.currentTime).toBe(620);
 
     // Reconnect and verify loadMedia gates stale Episode 1 events while Episode 2 is loading
-    let resolveLoadB: ((val: null) => void) | null = null;
-    harness.loadMediaMock.mockResolvedValueOnce(null);
+    let resolveLoadB: ((val: undefined) => void) | null = null;
+    harness.loadMediaMock.mockResolvedValueOnce(undefined);
     await player.castCurrentTrack();
 
     harness.loadMediaMock.mockImplementationOnce(
@@ -348,7 +361,7 @@ describe('ChromecastStore & AudioPlayerStore integration', () => {
     expect(player.track?.currentTime).toBe(0);
     expect(patchSpy.mock.calls.filter(([p]) => p === '/api/v1/items/ep-2')).toHaveLength(0);
 
-    resolveLoadB!(null);
+    resolveLoadB!(undefined);
     await Promise.resolve();
     await Promise.resolve();
 
@@ -426,7 +439,7 @@ describe('ChromecastStore & AudioPlayerStore integration', () => {
     const harness = installFakeCastEnvironment();
     const patchSpy = vi.spyOn(api, 'patch').mockResolvedValue(undefined);
 
-    const externalSession: CastSession = {
+    const externalSession = {
       getCastDevice: () => ({ friendlyName: 'Kitchen Speaker' }),
       getMediaSession: () => ({
         mediaSessionId: 9,
@@ -445,9 +458,9 @@ describe('ChromecastStore & AudioPlayerStore integration', () => {
           },
         },
       }),
-      loadMedia: (req) => harness.loadMediaMock(req),
+      loadMedia: (req: chrome.cast.media.LoadRequest) => harness.loadMediaMock(req),
       sendMessage: () => Promise.resolve(undefined),
-    };
+    } as unknown as cast.framework.CastSession;
 
     // Connect passively (e.g. from Cast modal) while Kitchen Speaker is already playing
     await chromecast.requestCast();
@@ -505,7 +518,7 @@ describe('ChromecastStore & AudioPlayerStore integration', () => {
       audioUrl: 'https://cdn.example/local2.mp3',
       durationSeconds: 600,
     });
-    const externalSession: CastSession = {
+    const externalSession = {
       getCastDevice: () => ({ friendlyName: 'Office Speaker' }),
       getMediaSession: () => ({
         mediaSessionId: 42,
@@ -519,9 +532,9 @@ describe('ChromecastStore & AudioPlayerStore integration', () => {
           metadata: { title: 'External Show' },
         },
       }),
-      loadMedia: (req) => harness.loadMediaMock(req),
+      loadMedia: (req: chrome.cast.media.LoadRequest) => harness.loadMediaMock(req),
       sendMessage: () => Promise.resolve(undefined),
-    };
+    } as unknown as cast.framework.CastSession;
     await chromecast.requestCast();
     harness.emitSessionState('SESSION_RESUMED', externalSession);
     expect(player.isCastingCurrentTrack).toBe(false);
@@ -537,7 +550,7 @@ describe('ChromecastStore & AudioPlayerStore integration', () => {
     // Now test adopting the exact same episode when user clicks Play while passively connected
     player.close();
     harness.loadMediaMock.mockClear();
-    const matchingSession: CastSession = {
+    const matchingSession = {
       getCastDevice: () => ({ friendlyName: 'Office Speaker' }),
       getMediaSession: () => ({
         mediaSessionId: 43,
@@ -551,9 +564,9 @@ describe('ChromecastStore & AudioPlayerStore integration', () => {
           customData: { mediaId: 'ep-shared' },
         },
       }),
-      loadMedia: (req) => harness.loadMediaMock(req),
+      loadMedia: (req: chrome.cast.media.LoadRequest) => harness.loadMediaMock(req),
       sendMessage: () => Promise.resolve(undefined),
-    };
+    } as unknown as cast.framework.CastSession;
     harness.emitSessionState('SESSION_RESUMED', matchingSession);
     expect(chromecast.remoteMedia?.isExternal).toBe(true);
 
@@ -584,7 +597,7 @@ describe('ChromecastStore & AudioPlayerStore integration', () => {
       durationSeconds: 600,
     });
 
-    const externalSession: CastSession = {
+    const externalSession = {
       getCastDevice: () => ({ friendlyName: 'Den Speaker' }),
       getMediaSession: () => ({
         mediaSessionId: 50,
@@ -597,9 +610,9 @@ describe('ChromecastStore & AudioPlayerStore integration', () => {
           metadata: { title: 'Other Audio' },
         },
       }),
-      loadMedia: (req) => harness.loadMediaMock(req),
+      loadMedia: (req: chrome.cast.media.LoadRequest) => harness.loadMediaMock(req),
       sendMessage: () => Promise.resolve(undefined),
-    };
+    } as unknown as cast.framework.CastSession;
     await chromecast.requestCast();
     harness.emitSessionState('SESSION_RESUMED', externalSession);
     harness.loadMediaMock.mockClear();

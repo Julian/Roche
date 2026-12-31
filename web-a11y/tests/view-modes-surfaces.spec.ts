@@ -188,7 +188,7 @@ describeRocheA11y('Roche Web Accessibility — Visual Surfaces, Shortcuts & Link
       const tvInboxRow = page.locator('.inbox-row', { hasText: tvVideoTitle }).first();
       await expect(tvInboxRow).toBeVisible();
       await tvInboxRow.locator('button[data-item-action="more"]').click();
-      const tvInboxMenu = tvInboxRow.locator('[role="menu"]:popover-open');
+      const tvInboxMenu = page.locator('[role="menu"][data-state="open"]');
       await expect(tvInboxMenu).toBeVisible();
       await expect(tvInboxMenu.locator('button[data-item-action="tv-queue"]')).toContainText(
         'Queue on Living Room TV',

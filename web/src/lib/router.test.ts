@@ -3,11 +3,24 @@ import { WANT_TO_READ_COLLECTION_ID } from './api/types';
 import {
   activeNavForRoute,
   canonicalizePath,
-  matchRoute,
   restoreScrollPosition,
   router,
+  type RouteMatch,
   type ScrollRestoreEnvironment,
 } from './router.svelte';
+
+function resolveRoute(pathname: string, search = ''): RouteMatch {
+  const prevPath = router.pathname;
+  const prevSearch = router.search;
+  try {
+    router.pathname = pathname;
+    router.search = search;
+    return router.route;
+  } finally {
+    router.pathname = prevPath;
+    router.search = prevSearch;
+  }
+}
 
 describe('canonicalizePath', () => {
   it('canonicalizes legacy /inbox, /starred, and /rank paths including trailing slashes', () => {
@@ -27,14 +40,14 @@ describe('canonicalizePath', () => {
   });
 });
 
-describe('matchRoute & activeNavForRoute', () => {
+describe('router matching & activeNavForRoute', () => {
   it('routes / and /inbox (with query params) to home', () => {
-    const home = matchRoute('/', '?feed=abc&status=all');
+    const home = resolveRoute('/', '?feed=abc&status=all');
     expect(home.name).toBe('home');
     expect(home.query.get('feed')).toBe('abc');
     expect(activeNavForRoute(home)).toBe('home');
 
-    const legacy = matchRoute('/inbox/', '?kind=article&q=rust');
+    const legacy = resolveRoute('/inbox/', '?kind=article&q=rust');
     expect(legacy.name).toBe('home');
     expect(legacy.query.get('kind')).toBe('article');
     expect(legacy.query.get('q')).toBe('rust');
@@ -42,40 +55,40 @@ describe('matchRoute & activeNavForRoute', () => {
   });
 
   it('highlights the matching nav section when returning from reader', () => {
-    expect(activeNavForRoute(matchRoute('/reader/item-1', ''))).toBe('home');
-    expect(activeNavForRoute(matchRoute('/reader/item-1', '?return_to=%2F%3Ffeed%3D123'))).toBe(
+    expect(activeNavForRoute(resolveRoute('/reader/item-1', ''))).toBe('home');
+    expect(activeNavForRoute(resolveRoute('/reader/item-1', '?return_to=%2F%3Ffeed%3D123'))).toBe(
       'home',
     );
-    expect(activeNavForRoute(matchRoute('/reader/item-1', '?return_to=%2Finbox'))).toBe('home');
-    expect(activeNavForRoute(matchRoute('/reader/item-1', '?return_to=%2Fqueue'))).toBe('queue');
-    expect(activeNavForRoute(matchRoute('/reader/item-1', '?return_to=%2Fboards%2F1'))).toBe(
+    expect(activeNavForRoute(resolveRoute('/reader/item-1', '?return_to=%2Finbox'))).toBe('home');
+    expect(activeNavForRoute(resolveRoute('/reader/item-1', '?return_to=%2Fqueue'))).toBe('queue');
+    expect(activeNavForRoute(resolveRoute('/reader/item-1', '?return_to=%2Fboards%2F1'))).toBe(
       'boards',
     );
     expect(
-      activeNavForRoute(matchRoute('/reader/item-1', '?return_to=%2Fboards%2F1%2Fread%2F42')),
+      activeNavForRoute(resolveRoute('/reader/item-1', '?return_to=%2Fboards%2F1%2Fread%2F42')),
     ).toBe('boards');
-    expect(activeNavForRoute(matchRoute('/reader/item-1', '?return_to=%2Flists%2Fstarred'))).toBe(
+    expect(activeNavForRoute(resolveRoute('/reader/item-1', '?return_to=%2Flists%2Fstarred'))).toBe(
       'starred',
     );
-    expect(activeNavForRoute(matchRoute('/reader/item-1', '?return_to=%2Flists%2Fbooks'))).toBe(
+    expect(activeNavForRoute(resolveRoute('/reader/item-1', '?return_to=%2Flists%2Fbooks'))).toBe(
       'lists',
     );
     expect(
       activeNavForRoute(
-        matchRoute('/reader/item-2', '?return_to=%2Freader%2Fitem-1%3Freturn_to%3D%252Fqueue'),
+        resolveRoute('/reader/item-2', '?return_to=%2Freader%2Fitem-1%3Freturn_to%3D%252Fqueue'),
       ),
     ).toBe('queue');
   });
 
   it('highlights queue nav for /rank/queue with or without ?want=true and lists nav for ranked lists', () => {
-    expect(activeNavForRoute(matchRoute('/rank/queue', ''))).toBe('queue');
-    expect(activeNavForRoute(matchRoute('/rank/QUEUE', ''))).toBe('queue');
-    expect(activeNavForRoute(matchRoute(`/rank/${WANT_TO_READ_COLLECTION_ID}`, ''))).toBe('queue');
-    expect(activeNavForRoute(matchRoute('/rank/queue', '?want=true&kind=movie'))).toBe('queue');
-    expect(activeNavForRoute(matchRoute('/rank/want:read', ''))).toBe('queue');
-    expect(activeNavForRoute(matchRoute('/rank/WANT:READ', ''))).toBe('queue');
-    expect(activeNavForRoute(matchRoute('/rank/books', '?want=true'))).toBe('queue');
-    expect(activeNavForRoute(matchRoute('/rank/books', ''))).toBe('lists');
+    expect(activeNavForRoute(resolveRoute('/rank/queue', ''))).toBe('queue');
+    expect(activeNavForRoute(resolveRoute('/rank/QUEUE', ''))).toBe('queue');
+    expect(activeNavForRoute(resolveRoute(`/rank/${WANT_TO_READ_COLLECTION_ID}`, ''))).toBe('queue');
+    expect(activeNavForRoute(resolveRoute('/rank/queue', '?want=true&kind=movie'))).toBe('queue');
+    expect(activeNavForRoute(resolveRoute('/rank/want:read', ''))).toBe('queue');
+    expect(activeNavForRoute(resolveRoute('/rank/WANT:READ', ''))).toBe('queue');
+    expect(activeNavForRoute(resolveRoute('/rank/books', '?want=true'))).toBe('queue');
+    expect(activeNavForRoute(resolveRoute('/rank/books', ''))).toBe('lists');
   });
 
   it('memoizes router.route via $derived and updates reactively when pathname/search change', () => {

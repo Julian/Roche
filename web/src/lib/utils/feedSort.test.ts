@@ -6,7 +6,6 @@ import {
   FEED_SORT_STORAGE_KEY,
   formatFeedStatsLabel,
   loadSavedFeedSortKey,
-  parseFeedSortKey,
   resolveInitialFeedSortKey,
   saveFeedSortKey,
   shouldEmitFeedSortQueryParam,
@@ -66,15 +65,18 @@ describe('feedSort', () => {
       'alphabetical',
       'unread',
     ]);
-    expect(parseFeedSortKey(null)).toBe('consumed');
-    expect(parseFeedSortKey(undefined)).toBe('consumed');
-    expect(parseFeedSortKey('')).toBe('consumed');
-    expect(parseFeedSortKey('bogus')).toBe('consumed');
-    expect(parseFeedSortKey('entries')).toBe('entries');
-    expect(parseFeedSortKey('updated')).toBe('updated');
-    expect(parseFeedSortKey('subscribed')).toBe('subscribed');
-    expect(parseFeedSortKey('alphabetical')).toBe('alphabetical');
-    expect(parseFeedSortKey('unread')).toBe('unread');
+    expect(tryParseFeedSortKey(null)).toBeNull();
+    expect(tryParseFeedSortKey(undefined)).toBeNull();
+    expect(tryParseFeedSortKey('')).toBeNull();
+    expect(tryParseFeedSortKey('bogus')).toBeNull();
+    expect(tryParseFeedSortKey('entries')).toBe('entries');
+    expect(tryParseFeedSortKey('updated')).toBe('updated');
+    expect(tryParseFeedSortKey('subscribed')).toBe('subscribed');
+    expect(tryParseFeedSortKey('alphabetical')).toBe('alphabetical');
+    expect(tryParseFeedSortKey('unread')).toBe('unread');
+    expect(resolveInitialFeedSortKey(null, null)).toBe('consumed');
+    expect(resolveInitialFeedSortKey('bogus', null)).toBe('consumed');
+    expect(resolveInitialFeedSortKey('entries', null)).toBe('entries');
   });
 
   it('sorts by consumed_count DESC with entry_count DESC and case-insensitive alphabetical tie-breakers', () => {

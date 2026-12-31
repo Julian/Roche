@@ -764,9 +764,7 @@ li.board-row:focus-within .inbox-controls-subtle {
 }
 
 li.inbox-row:has(.popover-trigger.is-open) .inbox-controls-subtle,
-li.inbox-row:has(:popover-open) .inbox-controls-subtle,
-li.board-row:has(.popover-trigger.is-open) .inbox-controls-subtle,
-li.board-row:has(:popover-open) .inbox-controls-subtle {
+li.board-row:has(.popover-trigger.is-open) .inbox-controls-subtle {
   opacity: 1;
   transition: none;
 }
@@ -1239,7 +1237,7 @@ li.board-row:has(:popover-open) .inbox-controls-subtle {
   max-width: 100%;
 }
 
-/* Shared Anchored Popovers (InboxOverflowMenu, BoardSettingsPopover, ReaderLinkedSources) */
+/* Shared Anchored Popovers (RowActionMenu, InboxOverflowMenu, BoardSettingsPopover, ReaderLinkedSources, ReaderRebroadcastBar) */
 .popover-menu {
   position: relative;
   display: inline-flex;
@@ -1262,8 +1260,7 @@ li.board-row:has(:popover-open) .inbox-controls-subtle {
 }
 
 .popover-panel {
-  position: fixed;
-  inset: 5.5rem var(--page-gutter) auto auto;
+  z-index: 85;
   margin: 0;
   width: min(var(--popover-width, 19rem), calc(100vw - 1.5rem));
   max-height: min(70dvh, calc(100dvh - 3rem));
@@ -1276,24 +1273,6 @@ li.board-row:has(:popover-open) .inbox-controls-subtle {
   box-shadow: 0 12px 32px var(--shadow-art);
 }
 
-.popover-panel-left {
-  inset: 6rem auto auto var(--page-gutter);
-}
-
-@supports (anchor-name: --popover) and (top: anchor(bottom)) {
-  .popover-panel {
-    inset: auto;
-    top: calc(anchor(bottom) + 0.35rem);
-    right: anchor(right);
-    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
-  }
-
-  .popover-panel-left {
-    left: anchor(left);
-    right: auto;
-  }
-}
-
 .popover-panel:focus {
   outline: none;
 }
@@ -1301,20 +1280,6 @@ li.board-row:has(:popover-open) .inbox-controls-subtle {
 .popover-panel:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
-}
-
-@media (max-width: 880px) {
-  .popover-menu {
-    position: static;
-  }
-
-  .popover-panel {
-    left: 0.75rem;
-    right: 0.75rem;
-    width: auto;
-    max-width: none;
-    position-try-fallbacks: flip-block;
-  }
 }
 
 /* Coarse-pointer 44px touch targets (placed after primitive rules to prevent cascade shadowing) */

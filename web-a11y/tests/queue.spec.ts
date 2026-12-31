@@ -188,7 +188,7 @@ describeRocheA11y('Roche Web Accessibility — Queue Workflows', (ctx) => {
     await assertAccessible(page, '/ (Home unified Queue widget)');
 
     await movieRowB.locator('button[data-item-action="more"]').click();
-    const rowMenu = movieRowB.locator('[role="menu"]:popover-open');
+    const rowMenu = page.locator('[role="menu"][data-state="open"]');
     await expect(rowMenu).toBeVisible();
     await Promise.all([
       page.waitForResponse(

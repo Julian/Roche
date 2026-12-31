@@ -7,6 +7,7 @@ import type {
   RankedEntryRow,
   ReaderFoundInLink,
 } from '../lib/api/types';
+import { router } from '../lib/router.svelte';
 import { modals } from '../lib/stores/modals.svelte';
 import { ReaderController } from '../lib/utils/readerController.svelte';
 import { ReaderDwellController } from '../lib/utils/readerDwell.svelte';
@@ -167,19 +168,28 @@ describe('Found In provenance rendering', () => {
       onBack: () => {},
     });
 
-    const { body } = render(ReaderItemHeader, {
-      props: {
-        data,
-        ctrl,
-        reader,
-        showProseTools: true,
-        hasVisibleToc: false,
-        currentPath: '/reader/item-target?return_to=%2Fqueue',
-        audio: { isPlaying: false, inQueue: false, onPlay: () => {} },
-        cast: { canCastYouTube: false, activeTvDeviceName: null, onVideoLinkClick: () => {} },
-        onOpenLinkModal: () => {},
-      },
-    });
+    const prevPathname = router.pathname;
+    const prevSearch = router.search;
+    let body: string;
+    try {
+      router.pathname = '/reader/item-target';
+      router.search = '?return_to=%2Fqueue';
+      ({ body } = render(ReaderItemHeader, {
+        props: {
+          data,
+          ctrl,
+          reader,
+          showProseTools: true,
+          hasVisibleToc: false,
+          audio: { isPlaying: false, inQueue: false, onPlay: () => {} },
+          cast: { canCastYouTube: false, activeTvDeviceName: null, onVideoLinkClick: () => {} },
+          onOpenLinkModal: () => {},
+        },
+      }));
+    } finally {
+      router.pathname = prevPathname;
+      router.search = prevSearch;
+    }
 
     // Internal link uses /reader/{target_entry_id}?return_to=...
     expect(body).toContain(

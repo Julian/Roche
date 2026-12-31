@@ -171,7 +171,6 @@ describe('resolveBoardStoryPresentation', () => {
       titleHtml: undefined,
       thumbnailUrl: 'https://cdn.example/dearrow-thumb.jpg',
       fallbackThumbnailUrl: null,
-      titleSource: 'crowdsourced',
       activeTitleSource: 'crowdsourced',
       activeThumbnailSource: 'crowdsourced',
       hasTitleOverride: true,

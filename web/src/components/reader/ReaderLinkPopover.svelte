@@ -1,6 +1,13 @@
 <script lang="ts">
+  import {
+    autoUpdate,
+    computePosition,
+    flip,
+    offset,
+    shift,
+    type VirtualElement,
+  } from '@floating-ui/dom';
   import { onDestroy, tick } from 'svelte';
-  import { computeAnchoredPopoverPosition } from '../../lib/utils/popover';
   import type { ReaderLinksController } from '../../lib/utils/readerLinks.svelte';
 
   interface Props {
@@ -23,81 +30,63 @@
 
   function readBottomDockHeight(): number {
     if (typeof window === 'undefined' || typeof document === 'undefined') return 0;
-    try {
-      const raw = window
-        .getComputedStyle(document.documentElement)
-        .getPropertyValue('--bottom-dock-height')
-        .trim();
-      const parsed = Number.parseFloat(raw);
-      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-    } catch {
-      return 0;
-    }
-  }
-
-  function reposition(): void {
-    if (!open || !links.activeRect || !popoverEl || typeof window === 'undefined') return;
-    const panelRect = popoverEl.getBoundingClientRect();
-    const width = panelRect.width || 220;
-    const height = panelRect.height || 38;
-    const viewportW =
-      (typeof document !== 'undefined' && document.documentElement?.clientWidth) ||
-      window.innerWidth;
-    const dockHeight = readBottomDockHeight();
-    const viewportH = Math.max(120, window.innerHeight - dockHeight);
-    const pos = computeAnchoredPopoverPosition(
-      links.activeRect,
-      { width, height },
-      { width: viewportW, height: viewportH },
-      { gap: 6, margin: 10, align: 'left' },
+    const parsed = Number.parseFloat(
+      window.getComputedStyle(document.documentElement).getPropertyValue('--bottom-dock-height'),
     );
-    posTop = pos.top;
-    posLeft = pos.left;
-    measured = true;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
   }
 
   $effect(() => {
     links.setPopoverEl(open ? popoverEl : null);
-    if (!open) {
+    if (!open || !popoverEl || typeof window === 'undefined') {
       measured = false;
       return;
     }
-    // Re-measure whenever anchor rect or pill content changes.
-    void links.activeRect;
-    void libState;
-    void links.alreadyHasOrigin;
-    void links.copied;
-    void links.actionBusy;
 
-    let frameId: number | null = null;
-    const schedule = () => {
-      if (typeof requestAnimationFrame === 'function') {
-        if (frameId !== null) cancelAnimationFrame(frameId);
-        frameId = requestAnimationFrame(() => {
-          frameId = null;
-          reposition();
-        });
-      } else {
-        reposition();
-      }
-    };
-
-    const handleResize = () => {
-      if (!links.refreshActiveRect()) return;
-      schedule();
-    };
-
-    schedule();
-    if (typeof window !== 'undefined') {
-      window.addEventListener('resize', handleResize, { passive: true });
+    const floatingEl = popoverEl;
+    const anchorEl = links.activeAnchorEl;
+    const fallbackRect = links.activeRect;
+    if (!anchorEl && !fallbackRect) {
+      measured = false;
+      return;
     }
+
+    const reference: HTMLElement | VirtualElement = anchorEl ?? {
+      getBoundingClientRect: () => ({
+        ...fallbackRect!,
+        x: fallbackRect!.left,
+        y: fallbackRect!.top,
+      }),
+    };
+
+    let cancelled = false;
+    const update = () => {
+      if (anchorEl && !anchorEl.isConnected) {
+        links.close();
+        return;
+      }
+      const padding = {
+        top: 10,
+        right: 10,
+        bottom: 10 + readBottomDockHeight(),
+        left: 10,
+      };
+      void computePosition(reference, floatingEl, {
+        strategy: 'fixed',
+        placement: 'bottom-start',
+        middleware: [offset(6), flip({ padding }), shift({ padding })],
+      }).then(({ x, y }) => {
+        if (cancelled) return;
+        posLeft = Math.round(x);
+        posTop = Math.round(y);
+        measured = true;
+      });
+    };
+
+    const stop = autoUpdate(reference, floatingEl, update);
     return () => {
-      if (frameId !== null && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(frameId);
-      }
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('resize', handleResize);
-      }
+      cancelled = true;
+      stop();
     };
   });
 

@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { onDestroy, untrack } from 'svelte';
-  import { anchorPopoverFallback, createPopoverHandlers } from '../lib/utils/popover';
+  import { Popover } from 'bits-ui';
+  import { untrack } from 'svelte';
   import Icons from './Icons.svelte';
 
   interface Props {
@@ -26,114 +26,117 @@
   }: Props = $props();
 
   let popoverEl = $state<HTMLElement | null>(null);
-  let triggerEl = $state<HTMLButtonElement | null>(null);
+  let triggerEl = $state<HTMLElement | null>(null);
   let open = $state(false);
-
-  const popover = createPopoverHandlers({
-    getPopoverEl: () => popoverEl,
-    getTriggerEl: () => triggerEl,
-    isOpen: () => open,
-    setOpen: (next) => {
-      open = next;
-    },
-  });
+  let pendingRestoreFocus = false;
 
   $effect(() => {
     void resetKey;
     untrack(() => {
-      popover.close(false);
+      pendingRestoreFocus = false;
+      open = false;
     });
-  });
-
-  onDestroy(() => {
-    popover.close(false);
   });
 
   function invokeAction(fn: (trigger: HTMLElement | null) => void | Promise<void>): void {
     if (busy) return;
-    popover.close(false);
+    pendingRestoreFocus = false;
+    open = false;
     void fn(triggerEl);
   }
 </script>
 
 <div class="popover-menu">
-  <button
-    bind:this={triggerEl}
-    type="button"
-    class="btn btn-small btn-ghost btn-icon popover-trigger inbox-overflow-trigger"
-    class:is-open={open}
-    aria-label="More inbox actions"
-    title="More inbox actions"
-    aria-expanded={open}
-    aria-controls="roche-inbox-actions-popover"
-    popovertarget="roche-inbox-actions-popover"
-    aria-busy={busy || undefined}
-    disabled={busy}
-  >
-    <Icons name="more_dots" size={14} />
-  </button>
+  <Popover.Root bind:open>
+    <Popover.Trigger
+      bind:ref={triggerEl}
+      type="button"
+      class={`btn btn-small btn-ghost btn-icon popover-trigger inbox-overflow-trigger${open ? ' is-open' : ''}`}
+      aria-label="More inbox actions"
+      title="More inbox actions"
+      aria-busy={busy || undefined}
+      disabled={busy}
+    >
+      <Icons name="more_dots" size={14} />
+    </Popover.Trigger>
 
-  <section
-    bind:this={popoverEl}
-    id="roche-inbox-actions-popover"
-    popover="auto"
-    class="popover-panel inbox-overflow-panel"
-    tabindex="-1"
-    aria-label="More inbox actions"
-    use:anchorPopoverFallback={{ trigger: triggerEl, open, gap: 6, margin: 12, align: 'right' }}
-    onbeforetoggle={popover.onbeforetoggle}
-    ontoggle={popover.ontoggle}
-  >
-    <div class="inbox-overflow-list">
-      {#if hasNarrowingFilters}
-        <button
-          type="button"
-          class="inbox-overflow-item inbox-overflow-item-danger"
-          disabled={busy}
-          onclick={() => invokeAction(onDismissShown)}
-        >
-          Dismiss shown new ({shownNewCount.toLocaleString('en-US')})…
-        </button>
-      {:else}
-        <button
-          type="button"
-          class="inbox-overflow-item"
-          disabled={busy}
-          onclick={() => invokeAction((el) => onDismissOlderThan(7, el))}
-        >
-          Dismiss older than 7 days…
-        </button>
-        <button
-          type="button"
-          class="inbox-overflow-item"
-          disabled={busy}
-          onclick={() => invokeAction((el) => onDismissOlderThan(30, el))}
-        >
-          Dismiss older than 30 days…
-        </button>
-        <div class="inbox-overflow-divider" aria-hidden="true"></div>
-        <button
-          type="button"
-          class="inbox-overflow-item inbox-overflow-item-danger"
-          disabled={busy}
-          onclick={() => invokeAction(onDismissAll)}
-        >
-          {feedId ? 'Dismiss all new in feed…' : 'Dismiss all new in Inbox…'}
-        </button>
-      {/if}
-    </div>
+    <Popover.Portal to="#roche-main">
+      <Popover.Content
+        bind:ref={popoverEl}
+        id="roche-inbox-actions-popover"
+        class="popover-panel inbox-overflow-panel"
+        side="bottom"
+        align="end"
+        sideOffset={6}
+        collisionPadding={12}
+        strategy="fixed"
+        trapFocus={false}
+        preventScroll={false}
+        aria-label="More inbox actions"
+        aria-describedby="roche-inbox-actions-note"
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          popoverEl?.focus();
+        }}
+        onCloseAutoFocus={(e) => {
+          if (!pendingRestoreFocus) {
+            e.preventDefault();
+          }
+          pendingRestoreFocus = false;
+        }}
+        onEscapeKeydown={() => {
+          pendingRestoreFocus = true;
+        }}
+      >
+        <div class="inbox-overflow-list">
+          {#if hasNarrowingFilters}
+            <button
+              type="button"
+              class="inbox-overflow-item inbox-overflow-item-danger"
+              disabled={busy}
+              onclick={() => invokeAction(onDismissShown)}
+            >
+              Dismiss shown new ({shownNewCount.toLocaleString('en-US')})…
+            </button>
+          {:else}
+            <button
+              type="button"
+              class="inbox-overflow-item"
+              disabled={busy}
+              onclick={() => invokeAction((el) => onDismissOlderThan(7, el))}
+            >
+              Dismiss older than 7 days…
+            </button>
+            <button
+              type="button"
+              class="inbox-overflow-item"
+              disabled={busy}
+              onclick={() => invokeAction((el) => onDismissOlderThan(30, el))}
+            >
+              Dismiss older than 30 days…
+            </button>
+            <div class="inbox-overflow-divider" aria-hidden="true"></div>
+            <button
+              type="button"
+              class="inbox-overflow-item inbox-overflow-item-danger"
+              disabled={busy}
+              onclick={() => invokeAction(onDismissAll)}
+            >
+              {feedId ? 'Dismiss all new in feed…' : 'Dismiss all new in Inbox…'}
+            </button>
+          {/if}
+        </div>
 
-    <p class="inbox-overflow-note">In-progress &amp; Up Next items are kept.</p>
-  </section>
+        <p id="roche-inbox-actions-note" class="inbox-overflow-note">
+          In-progress &amp; Up Next items are kept.
+        </p>
+      </Popover.Content>
+    </Popover.Portal>
+  </Popover.Root>
 </div>
 
 <style>
-  .inbox-overflow-trigger {
-    anchor-name: --inbox-overflow-trigger;
-  }
-
-  .inbox-overflow-panel {
-    position-anchor: --inbox-overflow-trigger;
+  :global(.inbox-overflow-panel) {
     --popover-width: 17.5rem;
     --popover-padding: 0.35rem;
   }
@@ -162,7 +165,8 @@
     transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
   }
 
-  .inbox-overflow-item:hover:not(:disabled) {
+  .inbox-overflow-item:hover:not(:disabled),
+  .inbox-overflow-item:focus-visible {
     background: var(--paper);
     border-color: var(--rule);
   }
@@ -172,7 +176,8 @@
     font-weight: 500;
   }
 
-  .inbox-overflow-item-danger:hover:not(:disabled) {
+  .inbox-overflow-item-danger:hover:not(:disabled),
+  .inbox-overflow-item-danger:focus-visible {
     background: var(--paper);
     border-color: var(--status-danger);
     color: var(--status-danger);
@@ -194,7 +199,7 @@
   }
 
   @media (pointer: coarse) {
-    .inbox-overflow-trigger {
+    :global(.inbox-overflow-trigger) {
       min-width: 44px;
       min-height: 44px;
     }
