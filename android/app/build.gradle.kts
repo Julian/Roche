@@ -5,7 +5,7 @@ import org.gradle.api.attributes.Usage
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.FileCollection
 import org.gradle.api.file.RegularFileProperty
-import org.gradle.api.tasks.Classpath
+import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
@@ -13,6 +13,7 @@ import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
 import org.gradle.api.tasks.testing.Test
 import org.gradle.process.CommandLineArgumentProvider
+import org.gradle.work.DisableCachingByDefault
 
 plugins {
     alias(libs.plugins.android.application)
@@ -202,6 +203,11 @@ val hostFfiLib =
         extendsFrom(hostFfiLibDeps.get())
         attributes { attribute(Usage.USAGE_ATTRIBUTE, objects.named("roche-host-ffi-lib")) }
     }
+val benchHostFfiLib =
+    configurations.resolvable("benchHostFfiLib") {
+        extendsFrom(hostFfiLibDeps.get())
+        attributes { attribute(Usage.USAGE_ATTRIBUTE, objects.named("roche-bench-host-ffi-lib")) }
+    }
 
 private class JnaLibraryPathProvider(
     @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) val libraryDirs: FileCollection
@@ -214,12 +220,21 @@ tasks.withType<Test>().configureEach {
     jvmArgumentProviders.add(JnaLibraryPathProvider(hostFfiLib.get()))
 }
 
+@DisableCachingByDefault(
+    because = "Embeds machine-specific absolute classpath and JNA library paths"
+)
 abstract class WriteHostBenchArgfileTask : DefaultTask() {
-    @get:InputFiles @get:Classpath abstract val runtimeClasspath: ConfigurableFileCollection
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.ABSOLUTE)
+    abstract val runtimeClasspath: ConfigurableFileCollection
 
     @get:InputFiles
-    @get:PathSensitive(PathSensitivity.RELATIVE)
+    @get:PathSensitive(PathSensitivity.ABSOLUTE)
     abstract val jnaLibraryDirs: ConfigurableFileCollection
+
+    @get:Input
+    val orderedRuntimeClasspathPaths: List<String>
+        get() = runtimeClasspath.files.filter { it.exists() }.map { it.absolutePath }
 
     @get:OutputFile abstract val outputFile: RegularFileProperty
 
@@ -227,10 +242,7 @@ abstract class WriteHostBenchArgfileTask : DefaultTask() {
     fun writeArgfile() {
         val out = outputFile.get().asFile
         out.parentFile.mkdirs()
-        val cp =
-            runtimeClasspath.files
-                .filter { it.exists() }
-                .joinToString(File.pathSeparator) { it.absolutePath }
+        val cp = orderedRuntimeClasspathPaths.joinToString(File.pathSeparator)
         val jnaDir = jnaLibraryDirs.singleFile.absolutePath
         fun quoteArg(raw: String): String =
             "\"" + raw.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
@@ -253,13 +265,13 @@ val writeHostBenchClasspath =
             "Writes a JVM @argfile (build/host-bench/args.txt) with the host unit-test classpath " +
                 "and JNA FFI path for zero-Gradle-overhead Melpomene runs."
         outputFile.set(layout.buildDirectory.file("host-bench/args.txt"))
-        jnaLibraryDirs.from(hostFfiLib)
-        outputs.upToDateWhen { false }
+        jnaLibraryDirs.from(benchHostFfiLib)
     }
 
 afterEvaluate {
-    val unitTestClasspath = tasks.named<Test>("testDebugUnitTest").get().classpath
-    writeHostBenchClasspath.configure { runtimeClasspath.from(unitTestClasspath) }
+    writeHostBenchClasspath.configure {
+        runtimeClasspath.from(tasks.named<Test>("testDebugUnitTest").get().classpath)
+    }
 }
 
 dependencies {
@@ -298,6 +310,7 @@ dependencies {
 
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
+    testImplementation(libs.mel.suite)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.sqlite.bundled.jvm)
     testImplementation(libs.jna)

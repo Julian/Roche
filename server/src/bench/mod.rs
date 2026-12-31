@@ -15,7 +15,6 @@ use crate::db::Db;
 
 pub mod cases;
 pub mod fixture;
-pub mod mel_suite;
 
 use cases::{register_case_metas, register_cases};
 use fixture::{
@@ -261,9 +260,15 @@ fn copy_sqlite_to_scratch(source_db: &Path) -> Result<(TempDirGuard, PathBuf)> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use std::{collections::HashSet, path::PathBuf, rc::Rc};
+    use std::{
+        collections::HashSet,
+        fmt::Write as _,
+        path::{Path, PathBuf},
+        rc::Rc,
+    };
 
     use clap::Parser as _;
+    use mel_suite::{InitCtx, InitMode, Suite};
     use tempfile::TempDir;
 
     use super::{
@@ -274,7 +279,6 @@ mod tests {
         },
         copy_sqlite_to_scratch,
         fixture::{BenchScale, DEFAULT_SEED, ensure_cached_fixture, inspect_fixture_handles},
-        mel_suite::{InitCtx, InitMode, Suite, matches_filter},
     };
     use crate::db::Db;
 
@@ -304,26 +308,38 @@ mod tests {
 
     #[test]
     fn lazy_list_and_core_filter_registration_skip_database() {
+        fn collect_init_case_ids(suite: Suite, init_line: &str) -> Vec<String> {
+            let input = format!("{init_line}\n{{\"cmd\":\"quit\"}}\n");
+            let mut output = Vec::new();
+            suite.run_io(input.as_bytes(), &mut output).unwrap();
+            let reply_str = String::from_utf8(output).unwrap();
+            let lines: Vec<&str> = reply_str.lines().collect();
+            assert_eq!(lines.len(), 1, "expected single init reply line, got: {reply_str}");
+            let reply: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+            assert_eq!(reply["protocol"], 1);
+            reply["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|case| case["id"].as_str().unwrap().to_owned())
+                .collect()
+        }
+
         let mut meta_suite = Suite::new();
         register_case_metas(&mut meta_suite);
+        let list_ids = collect_init_case_ids(meta_suite, r#"{"cmd":"init","mode":"list"}"#);
+        let expected_all: Vec<&str> = ALL_CASES.iter().map(|meta| meta.id).collect();
+        assert_eq!(list_ids.len(), 17);
+        assert_eq!(list_ids, expected_all);
 
         let rt = Rc::new(tokio::runtime::Builder::new_current_thread().build().unwrap());
         let init =
             InitCtx { mode: InitMode::Bench, filter: Some("core".to_owned()), jit: false, seed: 1 };
         let mut core_suite = Suite::new();
         register_cases(&init, &mut core_suite, &rt, None, BenchScale::SMALL.entries()).unwrap();
-    }
-
-    #[test]
-    fn melpomene_filter_supports_or_and_not_case_insensitively() {
-        assert!(matches_filter("", "inbox[unread_all]"));
-        assert!(matches_filter("INBOX", "inbox[unread_all]"));
-        assert!(matches_filter("inbox+unread,!articles", "inbox[unread_all]"));
-        assert!(!matches_filter("inbox+unread,!articles", "inbox[unread_articles]"));
-        assert!(matches_filter("feeds+warm,tags+warm", "tags[list_warm]"));
-        assert!(!matches_filter("feeds+warm,tags+warm", "tags[list_cold]"));
-        assert!(!matches_filter("!core", "core[html_parse]"));
-        assert!(matches_filter("!core", "ranking[ep_solve]"));
+        let core_ids =
+            collect_init_case_ids(core_suite, r#"{"cmd":"init","mode":"bench","filter":"core"}"#);
+        assert_eq!(core_ids, ["core[html_parse]", "core[math_runs]", "core[dearrow_parse]"]);
     }
 
     #[test]
@@ -402,6 +418,27 @@ mod tests {
         db2.close().await;
         drop(guard2);
 
+        let run_io_case_ids =
+            ["inbox[count_unread_cold]", "inbox[count_unread_warm]", "core[html_parse]"];
+        let expected_run_io: Vec<ExpectedRunIo> = ALL_CASES
+            .iter()
+            .zip(&run1)
+            .filter(|(meta, _)| run_io_case_ids.contains(&meta.id))
+            .map(|(meta, (_, out))| ExpectedRunIo {
+                id: meta.id,
+                parity: out.parity.clone(),
+                result_count: out.result_count,
+                uses_db: meta.kind.uses_db(),
+            })
+            .collect();
+        assert_eq!(expected_run_io.len(), run_io_case_ids.len());
+        let db_path_for_io = db_path.clone();
+        tokio::task::spawn_blocking(move || {
+            verify_suite_run_io_end_to_end(&db_path_for_io, &expected_run_io);
+        })
+        .await
+        .unwrap();
+
         // Cached fixture DB must remain byte-for-byte immutable with zero -wal/-shm sidecars.
         let after_bytes = std::fs::read(&db_path).unwrap();
         assert_eq!(before_bytes, after_bytes, "cached fixture DB was mutated during benchmark run");
@@ -415,5 +452,112 @@ mod tests {
             guard.path().to_path_buf()
         };
         assert!(!scratch_dir_path.exists(), "TempDirGuard did not clean up scratch dir on drop");
+    }
+
+    struct ExpectedRunIo {
+        id: &'static str,
+        parity: String,
+        result_count: usize,
+        uses_db: bool,
+    }
+
+    fn verify_suite_run_io_end_to_end(source_db_path: &Path, expected: &[ExpectedRunIo]) {
+        let (guard, scratch_db) = copy_sqlite_to_scratch(source_db_path).unwrap();
+        let rt =
+            Rc::new(tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap());
+        let db = Rc::new(rt.block_on(Db::connect(&scratch_db)).unwrap());
+        let handles = Rc::new(
+            rt.block_on(inspect_fixture_handles(&scratch_db, BenchScale::SMALL.entries())).unwrap(),
+        );
+
+        let filter = expected.iter().map(|c| c.id).collect::<Vec<_>>().join(",");
+        let init =
+            InitCtx { mode: InitMode::Bench, filter: Some(filter.clone()), jit: false, seed: 1 };
+        let mut suite = Suite::new();
+        let db_handles = (Rc::clone(&db), Rc::clone(&handles));
+        register_cases(&init, &mut suite, &rt, Some(&db_handles), BenchScale::SMALL.entries())
+            .unwrap();
+        drop(db_handles);
+
+        let mut input =
+            format!("{{\"cmd\":\"init\",\"mode\":\"bench\",\"filter\":\"{filter}\"}}\n");
+        for idx in 0..expected.len() {
+            writeln!(input, "{{\"cmd\":\"run\",\"idx\":{idx},\"iters\":2,\"phase\":\"measure\"}}")
+                .unwrap();
+        }
+        input.push_str("{\"cmd\":\"quit\"}\n");
+
+        let mut output = Vec::new();
+        suite.run_io(input.as_bytes(), &mut output).unwrap();
+        let reply_str = String::from_utf8(output).unwrap();
+        let lines: Vec<&str> = reply_str.lines().collect();
+        assert_eq!(
+            lines.len(),
+            1 + expected.len(),
+            "expected init + {} run reply lines, got:\n{reply_str}",
+            expected.len()
+        );
+
+        let init_reply: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(init_reply["protocol"], 1);
+        let emitted_ids: Vec<&str> = init_reply["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|case| case["id"].as_str().unwrap())
+            .collect();
+        let expected_ids: Vec<&str> = expected.iter().map(|c| c.id).collect();
+        assert_eq!(emitted_ids, expected_ids);
+
+        for (line, exp) in lines[1..].iter().zip(expected) {
+            let reply: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert_eq!(reply["iters"], 2, "unexpected iters for {}", exp.id);
+            assert!(
+                reply["total_ns"].is_u64(),
+                "expected integer total_ns for {}, got: {reply}",
+                exp.id
+            );
+            assert_eq!(
+                reply["parity"].as_str(),
+                Some(exp.parity.as_str()),
+                "parity mismatch for {}",
+                exp.id
+            );
+            let extra = &reply["extra_info"];
+            assert_eq!(
+                extra["scale"],
+                BenchScale::SMALL.entries(),
+                "scale mismatch for {}",
+                exp.id
+            );
+            assert_eq!(
+                extra["result_count"], exp.result_count,
+                "result_count mismatch for {}",
+                exp.id
+            );
+            if exp.uses_db {
+                assert_eq!(
+                    extra["total_entries"], handles.total_entries,
+                    "total_entries mismatch for {}",
+                    exp.id
+                );
+                assert_eq!(
+                    extra["feed_count"], handles.feed_count,
+                    "feed_count mismatch for {}",
+                    exp.id
+                );
+            } else {
+                assert!(
+                    extra.get("total_entries").is_none(),
+                    "unexpected total_entries for {}",
+                    exp.id
+                );
+                assert!(extra.get("feed_count").is_none(), "unexpected feed_count for {}", exp.id);
+            }
+        }
+
+        let db = Rc::try_unwrap(db).ok().unwrap();
+        rt.block_on(db.close());
+        drop(guard);
     }
 }

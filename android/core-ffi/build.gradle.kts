@@ -317,6 +317,10 @@ abstract class BuildHostFfiLibTask : DefaultTask() {
 
     @get:Input abstract val hostPlatform: Property<String>
 
+    @get:Input abstract val release: Property<Boolean>
+
+    @get:Input abstract val debugLineTables: Property<Boolean>
+
     @get:InputFiles
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val rustSources: ConfigurableFileCollection
@@ -328,23 +332,31 @@ abstract class BuildHostFfiLibTask : DefaultTask() {
         val root = repoRoot.get().asFile
         val targetDir = FfiBuildHelpers.resolveCargoTargetDir(root, cargoTargetDirEnv.orNull)
         val toolchain = FfiBuildHelpers.resolveRustToolchain(execOperations, root)
+        val isRelease = release.get()
+        val emitLineTables = isRelease && debugLineTables.get()
+        val cargoArgs = buildList {
+            add(toolchain.cargo)
+            add("build")
+            add("-p")
+            add("roche-core-ffi")
+            add("--lib")
+            if (isRelease) add("--release")
+            add("--locked")
+            add("--target-dir")
+            add(targetDir.absolutePath)
+        }
         execOperations.exec {
             workingDir = root
             FfiBuildHelpers.sanitizeCargoEnv(this)
-            commandLine(
-                toolchain.cargo,
-                "build",
-                "-p",
-                "roche-core-ffi",
-                "--lib",
-                "--locked",
-                "--target-dir",
-                targetDir.absolutePath,
-            )
+            commandLine(cargoArgs)
             toolchain.rustc?.let { environment("RUSTC", it) }
+            if (emitLineTables) {
+                environment("CARGO_PROFILE_RELEASE_DEBUG", "line-tables-only")
+            }
         }
         val libName = FfiBuildHelpers.hostSharedLibName()
-        val builtLib = targetDir.resolve("debug/$libName")
+        val profileDir = if (isRelease) "release" else "debug"
+        val builtLib = targetDir.resolve("$profileDir/$libName")
         if (!builtLib.isFile) {
             throw GradleException("Expected host FFI library at ${builtLib.absolutePath}")
         }
@@ -587,8 +599,28 @@ val buildHostFfiLib =
             repoRoot.set(repoRootDir)
             cargoTargetDirEnv.set(cargoTargetDirEnvProvider)
             hostPlatform.set(hostPlatformProvider)
+            release.set(false)
+            debugLineTables.set(false)
             rustSources.from(rustFfiInputs)
             outputDir.set(uniffiBuildRoot.map { it.dir("hostLib") })
+        }
+    } else {
+        null
+    }
+
+val buildBenchHostFfiLib =
+    if (prebuiltFfiRootDir == null) {
+        tasks.register<BuildHostFfiLibTask>("buildBenchHostFfiLib") {
+            group = "build"
+            description =
+                "Builds release-optimized host native libroche_core_ffi with DWARF line tables for JVM benchmarks."
+            repoRoot.set(repoRootDir)
+            cargoTargetDirEnv.set(cargoTargetDirEnvProvider)
+            hostPlatform.set(hostPlatformProvider)
+            release.set(true)
+            debugLineTables.set(true)
+            rustSources.from(rustFfiInputs)
+            outputDir.set(uniffiBuildRoot.map { it.dir("benchHostLib") })
         }
     } else {
         null
@@ -657,6 +689,8 @@ val generatedJniLibsDirProvider =
     }
 
 val prebuiltHostLibDir: File? = prebuiltFfiRootDir?.resolve("hostLib")
+val prebuiltBenchHostLibDir: File? =
+    prebuiltFfiRootDir?.resolve("benchHostLib")?.takeIf { it.isDirectory }
 val prebuiltKotlinDir: File? = prebuiltFfiRootDir?.resolve("kotlin")
 val prebuiltJniLibsDir: File? = prebuiltFfiRootDir?.resolve("jniLibs")
 
@@ -704,11 +738,33 @@ val hostFfiLibDirProvider =
         checkNotNull(buildHostFfiLib).flatMap { it.outputDir }
     }
 
+val benchHostFfiLibDirProvider =
+    when {
+        prebuiltBenchHostLibDir != null ->
+            tasks
+                .register<SyncDirectoryTask>("syncPrebuiltBenchHostFfiLib") {
+                    inputDir.fileValue(prebuiltBenchHostLibDir)
+                    requiredFileName.set(FfiBuildHelpers.hostSharedLibName())
+                    outputDir.set(uniffiBuildRoot.map { it.dir("prebuiltBenchHostLib") })
+                }
+                .flatMap { it.outputDir }
+        prebuiltFfiRootDir != null -> hostFfiLibDirProvider
+        else -> checkNotNull(buildBenchHostFfiLib).flatMap { it.outputDir }
+    }
+
 val hostFfiLibElements =
     configurations.consumable("hostFfiLibElements") {
         attributes { attribute(Usage.USAGE_ATTRIBUTE, objects.named("roche-host-ffi-lib")) }
     }
 
-artifacts { add(hostFfiLibElements.name, hostFfiLibDirProvider) }
+val benchHostFfiLibElements =
+    configurations.consumable("benchHostFfiLibElements") {
+        attributes { attribute(Usage.USAGE_ATTRIBUTE, objects.named("roche-bench-host-ffi-lib")) }
+    }
+
+artifacts {
+    add(hostFfiLibElements.name, hostFfiLibDirProvider)
+    add(benchHostFfiLibElements.name, benchHostFfiLibDirProvider)
+}
 
 dependencies { api(libs.jna) { artifact { type = "aar" } } }

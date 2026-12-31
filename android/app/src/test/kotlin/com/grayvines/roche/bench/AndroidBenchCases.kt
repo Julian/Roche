@@ -1,6 +1,7 @@
 package com.grayvines.roche.bench
 
 import androidx.sqlite.SQLiteConnection
+import com.grayvines.melpomene.MelSuite
 import com.grayvines.roche.data.InboxBatchDismissScopeKey
 import com.grayvines.roche.data.InboxWindowData
 import com.grayvines.roche.data.InboxWindowQuery
@@ -147,56 +148,27 @@ private suspend fun openColdInboxSession(sourceDbFile: File): ColdInboxSession {
     }
 }
 
-internal suspend fun measureAndroidCase(
-    runCtx: MelSuite.RunCtx,
-    benchCtx: BenchContext,
-    kind: AndroidCaseKind,
-): MelSuite.TimedOut {
-    var last: CaseRunOutcome? = null
-    val t0 = System.nanoTime()
-    var i = 0
-    while (i < runCtx.iters) {
-        val outcome = executeCaseOnce(benchCtx, kind)
-        MelSuite.blackhole(outcome)
-        last = outcome
-        i += 1
-    }
-    val totalNs = (System.nanoTime() - t0).coerceAtLeast(0L)
-    return MelSuite.TimedOut(
-        totalNs = totalNs,
-        out = requireNotNull(last).toRunOut(benchCtx.handles),
-    )
-}
-
 internal suspend fun measureColdInboxWindow(
     ctx: MelSuite.RunCtx,
     sourceDbFile: File,
     handles: AndroidFixtureHandles,
 ): MelSuite.TimedOut {
     val query = InboxWindowQuery(filter = InboxFilter.UNREAD, formatFilter = InboxFormatFilter.ALL)
-    var lastOutcome: CaseRunOutcome? = null
-    val timed =
-        ctx.measureEach(
-            setup = { openColdInboxSession(sourceDbFile) },
-            teardown = { it.close() },
-        ) { session ->
-            val data =
-                loadInboxWindowData(
-                    dao = session.db.dao(),
-                    query = query,
-                    recentCache = RecentEntryCache(),
-                    nowInstant = FIXED_BENCH_NOW,
-                    includeBatchDismissSummary = false,
-                )
-            val outcome = hashWindowData(data)
-            MelSuite.blackhole(outcome)
-            lastOutcome = outcome
-            MelSuite.RunOut()
-        }
-    return MelSuite.TimedOut(
-        totalNs = timed.totalNs,
-        out = requireNotNull(lastOutcome).toRunOut(handles),
-    )
+    return ctx.measureEachThen(
+        setup = { openColdInboxSession(sourceDbFile) },
+        teardown = { it.close() },
+        finish = { it.toRunOut(handles) },
+    ) { session ->
+        val data =
+            loadInboxWindowData(
+                dao = session.db.dao(),
+                query = query,
+                recentCache = RecentEntryCache(),
+                nowInstant = FIXED_BENCH_NOW,
+                includeBatchDismissSummary = false,
+            )
+        hashWindowData(data)
+    }
 }
 
 internal suspend fun measureContentionWindow(

@@ -1,27 +1,21 @@
-# Melpomene performance & scaling configuration for Roche (Rust Server & Core).
-# For Android Host JVM benchmarks, use `melpomene.android.toml` (`--config melpomene.android.toml`).
+# Melpomene performance, scaling & verification configuration for Roche (Rust Server/Core + Android Host JVM).
 #
 # Quick start:
-#   Rust suite diagnose:  mel diagnose --bench rust_suite
-#   Rust suite smoke:     mel diagnose --bench rust_suite --smoke
-#   Rust suite compare:   mel compare --bench rust_suite
-#   Rust scaling (all):   mel diagnose --bench rust_suite --scale
-#   Rust scaling (inbox): mel diagnose --bench rust_suite --scale -k inbox
+#   Rust suite diagnose:      mel diagnose --bench rust_suite [--build]
+#   Rust suite smoke / list:  mel diagnose --bench rust_suite --build --smoke
+#   Rust suite probe:         mel probe --bench rust_suite -k "core" --reps 3
+#   Rust suite compare:       mel compare --bench rust_suite
+#   Rust scaling:             mel diagnose --bench rust_suite --build --scale [-k inbox]
+#   Android suite diagnose:   mel diagnose --bench android_jvm_suite [--build]
+#   Android suite smoke/list: mel diagnose --bench android_jvm_suite --build --smoke
+#   Android suite probe:      mel probe --bench android_jvm_suite -k "inbox" --reps 3
+#   Android suite compare:    mel compare --bench android_jvm_suite
+#   Android scaling:          mel diagnose --bench android_jvm_suite --build --scale [-k inbox]
+#   Inspect/clean worktrees:  mel store cache [--clean]
 
-build_cmd = "cargo build --release --locked --bin roche-bench"
+build_cmd = false
 share_caches = true
-share_paths = ["web/dist"]
-owned_prefixes = [
-  "roche_server::",
-  "roche_core::",
-  "com.grayvines.roche.",
-  "server/src/",
-  "core/src/",
-  "android/app/src/",
-]
-
-[env]
-SQLX_OFFLINE = "true"
+warm_worktrees = true
 
 [objectives]
 rope_percent = 1.0
@@ -33,6 +27,54 @@ blocks = 32
 [[benchmarks]]
 id = "rust_suite"
 command = "./target/release/roche-bench run --scale {input} --cache-dir {repo_root}/.cache/benchmarks"
-scales = ["5000", "25000", "110000"]
+scales = ["2000", "10000", "40000", "110000"]
 suite = true
+timeout_seconds = 600
+build_cmd = "cargo build --release --locked --bin roche-bench"
+build_timeout_seconds = 600
+share_paths = ["web/dist"]
+layout_floor_percent = 3.0
+owned_prefixes = [
+  "roche_server::",
+  "!roche_server::bench::",
+  "roche_core::",
+  "server/src/",
+  "!server/src/bench/",
+  "core/src/",
+]
+env = { SQLX_OFFLINE = "true", CARGO_PROFILE_RELEASE_DEBUG = "line-tables-only" }
+
+[[benchmarks]]
+id = "android_jvm_suite"
+command = "java @android/app/build/host-bench/args.txt com.grayvines.roche.bench.AndroidBenchMainKt --scale {input} --cache-dir {repo_root}/.cache/benchmarks"
+scales = ["2000", "10000", "40000", "110000"]
+suite = true
+jit = true
+timeout_seconds = 600
+build_cmd = "./android/gradlew -p android :app:writeHostBenchClasspath"
+build_timeout_seconds = 600
+share_paths = ["android/local.properties"]
+layout_floor_percent = 0.0
+owned_prefixes = [
+  "com.grayvines.roche.",
+  "!com.grayvines.roche.bench.",
+  "android/app/src/",
+  "!android/app/src/test/",
+  "roche_core::",
+  "roche_core_ffi::",
+  "core/src/",
+  "core-ffi/src/",
+]
+
+[[verify]]
+name = "rust_tests"
+benchmarks = ["rust_suite"]
+command = "cargo test --workspace --locked"
+timeout_seconds = 600
+env = { SQLX_OFFLINE = "true" }
+
+[[verify]]
+name = "android_unit_tests"
+benchmarks = ["android_jvm_suite"]
+command = "./android/gradlew -p android :app:testDebugUnitTest"
 timeout_seconds = 600

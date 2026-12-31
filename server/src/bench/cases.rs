@@ -1,9 +1,10 @@
 //! Tier 1 Rust benchmark case definitions, corpus generators, and Melpomene Worker Protocol v1
 //! registration.
 
-use std::{collections::HashMap, fmt::Write as _, hint::black_box, rc::Rc, time::Instant};
+use std::{collections::HashMap, fmt::Write as _, rc::Rc};
 
 use anyhow::Result;
+use mel_suite::{CaseOpts, InitCtx, RunOut, Suite};
 use roche_core::{
     dearrow::{
         dearrow_hash_prefix, parse_dearrow_branding_prefix_response, resolve_dearrow_presentation,
@@ -18,10 +19,7 @@ use serde_json::json;
 use tokio::runtime::Runtime;
 use url::Url;
 
-use super::{
-    fixture::FixtureHandles,
-    mel_suite::{CaseOpts, InitCtx, RunOut, Suite, TimedOut},
-};
+use super::fixture::FixtureHandles;
 use crate::db::{ContentType, Db, ItemFilter, ItemStatusFilter};
 
 const DEFAULT_TARGET_MS: u64 = 20;
@@ -363,7 +361,7 @@ pub fn register_cases(
         let corpus_c = corpus.as_ref().map(Rc::clone);
         let db_h = db_handles.map(|(db, h)| (Rc::clone(db), Rc::clone(h)));
 
-        let mut run_outcome = move || -> Result<CaseRunOutcome> {
+        let run_outcome = move || -> Result<CaseRunOutcome> {
             let h_ref = db_h.as_ref().map(|(_, h)| h.as_ref());
             if meta.kind.is_sync() {
                 execute_sync_case(h_ref, corpus_c.as_deref(), meta.kind)
@@ -375,90 +373,35 @@ pub fn register_cases(
         };
 
         let h_meta = db_handles.map(|(_, h)| Rc::clone(h));
+        let to_run_out = move |outcome: CaseRunOutcome| -> RunOut {
+            outcome_to_run_out(&outcome, h_meta.as_deref(), scale_entries, meta.kind.uses_db())
+        };
         if meta.kind.needs_cold_cache_invalidation() {
             let rt_inv = Rc::clone(rt);
             let db_inv = db_handles
                 .map(|(db, _)| Rc::clone(db))
                 .ok_or_else(|| anyhow::anyhow!("Missing DB handle for case '{}'", meta.id))?;
             suite.case_timed(meta.id, opts, move |ctx| {
-                let (total_ns, outcome) = time_outcome_each(
-                    ctx.iters,
-                    || rt_inv.block_on(invalidate_read_caches(&db_inv)),
-                    &mut run_outcome,
-                )?;
-                let run_out = outcome_to_run_out(
-                    &outcome,
-                    h_meta.as_deref(),
-                    scale_entries,
-                    meta.kind.uses_db(),
-                );
-                Ok::<TimedOut, anyhow::Error>(TimedOut::new(total_ns, run_out))
+                ctx.measure_each_try_then(
+                    |_| rt_inv.block_on(invalidate_read_caches(&db_inv)),
+                    |()| run_outcome(),
+                    &to_run_out,
+                )
             });
         } else if meta.kind.is_warm_cached_case() {
             suite.case_timed(meta.id, opts, move |ctx| {
                 // Prime the read cache before each timed round so cross-case ordering never leaks
                 // cold cache invalidation into warm-cached cases.
                 let _ = run_outcome()?;
-                let (total_ns, outcome) = time_outcome_loop(ctx.iters, &mut run_outcome)?;
-                let run_out = outcome_to_run_out(
-                    &outcome,
-                    h_meta.as_deref(),
-                    scale_entries,
-                    meta.kind.uses_db(),
-                );
-                Ok::<TimedOut, anyhow::Error>(TimedOut::new(total_ns, run_out))
+                ctx.measure_try_then(|_| run_outcome(), &to_run_out)
             });
         } else {
             suite.case_timed(meta.id, opts, move |ctx| {
-                let (total_ns, outcome) = time_outcome_loop(ctx.iters, &mut run_outcome)?;
-                let run_out = outcome_to_run_out(
-                    &outcome,
-                    h_meta.as_deref(),
-                    scale_entries,
-                    meta.kind.uses_db(),
-                );
-                Ok::<TimedOut, anyhow::Error>(TimedOut::new(total_ns, run_out))
+                ctx.measure_try_then(|_| run_outcome(), &to_run_out)
             });
         }
     }
     Ok(())
-}
-
-fn time_outcome_loop<F>(iters: u64, mut work: F) -> Result<(u64, CaseRunOutcome)>
-where
-    F: FnMut() -> Result<CaseRunOutcome>,
-{
-    let mut last: Option<CaseRunOutcome> = None;
-    let t0 = Instant::now();
-    for _ in 0..iters {
-        last = Some(black_box(work()?));
-    }
-    let total_ns = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
-    let outcome = last.ok_or_else(|| anyhow::anyhow!("benchmark case ran 0 iterations"))?;
-    Ok((total_ns, outcome))
-}
-
-fn time_outcome_each<Prep, Work>(
-    iters: u64,
-    mut prep: Prep,
-    mut work: Work,
-) -> Result<(u64, CaseRunOutcome)>
-where
-    Prep: FnMut() -> Result<()>,
-    Work: FnMut() -> Result<CaseRunOutcome>,
-{
-    let mut total_ns = 0_u64;
-    let mut last: Option<CaseRunOutcome> = None;
-    for _ in 0..iters {
-        prep()?;
-        let t0 = Instant::now();
-        let out = black_box(work()?);
-        total_ns =
-            total_ns.saturating_add(u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX));
-        last = Some(out);
-    }
-    let outcome = last.ok_or_else(|| anyhow::anyhow!("benchmark case ran 0 iterations"))?;
-    Ok((total_ns, outcome))
 }
 
 fn base_case_opts(meta: CaseMeta) -> CaseOpts {

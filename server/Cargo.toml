@@ -17,6 +17,7 @@ path = "src/bin/roche_bench.rs"
 
 [dependencies]
 roche-core = { version = "0.1.0", path = "../core", features = ["sqlx"] }
+mel-suite = { version = "0.0.0-dev", path = "../../Melpomene/adapters/rust" }
 
 # HTTP framework
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "tower-log", "tracing"] }

@@ -2,12 +2,11 @@ package com.grayvines.roche.bench
 
 import androidx.room3.Room
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import com.grayvines.melpomene.MelSuite
 import com.grayvines.roche.data.local.RocheDatabase
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.PrintStream
-import java.nio.charset.StandardCharsets
+import java.io.StringReader
+import java.io.StringWriter
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import kotlinx.coroutines.CoroutineScope
@@ -16,11 +15,20 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -81,153 +89,77 @@ class AndroidBenchSmokeTest {
     }
 
     @Test
-    fun `melpomene filter handles OR, AND, NOT, and case insensitivity`() {
-        assertTrue(MelSuite.matchesFilter("", "inbox[window_unread_all_warm]"))
-        assertTrue(MelSuite.matchesFilter("INBOX+WARM", "inbox[window_unread_all_warm]"))
-        assertFalse(MelSuite.matchesFilter("inbox+warm,!unread", "inbox[window_unread_all_warm]"))
-        assertTrue(MelSuite.matchesFilter("feeds,ranking+ep", "ranking[ep_solve]"))
-        assertFalse(MelSuite.matchesFilter("feeds,ranking+ep", "home[cold_load]"))
-        assertFalse(
-            MelSuite.matchesFilter("!contention", "inbox[contention_window_vs_summary_and_write]")
-        )
-    }
-
-    @Test
-    fun `list registration declares all cases without touching fixture directory`() {
+    fun `list registration declares all cases without touching fixture directory`() = runTest {
         val suite = MelSuite()
         registerAndroidCaseMetas(suite)
-        val initReply = suite.buildInitReply()
-        assertEquals(1, initReply["protocol"])
-        @Suppress("UNCHECKED_CAST") val cases = initReply["cases"] as List<Map<String, Any?>>
+        val out = StringWriter()
+        suite.runSuspend(
+            StringReader("""{"cmd":"init","mode":"list"}${'\n'}{"cmd":"quit"}${'\n'}"""),
+            out,
+        )
+        val initReply = parseJsonLines(out.toString()).single()
+        assertEquals(1, initReply.getValue("protocol").jsonPrimitive.int)
+        val cases = initReply.getValue("cases").jsonArray.map { it.jsonObject }
         assertEquals(AndroidCaseKind.entries.size, cases.size)
-        assertEquals(AndroidCaseKind.entries.map { it.id }, cases.map { it["id"] })
-        val coldMeta = cases.first { it["id"] == AndroidCaseKind.INBOX_WINDOW_UNREAD_ALL_COLD.id }
-        assertEquals(true, coldMeta["cold"])
-        assertEquals(3, coldMeta["iters"])
-        assertEquals(1, coldMeta["warmup_iters"])
-        assertEquals(1, coldMeta["rounds"])
+        assertEquals(
+            AndroidCaseKind.entries.map { it.id },
+            cases.map { it.getValue("id").jsonPrimitive.content },
+        )
+        val coldMeta = cases.first {
+            it.getValue("id").jsonPrimitive.content ==
+                AndroidCaseKind.INBOX_WINDOW_UNREAD_ALL_COLD.id
+        }
+        assertEquals(true, coldMeta.getValue("cold").jsonPrimitive.boolean)
+        assertEquals(3, coldMeta.getValue("iters").jsonPrimitive.int)
+        assertEquals(1, coldMeta.getValue("warmup_iters").jsonPrimitive.int)
+        assertEquals(1, coldMeta.getValue("rounds").jsonPrimitive.int)
     }
 
     @Test
-    fun `worker protocol stdio list and zero-match filter skip fixture creation`() = runTest {
+    fun `worker protocol list and zero-match filter skip fixture creation`() = runTest {
         val untouchedCache = File(tempDir, "never_created_cache")
         val cfg = AndroidBenchConfig(scale = BenchScale.SMALL, cacheDir = untouchedCache)
 
-        val listIo =
-            runWithStdio("""{"cmd":"init","mode":"list"}${'\n'}{"cmd":"quit"}${'\n'}""") {
-                runAndroidBenchWorker(cfg)
-            }
+        val listOut = StringWriter()
+        runAndroidBenchWorker(
+            cfg,
+            StringReader("""{"cmd":"init","mode":"list"}${'\n'}{"cmd":"quit"}${'\n'}"""),
+            listOut,
+        )
         assertFalse(untouchedCache.exists(), "--list must never create cacheDir")
-        val listLine = listIo.stdout.trim()
-        assertTrue(MelJson.validateObject(listLine), "init reply must be valid JSON: $listLine")
-        assertEquals(1L, MelJson.extractLong(listLine, "protocol"))
-        assertTrue(listLine.contains(AndroidCaseKind.INBOX_WINDOW_UNREAD_ALL_COLD.id))
+        val listReply = parseJsonLines(listOut.toString()).single()
+        assertEquals(1, listReply.getValue("protocol").jsonPrimitive.int)
+        val listCaseIds =
+            listReply.getValue("cases").jsonArray.map {
+                it.jsonObject.getValue("id").jsonPrimitive.content
+            }
+        assertEquals(AndroidCaseKind.entries.map { it.id }, listCaseIds)
 
-        val zeroIo =
-            runWithStdio(
+        val zeroOut = StringWriter()
+        runAndroidBenchWorker(
+            cfg,
+            StringReader(
                 """{"cmd":"init","mode":"bench","filter":"no_such_case_xyz"}${'\n'}{"cmd":"quit"}${'\n'}"""
-            ) {
-                runAndroidBenchWorker(cfg)
-            }
+            ),
+            zeroOut,
+        )
         assertFalse(untouchedCache.exists(), "0-match filter must never create cacheDir")
-        assertTrue(MelJson.validateObject(zeroIo.stdout.trim()))
-        assertTrue(zeroIo.stdout.contains(""""cases":[]"""))
-    }
-
-    @Test
-    fun `adapter stdio handles gc, println isolation, suspending runMain, and error replies`() {
-        val origOut = System.out
-        val io =
-            runWithStdioSync(
-                """{"cmd":"init","mode":"bench"}${'\n'}""" +
-                    """{"cmd":"gc"}${'\n'}""" +
-                    """{"cmd":"run","idx":0,"iters":2,"phase":"measure"}${'\n'}""" +
-                    """{"cmd":"quit"}${'\n'}"""
-            ) {
-                MelSuite()
-                    .apply {
-                        case("async[io]") {
-                            println("diag-noise-to-stderr")
-                            val tag = withContext(Dispatchers.IO) { "ok-io" }
-                            MelSuite.RunOut(parity = tag, extraInfo = mapOf("k" to 1))
-                        }
-                    }
-                    .runMain()
-            }
-        assertTrue(System.out === origOut, "System.out must be restored after runMain()")
-        val lines = io.stdout.lines().filter { it.isNotBlank() }
-        assertEquals(3, lines.size)
-        for (line in lines) {
-            assertTrue(MelJson.validateObject(line), "Expected valid JSON line: $line")
-        }
-        assertEquals("""{"ok":true}""", lines[1])
-        assertEquals("ok-io", MelJson.extractString(lines[2], "parity"))
-        assertTrue(io.stderr.contains("diag-noise-to-stderr"))
-        assertFalse(io.stdout.contains("diag-noise-to-stderr"))
-
-        // Protocol error replies must emit {"ok":false,"error":...} and still restore System.out.
-        val badInputs =
-            listOf(
-                """{"cmd":"run","idx":0,"iters":1}${'\n'}""",
-                """{"cmd":"init"}${'\n'}{"cmd":"init"}${'\n'}""",
-                """{"cmd":"init"}${'\n'}{"cmd":"unknown"}${'\n'}""",
-                """{"cmd":"init"}${'\n'}{"cmd":"run","idx":9,"iters":1}${'\n'}""",
-                """{"cmd":"init"}${'\n'}{"cmd":"run","idx":0,"iters":0}${'\n'}""",
-                """{"cmd":"init"}${'\n'}{"cmd":"run","idx":1,"iters":1}${'\n'}""",
-                """{"cmd":"init"}${'\n'}{"cmd":"run","idx":0,"iters":1.5}${'\n'}""",
-                """{"cmd":"quit"${'\n'}""",
-            )
-        for (stdinPayload in badInputs) {
-            var threw = false
-            val errIo =
-                runWithStdioSync(stdinPayload) {
-                    try {
-                        MelSuite()
-                            .apply {
-                                case("ok") { MelSuite.RunOut(parity = "p") }
-                                caseMeta("meta_only")
-                            }
-                            .runMain()
-                    } catch (_: RuntimeException) {
-                        threw = true
-                    }
-                }
-            assertTrue(threw, "Expected exception for invalid input: $stdinPayload")
-            assertTrue(System.out === origOut, "System.out must be restored after protocol error")
-            val lastLine = errIo.stdout.lines().last { it.isNotBlank() }
-            assertEquals(false, MelJson.extractBoolean(lastLine, "ok"))
-            assertFalse(MelJson.extractString(lastLine, "error").isNullOrBlank())
-        }
-    }
-
-    @Test
-    fun `MelJson validates syntax, token boundaries, unicode escapes, and finite floats`() {
-        assertNull(MelJson.extractLong("""{"idx":0.5}""", "idx"))
-        assertNull(MelJson.extractLong("""{"idx":1e3}""", "idx"))
-        assertNull(MelJson.extractLong("""{"idx":1abc}""", "idx"))
-        assertEquals(-5L, MelJson.extractLong("""{"seed":-5}""", "seed"))
-        assertNull(MelJson.extractBoolean("""{"jit":true_foo}""", "jit"))
-        assertNull(MelJson.extractBoolean("""{"jit":falsehood}""", "jit"))
-        assertEquals(true, MelJson.extractBoolean("""{"jit":true}""", "jit"))
-        assertNull(MelJson.extractString("""{"s":"\u-001"}""", "s"))
-        assertNull(MelJson.extractString("""{"s":"\u+001"}""", "s"))
-        assertEquals("A", MelJson.extractString("""{"s":"\u0041"}""", "s"))
-        assertFalse(MelJson.validateObject("""{"a":1 "cmd":"quit"}"""))
-        assertTrue(MelJson.validateObject("""{"msg":"{\"idx\":99}","idx":2}"""))
-        assertEquals(2L, MelJson.extractLong("""{"msg":"{\"idx\":99}","idx":2}""", "idx"))
-        assertThrows(IllegalArgumentException::class.java) {
-            MelJson.encode(doubleArrayOf(1.0, Double.NaN))
-        }
+        val zeroReply = parseJsonLines(zeroOut.toString()).single()
+        assertEquals(1, zeroReply.getValue("protocol").jsonPrimitive.int)
+        assertTrue(zeroReply.getValue("cases").jsonArray.isEmpty())
     }
 
     @Test
     fun `cold inbox benchmark cleans up fresh scratch dirs across multiple iterations`() = runTest {
         val cacheDir = File(tempDir, "cache_cold_multi")
+        val tmpDir = File(checkNotNull(System.getProperty("java.io.tmpdir")))
         val session =
             openAndroidBenchSession(
                 AndroidBenchConfig(scale = BenchScale.SMALL, cacheDir = cacheDir)
             )
+        val scratchDir = session.scratchDir
         try {
+            val coldDirsBefore = listColdScratchDirs(tmpDir)
             val ctx =
                 MelSuite.RunCtx(
                     id = AndroidCaseKind.INBOX_WINDOW_UNREAD_ALL_COLD.id,
@@ -238,8 +170,14 @@ class AndroidBenchSmokeTest {
             val timed = measureColdInboxWindow(ctx, session.ctx.sourceDbFile, session.ctx.handles)
             assertTrue(timed.totalNs >= 0L)
             assertFalse((timed.out.parity as? String).isNullOrBlank())
+            val leakedColdDirs = listColdScratchDirs(tmpDir) - coldDirsBefore
+            assertTrue(
+                leakedColdDirs.isEmpty(),
+                "Expected no leaked cold scratch dirs, found: $leakedColdDirs",
+            )
         } finally {
             session.close()
+            assertFalse(scratchDir.exists(), "Scratch directory was not deleted on close")
         }
     }
 
@@ -270,16 +208,24 @@ class AndroidBenchSmokeTest {
                 val c1 = run1.results[idx]
                 val c2 = run2.results[idx]
                 assertTrue(seenIds.add(id), "Duplicate case id: $id")
-                assertEquals(1L, c1["iters"])
-                val totalNs = c1["total_ns"] as Long
+                assertEquals(1L, c1.getValue("iters").jsonPrimitive.long)
+                val totalNs = c1.getValue("total_ns").jsonPrimitive.long
                 assertTrue(totalNs >= 0L, "Expected total_ns >= 0 for $id, got $totalNs")
 
-                val parity1 = c1["parity"] as? String
+                val parity1 = c1["parity"]?.jsonPrimitive?.takeIf { it.isString }?.content
                 assertTrue(!parity1.isNullOrBlank(), "Missing parity on $id")
-                assertEquals(parity1, c2["parity"], "Parity drift on $id")
+                assertEquals(
+                    parity1,
+                    c2["parity"]?.jsonPrimitive?.takeIf { it.isString }?.content,
+                    "Parity drift on $id",
+                )
 
-                @Suppress("UNCHECKED_CAST") val extra1 = c1["extra_info"] as Map<String, Any?>
-                assertEquals(extra1, c2["extra_info"], "extra_info drift on $id")
+                val extra1 = c1.getValue("extra_info").jsonObject
+                assertEquals(
+                    extra1,
+                    c2.getValue("extra_info").jsonObject,
+                    "extra_info drift on $id",
+                )
                 assertFalse("explain" in extra1, "extra_info must never contain explain")
                 assertFalse("analyzed" in extra1, "extra_info must never contain analyzed")
                 assertFalse(
@@ -297,14 +243,15 @@ class AndroidBenchSmokeTest {
                     AndroidCaseKind.INBOX_LEGACY_FEED_LINKS,
                     AndroidCaseKind.HOME_IN_PROGRESS_READER,
                 )) {
-                val initCase = run1.initCases.first { it["id"] == kind.id }
-                @Suppress("UNCHECKED_CAST") val diag = initCase["diagnostics"] as? Map<String, Any?>
+                val initCase =
+                    run1.initCases.first { it.getValue("id").jsonPrimitive.content == kind.id }
+                val diag = initCase["diagnostics"]?.jsonObject
                 assertEquals(
                     false,
-                    diag?.get("analyzed"),
+                    diag?.get("analyzed")?.jsonPrimitive?.booleanOrNull,
                     "Expected analyzed diagnostic on ${kind.id}",
                 )
-                val plan = diag?.get("explain") as? String
+                val plan = diag?.get("explain")?.jsonPrimitive?.takeIf { it.isString }?.content
                 assertTrue(!plan.isNullOrBlank(), "Expected EXPLAIN diagnostic for ${kind.id}")
             }
 
@@ -314,15 +261,13 @@ class AndroidBenchSmokeTest {
             assertFalse(File("${cachedDb.path}-shm").exists())
 
             val diaryIdx = run1.caseIds.indexOf(AndroidCaseKind.SEARCH_DIARY_NOTES_LIKE.id)
-            @Suppress("UNCHECKED_CAST")
-            val diaryExtra = run1.results[diaryIdx]["extra_info"] as Map<String, Any?>
-            val diaryCount = diaryExtra["result_count"] as Int
+            val diaryExtra = run1.results[diaryIdx].getValue("extra_info").jsonObject
+            val diaryCount = diaryExtra.getValue("result_count").jsonPrimitive.int
             assertTrue(diaryCount > 0, "Expected diary search matches")
 
             val inProgIdx = run1.caseIds.indexOf(AndroidCaseKind.HOME_IN_PROGRESS_READER.id)
-            @Suppress("UNCHECKED_CAST")
-            val inProgExtra = run1.results[inProgIdx]["extra_info"] as Map<String, Any?>
-            val inProgCount = inProgExtra["result_count"] as Int
+            val inProgExtra = run1.results[inProgIdx].getValue("extra_info").jsonObject
+            val inProgCount = inProgExtra.getValue("result_count").jsonPrimitive.int
             assertTrue(inProgCount > 0, "Expected in-progress entries")
         }
 
@@ -356,63 +301,25 @@ class AndroidBenchSmokeTest {
         }
     }
 
-    private data class CapturedStdio(val stdout: String, val stderr: String)
-
-    private suspend fun runWithStdio(
-        stdinText: String,
-        block: suspend () -> Unit,
-    ): CapturedStdio {
-        val origIn = System.`in`
-        val origOut = System.out
-        val origErr = System.err
-        val outBuf = ByteArrayOutputStream()
-        val errBuf = ByteArrayOutputStream()
-        System.setIn(ByteArrayInputStream(stdinText.toByteArray(StandardCharsets.UTF_8)))
-        System.setOut(PrintStream(outBuf, true, StandardCharsets.UTF_8))
-        System.setErr(PrintStream(errBuf, true, StandardCharsets.UTF_8))
-        try {
-            block()
-        } finally {
-            System.setIn(origIn)
-            System.setOut(origOut)
-            System.setErr(origErr)
-        }
-        return CapturedStdio(
-            stdout = outBuf.toString(StandardCharsets.UTF_8),
-            stderr = errBuf.toString(StandardCharsets.UTF_8),
-        )
-    }
-
-    private fun runWithStdioSync(
-        stdinText: String,
-        block: () -> Unit,
-    ): CapturedStdio {
-        val origIn = System.`in`
-        val origOut = System.out
-        val origErr = System.err
-        val outBuf = ByteArrayOutputStream()
-        val errBuf = ByteArrayOutputStream()
-        System.setIn(ByteArrayInputStream(stdinText.toByteArray(StandardCharsets.UTF_8)))
-        System.setOut(PrintStream(outBuf, true, StandardCharsets.UTF_8))
-        System.setErr(PrintStream(errBuf, true, StandardCharsets.UTF_8))
-        try {
-            block()
-        } finally {
-            System.setIn(origIn)
-            System.setOut(origOut)
-            System.setErr(origErr)
-        }
-        return CapturedStdio(
-            stdout = outBuf.toString(StandardCharsets.UTF_8),
-            stderr = errBuf.toString(StandardCharsets.UTF_8),
-        )
-    }
-
     private data class SmokePassOutput(
         val caseIds: List<String>,
-        val initCases: List<Map<String, Any?>>,
-        val results: List<Map<String, Any?>>,
+        val initCases: List<JsonObject>,
+        val results: List<JsonObject>,
     )
+
+    private fun listColdScratchDirs(tmpDir: File): Set<String> =
+        tmpDir
+            .listFiles { file ->
+                file.isDirectory && file.name.startsWith("roche-android-bench-cold-")
+            }
+            ?.mapTo(HashSet()) { it.name }
+            .orEmpty()
+
+    private fun parseJsonLines(output: String): List<JsonObject> =
+        output
+            .lines()
+            .filter { it.isNotBlank() }
+            .map { line -> Json.parseToJsonElement(line).jsonObject }
 
     private suspend fun runSmokePass(
         config: AndroidBenchConfig,
@@ -423,22 +330,40 @@ class AndroidBenchSmokeTest {
         try {
             val suite = MelSuite()
             registerAndroidCases(initCtx, suite, session)
-            val initReply = suite.buildInitReply()
-            @Suppress("UNCHECKED_CAST")
-            val initCases = initReply["cases"] as List<Map<String, Any?>>
-            val timingFd = MelTimingFd(null)
-            val results =
-                initCases.indices.map { idx ->
-                    val id = initCases[idx]["id"] as String
-                    suite.executeRun(
-                        """{"cmd":"run","idx":$idx,"id":"$id","iters":1,"phase":"smoke"}""",
-                        timingFd,
+            val selectedIds =
+                AndroidCaseKind.entries.filter { initCtx.selected(it.id) }.map { it.id }
+            val commands = buildString {
+                appendLine(
+                    buildJsonObject {
+                        put("cmd", "init")
+                        put("mode", "smoke")
+                        initCtx.filter?.let { put("filter", it) }
+                        put("jit", initCtx.jit)
+                        put("seed", initCtx.seed)
+                    }
+                )
+                selectedIds.forEachIndexed { idx, id ->
+                    appendLine(
+                        buildJsonObject {
+                            put("cmd", "run")
+                            put("idx", idx)
+                            put("id", id)
+                            put("iters", 1)
+                            put("phase", "smoke")
+                        }
                     )
                 }
+                appendLine("""{"cmd":"quit"}""")
+            }
+            val out = StringWriter()
+            suite.runSuspend(StringReader(commands), out)
+            val replies = parseJsonLines(out.toString())
+            assertEquals(selectedIds.size + 1, replies.size)
+            val initCases = replies.first().getValue("cases").jsonArray.map { it.jsonObject }
             return SmokePassOutput(
-                caseIds = initCases.map { it["id"] as String },
+                caseIds = initCases.map { it.getValue("id").jsonPrimitive.content },
                 initCases = initCases,
-                results = results,
+                results = replies.drop(1),
             )
         } finally {
             session.close()

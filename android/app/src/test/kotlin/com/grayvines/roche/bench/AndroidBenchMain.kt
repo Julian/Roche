@@ -1,7 +1,10 @@
 package com.grayvines.roche.bench
 
+import com.grayvines.melpomene.MelSuite
 import com.grayvines.roche.data.local.RocheDatabase
 import java.io.File
+import java.io.Reader
+import java.io.Writer
 import kotlin.system.exitProcess
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -102,6 +105,25 @@ private fun applyValueFlag(
     }
 
 internal suspend fun runAndroidBenchWorker(config: AndroidBenchConfig) {
+    runAndroidBenchSession(config) { runtime, setup ->
+        MelSuite.runMainSuspendWith(runtime = runtime, setup = setup)
+    }
+}
+
+internal suspend fun runAndroidBenchWorker(
+    config: AndroidBenchConfig,
+    input: Reader,
+    output: Writer,
+) {
+    runAndroidBenchSession(config) { runtime, setup ->
+        MelSuite.runSuspendWith(input = input, output = output, runtime = runtime, setup = setup)
+    }
+}
+
+private suspend fun runAndroidBenchSession(
+    config: AndroidBenchConfig,
+    driver: suspend (MelSuite.RuntimeOpts, suspend (MelSuite.InitCtx, MelSuite) -> Unit) -> Unit,
+) {
     var session: AndroidBenchSession? = null
     val runtime =
         MelSuite.RuntimeOpts(
@@ -110,7 +132,7 @@ internal suspend fun runAndroidBenchWorker(config: AndroidBenchConfig) {
             jitLoopIters = JVM_JIT_LOOP_ITERS,
         )
     try {
-        MelSuite.runMainSuspendWith(runtime = runtime) { init, suite ->
+        driver(runtime) { init, suite ->
             if (init.isList) {
                 registerAndroidCaseMetas(suite)
             } else if (AndroidCaseKind.entries.any { init.selected(it.id) }) {
@@ -202,7 +224,11 @@ internal fun registerAndroidCases(
                     measureContentionWindow(runCtx, ctx.db, ctx.handles)
                 }
             else ->
-                suite.caseTimed(kind.id, opts) { runCtx -> measureAndroidCase(runCtx, ctx, kind) }
+                suite.caseTimed(kind.id, opts) { runCtx ->
+                    runCtx.measureThen(finish = { it.toRunOut(ctx.handles) }) {
+                        executeCaseOnce(ctx, kind)
+                    }
+                }
         }
     }
 }
