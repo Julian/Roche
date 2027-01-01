@@ -307,6 +307,18 @@ class PodcastPlaybackOrchestrator(
         )
     }
 
+    suspend fun syncActiveSourceIfChanged(
+        playerController: PodcastPlayerController,
+        entryId: String,
+        preloadedEntry: InboxEntry? = null,
+    ): Boolean =
+        syncActiveSourceIfChangedInternal(
+            repository = repository,
+            playerController = playerController,
+            entryId = entryId,
+            preloadedEntry = preloadedEntry,
+        )
+
     suspend fun syncActivePlayerQueueState(playerController: PodcastPlayerController) {
         if (playerController.state.value.currentEntryId == null) return
         val currentSettings = settingsRepository.settings.first()
@@ -334,6 +346,17 @@ class PodcastPlaybackOrchestrator(
                 .playbackAudio(currentEntryIdFlow)
                 .map { Triple(it.entries, it.feeds, it.audioQueueEntryIds) }
                 .distinctUntilChanged()
+        val cachedSourceTracker = ActiveEntryCacheTracker()
+        val sourceSyncSignalFlow =
+            combine(
+                    playerController.state
+                        .map { it.currentEntryId to it.isBuffering }
+                        .distinctUntilChanged(),
+                    playerController.backendSuppressedFlow,
+                ) { (entryId, isBuffering), isSuppressed ->
+                    Triple(entryId, isBuffering, isSuppressed)
+                }
+                .distinctUntilChanged()
         return scope.launch {
             launch {
                 currentEntryIdFlow.collectLatest { entryId ->
@@ -357,9 +380,9 @@ class PodcastPlaybackOrchestrator(
                             )
                         }
                         .distinctUntilChanged(),
-                    currentEntryIdFlow,
-                ) { snapshotTriple, settingsTriple, currentEntryId ->
-                    Triple(snapshotTriple, settingsTriple, currentEntryId)
+                    sourceSyncSignalFlow,
+                ) { snapshotTriple, settingsTriple, signalTriple ->
+                    Triple(snapshotTriple, settingsTriple, signalTriple.first)
                 }
                 .collect { (snapshotTriple, settingsTriple, currentEntryId) ->
                     handleBackgroundAudioSnapshot(
@@ -367,6 +390,7 @@ class PodcastPlaybackOrchestrator(
                         snapshotTriple = snapshotTriple,
                         settingsTriple = settingsTriple,
                         currentEntryId = currentEntryId,
+                        cachedSourceTracker = cachedSourceTracker,
                     )
                 }
         }
@@ -377,6 +401,7 @@ class PodcastPlaybackOrchestrator(
         snapshotTriple: Triple<List<InboxEntry>, List<FeedItem>, List<String>>,
         settingsTriple: Triple<Boolean, Boolean, VolumeBoost>,
         currentEntryId: String?,
+        cachedSourceTracker: ActiveEntryCacheTracker,
     ) {
         val (entries, feeds, queueIds) = snapshotTriple
         syncPlayerFromLatestSettings(
@@ -405,6 +430,17 @@ class PodcastPlaybackOrchestrator(
             }
             val activeEntry = dbEntry ?: entries.firstOrNull { it.id == currentEntryId }
             activeEntry?.let(playerController::refreshChaptersFromEntry)
+            if (activeEntry != null) {
+                reconcileActiveCacheSource(
+                    repository = repository,
+                    playerController = playerController,
+                    entryId = currentEntryId,
+                    activeEntry = activeEntry,
+                    cachedSourceTracker = cachedSourceTracker,
+                )
+            }
+        } else {
+            cachedSourceTracker.clear()
         }
     }
 
@@ -414,6 +450,12 @@ class PodcastPlaybackOrchestrator(
     ) {
         val skippedOutroSecs = playerController.consumeLastSkippedOutroSecs()
         val pauseForSleepTimer = playerController.consumePauseAfterCompletion()
+        val preRemovalQueueIds =
+            if (!pauseForSleepTimer) {
+                projectQueueWithPendingRotations(repository.audioQueue.getQueueEntryIds())
+            } else {
+                emptyList()
+            }
         repository.inbox.updateReadProgress(
             itemId = completedEntryId,
             progress = 1.0,
@@ -429,20 +471,46 @@ class PodcastPlaybackOrchestrator(
                 PodcastPlayerController.SLEEP_TIMER_END_OF_EPISODE_MESSAGE
             )
         } else {
+            val nextAudio =
+                resolveNextQueuedAudioEntryAfterRemoval(
+                    completedEntryId = completedEntryId,
+                    preRemovalQueueIds = preRemovalQueueIds,
+                )
             advanceOrFinishAfterCompletion(
                 playerController = playerController,
-                completedEntryId = completedEntryId,
+                nextAudio = nextAudio,
                 skippedOutroSecs = skippedOutroSecs,
             )
         }
     }
 
+    private suspend fun resolveNextQueuedAudioEntryAfterRemoval(
+        completedEntryId: String,
+        preRemovalQueueIds: List<String>,
+    ): InboxEntry? {
+        val postRemovalQueueIds =
+            projectQueueWithPendingRotations(repository.audioQueue.getQueueEntryIds())
+        val effectiveQueueIds =
+            mergePreAndPostRemovalQueueOrder(
+                completedEntryId = completedEntryId,
+                preRemovalQueueIds = preRemovalQueueIds,
+                postRemovalQueueIds = postRemovalQueueIds,
+            )
+        val candidateIds = effectiveQueueIds.filterNot { it == completedEntryId }
+        if (candidateIds.isEmpty()) return null
+        val entries = repository.inbox.loadInboxEntriesByIds(candidateIds)
+        return findNextQueuedAudioEntry(
+            entries,
+            effectiveQueueIds,
+            excludeEntryId = completedEntryId,
+        )
+    }
+
     private suspend fun advanceOrFinishAfterCompletion(
         playerController: PodcastPlayerController,
-        completedEntryId: String,
+        nextAudio: InboxEntry?,
         skippedOutroSecs: Int?,
     ) {
-        val nextAudio = resolveNextQueuedAudioEntry(excludeEntryId = completedEntryId)
         if (nextAudio != null) {
             val cleanNextTitle = stripInlineMathDelimiters(nextAudio.title)
             val upNextMessage =
@@ -552,38 +620,14 @@ class PodcastPlaybackOrchestrator(
         playerController: PodcastPlayerController,
         speed: Float,
         applyToCurrentPodcast: Boolean?,
-    ) {
-        val clamped = clampPlaybackSpeed(speed)
-        val currentEntryId = playerController.state.value.currentEntryId
-        val activeEntry = currentEntryId?.let { repository.inbox.loadInboxEntry(it) }
-        val isMusic =
-            activeEntry?.let {
-                AudioMediaCategory.fromEntryKind(it.entryKind) == AudioMediaCategory.MUSIC
-            } ?: (playerController.state.value.mediaCategory == AudioMediaCategory.MUSIC)
-        when {
-            isMusic && applyToCurrentPodcast == false -> {
-                settingsRepository.update { it.copy(defaultPlaybackSpeed = clamped) }
-            }
-            isMusic -> {
-                playerController.setPlaybackSpeed(clamped)
-            }
-            else -> {
-                playerController.setPlaybackSpeed(clamped)
-                val activeFeed =
-                    activeEntry?.feedId?.let { repository.feeds.loadFeedPlaybackTarget(it) }
-                val rememberForFeed =
-                    applyToCurrentPodcast ?: (activeFeed?.customPlaybackSpeed != null)
-                if (rememberForFeed && activeFeed != null) {
-                    repository.feeds.setFeedPlaybackSpeed(
-                        feedId = activeFeed.feedId,
-                        speed = clamped,
-                    )
-                } else {
-                    settingsRepository.update { it.copy(defaultPlaybackSpeed = clamped) }
-                }
-            }
-        }
-    }
+    ) =
+        performSetPlaybackSpeedInternal(
+            repository = repository,
+            settingsRepository = settingsRepository,
+            playerController = playerController,
+            speed = speed,
+            applyToCurrentPodcast = applyToCurrentPodcast,
+        )
 }
 
 internal fun createManagedPlayerController(
@@ -599,6 +643,7 @@ internal fun createManagedPlayerController(
         ),
     playerBackend: AudioPlayerBackend = NoOpAudioPlayerBackend(),
     clockMs: () -> Long = System::currentTimeMillis,
+    monotonicClockMs: () -> Long = { System.nanoTime() / NANOS_PER_MILLISECOND },
     observerScope: CoroutineScope? = null,
 ): PodcastPlayerController =
     PodcastPlayerController(
@@ -623,6 +668,7 @@ internal fun createManagedPlayerController(
             isEntryDownloading = repository.inbox::isOfflineDownloadInFlight,
             sessionPersistence = sessionPersistence,
             clockMs = clockMs,
+            monotonicClockMs = monotonicClockMs,
         )
         .also { controller ->
             if (observerScope != null) {
@@ -785,3 +831,196 @@ private fun applySyncedTrimSettings(
 }
 
 private const val REMOTE_PROGRESS_SYNC_INTERVAL_MS = 30_000L
+private const val NANOS_PER_MILLISECOND = 1_000_000L
+
+internal enum class ActiveSourceSyncResult {
+    RELOADED,
+    UP_TO_DATE,
+    DEFERRED,
+}
+
+internal suspend fun syncActiveSourceIfChangedInternal(
+    repository: RocheRepository,
+    playerController: PodcastPlayerController,
+    entryId: String,
+    preloadedEntry: InboxEntry?,
+): Boolean =
+    syncActiveSourceIfChangedWithOutcome(
+        repository = repository,
+        playerController = playerController,
+        entryId = entryId,
+        preloadedEntry = preloadedEntry,
+    ) == ActiveSourceSyncResult.RELOADED
+
+private fun isTransientlyBlockedForSourceSync(
+    state: PodcastPlayerState,
+    playerController: PodcastPlayerController,
+): Boolean =
+    state.isBuffering ||
+        playerController.needsBackendLoad ||
+        playerController.isRemotePlaybackActive
+
+internal suspend fun syncActiveSourceIfChangedWithOutcome(
+    repository: RocheRepository,
+    playerController: PodcastPlayerController,
+    entryId: String,
+    preloadedEntry: InboxEntry?,
+): ActiveSourceSyncResult {
+    val state = playerController.state.value
+    if (state.currentEntryId != entryId) return ActiveSourceSyncResult.UP_TO_DATE
+    if (isTransientlyBlockedForSourceSync(state, playerController)) {
+        return ActiveSourceSyncResult.DEFERRED
+    }
+    val entry =
+        preloadedEntry
+            ?: repository.inbox.loadInboxEntry(entryId)
+            ?: return ActiveSourceSyncResult.UP_TO_DATE
+    val latestSource =
+        withContext(repository.dispatchers.io) {
+            repository.inbox.resolveAudioPlaybackSource(entry)
+        }
+    val currentSource = playerController.activeSourceUriOrPath.trim()
+    val normalizedLatest = latestSource.trim()
+    if (!isRestorableAudioSource(normalizedLatest) || normalizedLatest == currentSource) {
+        return ActiveSourceSyncResult.UP_TO_DATE
+    }
+    val localSourceDeleted =
+        isLocalAudioSource(currentSource) && !isLocalAudioSource(normalizedLatest)
+    return if (playerController.isBackendSuppressed && !localSourceDeleted) {
+        ActiveSourceSyncResult.DEFERRED
+    } else {
+        executeActiveSourceReload(repository, playerController, entry, normalizedLatest)
+    }
+}
+
+private suspend fun executeActiveSourceReload(
+    repository: RocheRepository,
+    playerController: PodcastPlayerController,
+    entry: InboxEntry,
+    normalizedLatest: String,
+): ActiveSourceSyncResult {
+    val reloaded =
+        playerController.reloadActiveSourceIfChanged(
+            entryId = entry.id,
+            sourceUriOrPath = normalizedLatest,
+            remoteAudioUrl = repository.inbox.resolveRemoteAudioUrl(entry),
+        )
+    if (reloaded) return ActiveSourceSyncResult.RELOADED
+    val latestState = playerController.state.value
+    val stillBlocked =
+        latestState.currentEntryId == entry.id &&
+            isTransientlyBlockedForSourceSync(latestState, playerController)
+    return if (stillBlocked) ActiveSourceSyncResult.DEFERRED else ActiveSourceSyncResult.UP_TO_DATE
+}
+
+internal suspend fun reconcileActiveCacheSource(
+    repository: RocheRepository,
+    playerController: PodcastPlayerController,
+    entryId: String,
+    activeEntry: InboxEntry,
+    cachedSourceTracker: ActiveEntryCacheTracker,
+) {
+    val activeSourceIsLocal = isLocalAudioSource(playerController.activeSourceUriOrPath)
+    if (
+        cachedSourceTracker.needsSyncCheck(
+            entryId = entryId,
+            isCachedOffline = activeEntry.isCachedOffline,
+            activeSourceIsLocal = activeSourceIsLocal,
+        )
+    ) {
+        val result =
+            syncActiveSourceIfChangedWithOutcome(
+                repository = repository,
+                playerController = playerController,
+                entryId = entryId,
+                preloadedEntry = activeEntry,
+            )
+        if (result != ActiveSourceSyncResult.DEFERRED) {
+            cachedSourceTracker.markChecked(entryId, activeEntry.isCachedOffline)
+        }
+    } else if (!cachedSourceTracker.isTracking(entryId)) {
+        cachedSourceTracker.markChecked(entryId, activeEntry.isCachedOffline)
+    }
+}
+
+internal suspend fun performSetPlaybackSpeedInternal(
+    repository: RocheRepository,
+    settingsRepository: SettingsRepository,
+    playerController: PodcastPlayerController,
+    speed: Float,
+    applyToCurrentPodcast: Boolean?,
+) {
+    val clamped = clampPlaybackSpeed(speed)
+    val currentEntryId = playerController.state.value.currentEntryId
+    val activeEntry = currentEntryId?.let { repository.inbox.loadInboxEntry(it) }
+    val isMusic =
+        activeEntry?.let {
+            AudioMediaCategory.fromEntryKind(it.entryKind) == AudioMediaCategory.MUSIC
+        } ?: (playerController.state.value.mediaCategory == AudioMediaCategory.MUSIC)
+    when {
+        isMusic && applyToCurrentPodcast == false -> {
+            settingsRepository.update { it.copy(defaultPlaybackSpeed = clamped) }
+        }
+        isMusic -> {
+            playerController.setPlaybackSpeed(clamped)
+        }
+        else -> {
+            val activeFeed =
+                activeEntry?.feedId?.let { repository.feeds.loadFeedPlaybackTarget(it) }
+            if (applyToCurrentPodcast == false && activeFeed?.customPlaybackSpeed != null) {
+                settingsRepository.update { it.copy(defaultPlaybackSpeed = clamped) }
+                return
+            }
+            playerController.setPlaybackSpeed(clamped)
+            val rememberForFeed = applyToCurrentPodcast ?: (activeFeed?.customPlaybackSpeed != null)
+            if (rememberForFeed && activeFeed != null) {
+                repository.feeds.setFeedPlaybackSpeed(
+                    feedId = activeFeed.feedId,
+                    speed = clamped,
+                )
+            } else {
+                settingsRepository.update { it.copy(defaultPlaybackSpeed = clamped) }
+            }
+        }
+    }
+}
+
+internal class ActiveEntryCacheTracker {
+    private var checkedEntryId: String? = null
+    private var checkedIsCached: Boolean? = null
+
+    fun isTracking(entryId: String): Boolean = checkedEntryId == entryId
+
+    fun needsSyncCheck(
+        entryId: String,
+        isCachedOffline: Boolean,
+        activeSourceIsLocal: Boolean,
+    ): Boolean =
+        if (checkedEntryId != entryId) {
+            isCachedOffline != activeSourceIsLocal
+        } else {
+            checkedIsCached != isCachedOffline
+        }
+
+    fun markChecked(entryId: String, isCachedOffline: Boolean) {
+        checkedEntryId = entryId
+        checkedIsCached = isCachedOffline
+    }
+
+    fun clear() {
+        checkedEntryId = null
+        checkedIsCached = null
+    }
+}
+
+internal fun mergePreAndPostRemovalQueueOrder(
+    completedEntryId: String,
+    preRemovalQueueIds: List<String>,
+    postRemovalQueueIds: List<String>,
+): List<String> {
+    if (completedEntryId !in preRemovalQueueIds) return postRemovalQueueIds
+    val postSet = postRemovalQueueIds.toHashSet()
+    val retained = preRemovalQueueIds.filter { it == completedEntryId || it in postSet }
+    val retainedSet = retained.toHashSet()
+    return retained + postRemovalQueueIds.filterNot { it in retainedSet }
+}

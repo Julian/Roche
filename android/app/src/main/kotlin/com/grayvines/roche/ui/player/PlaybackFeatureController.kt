@@ -225,7 +225,7 @@ internal class PlaybackFeatureController(
     private suspend fun performTogglePlayPause() {
         val current = playerController.state.value
         val entryId = current.currentEntryId
-        if (entryId != null && !current.isPlaying) {
+        if (entryId != null && !current.isPlaying && !playerController.isBackendSuppressed) {
             if (playerController.needsBackendLoad) {
                 val remoteMedia = activeCastRemoteMediaOrNull()
                 if (

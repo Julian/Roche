@@ -1,7 +1,9 @@
 import { tick } from 'svelte';
 import { apiErrorMessage } from '../api/client';
 import { endpoints } from '../api/endpoints';
+import { audioQueue } from '../stores/audioQueue.svelte';
 import { confirmDialog } from '../stores/confirm.svelte';
+import { player } from '../stores/player.svelte';
 import { refresh } from '../stores/refresh.svelte';
 import { toast } from '../stores/toast.svelte';
 import {
@@ -112,6 +114,24 @@ export class HomeBatchDismissController {
         buildBatchDismissCommitPayload(scope, preview.archived_ids),
       );
 
+      const archivedIds = res.archived_ids;
+      let shouldRefreshAudioQueue = false;
+      if (archivedIds.length > 0) {
+        player.stopIfMatches(archivedIds);
+        const hadQueuedItems = audioQueue.loaded && audioQueue.items.length > 0;
+        let prunedAnyQueued = false;
+        for (const id of archivedIds) {
+          if (audioQueue.has(id)) {
+            audioQueue.pruneLocal(id);
+            prunedAnyQueued = true;
+          }
+        }
+        shouldRefreshAudioQueue = prunedAnyQueued || hadQueuedItems;
+        if (shouldRefreshAudioQueue) {
+          void audioQueue.load(true);
+        }
+      }
+
       if (this.#host.isDestroyed()) {
         void refresh.syncUnread();
         refresh.invalidateData();
@@ -127,7 +147,6 @@ export class HomeBatchDismissController {
         return;
       }
 
-      const archivedIds = res.archived_ids;
       const remainingCount = preview.remaining_count;
       toast.show(formatBatchDismissedToast(res.archived_count, remainingCount), {
         durationMs: BATCH_DISMISS_UNDO_DURATION_MS,
@@ -142,6 +161,9 @@ export class HomeBatchDismissController {
                   const restored = await endpoints.items.restoreBatch({
                     item_ids: archivedIds,
                   });
+                  if (shouldRefreshAudioQueue || audioQueue.loaded) {
+                    void audioQueue.load(true);
+                  }
                   if (!this.#host.isDestroyed()) {
                     await this.#host.reloadAfterMutation();
                   } else {

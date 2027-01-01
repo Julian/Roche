@@ -16,12 +16,19 @@ internal fun findNextQueuedAudioEntry(
     entriesById: Map<String, InboxEntry>,
     queueItemIds: List<String>,
     excludeEntryId: String?,
-): InboxEntry? =
-    queueItemIds
-        .asSequence()
-        .filter { it != excludeEntryId }
+): InboxEntry? {
+    if (queueItemIds.isEmpty()) return null
+    val idx = excludeEntryId?.let { queueItemIds.indexOf(it) } ?: -1
+    val orderedIds =
+        if (idx >= 0) {
+            queueItemIds.drop(idx + 1).asSequence() + queueItemIds.take(idx).asSequence()
+        } else {
+            queueItemIds.asSequence().filter { it != excludeEntryId }
+        }
+    return orderedIds
         .mapNotNull { entriesById[it] }
         .firstOrNull { !it.isArchived && !it.isFinished && it.isPlayableAudio }
+}
 
 internal fun hasNextQueuedAudio(
     entries: List<InboxEntry>,

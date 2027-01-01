@@ -417,7 +417,13 @@ internal class MainInboxReaderDelegate(
                 readerFeature.applyReaderContentIfActive(entryId, content)
             }
         }
-        return host.repository.inbox.loadInboxEntry(entryId) ?: fallbackEntry
+        val refreshed = host.repository.inbox.loadInboxEntry(entryId)
+        host.playbackOrchestrator.syncActiveSourceIfChanged(
+            playerController = host.playerController,
+            entryId = entryId,
+            preloadedEntry = refreshed,
+        )
+        return refreshed ?: fallbackEntry
     }
 
     private fun showRemovedOfflineUndo(entryId: String, entry: InboxEntry?) {
@@ -976,6 +982,10 @@ private suspend fun restoreOfflineCache(host: MainViewModel, entryId: String) {
     val outcome = host.repository.inbox.cacheEntryOfflineDetailed(entryId)
     host.refreshOfflineSizes()
     if (outcome.isCached) {
+        host.playbackOrchestrator.syncActiveSourceIfChanged(
+            playerController = host.playerController,
+            entryId = entryId,
+        )
         host.showStatusMessage("Restored local offline copy")
     } else if (!outcome.wasCancelled) {
         val reasonSuffix =

@@ -415,6 +415,7 @@ internal constructor(
 
     private fun observeRemovedActiveReader() {
         viewModelScope.launch { observeRemovedActiveReaderNarrow(this@MainViewModel) }
+        viewModelScope.launch { observeRemovedActivePlayerNarrow(this@MainViewModel) }
         viewModelScope.launch { observeRemovedScopedFeedNarrow(this@MainViewModel) }
         viewModelScope.launch { observeRemovedFeedContextModalNarrow(this@MainViewModel) }
         viewModelScope.launch { observeCatalogDetailLifecycleNarrow(this@MainViewModel) }

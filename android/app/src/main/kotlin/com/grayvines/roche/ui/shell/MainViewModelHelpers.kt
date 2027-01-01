@@ -687,6 +687,31 @@ internal suspend fun observeRemovedActiveReaderNarrow(host: MainViewModel) {
         }
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
+internal suspend fun observeRemovedActivePlayerNarrow(host: MainViewModel) {
+    host.playerController.state
+        .map { it.currentEntryId }
+        .distinctUntilChanged()
+        .flatMapLatest { activeEntryId ->
+            if (activeEntryId == null) {
+                emptyFlow()
+            } else {
+                host.repository.domainStreams.liveEntryExistenceStamp.conflate().map {
+                    activeEntryId to host.repository.inbox.isLiveReaderEntry(activeEntryId)
+                }
+            }
+        }
+        .collect { (activeEntryId, stillExists) ->
+            if (!stillExists && host.playerController.state.value.currentEntryId == activeEntryId) {
+                host.playerController.stopAndClear()
+                if (host.navController.current().isPlayerFullscreenOpen) {
+                    host.navController.closeFullscreenPlayer()
+                }
+                host.updateActiveModal { it.clearIfPlayerSheet() }
+            }
+        }
+}
+
 private const val FEED_REMOVED_REMOTELY_MESSAGE = "Feed was removed on another device"
 
 @OptIn(ExperimentalCoroutinesApi::class)

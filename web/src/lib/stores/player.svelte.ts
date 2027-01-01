@@ -8,11 +8,7 @@ import {
 } from '../api/types';
 import { chromecast } from '../cast/chromecast.svelte';
 import { clampExcerpt } from '../utils/format';
-import {
-  clampPlaybackSpeed,
-  formatSpeedDisplay,
-  isInsideSkipEndingZone,
-} from '../utils/playbackTrim';
+import { clampPlaybackSpeed, formatSpeedDisplay } from '../utils/playbackTrim';
 import { computePlaybackFraction, ProgressReporter } from '../utils/progressReporter';
 import {
   resolvePreferredItemThumbnail,
@@ -697,6 +693,25 @@ class AudioPlayerStore {
     }
   }
 
+  stopIfMatches(ids: string | Iterable<string>): boolean {
+    const activeId = this.track?.itemId;
+    if (!activeId) return false;
+    if (typeof ids === 'string') {
+      if (activeId !== ids) return false;
+    } else {
+      let matched = false;
+      for (const id of ids) {
+        if (id === activeId) {
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) return false;
+    }
+    this.close({ flush: false });
+    return true;
+  }
+
   close(opts?: { flush?: boolean }): void {
     if (this.track && opts?.flush !== false) {
       this.flushProgress(true);
@@ -743,11 +758,11 @@ class AudioPlayerStore {
     if (action.kind === 'seek') {
       this.#audioEl.currentTime = action.targetSec;
       this.track.currentTime = action.targetSec;
-      if (
-        isInsideSkipEndingZone(action.targetSec, this.#audioEl.duration, this.activeSkipEndingSecs)
-      ) {
-        this.#seek.bypassSkipEnding();
-      }
+      this.#seek.updateSkipEndingBypass(
+        action.targetSec,
+        this.#audioEl.duration,
+        this.activeSkipEndingSecs,
+      );
     } else if (action.kind === 'intro') {
       this.#applyInternalIntroSeek(action.targetSec);
     } else if (action.kind === 'intro_noop') {

@@ -3,6 +3,7 @@ import { api, ApiError } from '../api/client';
 import type { Item } from '../api/types';
 import { audioQueue } from '../stores/audioQueue.svelte';
 import { confirmDialog } from '../stores/confirm.svelte';
+import { player } from '../stores/player.svelte';
 import { toast } from '../stores/toast.svelte';
 import {
   dismissItem,
@@ -252,5 +253,21 @@ describe('itemActions helpers', () => {
     postSpy.mockRejectedValueOnce(new Error('network down'));
     expect(await unfinishItem(SAMPLE_ITEM)).toBe(false);
     expect(toastSpy).toHaveBeenLastCalledWith('Unable to mark item unfinished.', { isError: true });
+  });
+
+  it('stops active playback when dismissing or finishing the playing episode (including linked finish target)', async () => {
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({});
+    vi.spyOn(audioQueue, 'pruneLocal').mockImplementation(() => {});
+    vi.spyOn(audioQueue, 'load').mockResolvedValue(undefined);
+    vi.spyOn(toast, 'show').mockReturnValue(1);
+    const stopSpy = vi.spyOn(player, 'stopIfMatches').mockReturnValue(true);
+
+    expect(await dismissItem(SAMPLE_ITEM)).toBe(true);
+    expect(stopSpy).toHaveBeenCalledWith('item-1');
+
+    stopSpy.mockClear();
+    postSpy.mockResolvedValueOnce({ rank_slug: 'podcast_episodes', rank_entry_id: 'pod-1' });
+    expect(await finishItem({ ...SAMPLE_ITEM, id: 'yt-1', has_linked_audio: true })).toBe(true);
+    expect(stopSpy).toHaveBeenCalledWith(['yt-1', 'pod-1']);
   });
 });

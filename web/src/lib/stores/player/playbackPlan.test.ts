@@ -200,4 +200,84 @@ describe('player playbackPlan helpers', () => {
     // Subsequent play events do not re-trigger intro skip
     expect(ctrl.resolveLateHydratedIntro(45, 0.1, 600)).toBeNull();
   });
+
+  it('corrects resumed seek target when real loadedmetadata duration drifts from RSS estimate (DAI)', () => {
+    const ctrl = new PlaybackSeekController();
+    // RSS says 30:00 (1800s), saved progress 0.50 -> initial preview is 900s
+    const { startSec } = ctrl.planNewTrack({
+      explicitStartSec: null,
+      progress: 0.5,
+      estDuration: 1800,
+      skipIntroSecs: 0,
+      skipEndingSecs: 60,
+    });
+    expect(startSec).toBe(900);
+
+    // Real audio duration is 42:00 (2520s) -> corrects target to 0.50 * 2520 = 1260s
+    expect(ctrl.resolveLocalLoadedMetadata(2520)).toEqual({
+      kind: 'seek',
+      targetSec: 1260,
+      clearFreshStart: true,
+    });
+
+    // Within 2s tolerance keeps planned seek time untouched
+    ctrl.planNewTrack({
+      explicitStartSec: null,
+      progress: 0.5,
+      estDuration: 1800,
+      skipIntroSecs: 0,
+      skipEndingSecs: 60,
+    });
+    expect(ctrl.resolveLocalLoadedMetadata(1801)).toEqual({
+      kind: 'seek',
+      targetSec: 900,
+      clearFreshStart: true,
+    });
+
+    // Explicit user seek before loadedmetadata clears duration correction
+    ctrl.planNewTrack({
+      explicitStartSec: null,
+      progress: 0.5,
+      estDuration: 1800,
+      skipIntroSecs: 0,
+      skipEndingSecs: 60,
+    });
+    ctrl.onUserSeek(400, 1800, 60);
+    expect(ctrl.resolveLocalLoadedMetadata(2520)).toEqual({ kind: 'none' });
+
+    // Restored snapshot preserves exact ms without applying fractional duration correction
+    ctrl.resetForRestore(900, 1800, 60);
+    expect(ctrl.resolveLocalLoadedMetadata(2520)).toEqual({
+      kind: 'seek',
+      targetSec: 900,
+      clearFreshStart: true,
+    });
+  });
+
+  it('corrects resumed Chromecast seek target when Cast reports real DAI duration', () => {
+    const ctrl = new PlaybackSeekController();
+    ctrl.planNewTrack({
+      explicitStartSec: null,
+      progress: 0.5,
+      estDuration: 1800,
+      skipIntroSecs: 0,
+      skipEndingSecs: 60,
+      isCasting: true,
+    });
+
+    // Fallback RSS duration (reportedDurationSecs null) must NOT consume correction
+    expect(ctrl.resolveCastUpdate(900, 1800, null)).toEqual({ kind: 'none' });
+
+    // Real Chromecast duration (2520s) arrives -> corrects to 0.50 * 2520 = 1260s
+    expect(ctrl.resolveCastUpdate(902, 2520, 2520)).toEqual({
+      kind: 'seek',
+      targetSec: 1260,
+      clearSkipIntro: false,
+      clearFraction: true,
+    });
+    expect(ctrl.shouldTriggerOutro(2470, 2520, 60)).toBe(true);
+
+    // Subsequent Cast timeupdate does not re-seek
+    expect(ctrl.resolveCastUpdate(1265, 2520, 2520)).toEqual({ kind: 'none' });
+  });
 });

@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api/client';
 import { endpoints } from '../api/endpoints';
+import { audioQueue } from '../stores/audioQueue.svelte';
 import { confirmDialog } from '../stores/confirm.svelte';
+import { player } from '../stores/player.svelte';
 import { refresh } from '../stores/refresh.svelte';
 import { toast } from '../stores/toast.svelte';
 import { HomeBatchDismissController } from './homeBatchDismiss.svelte';
@@ -228,5 +230,91 @@ describe('HomeBatchDismissController', () => {
     expect(toast.items.at(-1)).toMatchObject({ message: 'Server busy', isError: true });
     expect(triggerEl.focus).toHaveBeenCalledTimes(1);
     expect(ctrl.busy).toBe(false);
+  });
+
+  it('stops active playback and prunes/refreshes audioQueue when batch-dismissing queued or playing episodes', async () => {
+    const reloadAfterMutation = vi.fn().mockResolvedValue(undefined);
+    const ctrl = new HomeBatchDismissController({
+      getFilterKey: () => 'new||||',
+      isDestroyed: () => false,
+      getFallbackFocusEl: () => null,
+      reloadAfterMutation,
+      afterUpdate: async () => {},
+    });
+
+    const stopSpy = vi.spyOn(player, 'stopIfMatches').mockReturnValue(true);
+    vi.spyOn(audioQueue, 'has').mockImplementation((id) => id === 'ep-a');
+    const pruneSpy = vi.spyOn(audioQueue, 'pruneLocal').mockImplementation(() => {});
+    const loadQueueSpy = vi.spyOn(audioQueue, 'load').mockResolvedValue(undefined);
+
+    vi.spyOn(endpoints.items, 'dismissBatch')
+      .mockResolvedValueOnce({
+        archived_count: 2,
+        archived_ids: ['ep-a', 'ep-b'],
+        protected_count: 0,
+        remaining_count: 0,
+      })
+      .mockResolvedValueOnce({
+        archived_count: 2,
+        archived_ids: ['ep-a', 'ep-b'],
+        protected_count: 0,
+        remaining_count: 0,
+      });
+    vi.spyOn(confirmDialog, 'ask').mockResolvedValueOnce(true);
+    vi.spyOn(endpoints.items, 'restoreBatch').mockResolvedValueOnce({ restored_count: 2 });
+
+    await ctrl.run({ kind: 'inbox', olderThanDays: 7 }, null);
+
+    expect(stopSpy).toHaveBeenCalledWith(['ep-a', 'ep-b']);
+    expect(pruneSpy).toHaveBeenCalledWith('ep-a');
+    expect(pruneSpy).not.toHaveBeenCalledWith('ep-b');
+    expect(loadQueueSpy).toHaveBeenCalledWith(true);
+
+    // Undo refreshes audioQueue as well
+    loadQueueSpy.mockClear();
+    const undoToast = toast.items.at(-1);
+    await undoToast!.onUndo!();
+    expect(loadQueueSpy).toHaveBeenCalledWith(true);
+  });
+
+  it('refreshes audioQueue on Undo when audioQueue was loaded after the batch dismiss', async () => {
+    const reloadAfterMutation = vi.fn().mockResolvedValue(undefined);
+    const ctrl = new HomeBatchDismissController({
+      getFilterKey: () => 'new||||',
+      isDestroyed: () => false,
+      getFallbackFocusEl: () => null,
+      reloadAfterMutation,
+      afterUpdate: async () => {},
+    });
+
+    audioQueue.reset();
+    vi.spyOn(player, 'stopIfMatches').mockReturnValue(false);
+    const loadQueueSpy = vi.spyOn(audioQueue, 'load').mockResolvedValue(undefined);
+
+    vi.spyOn(endpoints.items, 'dismissBatch')
+      .mockResolvedValueOnce({
+        archived_count: 1,
+        archived_ids: ['ep-late-q'],
+        protected_count: 0,
+        remaining_count: 0,
+      })
+      .mockResolvedValueOnce({
+        archived_count: 1,
+        archived_ids: ['ep-late-q'],
+        protected_count: 0,
+        remaining_count: 0,
+      });
+    vi.spyOn(confirmDialog, 'ask').mockResolvedValueOnce(true);
+    vi.spyOn(endpoints.items, 'restoreBatch').mockResolvedValueOnce({ restored_count: 1 });
+
+    await ctrl.run({ kind: 'inbox', olderThanDays: 7 }, null);
+    expect(loadQueueSpy).not.toHaveBeenCalled();
+
+    // User opens Up Next drawer after batch dismiss, then clicks Undo
+    audioQueue.loaded = true;
+    const undoToast = toast.items.at(-1);
+    await undoToast!.onUndo!();
+    expect(loadQueueSpy).toHaveBeenCalledWith(true);
+    audioQueue.reset();
   });
 });

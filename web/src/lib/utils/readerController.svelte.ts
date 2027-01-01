@@ -505,7 +505,10 @@ export class ReaderController {
       } else {
         const isVideo = this.meta.isVideo;
         const res = await endpoints.items.finish(targetItemId, {});
-        this.#pruneAudioQueueForGroup(targetItemId);
+        const groupIds = this.#collectGroupEntryIds(targetItemId);
+        if (res.rank_entry_id) groupIds.add(res.rank_entry_id);
+        player.stopIfMatches(groupIds);
+        this.#pruneAudioQueueForGroup(targetItemId, groupIds);
         if (this.#readerFetch.destroyed || !this.data || this.data.detail.id !== targetItemId) {
           return;
         }
@@ -560,7 +563,9 @@ export class ReaderController {
         const snapReturnTo = this.returnTo;
         const snapEdition = this.#editionParam;
         await endpoints.items.dismiss(targetItemId);
-        this.#pruneAudioQueueForGroup(targetItemId);
+        const groupIds = this.#collectGroupEntryIds(targetItemId);
+        player.stopIfMatches(groupIds);
+        this.#pruneAudioQueueForGroup(targetItemId, groupIds);
         if (!this.#readerFetch.destroyed && this.data?.detail.id === targetItemId) {
           router.navigate(snapReturnTo);
         }
@@ -585,13 +590,18 @@ export class ReaderController {
     }
   };
 
-  #pruneAudioQueueForGroup(primaryId: string): void {
+  #collectGroupEntryIds(primaryId: string): Set<string> {
     const ids = new Set<string>([primaryId]);
     if (this.meta.audioEntryId) ids.add(this.meta.audioEntryId);
     if (this.meta.videoEntryId) ids.add(this.meta.videoEntryId);
     for (const src of this.meta.linkedSources) {
       if (src.entry_id) ids.add(src.entry_id);
     }
+    return ids;
+  }
+
+  #pruneAudioQueueForGroup(primaryId: string, precomputedIds?: Set<string>): void {
+    const ids = precomputedIds ?? this.#collectGroupEntryIds(primaryId);
     for (const id of ids) {
       audioQueue.pruneLocal(id);
     }

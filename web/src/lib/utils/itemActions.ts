@@ -3,6 +3,7 @@ import { endpoints } from '../api/endpoints';
 import type { Item } from '../api/types';
 import { audioQueue } from '../stores/audioQueue.svelte';
 import { confirmDialog } from '../stores/confirm.svelte';
+import { player } from '../stores/player.svelte';
 import { toast } from '../stores/toast.svelte';
 import { clampExcerpt } from './format';
 import type { FinishedRowTarget } from './queueState';
@@ -92,6 +93,7 @@ export async function dismissItem(
   try {
     const shortTitle = clampExcerpt(callbacks.titlePlain ?? item.title, 48);
     await endpoints.items.dismiss(item.id);
+    player.stopIfMatches(item.id);
     audioQueue.pruneLocal(item.id);
     if (
       (item.linked_count ?? 0) > 0 ||
@@ -150,6 +152,9 @@ export async function finishItem(
   try {
     const shortTitle = clampExcerpt(callbacks.titlePlain ?? item.title, 48);
     const res = await endpoints.items.finish(item.id, {});
+    player.stopIfMatches(
+      res.rank_entry_id && res.rank_entry_id !== item.id ? [item.id, res.rank_entry_id] : item.id,
+    );
     audioQueue.pruneLocal(item.id);
     if (
       item.linked_count > 0 ||

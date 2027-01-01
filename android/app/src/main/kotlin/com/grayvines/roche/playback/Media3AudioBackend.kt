@@ -228,6 +228,7 @@ internal constructor(
     internal var clientFuture: ListenableFuture<Media3SessionClient>? = null
     internal var connectedClient: Media3SessionClient? = null
     internal var activeLoadId: Long = 0L
+    internal var failedLoadId: Long = 0L
     internal var activeEntryId: String? = null
     internal var notifiedReadyLoadId: Long = -1L
     internal var latestMetadata: AudioPlaybackMetadata? = null
@@ -246,6 +247,7 @@ internal constructor(
 
     @Volatile internal var cachedPositionMs: Long = 0L
     @Volatile internal var cachedDurationMs: Long = DEFAULT_FALLBACK_DURATION_MS
+    @Volatile internal var cachedIsRemotePlayback: Boolean = false
     @Volatile internal var listener: AudioBackendListener? = null
 
     private val playerListener: Player.Listener = Media3BackendPlayerListener(this)
@@ -370,6 +372,7 @@ internal constructor(
             .onFailure { err ->
                 if (loadGeneration.get() == loadId) {
                     activeLoadId = 0L
+                    failedLoadId = 0L
                     notifiedReadyLoadId = -1L
                 }
                 RocheLog.warn(MEDIA3_LOG_TAG, "Failed to apply media item for playback", err)
@@ -384,6 +387,7 @@ internal constructor(
     ) {
         val effective = lastLoadRequest ?: pending
         activeLoadId = 0L
+        failedLoadId = 0L
         activeEntryId = effective.metadata?.entryId?.takeIf { it.isNotBlank() }
         notifiedReadyLoadId = -1L
         cachedDurationMs = effective.fallbackDurationMs
@@ -401,11 +405,26 @@ internal constructor(
         client.sendHasNextQueued(lastHasNextQueuedAudio)
         client.sendMediaCategory(lastMediaCategory)
         val player = client.player
+        cachedIsRemotePlayback = isRemoteCastPlayer(player)
         player.playbackParameters = PlaybackParameters(clampPlaybackSpeed(effective.speed))
         player.setMediaItem(mediaItem, effective.initialPositionMs)
         player.playWhenReady = desiredPlayWhenReady
         player.prepare()
         activeLoadId = loadId
+    }
+
+    internal fun tryRearmFailedLoad(player: Player): Boolean {
+        if (activeLoadId != 0L || failedLoadId == 0L || activeEntryId.isNullOrBlank()) return false
+        if (player.mediaItemCount == 0 || isStaleMediaItemCallback(player, activeEntryId)) {
+            return false
+        }
+        val hasError = runCatching { player.playerError != null }.getOrDefault(false)
+        if (hasError) return false
+        val state = player.playbackState
+        if (state != Player.STATE_BUFFERING && state != Player.STATE_READY) return false
+        activeLoadId = failedLoadId
+        failedLoadId = 0L
+        return true
     }
 
     internal fun handlePlayerReady(player: Player) {
@@ -420,6 +439,7 @@ internal constructor(
     internal fun handlePlayerEnded() {
         if (activeLoadId == 0L) return
         activeLoadId = 0L
+        failedLoadId = 0L
         notifiedReadyLoadId = -1L
         listener?.onCompletion()
     }
@@ -534,6 +554,8 @@ internal constructor(
         }
     }
 
+    override fun isRemotePlaybackActive(): Boolean = cachedIsRemotePlayback
+
     override fun currentPositionMs(): Long = cachedPositionMs
 
     override fun release() {
@@ -574,8 +596,10 @@ internal constructor(
     private fun clearAndDisconnectOnMain(stopService: Boolean) {
         desiredPlayWhenReady = false
         activeLoadId = 0L
+        failedLoadId = 0L
         activeEntryId = null
         notifiedReadyLoadId = -1L
+        cachedIsRemotePlayback = false
         lastLoadRequest = null
         latestMetadata = null
         latestMedia3Metadata = MediaMetadata.EMPTY
@@ -671,6 +695,7 @@ internal constructor(
             connectedClient?.player?.removeListener(playerListener)
             connectedClient = null
             clientFuture = null
+            cachedIsRemotePlayback = false
             runCatchingIgnoring { target.cancel(true) }
         }
     }
@@ -680,6 +705,7 @@ internal constructor(
         val future = clientFuture
         connectedClient = null
         clientFuture = null
+        cachedIsRemotePlayback = false
         client?.player?.removeListener(playerListener)
         if (client != null) {
             client.disconnect()
@@ -775,6 +801,7 @@ internal constructor(
     }
 
     internal fun syncVolatileStateFromPlayer(player: Player) {
+        cachedIsRemotePlayback = isRemoteCastPlayer(player)
         if (isStaleMediaItemCallback(player, activeEntryId)) return
         if (player.playbackState != Player.STATE_IDLE && player.mediaItemCount > 0) {
             val pos = player.currentPosition
@@ -789,6 +816,7 @@ internal constructor(
     }
 
     internal fun emitPlayState(player: Player) {
+        cachedIsRemotePlayback = isRemoteCastPlayer(player)
         if (
             activeLoadId == 0L ||
                 player.playbackState == Player.STATE_IDLE ||
@@ -797,12 +825,14 @@ internal constructor(
             return
         }
         val isPlayingNow = isActivelyPlayingOrBuffering(player)
-        val isBufferingNow = player.playbackState == Player.STATE_BUFFERING
+        val isSuppressedNow = isPlaybackSuppressed(player)
+        val isBufferingNow = isPlayingNow && player.playbackState == Player.STATE_BUFFERING
         listener?.onPlayStateChanged(
             isPlaying = isPlayingNow,
             isBuffering = isBufferingNow,
             positionMs = cachedPositionMs,
             durationMs = cachedDurationMs,
+            isSuppressed = isSuppressedNow,
         )
     }
 
@@ -813,6 +843,12 @@ internal constructor(
             player.playbackState != Player.STATE_ENDED
 }
 
+internal fun isPlaybackSuppressed(player: Player): Boolean =
+    player.playWhenReady &&
+        player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+        player.playbackState != Player.STATE_IDLE &&
+        player.playbackState != Player.STATE_ENDED
+
 private class Media3BackendPlayerListener(private val backend: Media3AudioBackend) :
     Player.Listener {
     override fun onPlaybackStateChanged(playbackState: Int) {
@@ -822,7 +858,15 @@ private class Media3BackendPlayerListener(private val backend: Media3AudioBacken
             backend.handlePlayerEnded()
             return
         }
+        val rearmed =
+            (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY) &&
+                backend.tryRearmFailedLoad(player)
         backend.syncVolatileStateFromPlayer(player)
+        if (rearmed && playbackState == Player.STATE_READY) {
+            backend.emitPlayState(player)
+            backend.handlePlayerReady(player)
+            return
+        }
         if (playbackState == Player.STATE_READY) {
             backend.handlePlayerReady(player)
         }
@@ -832,6 +876,9 @@ private class Media3BackendPlayerListener(private val backend: Media3AudioBacken
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
         val player = backend.connectedClient?.player ?: return
         if (isStaleMediaItemCallback(player, backend.activeEntryId)) return
+        if (playWhenReady) {
+            backend.tryRearmFailedLoad(player)
+        }
         backend.syncVolatileStateFromPlayer(player)
         backend.emitPlayState(player)
     }
@@ -868,6 +915,7 @@ private class Media3BackendPlayerListener(private val backend: Media3AudioBacken
         val player = backend.connectedClient?.player
         if (player != null && isStaleMediaItemCallback(player, backend.activeEntryId)) return
         if (backend.activeLoadId == 0L) return
+        backend.failedLoadId = backend.activeLoadId
         backend.activeLoadId = 0L
         backend.notifiedReadyLoadId = -1L
         RocheLog.warn(

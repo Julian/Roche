@@ -1252,4 +1252,57 @@ describe('ReaderController', () => {
     expect(linkSpy).toHaveBeenNthCalledWith(2, 'v2', 'v3', false);
     ctrl.destroy();
   });
+
+  it('stops active playback for the entry or linked audio counterpart on reader finish and dismiss', async () => {
+    const ctrl = new ReaderController();
+    ctrl.data = makePayload({
+      detail: makeDetail({ id: 'art-1', has_linked_audio: true, linked_count: 1 }),
+      audio_source: {
+        entry_id: 'pod-1',
+        feed_id: 'feed-pod',
+        title: 'Linked Podcast',
+        feed_title: 'Show',
+        audio_url: 'https://cdn.example/pod-1.mp3',
+        duration: 1800,
+        read_progress: 0.25,
+        in_audio_queue: true,
+        is_finished: false,
+      } as never,
+      linked_sources: [
+        {
+          entry_id: 'pod-1',
+          entry_kind: 'podcast_episode',
+          content_type: 'audio',
+          title: 'Linked Podcast',
+          feed_title: 'Show',
+          is_current: false,
+        } as never,
+      ],
+    });
+    const stopSpy = vi.spyOn(player, 'stopIfMatches').mockReturnValue(true);
+    vi.spyOn(audioQueue, 'pruneLocal').mockImplementation(() => {});
+    vi.spyOn(audioQueue, 'load').mockResolvedValue(undefined);
+    vi.spyOn(router, 'navigate').mockImplementation(() => {});
+    vi.spyOn(toast, 'show').mockReturnValue(1);
+
+    vi.spyOn(endpoints.items, 'finish').mockResolvedValueOnce({
+      item: makeDetail({ id: 'art-1', is_finished: true }),
+    } as never);
+    await ctrl.handleFinishToggle(false);
+    expect(stopSpy).toHaveBeenCalledTimes(1);
+    const finishIds = Array.from(stopSpy.mock.calls[0]![0] as Iterable<string>);
+    expect(finishIds).toContain('art-1');
+    expect(finishIds).toContain('pod-1');
+
+    // Reset to unread and verify dismiss stops active playback too
+    ctrl.data = { ...ctrl.data!, triage_state: 'new' };
+    stopSpy.mockClear();
+    vi.spyOn(endpoints.items, 'dismiss').mockResolvedValueOnce(makeDetail({ id: 'art-1' }));
+    await ctrl.toggleDismiss();
+    expect(stopSpy).toHaveBeenCalledTimes(1);
+    const dismissIds = Array.from(stopSpy.mock.calls[0]![0] as Iterable<string>);
+    expect(dismissIds).toContain('art-1');
+    expect(dismissIds).toContain('pod-1');
+    ctrl.destroy();
+  });
 });

@@ -227,6 +227,11 @@ export function resolveEffectiveDurationAndTime(opts: {
 export class PlaybackSeekController {
   #pendingSeekTime: number | null = null;
   #pendingSeekFraction: number | null = null;
+  #pendingDurationCorrection: {
+    fraction: number;
+    estDuration: number;
+    skipEndingSecs: number;
+  } | null = null;
   #pendingSkipIntroSecs: number | null = null;
   #pendingFreshStartForPrefs = false;
   #skipEndingBypassed = false;
@@ -240,6 +245,7 @@ export class PlaybackSeekController {
   resetAll(): void {
     this.#pendingSeekTime = null;
     this.#pendingSeekFraction = null;
+    this.#pendingDurationCorrection = null;
     this.#pendingSkipIntroSecs = null;
     this.#pendingFreshStartForPrefs = false;
     this.#skipEndingBypassed = false;
@@ -271,6 +277,21 @@ export class PlaybackSeekController {
     const plan = planTrackStart(opts);
     this.#pendingSeekTime = plan.pendingSeekTime;
     this.#pendingSeekFraction = plan.pendingSeekFraction;
+    const resumableFrac =
+      opts.explicitStartSec === null &&
+      opts.progress !== undefined &&
+      opts.progress >= 0.01 &&
+      opts.progress < READER_AUTO_READ_THRESHOLD
+        ? opts.progress
+        : null;
+    this.#pendingDurationCorrection =
+      resumableFrac !== null && opts.estDuration > 0
+        ? {
+            fraction: resumableFrac,
+            estDuration: opts.estDuration,
+            skipEndingSecs: opts.skipEndingSecs,
+          }
+        : null;
     this.#pendingSkipIntroSecs = plan.pendingSkipIntroSecs;
     this.#pendingFreshStartForPrefs = plan.pendingFreshStartForPrefs;
     this.#skipEndingBypassed = plan.skipEndingBypassed;
@@ -327,6 +348,7 @@ export class PlaybackSeekController {
   deferExplicitSeek(targetSec: number, durationSecs: number, skipEndingSecs: number): void {
     this.#pendingSeekTime = targetSec;
     this.#pendingSeekFraction = null;
+    this.#pendingDurationCorrection = null;
     this.#restoredTimePendingOutroCheck = null;
     this.#pendingSkipIntroSecs = null;
     this.#pendingFreshStartForPrefs = false;
@@ -335,11 +357,13 @@ export class PlaybackSeekController {
 
   setResumeSeekOnCastDisconnect(resumeTime: number): void {
     this.#pendingSeekTime = resumeTime > 1 ? resumeTime : null;
+    this.#pendingDurationCorrection = null;
   }
 
   clearPendingSeek(): void {
     this.#pendingSeekTime = null;
     this.#pendingSeekFraction = null;
+    this.#pendingDurationCorrection = null;
   }
 
   markExpectedInternalSeek(targetSec: number): void {
@@ -349,6 +373,7 @@ export class PlaybackSeekController {
   onUserSeek(targetSec: number, durationSecs: number, skipEndingSecs: number): void {
     this.#pendingSeekTime = null;
     this.#pendingSeekFraction = null;
+    this.#pendingDurationCorrection = null;
     this.#expectedInternalSeekTarget = null;
     this.#restoredTimePendingOutroCheck = null;
     this.#pendingSkipIntroSecs = null;
@@ -371,6 +396,7 @@ export class PlaybackSeekController {
     }
     this.#pendingSeekTime = null;
     this.#pendingSeekFraction = null;
+    this.#pendingDurationCorrection = null;
     this.#expectedInternalSeekTarget = null;
     this.#restoredTimePendingOutroCheck = null;
     this.#pendingSkipIntroSecs = null;
@@ -379,9 +405,23 @@ export class PlaybackSeekController {
   }
 
   resolveLocalLoadedMetadata(durationSecs: number): LoadedMetadataSeekAction {
+    const durationCorrection = this.#pendingDurationCorrection;
+    this.#pendingDurationCorrection = null;
+    let effectivePendingSeekTime = this.#pendingSeekTime;
+    if (
+      durationCorrection !== null &&
+      Number.isFinite(durationSecs) &&
+      durationSecs > 0 &&
+      Math.abs(durationSecs - durationCorrection.estDuration) > 2
+    ) {
+      effectivePendingSeekTime = Math.min(
+        durationCorrection.fraction * durationSecs,
+        Math.max(0, durationSecs - 1),
+      );
+    }
     const action = resolveLoadedMetadataSeek({
       durationSecs,
-      pendingSeekTime: this.#pendingSeekTime,
+      pendingSeekTime: effectivePendingSeekTime,
       pendingSkipIntroSecs: this.#pendingSkipIntroSecs,
       pendingSeekFraction: this.#pendingSeekFraction,
     });
@@ -409,7 +449,39 @@ export class PlaybackSeekController {
     return action;
   }
 
-  resolveCastUpdate(currentTimeSecs: number, durationSecs: number): CastPendingSeekAction {
+  resolveCastUpdate(
+    currentTimeSecs: number,
+    durationSecs: number,
+    reportedDurationSecs: number | null = durationSecs,
+  ): CastPendingSeekAction {
+    if (
+      this.#pendingDurationCorrection !== null &&
+      reportedDurationSecs !== null &&
+      Number.isFinite(reportedDurationSecs) &&
+      reportedDurationSecs > 0
+    ) {
+      const correction = this.#pendingDurationCorrection;
+      this.#pendingDurationCorrection = null;
+      if (Math.abs(reportedDurationSecs - correction.estDuration) > 2) {
+        const targetSec = Math.min(
+          correction.fraction * reportedDurationSecs,
+          Math.max(0, reportedDurationSecs - 1),
+        );
+        if (targetSec > 1) {
+          this.#pendingSeekTime = null;
+          this.#pendingSeekFraction = null;
+          this.#pendingSkipIntroSecs = null;
+          this.#pendingFreshStartForPrefs = false;
+          this.updateSkipEndingBypass(targetSec, reportedDurationSecs, correction.skipEndingSecs);
+          return {
+            kind: 'seek',
+            targetSec,
+            clearSkipIntro: false,
+            clearFraction: true,
+          };
+        }
+      }
+    }
     const action = resolveCastPendingSeek({
       currentTimeSecs,
       durationSecs,

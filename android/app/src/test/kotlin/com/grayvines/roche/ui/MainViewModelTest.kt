@@ -1297,7 +1297,12 @@ class MainViewModelTest {
                 // stalled
                 localVm.playerController.setSleepTimerMode(SleepTimerMode.Countdown(60))
                 assertEquals(3, playerEmissions)
-                assertTrue(localVm.playerController.advanceSingleTick(tickCount = 4))
+                assertTrue(
+                    localVm.playerController.advanceSingleTick(
+                        tickCount = 4,
+                        nowMonotonicMs = localVm.playerController.currentMonotonicMs() + 1_000L,
+                    )
+                )
                 assertEquals(4, playerEmissions)
                 assertEquals(59, localVm.playerController.state.value.sleepTimerRemainingSec)
                 playerCollectJob.cancel()
@@ -1469,7 +1474,12 @@ class MainViewModelTest {
             assertEquals(4, sliceEmissionCount)
 
             playerBackend.setSimulatedPositionMs(8_400L)
-            assertTrue(viewModel.playerController.advanceSingleTick(tickCount = 2))
+            assertTrue(
+                viewModel.playerController.advanceSingleTick(
+                    tickCount = 2,
+                    nowMonotonicMs = viewModel.playerController.currentMonotonicMs() + 1_000L,
+                )
+            )
             val afterSecondTick = viewModel.playerState.first { it.positionMs == 8_400L }
             assertEquals(899, afterSecondTick.sleepTimerRemainingSec)
             assertEquals(4, sliceEmissionCount)

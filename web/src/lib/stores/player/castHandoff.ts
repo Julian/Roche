@@ -298,8 +298,13 @@ export class PlayerCastHandoff {
     const track = this.#host.getTrack();
     if (!track || !this.#cast.isConnected) return;
     if (ct === 0 && this.#host.isAutoFinishSentFor(track.itemId)) return;
-    const effectiveDur = Number.isFinite(dur) && dur > 0 ? dur : track.duration;
-    const pendingAction = this.#host.seek.resolveCastUpdate(ct, effectiveDur);
+    const hasReportedDuration = Number.isFinite(dur) && dur > 0;
+    const effectiveDur = hasReportedDuration ? dur : track.duration;
+    const pendingAction = this.#host.seek.resolveCastUpdate(
+      ct,
+      effectiveDur,
+      hasReportedDuration ? dur : null,
+    );
     if (pendingAction.kind !== 'none') {
       track.duration = effectiveDur;
       if (pendingAction.kind === 'seek') {

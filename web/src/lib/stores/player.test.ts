@@ -1664,4 +1664,54 @@ describe('AudioPlayerStore chapter seek via playOrToggle(startTimeSeconds)', () 
     expect(player.track?.currentTime).toBe(628);
     expect(JSON.parse(localMap.get(STORAGE_KEY)!).currentTime).toBe(628);
   });
+
+  it('stopIfMatches stops active track without flushing progress and ignores non-matching IDs', () => {
+    const audio = createMockAudio(1200, 1);
+    player.bindAudioElement(audio as unknown as HTMLAudioElement);
+    const flushSpy = vi.spyOn(player, 'flushProgress');
+
+    player.playOrToggle({
+      itemId: 'ep-dismiss-1',
+      title: 'Episode to Dismiss',
+      durationSeconds: 1200,
+      skipAutoEnqueue: true,
+    });
+    player.handlePlay();
+    audio.currentTime = 300;
+    expect(player.isPlaying).toBe(true);
+
+    // Non-matching IDs leave playback running
+    expect(player.stopIfMatches('ep-other')).toBe(false);
+    expect(player.stopIfMatches(['ep-a', 'ep-b'])).toBe(false);
+    expect(player.track?.itemId).toBe('ep-dismiss-1');
+    expect(player.isPlaying).toBe(true);
+
+    // Matching single ID or iterable closes without flushing progress
+    expect(player.stopIfMatches(['ep-x', 'ep-dismiss-1'])).toBe(true);
+    expect(player.track).toBeNull();
+    expect(player.isPlaying).toBe(false);
+    expect(audio.pause).toHaveBeenCalled();
+    expect(flushSpy).not.toHaveBeenCalled();
+  });
+
+  it('re-seeks resumed track on loadedmetadata when real DAI audio duration differs from RSS estimate', () => {
+    const audio = createMockAudio(2520, 1); // Real duration 42:00
+    player.bindAudioElement(audio as unknown as HTMLAudioElement);
+
+    // RSS says 30:00 (1800s), saved progress is 50% -> initial preview is 900s
+    player.playOrToggle({
+      itemId: 'ep-dai-1',
+      title: 'DAI Podcast Episode',
+      durationSeconds: 1800,
+      progress: 0.5,
+      skipAutoEnqueue: true,
+    });
+    expect(player.track?.currentTime).toBe(900);
+
+    // Real metadata reports 42:00 (2520s) -> must seek to 21:00 (1260s)
+    player.handleLoadedMetadata();
+    expect(audio.currentTime).toBe(1260);
+    expect(player.track?.currentTime).toBe(1260);
+    expect(player.track?.duration).toBe(2520);
+  });
 });

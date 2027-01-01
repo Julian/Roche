@@ -8,11 +8,13 @@ import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.playback.cast.CastAudioSourceResolver
+import kotlin.math.abs
 import kotlin.math.roundToLong
 
 internal const val MIN_PLAYABLE_WINDOW_MS = 5_000L
 internal const val MAX_SKIP_TRIM_SECS = 3_600
 internal const val SKIP_ENDING_UPDATE_GRACE_MS = 1_000L
+private const val RESUME_DURATION_DRIFT_TOLERANCE_MS = 2_000L
 private const val SECONDS_PER_MINUTE = 60
 private const val FRESH_START_PROGRESS_THRESHOLD = 0.01
 private const val RESUME_PROGRESS_MAX = 0.98
@@ -37,6 +39,7 @@ internal data class InitialPlaybackBounds(
     val initialPositionMs: Long,
     val pendingResume: Double?,
     val pendingSkipIntroMs: Long = 0L,
+    val estimatedResumeDurationMs: Long = 0L,
 )
 
 internal fun clampSkipTrimMs(seconds: Int): Long =
@@ -142,7 +145,9 @@ internal fun resolveInitialPlaybackBounds(
             InitialPlaybackBounds(
                 estimatedDurationMs = estimatedDurationMs,
                 initialPositionMs = (estimatedDurationMs * entry.readProgress).roundToLong(),
-                pendingResume = if (parsedDurationSeconds == null) entry.readProgress else null,
+                pendingResume = entry.readProgress,
+                estimatedResumeDurationMs =
+                    if (parsedDurationSeconds != null) estimatedDurationMs else 0L,
             )
         isFreshStart && skipIntroMs > 0L && parsedDurationSeconds == null ->
             InitialPlaybackBounds(
@@ -173,9 +178,13 @@ internal fun resolvePreparedPosition(
     currentPositionMs: Long,
     resumeProgress: Double?,
     deferredSkipIntroMs: Long,
+    estimatedResumeDurationMs: Long = 0L,
 ): Pair<Long, Boolean> =
     when {
-        resumeProgress != null -> {
+        resumeProgress != null &&
+            (estimatedResumeDurationMs <= 0L ||
+                abs(safeDurationMs - estimatedResumeDurationMs) >
+                    RESUME_DURATION_DRIFT_TOLERANCE_MS) -> {
             val target =
                 (safeDurationMs * resumeProgress).roundToLong().coerceIn(0L, safeDurationMs)
             target to true
@@ -566,6 +575,7 @@ internal fun buildPlaybackLoadRequest(
     hasNextQueuedAudio: Boolean,
     volumeBoost: VolumeBoost = VolumeBoost.DEFAULT_FOR_PODCAST,
     mediaCategory: AudioMediaCategory = AudioMediaCategory.SPOKEN_WORD,
+    playWhenReady: Boolean = true,
 ): AudioLoadRequest =
     AudioLoadRequest(
         source = source,
@@ -585,7 +595,7 @@ internal fun buildPlaybackLoadRequest(
                 durationMs = durationMs,
                 mediaCategory = mediaCategory,
             ),
-        playWhenReady = true,
+        playWhenReady = playWhenReady,
         remoteAudioUrl = remoteAudioUrl,
         publicArtworkUrl = publicArtworkUrl,
     )
@@ -594,6 +604,7 @@ internal fun buildRetryLoadRequestFromRuntime(
     state: PodcastPlayerState,
     entryId: String,
     runtime: PlaybackSessionRuntime,
+    playWhenReady: Boolean = true,
 ): AudioLoadRequest =
     buildRetryLoadRequest(
         state = state,
@@ -601,6 +612,7 @@ internal fun buildRetryLoadRequestFromRuntime(
         source = runtime.activeSourceUriOrPath,
         remoteAudioUrl = runtime.activeRemoteAudioUrl,
         publicArtworkUrl = runtime.activePublicArtworkUrl,
+        playWhenReady = playWhenReady,
     )
 
 internal fun buildRetryLoadRequest(
@@ -609,6 +621,7 @@ internal fun buildRetryLoadRequest(
     source: String,
     remoteAudioUrl: String?,
     publicArtworkUrl: String?,
+    playWhenReady: Boolean = true,
 ): AudioLoadRequest =
     buildPlaybackLoadRequest(
         entryId = entryId,
@@ -625,6 +638,7 @@ internal fun buildRetryLoadRequest(
         hasNextQueuedAudio = state.hasNextQueuedAudio,
         volumeBoost = state.volumeBoost,
         mediaCategory = state.mediaCategory,
+        playWhenReady = playWhenReady,
     )
 
 internal fun shouldEmitTickState(
@@ -719,6 +733,7 @@ internal fun buildSleepTimerStoppedState(
         positionMs = positionMs,
         durationMs = durationMs,
         isPlaying = false,
+        isBuffering = false,
         sleepTimerMode = SleepTimerMode.Off,
         sleepTimerRemainingSec = null,
     )
@@ -728,6 +743,7 @@ internal data class BackendPreparedUpdate(
     val shouldSeek: Boolean,
     val introSkipMessage: String?,
     val stillPlaying: Boolean,
+    val wasBackendFailed: Boolean = false,
 )
 
 internal fun computeBackendPreparedUpdate(
@@ -735,10 +751,13 @@ internal fun computeBackendPreparedUpdate(
     runtime: PlaybackSessionRuntime,
     durationMs: Long,
 ): BackendPreparedUpdate {
+    val wasBackendFailed = runtime.backendFailed
     runtime.backendFailed = false
     val safeDurationMs = durationMs.coerceAtLeast(1_000L)
     val resumeProgress = runtime.pendingResumeProgress
+    val estimatedResumeDurationMs = runtime.estimatedResumeDurationMs
     runtime.pendingResumeProgress = null
+    runtime.estimatedResumeDurationMs = 0L
     val deferredIntroMs = runtime.pendingSkipIntroMs
     runtime.pendingSkipIntroMs = 0L
     val (correctedPositionMs, shouldSeek) =
@@ -747,7 +766,16 @@ internal fun computeBackendPreparedUpdate(
             currentPositionMs = current.positionMs,
             resumeProgress = resumeProgress,
             deferredSkipIntroMs = deferredIntroMs,
+            estimatedResumeDurationMs = estimatedResumeDurationMs,
         )
+    if (shouldSeek) {
+        runtime.skipEndingBypassed =
+            shouldBypassSkipEndingOnSeek(
+                targetPosMs = correctedPositionMs,
+                durationMs = safeDurationMs,
+                activeSkipEndingMs = runtime.activeSkipEndingMs,
+            )
+    }
     val shouldAnnounceIntro = shouldSeek && runtime.announceIntroSkip && resumeProgress == null
     val introMessage =
         if (shouldAnnounceIntro && deferredIntroMs > 0L) {
@@ -767,6 +795,7 @@ internal fun computeBackendPreparedUpdate(
         shouldSeek = shouldSeek,
         introSkipMessage = introMessage,
         stillPlaying = stillPlaying,
+        wasBackendFailed = wasBackendFailed,
     )
 }
 
@@ -776,6 +805,8 @@ internal fun applySeekToRuntimeAndState(
     clampedPosMs: Long,
 ): PodcastPlayerState {
     runtime.pausedAtEpochMs = null
+    runtime.pendingResumeProgress = null
+    runtime.estimatedResumeDurationMs = 0L
     runtime.pendingSkipIntroMs = 0L
     runtime.skipEndingBypassed =
         shouldBypassSkipEndingOnSeek(clampedPosMs, current.durationMs, runtime.activeSkipEndingMs)
@@ -875,6 +906,122 @@ internal fun computeBackendPlayStateTransition(
     }
 }
 
+internal data class BackendPlayStateAction(
+    val nextState: PodcastPlayerState,
+    val startTicker: Boolean = false,
+    val cancelTicker: Boolean = false,
+    val becamePaused: Boolean = false,
+    val smartRewindSeekMs: Long? = null,
+)
+
+@Suppress("LongParameterList")
+internal fun applyBackendPlayStateToRuntime(
+    current: PodcastPlayerState,
+    runtime: PlaybackSessionRuntime,
+    isNowPlaying: Boolean,
+    isNowBuffering: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    isSuppressed: Boolean,
+    nowEpochMs: Long,
+    nowMonotonicMs: Long,
+): BackendPlayStateAction? {
+    if (!current.hasActiveEpisode) return null
+    val wasSuppressed = runtime.backendSuppressed
+    runtime.backendSuppressed = isSuppressed
+    if (isNowPlaying) {
+        runtime.backendFailed = false
+        runtime.needsBackendLoad = false
+        runtime.awaitingPostRestoreSyncReconcile = false
+    }
+    val transition =
+        computeBackendPlayStateTransition(
+            current,
+            isNowPlaying,
+            isNowBuffering,
+            positionMs,
+            durationMs,
+        ) ?: return null
+    var nextState = transition.nextState
+    var smartRewindSeekMs: Long? = null
+    if (transition.clearPausedAt) {
+        val pausedAt = runtime.pausedAtEpochMs
+        runtime.pausedAtEpochMs = null
+        val rewindTarget =
+            resolveBackendResumeRewindTarget(
+                shouldCheck = (wasSuppressed || !current.isPlaying) && pausedAt != null,
+                pausedAt = pausedAt,
+                current = current,
+                nextState = nextState,
+                nowEpochMs = nowEpochMs,
+            )
+        if (rewindTarget != null) {
+            smartRewindSeekMs = rewindTarget
+            runtime.skipEndingBypassed =
+                shouldBypassSkipEndingOnSeek(
+                    targetPosMs = rewindTarget,
+                    durationMs = nextState.durationMs,
+                    activeSkipEndingMs = runtime.activeSkipEndingMs,
+                )
+            nextState = nextState.copy(positionMs = rewindTarget)
+        }
+        runtime.resumeSleepTimerCountdown(nowMonotonicMs)
+    }
+    if (transition.becamePaused) {
+        runtime.pausedAtEpochMs = nowEpochMs
+        runtime.lastPositionMutationEpochMs = nowEpochMs
+        nextState =
+            applyPausedSleepTimerToState(
+                state = nextState,
+                runtime = runtime,
+                pausedSleepSec = runtime.pauseSleepTimerCountdown(nowMonotonicMs),
+            )
+    }
+    return BackendPlayStateAction(
+        nextState = nextState,
+        startTicker = transition.startTicker,
+        cancelTicker = transition.cancelTicker,
+        becamePaused = transition.becamePaused,
+        smartRewindSeekMs = smartRewindSeekMs,
+    )
+}
+
+private fun resolveBackendResumeRewindTarget(
+    shouldCheck: Boolean,
+    pausedAt: Long?,
+    current: PodcastPlayerState,
+    nextState: PodcastPlayerState,
+    nowEpochMs: Long,
+): Long? {
+    if (!shouldCheck || pausedAt == null) return null
+    val target =
+        computeSmartRewindTargetMs(
+            pausedAtEpochMs = pausedAt,
+            smartRewindEnabled = current.smartRewindEnabled,
+            nowEpochMs = nowEpochMs,
+            currentPositionMs = nextState.positionMs,
+            mediaCategory = current.mediaCategory,
+        )
+    return target?.takeIf { it != nextState.positionMs }
+}
+
+internal fun applyPausedSleepTimerToState(
+    state: PodcastPlayerState,
+    runtime: PlaybackSessionRuntime,
+    pausedSleepSec: Int?,
+): PodcastPlayerState {
+    if (pausedSleepSec == null || state.sleepTimerMode !is SleepTimerMode.Countdown) return state
+    return if (pausedSleepSec <= 0) {
+        runtime.clearSleepTimerCountdown()
+        state.copy(sleepTimerMode = SleepTimerMode.Off, sleepTimerRemainingSec = null)
+    } else {
+        state.copy(
+            sleepTimerMode = SleepTimerMode.Countdown(pausedSleepSec),
+            sleepTimerRemainingSec = pausedSleepSec,
+        )
+    }
+}
+
 internal class ControllerBackendListener(private val controller: PodcastPlayerController) :
     AudioBackendListener {
     override fun onPrepared(durationMs: Long) {
@@ -888,7 +1035,29 @@ internal class ControllerBackendListener(private val controller: PodcastPlayerCo
         positionMs: Long,
         durationMs: Long,
     ) {
-        controller.handleBackendPlayState(isPlaying, isBuffering, positionMs, durationMs)
+        controller.handleBackendPlayState(
+            isNowPlaying = isPlaying,
+            isNowBuffering = isBuffering,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            isSuppressed = false,
+        )
+    }
+
+    override fun onPlayStateChanged(
+        isPlaying: Boolean,
+        isBuffering: Boolean,
+        positionMs: Long,
+        durationMs: Long,
+        isSuppressed: Boolean,
+    ) {
+        controller.handleBackendPlayState(
+            isNowPlaying = isPlaying,
+            isNowBuffering = isBuffering,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            isSuppressed = isSuppressed,
+        )
     }
 
     override fun onPositionSeeked(positionMs: Long) {

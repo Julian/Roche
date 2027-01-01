@@ -600,6 +600,7 @@ internal class PlaybackSessionCoordinator(
             val entryId = refreshed.currentEntryId ?: return null
             sessionMutationSeq.incrementAndGet()
             runtime.backendFailed = false
+            runtime.backendSuppressed = false
             runtime.needsBackendLoad = false
             runtime.awaitingPostRestoreSyncReconcile = false
             runtime.lastPositionMutationEpochMs = clockMs()
@@ -611,6 +612,56 @@ internal class PlaybackSessionCoordinator(
                 )
             state.value = refreshed.copy(isBuffering = true, isPlaying = true)
             buildRetryLoadRequestFromRuntime(refreshed, entryId, runtime)
+        }
+
+    fun prepareActiveSourceReload(
+        entryId: String,
+        sourceUriOrPath: String,
+        remoteAudioUrl: String?,
+        livePositionMs: Long?,
+    ): AudioLoadRequest? =
+        synchronized(lock) {
+            val current = state.value
+            val normalizedSource = sourceUriOrPath.trim()
+            val canReload =
+                current.currentEntryId == entryId &&
+                    !current.isBuffering &&
+                    !runtime.needsBackendLoad &&
+                    normalizedSource.isNotEmpty() &&
+                    normalizedSource != runtime.activeSourceUriOrPath.trim()
+            if (!canReload) return null
+            val resolvedRemote =
+                CastAudioSourceResolver.resolvePublicAudioUrl(remoteAudioUrl, fallbackSource = null)
+            val wasPlaying = current.isPlaying
+            val preservedPos =
+                (livePositionMs ?: current.positionMs).coerceIn(
+                    0L,
+                    current.durationMs.coerceAtLeast(1L),
+                )
+            sessionMutationSeq.incrementAndGet()
+            if (wasPlaying) cancelTicker()
+            runtime.activeSourceUriOrPath = normalizedSource
+            runtime.activeRemoteAudioUrl = resolvedRemote
+            runtime.backendFailed = false
+            runtime.backendSuppressed = false
+            runtime.pendingResumeProgress = null
+            runtime.estimatedResumeDurationMs = 0L
+            runtime.pendingSkipIntroMs = 0L
+            runtime.announceIntroSkip = false
+            val updatedState =
+                current.copy(
+                    currentRemoteAudioUrl = resolvedRemote,
+                    positionMs = preservedPos,
+                    isPlaying = wasPlaying,
+                    isBuffering = wasPlaying,
+                )
+            state.value = updatedState
+            buildRetryLoadRequestFromRuntime(
+                state = updatedState,
+                entryId = entryId,
+                runtime = runtime,
+                playWhenReady = wasPlaying,
+            )
         }
 
     fun applyUserSeek(positionMs: Long): Pair<Long, Boolean>? =
