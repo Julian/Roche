@@ -69,8 +69,12 @@ pub fn is_placeholder_entry_title(title: &str, url: Option<&str>) -> bool {
             return true;
         }
     }
-    // Also detect stripped filename matching the URL's `.pdf`/`.epub` basename (e.g. `subnlogn` for `.../subnlogn.pdf`)
+    // Also detect stripped filename slugs matching the URL's `.pdf`/`.epub` basename
+    // (e.g. `subnlogn` for `.../subnlogn.pdf` or `pg84-images` for `.../pg84-images.epub`),
+    // without misclassifying capitalized single-word real titles like `Frankenstein` for
+    // `.../frankenstein.epub` as placeholders.
     if !trimmed.chars().any(char::is_whitespace)
+        && looks_like_filename_slug(trimmed)
         && let Some(u) = url
         && let Some(seg) = extract_decoded_url_last_segment(u)
         && let Some(ext_len) = std::path::Path::new(&seg).extension().and_then(|ext| {
@@ -89,6 +93,17 @@ pub fn is_placeholder_entry_title(title: &str, url: Option<&str>) -> bool {
         }
     }
     false
+}
+
+/// Returns `true` when a single-token candidate looks like a filename slug rather than a
+/// human-readable single-word title (such as `Frankenstein`, `1984`, `Catch-22`,
+/// `Slaughterhouse-Five`, or non-Latin titles like `羅生門`):
+/// - tokens containing `_` or `.` (e.g. `paper_v2`, `2401.12345`), OR
+/// - all-lowercase ASCII slugs (e.g. `subnlogn`, `frankenstein`, `pg84-images`).
+fn looks_like_filename_slug(token: &str) -> bool {
+    token.contains('_')
+        || token.contains('.')
+        || (token.bytes().any(|b| b.is_ascii_lowercase()) && !token.chars().any(char::is_uppercase))
 }
 
 fn extract_decoded_url_last_segment(raw_url: &str) -> Option<String> {

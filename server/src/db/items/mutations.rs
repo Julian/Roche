@@ -112,6 +112,9 @@ pub(super) fn should_auto_finish_from_progress(
                 None => !is_audio_only || has_audio,
             }
         }
+        EntryKind::Book if content_type == ContentType::Epub => {
+            matches!(progress_source, Some(ProgressSource::Reader) | None)
+        }
         _ => false,
     }
 }
@@ -294,9 +297,21 @@ pub struct UndoInlineQueueOutcome {
     pub deleted_entry: bool,
 }
 
+#[allow(clippy::struct_excessive_bools)]
+struct DocumentEnrichmentOptions<'a> {
+    thumbnail_url: Option<&'a str>,
+    content_html: Option<&'a str>,
+    overwrite_html: bool,
+    respect_user_edits: bool,
+    promote_article_to_kind: Option<EntryKind>,
+    force_content_type: Option<ContentType>,
+    clear_fetch_error_without_html: bool,
+}
+
 #[derive(sqlx::FromRow)]
 struct UndoInlineQueueTargetRow {
     kind: EntryKind,
+    content_type: Option<ContentType>,
     url: Option<String>,
     metadata_json: String,
     feed_url: Option<String>,
@@ -605,10 +620,12 @@ impl ItemRepo<'_> {
         conn: &mut SqliteConnection,
         entry_id: &str,
         entry_kind: EntryKind,
+        content_type: Option<ContentType>,
         metadata_json: &str,
     ) -> std::result::Result<bool, sqlx::Error> {
-        if !entry_kind.is_reader_openable() || roche_core::crdt::is_entry_user_edited(metadata_json)
-        {
+        let deletable_kind = entry_kind.is_reader_openable()
+            || (entry_kind == EntryKind::Book && content_type == Some(ContentType::Epub));
+        if !deletable_kind || roche_core::crdt::is_entry_user_edited(metadata_json) {
             return Ok(false);
         }
         // Called AFTER detaching from the canonical Queue (`want:read`), so any remaining
@@ -660,6 +677,7 @@ impl ItemRepo<'_> {
     ) -> std::result::Result<Option<UndoInlineQueueTargetRow>, sqlx::Error> {
         let mut meta_qb = QueryBuilder::<Sqlite>::new(
             "SELECT i.kind,
+                    ec.content_type,
                     i.url,
                     COALESCE(i.metadata_json, '{}') AS metadata_json,
                     (SELECT fs.feed_url
@@ -699,6 +717,7 @@ impl ItemRepo<'_> {
             tx.conn(),
             canon_id,
             target.kind,
+            target.content_type,
             &target.metadata_json,
         )
         .await?
@@ -808,6 +827,29 @@ impl ItemRepo<'_> {
         read_at: ReadAtPatch,
         progress_source: Option<ProgressSource>,
     ) -> Result<bool> {
+        self.update_with_source_and_epub_position(
+            id,
+            status,
+            is_favorite,
+            read_progress,
+            read_at,
+            progress_source,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_with_source_and_epub_position(
+        &self,
+        id: &str,
+        status: Option<ItemStatus>,
+        is_favorite: Option<bool>,
+        read_progress: Option<f64>,
+        read_at: ReadAtPatch,
+        progress_source: Option<ProgressSource>,
+        epub_position: Option<&roche_core::crdt::EpubReadingPosition>,
+    ) -> Result<bool> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
         let found = Self::update_in_tx(
@@ -823,6 +865,38 @@ impl ItemRepo<'_> {
         )
         .await?;
         if found {
+            if let Some(pos) = epub_position {
+                let cur_meta: Option<String> =
+                    sqlx::query_scalar("SELECT metadata_json FROM entries WHERE id = ?")
+                        .bind(id)
+                        .fetch_optional(tx.conn())
+                        .await?;
+                if let Some(cur_json) = cur_meta {
+                    if let Some(cur_hlc) = serde_json::from_str::<serde_json::Value>(&cur_json)
+                        .ok()
+                        .and_then(|v| roche_core::crdt::extract_epub_position_from_value(Some(&v)))
+                        .and_then(|cur| cur.updated_hlc)
+                    {
+                        tx.witness_hlc(&cur_hlc, now.timestamp_millis()).await?;
+                    }
+                    let pos_hlc = tx.next_hlc().await?;
+                    if let Some(next_json) =
+                        roche_core::crdt::write_epub_position_into_metadata_json(
+                            &cur_json, pos, &pos_hlc,
+                        )
+                    {
+                        sqlx::query(
+                            "UPDATE entries SET metadata_json = ?, updated_at = ?, hlc = ? WHERE id = ?",
+                        )
+                        .bind(&next_json)
+                        .bind(now)
+                        .bind(&pos_hlc)
+                        .bind(id)
+                        .execute(tx.conn())
+                        .await?;
+                    }
+                }
+            }
             if status == Some(ItemStatus::Unread) {
                 let mut restore_ids =
                     crate::db::SimulcastRepo::list_linked_entry_ids_in_tx(tx.conn(), id).await?;
@@ -1739,10 +1813,15 @@ impl ItemRepo<'_> {
         self.apply_document_enrichment_with_options(
             id,
             meta,
-            thumbnail_url,
-            content_html,
-            force_refresh,
-            !force_refresh,
+            DocumentEnrichmentOptions {
+                thumbnail_url,
+                content_html,
+                overwrite_html: force_refresh,
+                respect_user_edits: !force_refresh,
+                promote_article_to_kind: None,
+                force_content_type: None,
+                clear_fetch_error_without_html: false,
+            },
         )
         .await
     }
@@ -1762,10 +1841,15 @@ impl ItemRepo<'_> {
         self.apply_document_enrichment_with_options(
             id,
             meta,
-            thumbnail_url,
-            Some(content_html),
-            true,
-            true,
+            DocumentEnrichmentOptions {
+                thumbnail_url,
+                content_html: Some(content_html),
+                overwrite_html: true,
+                respect_user_edits: true,
+                promote_article_to_kind: None,
+                force_content_type: None,
+                clear_fetch_error_without_html: false,
+            },
         )
         .await
     }
@@ -1847,70 +1931,150 @@ impl ItemRepo<'_> {
         &self,
         id: &str,
         meta: &roche_core::document_meta::ExtractedDocumentMetadata,
-        thumbnail_url: Option<&str>,
-        content_html: Option<&str>,
-        overwrite_html: bool,
-        respect_user_edits: bool,
+        opts: DocumentEnrichmentOptions<'_>,
     ) -> Result<bool> {
-        let backfill = EntryMetadataBackfill {
+        let clean_html = opts.content_html.filter(|s| !s.trim().is_empty());
+        let has_idents = meta.doi.is_some() || meta.arxiv_id.is_some() || meta.isbn.is_some();
+        let backfill_probe = EntryMetadataBackfill {
             title: clean_non_empty(meta.title.as_deref()),
             heal_unnormalized_title: false,
             creators_json: crate::db::serialize_creators_json(&meta.authors),
             published_at: meta.published_at,
             release_year: meta.release_year.or_else(|| meta.published_at.map(UtcDateTime::year)),
             summary: clean_non_empty(meta.summary.as_deref()),
-            thumbnail_url: clean_non_empty(thumbnail_url),
-            promote_article_to_kind: None,
-            respect_user_edits,
+            thumbnail_url: clean_non_empty(opts.thumbnail_url),
+            promote_article_to_kind: opts.promote_article_to_kind,
+            respect_user_edits: opts.respect_user_edits,
         };
-        let clean_html = content_html.filter(|s| !s.trim().is_empty());
-        let has_idents = meta.doi.is_some() || meta.arxiv_id.is_some() || meta.isbn.is_some();
-        if backfill.is_empty() && clean_html.is_none() && !has_idents {
+        if backfill_probe.is_empty()
+            && clean_html.is_none()
+            && !has_idents
+            && opts.force_content_type.is_none()
+            && !opts.clear_fetch_error_without_html
+        {
             return Ok(false);
         }
 
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
 
-        let Some((canon_id, entry_kind)) =
+        let Some((canon_id, cur_kind)) =
             Self::resolve_live_canonical_entry_kind_in_tx(tx.conn(), id, true).await?
         else {
             return Ok(false);
         };
 
-        let mut mutated =
+        let backfill = EntryMetadataBackfill {
+            promote_article_to_kind: opts
+                .promote_article_to_kind
+                .filter(|_| cur_kind == EntryKind::Article),
+            ..backfill_probe
+        };
+        let hlc_touched =
             entries_core::backfill_entry_metadata_in_tx(&mut tx, &canon_id, &backfill, now).await?;
 
-        if Self::attach_document_identifiers_in_tx(tx.conn(), &canon_id, entry_kind, meta).await?
-            && !mutated
-        {
-            entries_core::touch_entry_with_hlc_in_tx(&mut tx, &canon_id, now).await?;
-            mutated = true;
-        }
+        let effective_kind = if backfill.promote_article_to_kind.is_some() {
+            sqlx::query_scalar::<_, EntryKind>("SELECT kind FROM entries WHERE id = ?")
+                .bind(&canon_id)
+                .fetch_optional(tx.conn())
+                .await?
+                .unwrap_or(cur_kind)
+        } else {
+            cur_kind
+        };
+
+        let mut needs_hlc_touch =
+            Self::attach_document_identifiers_in_tx(tx.conn(), &canon_id, effective_kind, meta)
+                .await?;
 
         if let Some(html) = clean_html {
-            if Self::upsert_entry_content_with_hlc_in_tx(
-                &mut tx,
-                &canon_id,
-                entry_kind,
-                html,
-                overwrite_html,
-                now,
-            )
-            .await?
-            {
-                mutated = true;
-            }
-            if entries_core::clear_entry_fetch_error_in_tx(tx.conn(), &canon_id).await? {
-                if !mutated {
-                    entries_core::touch_entry_with_hlc_in_tx(&mut tx, &canon_id, now).await?;
+            let target_ct = match opts.force_content_type {
+                Some(ct) => ct,
+                None => {
+                    entries_core::resolve_entry_content_type_in_tx(
+                        tx.conn(),
+                        &canon_id,
+                        effective_kind,
+                    )
+                    .await?
                 }
-                mutated = true;
+            };
+            needs_hlc_touch |= entries_core::upsert_entry_content_in_tx(
+                tx.conn(),
+                &canon_id,
+                Some(html),
+                target_ct,
+                opts.overwrite_html,
+            )
+            .await?;
+            needs_hlc_touch |=
+                entries_core::clear_entry_fetch_error_in_tx(tx.conn(), &canon_id).await?;
+        } else {
+            if let Some(ct) = opts.force_content_type {
+                needs_hlc_touch |=
+                    entries_core::upsert_entry_content_in_tx(tx.conn(), &canon_id, None, ct, false)
+                        .await?;
             }
+            if opts.clear_fetch_error_without_html {
+                needs_hlc_touch |=
+                    entries_core::clear_entry_fetch_error_in_tx(tx.conn(), &canon_id).await?;
+            }
+        }
+
+        if needs_hlc_touch && !hlc_touched {
+            entries_core::touch_entry_with_hlc_in_tx(&mut tx, &canon_id, now).await?;
         }
 
         tx.commit().await?;
-        Ok(mutated)
+        Ok(hlc_touched || needs_hlc_touch)
+    }
+
+    /// Persists OPF metadata for an inspected local/remote EPUB and ensures its `entry_content`
+    /// row exists with `ContentType::Epub` so catalog `Book` entries become reader-openable.
+    pub async fn apply_epub_document_enrichment(
+        &self,
+        id: &str,
+        meta: &roche_core::document_meta::ExtractedDocumentMetadata,
+        force_refresh: bool,
+    ) -> Result<bool> {
+        self.apply_document_enrichment_with_options(
+            id,
+            meta,
+            DocumentEnrichmentOptions {
+                thumbnail_url: None,
+                content_html: None,
+                overwrite_html: false,
+                respect_user_edits: !force_refresh,
+                promote_article_to_kind: None,
+                force_content_type: Some(ContentType::Epub),
+                clear_fetch_error_without_html: true,
+            },
+        )
+        .await
+    }
+
+    /// Upgrades an existing entry (for example an extension-less URL saved as `Article` whose
+    /// upstream responded with `application/epub+zip`) to `EntryKind::Book` + `ContentType::Epub`,
+    /// backfilling extracted OPF metadata and identifiers and clearing any stale HTML fetch error.
+    pub async fn promote_entry_to_epub(
+        &self,
+        id: &str,
+        meta: &roche_core::document_meta::ExtractedDocumentMetadata,
+    ) -> Result<bool> {
+        self.apply_document_enrichment_with_options(
+            id,
+            meta,
+            DocumentEnrichmentOptions {
+                thumbnail_url: None,
+                content_html: None,
+                overwrite_html: false,
+                respect_user_edits: true,
+                promote_article_to_kind: Some(EntryKind::Book),
+                force_content_type: Some(ContentType::Epub),
+                clear_fetch_error_without_html: true,
+            },
+        )
+        .await
     }
 
     /// Records a sanitized upstream fetch/extraction error inside `entries.metadata_json.fetch_error`

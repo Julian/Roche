@@ -243,7 +243,8 @@ fn classify_preview_error(err: &anyhow::Error) -> PreviewErrorClass {
                 }
                 HttpFetchError::DisallowedContentType { .. }
                 | HttpFetchError::BinaryHtmlResponse { .. }
-                | HttpFetchError::InvalidPdfMagic { .. } => {
+                | HttpFetchError::InvalidPdfMagic { .. }
+                | HttpFetchError::InvalidEpubMagic { .. } => {
                     PreviewErrorClass::AuthoritativeEmpty { counts_as_host_success: true }
                 }
                 HttpFetchError::BlockedUrl(_)
@@ -340,10 +341,10 @@ impl LinkPreviewService<'_> {
                 continue;
             }
 
-            // 4. Direct binary media (PDF / Audio / non-YouTube Video) short-circuit
+            // 4. Direct binary media (PDF / EPUB / Audio / non-YouTube Video) short-circuit
             if matches!(
                 classify_url(&parsed),
-                ContentType::Pdf | ContentType::Audio | ContentType::Video
+                ContentType::Pdf | ContentType::Epub | ContentType::Audio | ContentType::Video
             ) {
                 previews.insert(raw.clone(), None);
                 continue;

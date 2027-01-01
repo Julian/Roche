@@ -33,13 +33,14 @@ impl MediaStore {
 
     /// Resolves `download_dir` inside a dedicated subdirectory of `base_dir`, falling back to
     /// `<base_dir>/downloads` if the configured path escapes `base_dir` or aliases `base_dir`,
-    /// `pdfs/`, or `thumbnails/`.
+    /// `pdfs/`, `epubs/`, or `thumbnails/`.
     #[must_use]
     pub fn resolve_download_dir(&self, download_dir: &Path) -> PathBuf {
         let normalized = normalize_lexical(download_dir);
         if normalized.starts_with(&self.base_dir)
             && normalized != self.base_dir
             && normalized != self.base_dir.join("pdfs")
+            && normalized != self.base_dir.join("epubs")
             && normalized != self.base_dir.join("thumbnails")
         {
             normalized
@@ -153,14 +154,96 @@ impl MediaStore {
         Ok(tokio::fs::File::open(&safe_path).await?)
     }
 
-    pub async fn write_bytes(&self, stored_path: &str, bytes: &[u8]) -> Result<i64> {
+    /// Synchronously validates `stored_path` inside `media_dir` and returns the canonical safe
+    /// path alongside an opened [`std::fs::File`] (intended for `spawn_blocking` readers such as
+    /// `roche_core::epub::EpubDocument`).
+    pub fn open_std_file(&self, stored_path: &str) -> Result<(PathBuf, std::fs::File)> {
+        let safe_path = self.validate_path(Path::new(stored_path))?;
+        let file = std::fs::File::open(&safe_path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            anyhow::bail!("Media path '{}' is not a regular file", safe_path.display());
+        }
+        Ok((safe_path, file))
+    }
+
+    /// Maps a validated raster image MIME type to a canonical lowercase thumbnail file extension.
+    #[must_use]
+    pub fn thumbnail_extension_for_media_type(media_type: &str) -> Option<&'static str> {
+        let essence = media_type.split(';').next().unwrap_or("").trim();
+        if essence.eq_ignore_ascii_case("image/jpeg") || essence.eq_ignore_ascii_case("image/jpg") {
+            Some("jpg")
+        } else if essence.eq_ignore_ascii_case("image/png") {
+            Some("png")
+        } else if essence.eq_ignore_ascii_case("image/gif") {
+            Some("gif")
+        } else if essence.eq_ignore_ascii_case("image/webp") {
+            Some("webp")
+        } else if essence.eq_ignore_ascii_case("image/avif") {
+            Some("avif")
+        } else {
+            None
+        }
+    }
+
+    /// Canonical relative storage path inside `media_dir` for a local document media file.
+    #[must_use]
+    pub fn document_rel_path(media_type: MediaType, entry_id: &str) -> Option<String> {
+        match media_type {
+            MediaType::Pdf => Some(format!("pdfs/{entry_id}.pdf")),
+            MediaType::Epub => Some(format!("epubs/{entry_id}.epub")),
+            MediaType::Video | MediaType::Audio | MediaType::Thumbnail => None,
+        }
+    }
+
+    /// Extracts a header-safe ASCII download filename from `stored_path`, falling back to
+    /// `fallback` if empty, hidden, or stripped down to dots.
+    #[must_use]
+    pub fn safe_download_filename(stored_path: &str, fallback: &str) -> String {
+        Path::new(stored_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|name| {
+                name.chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+                    .collect::<String>()
+            })
+            .filter(|s| !s.trim_matches('.').is_empty() && !s.starts_with('.'))
+            .unwrap_or_else(|| fallback.to_owned())
+    }
+
+    async fn prepare_write_target(&self, stored_path: &str) -> Result<PathBuf> {
         let safe_path = self.validate_path_async(Path::new(stored_path)).await?;
         ensure_private_dir(&self.base_dir).await?;
         if let Some(parent) = safe_path.parent() {
             ensure_private_dir(parent).await?;
         }
-        // Re-validate after creating parent directories to guard against TOCTOU symlink swaps
-        let verified_path = self.validate_path_async(&safe_path).await?;
+        // Re-validate after creating parent directories to guard against TOCTOU symlink swaps.
+        self.validate_path_async(&safe_path).await
+    }
+
+    async fn register_media_or_rollback(
+        &self,
+        db: &crate::db::Db,
+        entry_id: &str,
+        media_type: MediaType,
+        rel_path: &str,
+        file_size: i64,
+        preserve_existing_on_rollback: bool,
+    ) -> Result<()> {
+        if let Err(err) =
+            db.media().create(entry_id, media_type, rel_path, Some(file_size), None).await
+        {
+            if !preserve_existing_on_rollback {
+                let _ = self.remove(rel_path).await;
+            }
+            return Err(err.into());
+        }
+        Ok(())
+    }
+
+    pub async fn write_bytes(&self, stored_path: &str, bytes: &[u8]) -> Result<i64> {
+        let verified_path = self.prepare_write_target(stored_path).await?;
         let len = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
         let data = bytes.to_vec();
         tokio::task::spawn_blocking(move || -> Result<()> {
@@ -180,11 +263,112 @@ impl MediaStore {
         Ok(len)
     }
 
-    /// Writes `pdf_bytes` to `pdfs/{entry_id}.pdf` and registers its `entry_media` row in `db`,
-    /// rolling back the written file if DB registration fails (unless `preserve_existing_on_rollback`
-    /// is `true` because an older file already existed at that path).
+    /// Atomically writes `bytes` to `rel_path` inside `media_dir` and registers its `entry_media`
+    /// row in `db`, rolling back the written file if DB registration fails (unless
+    /// `preserve_existing_on_rollback` is `true` because an older file already existed there).
     ///
     /// Returns `(relative_path, validated_absolute_path)` on success.
+    pub async fn store_media_with_db(
+        &self,
+        db: &crate::db::Db,
+        entry_id: &str,
+        media_type: MediaType,
+        rel_path: &str,
+        bytes: &[u8],
+        preserve_existing_on_rollback: bool,
+    ) -> Result<(String, PathBuf)> {
+        let file_size = self.write_bytes(rel_path, bytes).await?;
+        let saved_path = self.validate_path_async(Path::new(rel_path)).await?;
+        self.register_media_or_rollback(
+            db,
+            entry_id,
+            media_type,
+            rel_path,
+            file_size,
+            preserve_existing_on_rollback,
+        )
+        .await?;
+        Ok((rel_path.to_owned(), saved_path))
+    }
+
+    /// Atomically persists an already-staged private temp file (created inside `media_dir` via
+    /// [`Self::create_private_staging_file`]) to `rel_path` and registers its `entry_media` row in
+    /// `db` without buffering the file into RAM. Falls back to atomic copy-and-rename inside the
+    /// destination directory if `rel_path` resides on a separate mount (`EXDEV`).
+    pub async fn persist_staged_media_with_db(
+        &self,
+        db: &crate::db::Db,
+        entry_id: &str,
+        media_type: MediaType,
+        rel_path: &str,
+        staged_file: tempfile::NamedTempFile,
+        preserve_existing_on_rollback: bool,
+    ) -> Result<(String, PathBuf)> {
+        let verified_path = self.prepare_write_target(rel_path).await?;
+        let dest = verified_path.clone();
+        let file_size = tokio::task::spawn_blocking(move || -> Result<i64> {
+            use std::io::{Seek as _, SeekFrom, Write as _};
+
+            let len = i64::try_from(staged_file.as_file().metadata()?.len()).unwrap_or(i64::MAX);
+            match staged_file.persist(&dest) {
+                Ok(_) => Ok(len),
+                Err(persist_err)
+                    if persist_err.error.kind() == std::io::ErrorKind::CrossesDevices =>
+                {
+                    let parent = dest.parent().ok_or_else(|| {
+                        anyhow::anyhow!("Media path has no parent: {}", dest.display())
+                    })?;
+                    let mut src = persist_err.file;
+                    src.as_file_mut().seek(SeekFrom::Start(0))?;
+                    let mut dst_tmp = create_private_tempfile_in(parent, MEDIA_TEMP_PREFIX)?;
+                    std::io::copy(src.as_file_mut(), dst_tmp.as_file_mut())?;
+                    dst_tmp.as_file_mut().flush()?;
+                    dst_tmp.persist(&dest).map_err(|e| e.error)?;
+                    drop(src);
+                    Ok(len)
+                }
+                Err(persist_err) => Err(persist_err.error.into()),
+            }
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("Media persist task failed: {e}"))??;
+
+        self.register_media_or_rollback(
+            db,
+            entry_id,
+            media_type,
+            rel_path,
+            file_size,
+            preserve_existing_on_rollback,
+        )
+        .await?;
+        Ok((rel_path.to_owned(), verified_path))
+    }
+
+    /// Writes a local PDF or EPUB document to its canonical `pdfs/` or `epubs/` relative path and
+    /// registers its `entry_media` row in `db`.
+    pub async fn store_document_with_db(
+        &self,
+        db: &crate::db::Db,
+        entry_id: &str,
+        media_type: MediaType,
+        bytes: &[u8],
+        preserve_existing_on_rollback: bool,
+    ) -> Result<(String, PathBuf)> {
+        let rel_path = Self::document_rel_path(media_type, entry_id)
+            .ok_or_else(|| anyhow::anyhow!("No canonical document path for {media_type:?}"))?;
+        self.store_media_with_db(
+            db,
+            entry_id,
+            media_type,
+            &rel_path,
+            bytes,
+            preserve_existing_on_rollback,
+        )
+        .await
+    }
+
+    /// Writes `pdf_bytes` to `pdfs/{entry_id}.pdf` and registers its `entry_media` row in `db`.
     pub async fn store_pdf_with_db(
         &self,
         db: &crate::db::Db,
@@ -192,25 +376,63 @@ impl MediaStore {
         pdf_bytes: &[u8],
         preserve_existing_on_rollback: bool,
     ) -> Result<(String, PathBuf)> {
-        let rel_path = format!("pdfs/{entry_id}.pdf");
-        let file_size = self.write_bytes(&rel_path, pdf_bytes).await?;
-        if let Err(err) =
-            db.media().create(entry_id, MediaType::Pdf, &rel_path, Some(file_size), None).await
-        {
-            if !preserve_existing_on_rollback {
-                let _ = self.remove(&rel_path).await;
-            }
-            return Err(err.into());
-        }
-        let saved_path = self.validate_path_async(Path::new(&rel_path)).await?;
-        Ok((rel_path, saved_path))
+        self.store_document_with_db(
+            db,
+            entry_id,
+            MediaType::Pdf,
+            pdf_bytes,
+            preserve_existing_on_rollback,
+        )
+        .await
     }
 
-    /// Removes any `.tmp-*` temporary files older than `max_age` inside `base_dir`, `pdfs/`, and `thumbnails/`.
+    /// Writes `epub_bytes` to `epubs/{entry_id}.epub` and registers its `entry_media` row in `db`.
+    pub async fn store_epub_with_db(
+        &self,
+        db: &crate::db::Db,
+        entry_id: &str,
+        epub_bytes: &[u8],
+        preserve_existing_on_rollback: bool,
+    ) -> Result<(String, PathBuf)> {
+        self.store_document_with_db(
+            db,
+            entry_id,
+            MediaType::Epub,
+            epub_bytes,
+            preserve_existing_on_rollback,
+        )
+        .await
+    }
+
+    /// Writes a validated raster cover/thumbnail image to `thumbnails/{entry_id}.{ext}` and
+    /// registers its `MediaType::Thumbnail` row in `db`.
+    pub async fn store_thumbnail_with_db(
+        &self,
+        db: &crate::db::Db,
+        entry_id: &str,
+        image_media_type: &str,
+        image_bytes: &[u8],
+    ) -> Result<Option<(String, PathBuf)>> {
+        let Some(ext) = Self::thumbnail_extension_for_media_type(image_media_type) else {
+            return Ok(None);
+        };
+        let rel_path = format!("thumbnails/{entry_id}.{ext}");
+        let stored = self
+            .store_media_with_db(db, entry_id, MediaType::Thumbnail, &rel_path, image_bytes, false)
+            .await?;
+        Ok(Some(stored))
+    }
+
+    /// Removes any `.tmp-*` temporary files older than `max_age` inside `base_dir`, `pdfs/`,
+    /// `epubs/`, and `thumbnails/`.
     pub async fn cleanup_stale_temp_files(&self, max_age: std::time::Duration) -> Result<usize> {
         let mut removed = 0;
-        let dirs =
-            [self.base_dir.clone(), self.base_dir.join("pdfs"), self.base_dir.join("thumbnails")];
+        let dirs = [
+            self.base_dir.clone(),
+            self.base_dir.join("pdfs"),
+            self.base_dir.join("epubs"),
+            self.base_dir.join("thumbnails"),
+        ];
         for dir in dirs {
             let Ok(safe_dir) = self.validate_path_async(&dir).await else {
                 continue;
@@ -285,6 +507,7 @@ impl MediaStore {
             };
             let allowed = match media_type {
                 MediaType::Pdf => normalized == "application/pdf",
+                MediaType::Epub => normalized == "application/epub+zip",
                 MediaType::Video => normalized.starts_with("video/"),
                 MediaType::Audio => normalized.starts_with("audio/"),
                 MediaType::Thumbnail => {
@@ -297,6 +520,7 @@ impl MediaStore {
         }
         match media_type {
             MediaType::Pdf => "application/pdf",
+            MediaType::Epub => "application/epub+zip",
             MediaType::Video => "video/mp4",
             MediaType::Audio => "audio/mpeg",
             MediaType::Thumbnail => "image/jpeg",

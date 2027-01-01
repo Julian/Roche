@@ -581,6 +581,16 @@ pub(crate) fn is_direct_pdf_url(url: &Url) -> bool {
     is_direct_pdf_path(url.path())
 }
 
+#[must_use]
+pub(crate) fn is_direct_epub_path(raw_path: &str) -> bool {
+    Path::new(raw_path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("epub"))
+}
+
+#[must_use]
+pub fn is_direct_epub_url(url: &Url) -> bool {
+    is_direct_epub_path(url.path())
+}
+
 pub(crate) fn is_direct_audio_path(raw_path: &str) -> bool {
     Path::new(raw_path).extension().is_some_and(|ext| {
         matches!(

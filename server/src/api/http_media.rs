@@ -32,7 +32,13 @@ const fn media_csp_for_content_type(content_type: &str) -> &'static str {
 }
 
 #[must_use]
-fn media_response_headers(
+pub(super) fn safe_inline_disposition(stored_path: &str, fallback: &str) -> String {
+    let filename = crate::media::MediaStore::safe_download_filename(stored_path, fallback);
+    format!("inline; filename=\"{filename}\"")
+}
+
+#[must_use]
+pub(super) fn media_response_headers(
     content_type: &str,
     content_length: u64,
     disposition: String,

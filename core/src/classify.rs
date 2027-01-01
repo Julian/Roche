@@ -8,9 +8,9 @@ use crate::{
     },
     media_urls::{
         arxiv_pdf_url, extract_youtube_playlist_id_lenient, extract_youtube_video_id,
-        is_arxiv_host, is_direct_audio_path, is_direct_audio_url, is_direct_pdf_path,
-        is_direct_pdf_url, is_direct_video_path, is_direct_video_url, is_youtube_any_host,
-        is_youtube_channel_or_feed, is_youtube_feed_url,
+        is_arxiv_host, is_direct_audio_path, is_direct_audio_url, is_direct_epub_path,
+        is_direct_epub_url, is_direct_pdf_path, is_direct_pdf_url, is_direct_video_path,
+        is_direct_video_url, is_youtube_any_host, is_youtube_channel_or_feed, is_youtube_feed_url,
     },
 };
 
@@ -141,6 +141,8 @@ pub fn classify_url(url: &Url) -> ContentType {
         ContentType::Video
     } else if is_direct_pdf_url(url) {
         ContentType::Pdf
+    } else if is_direct_epub_url(url) {
+        ContentType::Epub
     } else if is_direct_audio_url(url) {
         ContentType::Audio
     } else {
@@ -151,6 +153,11 @@ pub fn classify_url(url: &Url) -> ContentType {
 #[must_use]
 pub fn resolve_pdf_url(url: &Url) -> Option<Url> {
     arxiv_pdf_url(url).or_else(|| is_direct_pdf_url(url).then(|| url.clone()))
+}
+
+#[must_use]
+pub fn resolve_epub_url(url: &Url) -> Option<Url> {
+    is_direct_epub_url(url).then(|| url.clone())
 }
 
 /// Returns the byte offset of the `%PDF-` magic header when it begins at offset
@@ -446,6 +453,8 @@ pub fn infer_content_type_str(raw_url: &str) -> ContentType {
             let clean = fallback_clean_path(raw_url);
             if is_direct_pdf_path(&clean) {
                 ContentType::Pdf
+            } else if is_direct_epub_path(&clean) {
+                ContentType::Epub
             } else if is_direct_audio_path(&clean) {
                 ContentType::Audio
             } else if is_direct_video_path(&clean) {
@@ -807,5 +816,21 @@ mod tests {
             assert!(!is_likely_feed_url(non_feed), "unexpected likely JSON feed for {non_feed}");
             assert_eq!(infer_feed_type_str(non_feed), FeedType::Rss, "type for {non_feed}");
         }
+    }
+
+    #[test]
+    fn test_epub_url_classification_and_resolution() {
+        let epub_url = Url::parse("https://example.org/books/pride.epub").expect("valid url");
+        assert_eq!(classify_url(&epub_url), ContentType::Epub);
+        assert_eq!(resolve_epub_url(&epub_url).as_ref(), Some(&epub_url));
+        assert_eq!(
+            infer_content_type_str("https://example.org/books/PRIDE.EPUB?dl=1"),
+            ContentType::Epub
+        );
+        assert_eq!(infer_content_type_str("local/book.epub"), ContentType::Epub);
+
+        let html_url = Url::parse("https://example.org/books/pride.html").expect("valid url");
+        assert_eq!(classify_url(&html_url), ContentType::Article);
+        assert_eq!(resolve_epub_url(&html_url), None);
     }
 }

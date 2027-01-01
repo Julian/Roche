@@ -658,6 +658,7 @@ pub enum ContentType {
     #[serde(alias = "podcast")]
     Audio,
     Pdf,
+    Epub,
 }
 
 impl ContentType {
@@ -669,6 +670,7 @@ impl ContentType {
             Self::Paper => "paper",
             Self::Audio => "audio",
             Self::Pdf => "pdf",
+            Self::Epub => "epub",
         }
     }
 }
@@ -682,6 +684,7 @@ pub enum MediaType {
     Video,
     Audio,
     Pdf,
+    Epub,
     Thumbnail,
 }
 
@@ -845,6 +848,7 @@ impl EntryKind {
             ContentType::Video => Self::Video,
             ContentType::Paper | ContentType::Pdf => Self::Paper,
             ContentType::Audio => Self::PodcastEpisode,
+            ContentType::Epub => Self::Book,
         }
     }
 
@@ -854,6 +858,7 @@ impl EntryKind {
             ContentType::Article => Self::Article,
             ContentType::Video => Self::Video,
             ContentType::Paper | ContentType::Pdf => Self::Paper,
+            ContentType::Epub => Self::Book,
             ContentType::Audio => match feed_type {
                 Some(FeedType::Podcast) => Self::PodcastEpisode,
                 _ => Self::Article,

@@ -22,6 +22,7 @@ use crate::{
 };
 
 pub(super) const MAX_LOCAL_PDF_BYTES: u64 = 50 * 1024 * 1024;
+pub(super) const MAX_LOCAL_EPUB_BYTES: u64 = roche_core::epub::MAX_EPUB_ARCHIVE_BYTES as u64;
 pub(super) const MAX_LOCAL_HTML_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Declarative JSON manifest for importing local PDF and HTML documents into Roche.
@@ -102,6 +103,7 @@ pub struct LocalDocSpec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DocFormat {
     Pdf,
+    Epub,
     Html,
 }
 
@@ -187,6 +189,7 @@ async fn validate_single_doc_job(
     }
     let max_bytes = match format {
         DocFormat::Pdf => MAX_LOCAL_PDF_BYTES,
+        DocFormat::Epub => MAX_LOCAL_EPUB_BYTES,
         DocFormat::Html => MAX_LOCAL_HTML_BYTES,
     };
     if meta.len() == 0 {
@@ -206,6 +209,7 @@ async fn validate_single_doc_job(
         Some(k) => k,
         None => match format {
             DocFormat::Pdf => EntryKind::Paper,
+            DocFormat::Epub => EntryKind::Book,
             DocFormat::Html => EntryKind::Article,
         },
     };
@@ -361,11 +365,12 @@ fn detect_doc_format(path: &Path) -> Result<DocFormat> {
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
     match ext.as_deref() {
         Some("pdf") => Ok(DocFormat::Pdf),
+        Some("epub") => Ok(DocFormat::Epub),
         Some("html" | "htm") => Ok(DocFormat::Html),
         Some(other) => {
-            bail!("Unsupported document extension '.{other}'; expected .pdf, .html, or .htm")
+            bail!("Unsupported document extension '.{other}'; expected .pdf, .epub, .html, or .htm")
         }
-        None => bail!("Document path has no file extension; expected .pdf, .html, or .htm"),
+        None => bail!("Document path has no file extension; expected .pdf, .epub, .html, or .htm"),
     }
 }
 

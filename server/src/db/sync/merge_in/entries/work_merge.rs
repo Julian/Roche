@@ -254,6 +254,7 @@ impl SyncRepo<'_> {
             target_kind: rec.kind,
             final_title: item.final_title,
             entry_hlc: &item.entry_hlc,
+            peer_id: ctx.peer_id,
             now: ctx.now,
         };
         let Some(outcome) =
@@ -756,6 +757,9 @@ impl SyncRepo<'_> {
         let normalized_meta = normalize_new_work_metadata_json(
             rec.metadata.as_ref(),
             params.prep.clean_html.as_deref().is_some_and(|h| !h.trim().is_empty()),
+            params.target.entry_hlc,
+            params.target.now,
+            params.target.peer_id,
         );
         let sanitized_metadata = (normalized_meta != "{}")
             .then(|| serde_json::from_str::<serde_json::Value>(&normalized_meta).ok())
@@ -827,6 +831,9 @@ impl SyncRepo<'_> {
         let metadata_json = normalize_new_work_metadata_json(
             params.prep.record.metadata.as_ref(),
             params.prep.clean_html.as_deref().is_some_and(|h| !h.trim().is_empty()),
+            params.target.entry_hlc,
+            params.target.now,
+            params.target.peer_id,
         );
         let clean_summary =
             params.prep.clean_summary.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -1013,8 +1020,16 @@ fn build_inserted_item_candidate(
     ))
 }
 
-fn normalize_new_work_metadata_json(meta: Option<&serde_json::Value>, has_html: bool) -> String {
-    let mut json = merge_entry_metadata_json("{}", meta, true);
+fn normalize_new_work_metadata_json(
+    meta: Option<&serde_json::Value>,
+    has_html: bool,
+    entry_hlc: &str,
+    now: UtcDateTime,
+    peer_id: &str,
+) -> String {
+    let clamped =
+        roche_core::crdt::clamp_entry_metadata_epub_position_hlc(meta, entry_hlc, now, peer_id);
+    let mut json = merge_entry_metadata_json("{}", clamped.as_deref(), true);
     if has_html {
         json = roche_core::fetch_error::clear_fetch_error_in_metadata_json(&json).0;
     }

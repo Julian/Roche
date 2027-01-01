@@ -242,18 +242,23 @@ fn is_safe_mathml_length(raw: &str) -> bool {
 #[must_use]
 pub(crate) fn normalize_prose_id(raw: &str) -> Option<Cow<'_, str>> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_PROSE_ID_LEN {
+    if trimmed.is_empty() {
         return None;
     }
     if !trimmed.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
     {
         return None;
     }
-    if strip_prefix_ignore_ascii_case(trimmed, "prose-").is_some_and(|rest| !rest.is_empty()) {
-        Some(Cow::Borrowed(trimmed))
-    } else {
-        Some(Cow::Owned(format!("prose-{trimmed}")))
+    if let Some(rest) = strip_prefix_ignore_ascii_case(trimmed, "prose-") {
+        if rest.is_empty() || rest.len() > MAX_PROSE_ID_LEN {
+            return None;
+        }
+        return Some(Cow::Borrowed(trimmed));
     }
+    if trimmed.len() > MAX_PROSE_ID_LEN {
+        return None;
+    }
+    Some(Cow::Owned(format!("prose-{trimmed}")))
 }
 
 /// Returns `true` for HTML5 void elements that never carry a closing tag.

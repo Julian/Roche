@@ -571,6 +571,7 @@ fn test_cross_stack_url_classification() {
         );
         let reader_class = match ct {
             ContentType::Paper | ContentType::Pdf => "pdf",
+            ContentType::Epub => "epub",
             ContentType::Video => "video",
             ContentType::Audio => "audio",
             ContentType::Article => "article",

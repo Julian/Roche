@@ -1002,7 +1002,7 @@ async fn update_existing_episode_in_tx(
         && matches!(snap.kind, EntryKind::Article | EntryKind::Video);
     let target_episode_ct = if env.effective_feed_type != FeedType::Podcast
         || entry_user_edited
-        || snap.content_type == Some(ContentType::Pdf)
+        || matches!(snap.content_type, Some(ContentType::Pdf | ContentType::Epub))
     {
         None
     } else if snap.has_audio_media || mapped.audio_url.is_some() {

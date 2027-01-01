@@ -4,7 +4,7 @@
 
 export type TierLetter = "S" | "A" | "B" | "C" | "D";
 
-export type ItemMetadata = PodcastEpisodeMeta & { fetch_error?: ArticleFetchError | null, found_in?: Array<FoundInSource> } & Record<string, unknown>;
+export type ItemMetadata = PodcastEpisodeMeta & { fetch_error?: ArticleFetchError | null, found_in?: Array<FoundInSource>, epub_position?: EpubReadingPosition | null } & Record<string, unknown>;
 
 export const WANT_TO_READ_COLLECTION_ID = "2ef71101-a716-5331-9515-cb7b5ce8b3c3";
 export const WANT_TO_READ_SLUG = "want:read";
@@ -23,9 +23,9 @@ export const MAX_BATCH_DISMISS_IDS = 5000;
 
 export type EntryKind = "article" | "paper" | "video" | "podcast_episode" | "song" | "movie" | "book" | "game" | "album" | "tv" | "artist" | "podcast" | "publication" | "channel" | "collection";
 
-export type ContentType = "article" | "video" | "paper" | "audio" | "pdf";
+export type ContentType = "article" | "video" | "paper" | "audio" | "pdf" | "epub";
 
-export type MediaType = "video" | "audio" | "pdf" | "thumbnail";
+export type MediaType = "video" | "audio" | "pdf" | "epub" | "thumbnail";
 
 export type FeedType = "rss" | "podcast" | "youtube" | "arxiv";
 
@@ -79,6 +79,8 @@ export type EntryLinkOrigin = "auto_url" | "auto_match" | "manual";
 
 export type FeedMatchReason = "site_url_youtube_match" | "exact_normalized_title" | "observed_cross_links" | "shared_domain_and_title" | "partial_title_overlap";
 
+export type EpubVersion = "epub2" | "epub3" | "unknown";
+
 export type HexColor = string;
 
 export type PodcastChapter = { title: string, start_ms: number, link?: string | null, image_url?: string | null, };
@@ -100,6 +102,28 @@ export type FoundInSource = { entry_id?: string | null, title: string, url?: str
 export type EntryIdentifier = { scheme: string, value: string, };
 
 export type RankingScore = { mean: number, variance: number, };
+
+export type EpubReadingPosition = { spine_index: number, chapter_progress: number, fragment?: string | null, updated_hlc?: string | null, };
+
+export type EpubIdentifier = { scheme: string | null, value: string, };
+
+export type EpubMetadata = { title: string | null, subtitle: string | null, authors: Array<string>, contributors: Array<string>, description: string | null, publisher: string | null, language: string | null, published_at: string | null, release_year: number | null, isbn: string | null, identifiers: Array<EpubIdentifier>, subjects: Array<string>, series_name: string | null, series_index: string | null, cover_path: string | null, cover_media_type: string | null, epub_version: EpubVersion, };
+
+export type EpubSpineItem = { index: number, idref: string, path: string, media_type: string, linear: boolean, };
+
+export type EpubTocEntry = { index: number, parent_index: number | null, depth: number, label: string, href: string | null, spine_index: number | null, fragment: string | null, };
+
+export type EpubLandmarks = { bodymatter_spine_index: number | null, toc_spine_index: number | null, cover_spine_index: number | null, };
+
+export type EpubPackage = { package_path: string, metadata: EpubMetadata, spine: Array<EpubSpineItem>, toc: Array<EpubTocEntry>, landmarks: EpubLandmarks, };
+
+export type EpubRenderedChapter = { spine_index: number, path: string, title: string | null, html: string, plain_char_count: number, word_count: number, reading_minutes: number | null, };
+
+export type EpubSearchMatch = { spine_index: number, chapter_title: string | null, snippet: string, char_offset: number, };
+
+export type EpubPackageResponse = { media_id: string, package: EpubPackage, spine_weights: Array<number>, cover_media_id?: string | null, };
+
+export type EpubSearchResponse = { matches: Array<EpubSearchMatch>, };
 
 export type SessionStatus = { authenticated: boolean, csrf_token: string | null, tailscale_enabled: boolean, tailscale_user: string | null, is_refreshing: boolean, active_refresh_count: number, unread_items_count: number, };
 
@@ -153,7 +177,7 @@ export type UndoInlineQueueRequest = { was_newly_inserted?: boolean, };
 
 export type UndoInlineQueueResponse = { deleted_entry: boolean, };
 
-export type UpdateItemRequest = { status?: ItemStatus | null, is_favorite?: boolean | null, read_progress?: number | null, progress_source?: ProgressSource | null, };
+export type UpdateItemRequest = { status?: ItemStatus | null, is_favorite?: boolean | null, read_progress?: number | null, progress_source?: ProgressSource | null, epub_position?: EpubReadingPosition | null, };
 
 export type ArchiveBatchRequest = { item_ids?: Array<string>, feed_id?: string | null, all_unread?: boolean, older_than_days?: number | null, dry_run?: boolean, };
 
@@ -321,7 +345,7 @@ export type ReaderAudioSource = { entry_id: string, feed_id: string | null, feed
 
 export type ReaderVideoSource = { entry_id: string, feed_id: string | null, feed_title: string | null, url: string | null, youtube_video_id: string | null, direct_video_url: string | null, video_media_id: string | null, thumbnail_url: string | null, duration: number | null, is_static_video: boolean, };
 
-export type ItemReaderPayload = { detail: ItemDetail, feed: Feed | null, feed_title_plain: string | null, title_html: string, title_plain: string, favicon_candidates: Array<string>, summary_html: string | null, content_html: string | null, reading_minutes: number | null, triage_state: EntryTriageState, is_consumed: boolean, can_rank: boolean, rank_slug: string | null, rank_entry_id?: string | null, entry_release_year: number | null, pdf_media_id: string | null, video_media_id: string | null, audio_media_id: string | null, video_url?: string | null, metadata?: ItemMetadata | null, fetch_error?: ArticleFetchError | null, chapters?: Array<PodcastChapter>, podcast_transcript_url?: string | null, pdf_mode: PdfMode | null, pdf_unextracted: boolean, discussions: Array<ReaderDiscussionLink>, found_in?: Array<ReaderFoundInLink>, linked_sources: Array<ReaderLinkedSource>, audio_source: ReaderAudioSource | null, video_source: ReaderVideoSource | null, group_progress: number, rebroadcast?: ReaderRebroadcastInfo | null, standalone_rebroadcast?: ReaderStandaloneRebroadcast | null, };
+export type ItemReaderPayload = { detail: ItemDetail, feed: Feed | null, feed_title_plain: string | null, title_html: string, title_plain: string, favicon_candidates: Array<string>, summary_html: string | null, content_html: string | null, reading_minutes: number | null, triage_state: EntryTriageState, is_consumed: boolean, can_rank: boolean, rank_slug: string | null, rank_entry_id?: string | null, entry_release_year: number | null, pdf_media_id: string | null, epub_media_id?: string | null, epub_position?: EpubReadingPosition | null, video_media_id: string | null, audio_media_id: string | null, video_url?: string | null, metadata?: ItemMetadata | null, fetch_error?: ArticleFetchError | null, chapters?: Array<PodcastChapter>, podcast_transcript_url?: string | null, pdf_mode: PdfMode | null, pdf_unextracted: boolean, discussions: Array<ReaderDiscussionLink>, found_in?: Array<ReaderFoundInLink>, linked_sources: Array<ReaderLinkedSource>, audio_source: ReaderAudioSource | null, video_source: ReaderVideoSource | null, group_progress: number, rebroadcast?: ReaderRebroadcastInfo | null, standalone_rebroadcast?: ReaderStandaloneRebroadcast | null, };
 
 export type LinkEntriesRequest = { target_entry_id: string, };
 
@@ -399,6 +423,14 @@ export type EntryDetailRichQuery = { merge_preview?: string | null, };
 export type DiaryPageQuery = { year?: number | null, status?: string | null, kind?: string | null, page?: number | null, };
 
 export type RankSessionApiQuery = { want?: boolean, kind?: string | null, focus?: string | null, round?: number | null, skip?: number | null, max_rounds?: number | null, min_rounds?: number | null, done?: boolean, random?: number | null, covered?: string | null, skipped?: string | null, excluded?: string | null, add_skipped?: string | null, round_excluded?: string | null, active_ids?: string | null, k?: number | null, };
+
+export type UploadDocumentQuery = { filename?: string | null, title?: string | null, kind?: EntryKind | null,
+/**
+ * Optional comma-separated list of tags to apply to the uploaded document.
+ */
+tags?: string | null, want_to_read?: boolean | null, };
+
+export type EpubSearchQuery = { q: string, limit?: number | null, };
 
 export type TvDevice = { id: string, name: string, created_at: string, updated_at: string, };
 

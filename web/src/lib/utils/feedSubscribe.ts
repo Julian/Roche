@@ -87,6 +87,7 @@ const NON_FEED_WEB_AND_MEDIA_EXTENSIONS = new Set<string>([
   'svg',
   'ico',
   'pdf',
+  'epub',
   'txt',
   'zip',
   'mp3',

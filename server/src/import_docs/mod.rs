@@ -4,9 +4,9 @@ mod media;
 mod tests;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     future::Future,
-    path::{Path, PathBuf},
+    path::PathBuf,
     pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
@@ -14,11 +14,9 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use governor::DefaultDirectRateLimiter;
-use roche_core::{
-    document_meta::{encode_doi_for_url_path, extract_arxiv_id_from_doi},
-    html::{HtmlSanitizer, MAX_SUMMARY_CHARS},
-};
+use roche_core::{document_meta::extract_arxiv_id_from_doi, html::HtmlSanitizer};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::{sync::Semaphore, task::JoinSet};
 use url::Url;
 
@@ -27,22 +25,25 @@ pub use self::manifest::LocalDocsImportManifest;
 pub use self::manifest::{LocalDocCollectionSpec, LocalDocSpec};
 use self::{
     manifest::{
-        DocFormat, MAX_LOCAL_HTML_BYTES, MAX_LOCAL_PDF_BYTES, ValidatedDocJob,
-        validate_document_url, validate_manifest_jobs,
+        DocFormat, MAX_LOCAL_EPUB_BYTES, MAX_LOCAL_HTML_BYTES, MAX_LOCAL_PDF_BYTES,
+        ValidatedDocJob, validate_manifest_jobs,
     },
-    media::{PdfMediaOutcome, ensure_pdf_media_stored, read_file_bounded},
+    media::{DocMediaOutcome, ensure_document_media_stored, read_file_bounded},
 };
+pub use crate::content::document::derive_pdf_canonical_url;
 use crate::{
     content::{
         HttpFetchError, SafeHttpClient, TextFetchError, TextFetcher,
         document::{
-            DocumentIdentifierHint, discover_verified_pdf_metadata, resolve_paper_reader_html,
+            DocumentIdentifierHint, build_document_identifiers, discover_verified_pdf_metadata,
+            inspect_epub_shared_bytes, resolve_document_summary, resolve_document_title,
+            resolve_paper_reader_html, store_cover_thumbnail_if_missing,
         },
         is_valid_pdf_bytes, retry_async,
     },
     db::{
-        BatchCollectionInput, ContentType, Db, EntryIdentifier, LocalDocDbBatch,
-        LocalDocDbBatchResult, LocalDocDbInput, UpsertEntryInput,
+        BatchCollectionInput, ContentType, Db, LocalDocDbBatch, LocalDocDbBatchResult,
+        LocalDocDbInput, UpsertEntryInput,
     },
     domain::EntryKind,
     media::MediaStore,
@@ -51,6 +52,8 @@ use crate::{
         rate_limit::{interval_limiter, try_acquire_or_wait_once},
     },
 };
+
+const MAX_IMPORT_TITLE_CHARS: usize = 300;
 
 const DEFAULT_IMPORT_CONCURRENCY: usize = 4;
 const MAX_IMPORT_CONCURRENCY: usize = 16;
@@ -205,6 +208,8 @@ pub struct ImportedDocumentReport {
     pub created: bool,
     pub content_html_bytes: usize,
     pub pdf_stored_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epub_stored_path: Option<String>,
     pub added_to_want_to_read: bool,
 }
 
@@ -218,6 +223,10 @@ pub struct LocalDocsImportReport {
     pub entries_updated: usize,
     pub pdf_media_stored: usize,
     pub pdf_media_reused: usize,
+    #[serde(default)]
+    pub epub_media_stored: usize,
+    #[serde(default)]
+    pub epub_media_reused: usize,
     pub reflowed_html_count: usize,
     pub dois_detected: usize,
     pub arxiv_ids_detected: usize,
@@ -230,7 +239,8 @@ struct PreparedDoc {
     index: usize,
     display_path: String,
     format: DocFormat,
-    pdf_bytes: Option<Arc<[u8]>>,
+    doc_bytes: Option<Arc<[u8]>>,
+    cover_image: Option<roche_core::epub::EpubResource>,
     doi: Option<String>,
     arxiv_id: Option<String>,
     db_input: LocalDocDbInput,
@@ -311,6 +321,78 @@ pub async fn import_local_documents_with_fetcher<M: TextFetcher + 'static>(
     finalize_import_report_and_media(db, media_store, &mut prepared, &db_result, opts.dry_run).await
 }
 
+async fn finalize_item_document_media(
+    db: &Db,
+    media_store: &MediaStore,
+    prep: &mut PreparedDoc,
+    entry_id: &str,
+    dry_run: bool,
+    report: &mut LocalDocsImportReport,
+    media_failures: &mut Vec<String>,
+) -> (Option<String>, Option<String>) {
+    if !matches!(prep.format, DocFormat::Pdf | DocFormat::Epub) {
+        return (None, None);
+    }
+    let is_pdf = prep.format == DocFormat::Pdf;
+    let (media_type, max_bytes) = if is_pdf {
+        (crate::domain::MediaType::Pdf, MAX_LOCAL_PDF_BYTES)
+    } else {
+        (crate::domain::MediaType::Epub, MAX_LOCAL_EPUB_BYTES)
+    };
+    if dry_run {
+        let planned = MediaStore::document_rel_path(media_type, entry_id);
+        return if is_pdf { (planned, None) } else { (None, planned) };
+    }
+    let Some(doc_bytes) = prep.doc_bytes.take() else {
+        media_failures.push(format!(
+            "entry '{entry_id}' ('{}' / {}): missing prepared document bytes",
+            prep.db_input.entry.title, prep.display_path
+        ));
+        return (None, None);
+    };
+    let stored_path = match ensure_document_media_stored(
+        db,
+        media_store,
+        entry_id,
+        media_type,
+        &doc_bytes,
+        max_bytes,
+    )
+    .await
+    {
+        Ok(DocMediaOutcome::Stored(path)) => {
+            if is_pdf {
+                report.pdf_media_stored += 1;
+            } else {
+                report.epub_media_stored += 1;
+            }
+            Some(path)
+        }
+        Ok(DocMediaOutcome::Reused(path)) => {
+            if is_pdf {
+                report.pdf_media_reused += 1;
+            } else {
+                report.epub_media_reused += 1;
+            }
+            Some(path)
+        }
+        Err(err) => {
+            media_failures.push(format!(
+                "entry '{entry_id}' ('{}' / {}): {err:#}",
+                prep.db_input.entry.title, prep.display_path
+            ));
+            None
+        }
+    };
+    if stored_path.is_some()
+        && let Some(cover) = prep.cover_image.take()
+    {
+        let _ =
+            store_cover_thumbnail_if_missing(media_store, db, entry_id, Some(&cover), true).await;
+    }
+    if is_pdf { (stored_path, None) } else { (None, stored_path) }
+}
+
 async fn finalize_import_report_and_media(
     db: &Db,
     media_store: &MediaStore,
@@ -328,45 +410,16 @@ async fn finalize_import_report_and_media(
     let mut media_failures: Vec<String> = Vec::new();
 
     for (prep, applied) in prepared.iter_mut().zip(db_result.items.iter()) {
-        let mut pdf_stored_path = None;
-        if prep.format == DocFormat::Pdf {
-            let planned_rel_path = format!("pdfs/{}.pdf", applied.entry_id);
-            if dry_run {
-                pdf_stored_path = Some(planned_rel_path);
-            } else {
-                let Some(pdf_bytes) = prep.pdf_bytes.take() else {
-                    media_failures.push(format!(
-                        "entry '{}' ('{}' / {}): missing prepared PDF bytes",
-                        applied.entry_id, prep.db_input.entry.title, prep.display_path
-                    ));
-                    continue;
-                };
-                match ensure_pdf_media_stored(
-                    db,
-                    media_store,
-                    &applied.entry_id,
-                    &pdf_bytes,
-                    MAX_LOCAL_PDF_BYTES,
-                )
-                .await
-                {
-                    Ok(PdfMediaOutcome::Stored(path)) => {
-                        report.pdf_media_stored += 1;
-                        pdf_stored_path = Some(path);
-                    }
-                    Ok(PdfMediaOutcome::Reused(path)) => {
-                        report.pdf_media_reused += 1;
-                        pdf_stored_path = Some(path);
-                    }
-                    Err(err) => {
-                        media_failures.push(format!(
-                            "entry '{}' ('{}' / {}): {err:#}",
-                            applied.entry_id, prep.db_input.entry.title, prep.display_path
-                        ));
-                    }
-                }
-            }
-        }
+        let (pdf_stored_path, epub_stored_path) = finalize_item_document_media(
+            db,
+            media_store,
+            prep,
+            &applied.entry_id,
+            dry_run,
+            &mut report,
+            &mut media_failures,
+        )
+        .await;
 
         if applied.created {
             report.entries_created += 1;
@@ -400,17 +453,16 @@ async fn finalize_import_report_and_media(
             created: applied.created,
             content_html_bytes: html_bytes,
             pdf_stored_path,
+            epub_stored_path,
             added_to_want_to_read: applied.added_to_want_to_read,
         });
     }
 
     if !media_failures.is_empty() {
         bail!(
-            "Database batch committed ({} entries), but {} PDF media file(s) failed to copy/register ({} stored, {} reused):\n  - {}",
+            "Database batch committed ({} entries), but {} document media file(s) failed to copy/register:\n  - {}",
             report.documents_total,
             media_failures.len(),
-            report.pdf_media_stored,
-            report.pdf_media_reused,
             media_failures.join("\n  - ")
         );
     }
@@ -457,8 +509,85 @@ async fn prepare_single_document<M: TextFetcher>(
 ) -> Result<PreparedDoc> {
     match job.format {
         DocFormat::Pdf => prepare_pdf_document(job, reflow_pdfs, dry_run, fetcher).await,
+        DocFormat::Epub => prepare_epub_document(job, dry_run).await,
         DocFormat::Html => prepare_html_document(job).await,
     }
+}
+
+async fn prepare_epub_document(job: ValidatedDocJob, dry_run: bool) -> Result<PreparedDoc> {
+    let bytes: Arc<[u8]> = read_file_bounded(&job.source_path, MAX_LOCAL_EPUB_BYTES)
+        .await
+        .with_context(|| format!("Failed reading EPUB '{}'", job.source_path.display()))?
+        .into();
+    let sha256_hex = compute_sha256_hex(Arc::clone(&bytes)).await?;
+    let (discovered, cover_image) =
+        inspect_epub_shared_bytes(Arc::clone(&bytes), !dry_run)
+            .await
+            .with_context(|| format!("Invalid EPUB '{}'", job.display_path))?;
+
+    let final_title = resolve_document_title(
+        job.spec.title.as_deref(),
+        discovered.title.as_deref(),
+        job.source_path.file_name().and_then(|s| s.to_str()),
+        "Untitled Book",
+        MAX_IMPORT_TITLE_CHARS,
+    );
+    let final_creators =
+        if job.spec.creators.is_empty() { discovered.authors } else { job.spec.creators.clone() };
+    let final_published_at = job.spec.published_at.or(discovered.published_at);
+    let final_release_year = job.spec.release_year.or(discovered.release_year);
+    let final_summary =
+        resolve_document_summary(job.spec.summary.as_deref(), discovered.summary.as_deref());
+    let final_doi = job.explicit_doi.or(discovered.doi);
+    let final_arxiv_id = job
+        .explicit_arxiv_id
+        .or(discovered.arxiv_id)
+        .or_else(|| final_doi.as_deref().and_then(extract_arxiv_id_from_doi))
+        .map(|id| strip_arxiv_version(&id).to_owned());
+    let final_isbn = job.explicit_isbn.or(discovered.isbn);
+
+    let identifiers = build_document_identifiers(
+        Some(&sha256_hex),
+        final_doi.as_deref(),
+        final_arxiv_id.as_deref(),
+        final_isbn.as_deref(),
+        &job.extra_identifiers,
+    );
+
+    let entry = UpsertEntryInput {
+        id: None,
+        kind: Some(job.kind),
+        title: final_title,
+        creators: final_creators,
+        url: job.explicit_url,
+        published_at: final_published_at,
+        release_year: final_release_year,
+        summary: final_summary,
+        thumbnail_url: None,
+        metadata: job.spec.metadata,
+        identifiers,
+        parent_collection_id: None,
+        parent_position: None,
+    };
+
+    Ok(PreparedDoc {
+        index: job.index,
+        display_path: job.display_path,
+        format: DocFormat::Epub,
+        doc_bytes: (!dry_run).then_some(bytes),
+        cover_image,
+        doi: final_doi,
+        arxiv_id: final_arxiv_id,
+        db_input: LocalDocDbInput {
+            entry,
+            content_type: ContentType::Epub,
+            content_html: None,
+            collections: job.spec.collections,
+            position: job.spec.position,
+            want_to_read: job.spec.want_to_read,
+            tags: job.spec.tags,
+        },
+    })
 }
 
 async fn prepare_pdf_document<M: TextFetcher>(
@@ -474,6 +603,7 @@ async fn prepare_pdf_document<M: TextFetcher>(
     if !is_valid_pdf_bytes(&bytes) {
         bail!("File '{}' is not a valid PDF (missing %PDF- header)", job.display_path);
     }
+    let sha256_hex = compute_sha256_hex(Arc::clone(&bytes)).await?;
 
     let discovered = discover_verified_pdf_metadata(
         Arc::clone(&bytes),
@@ -490,16 +620,15 @@ async fn prepare_pdf_document<M: TextFetcher>(
     )
     .await;
 
-    let final_title = resolve_final_title(
+    let final_title = resolve_document_title(
         job.spec.title.as_deref(),
         discovered.title.as_deref(),
-        &job.source_path,
+        job.source_path.file_name().and_then(|s| s.to_str()),
+        "Untitled Document",
+        MAX_IMPORT_TITLE_CHARS,
     );
     let final_creators =
         if job.spec.creators.is_empty() { discovered.authors } else { job.spec.creators.clone() };
-    let final_published_at = job.spec.published_at.or(discovered.published_at);
-    let final_release_year = job.spec.release_year.or(discovered.release_year);
-    let final_summary = resolve_final_summary(job.spec.summary.as_deref(), discovered.summary);
     let final_doi = job.explicit_doi.or(discovered.doi);
     let final_arxiv_id = job
         .explicit_arxiv_id
@@ -507,13 +636,11 @@ async fn prepare_pdf_document<M: TextFetcher>(
         .or_else(|| final_doi.as_deref().and_then(extract_arxiv_id_from_doi))
         .map(|id| strip_arxiv_version(&id).to_owned());
     let final_isbn = job.explicit_isbn.or(discovered.isbn);
-
     let canonical_url = derive_pdf_canonical_url(
         job.explicit_url.as_deref(),
         final_doi.as_deref(),
         final_arxiv_id.as_deref(),
     );
-
     let content_html = if reflow_pdfs {
         resolve_paper_reader_html(
             final_arxiv_id.as_deref(),
@@ -526,8 +653,8 @@ async fn prepare_pdf_document<M: TextFetcher>(
     } else {
         None
     };
-
-    let identifiers = merge_document_identifiers(
+    let identifiers = build_document_identifiers(
+        Some(&sha256_hex),
         final_doi.as_deref(),
         final_arxiv_id.as_deref(),
         final_isbn.as_deref(),
@@ -540,9 +667,12 @@ async fn prepare_pdf_document<M: TextFetcher>(
         title: final_title,
         creators: final_creators,
         url: canonical_url,
-        published_at: final_published_at,
-        release_year: final_release_year,
-        summary: final_summary,
+        published_at: job.spec.published_at.or(discovered.published_at),
+        release_year: job.spec.release_year.or(discovered.release_year),
+        summary: resolve_document_summary(
+            job.spec.summary.as_deref(),
+            discovered.summary.as_deref(),
+        ),
         thumbnail_url: None,
         metadata: job.spec.metadata,
         identifiers,
@@ -554,7 +684,8 @@ async fn prepare_pdf_document<M: TextFetcher>(
         index: job.index,
         display_path: job.display_path,
         format: DocFormat::Pdf,
-        pdf_bytes: (!dry_run).then_some(bytes),
+        doc_bytes: (!dry_run).then_some(bytes),
+        cover_image: None,
         doi: final_doi,
         arxiv_id: final_arxiv_id,
         db_input: LocalDocDbInput {
@@ -590,13 +721,19 @@ async fn prepare_html_document(job: ValidatedDocJob) -> Result<PreparedDoc> {
         .or_else(|| snap.canonical_url.map(String::from))
         .or_else(|| job.explicit_base_url.as_ref().map(ToString::to_string));
 
-    let final_title =
-        resolve_final_title(job.spec.title.as_deref(), snap.title.as_deref(), &job.source_path);
+    let final_title = resolve_document_title(
+        job.spec.title.as_deref(),
+        snap.title.as_deref(),
+        job.source_path.file_name().and_then(|s| s.to_str()),
+        "Untitled Document",
+        MAX_IMPORT_TITLE_CHARS,
+    );
     let final_creators =
         if job.spec.creators.is_empty() { snap.authors } else { job.spec.creators.clone() };
     let final_published_at = job.spec.published_at.or(snap.published_at);
     let final_release_year = job.spec.release_year.or(snap.release_year);
-    let final_summary = resolve_final_summary(job.spec.summary.as_deref(), snap.summary);
+    let final_summary =
+        resolve_document_summary(job.spec.summary.as_deref(), snap.summary.as_deref());
     let final_doi = job.explicit_doi.or(snap.doi);
     let final_arxiv_id = job
         .explicit_arxiv_id
@@ -605,7 +742,8 @@ async fn prepare_html_document(job: ValidatedDocJob) -> Result<PreparedDoc> {
         .map(|id| strip_arxiv_version(&id).to_owned());
     let final_isbn = job.explicit_isbn.or(snap.isbn);
 
-    let identifiers = merge_document_identifiers(
+    let identifiers = build_document_identifiers(
+        None,
         final_doi.as_deref(),
         final_arxiv_id.as_deref(),
         final_isbn.as_deref(),
@@ -633,7 +771,8 @@ async fn prepare_html_document(job: ValidatedDocJob) -> Result<PreparedDoc> {
         index: job.index,
         display_path: job.display_path,
         format: DocFormat::Html,
-        pdf_bytes: None,
+        doc_bytes: None,
+        cover_image: None,
         doi: final_doi,
         arxiv_id: final_arxiv_id,
         db_input: LocalDocDbInput {
@@ -674,93 +813,8 @@ pub fn extract_canonical_html_url_with_base(
     .canonical_url
 }
 
-/// Derives a canonical, Android-syncable public HTTPS URL for a PDF from (in priority order):
-/// explicit manifest URL, published (non-arXiv-DataCite) DOI, arXiv abstract URL, or preprint DOI.
-/// Percent-encodes special DOI characters (`<`, `>`, `#`, `?`, `[`, `]`) safely.
-#[must_use]
-pub fn derive_pdf_canonical_url(
-    explicit_url: Option<&str>,
-    doi: Option<&str>,
-    arxiv_id: Option<&str>,
-) -> Option<String> {
-    if let Some(u) = explicit_url.map(str::trim).filter(|s| !s.is_empty()) {
-        return Some(u.to_owned());
-    }
-    if let Some(d) = doi
-        && extract_arxiv_id_from_doi(d).is_none()
-        && let Some(encoded) = encode_doi_for_url_path(d)
-        && let Ok(valid) = validate_document_url(&format!("https://doi.org/{encoded}"), "doi_url")
-    {
-        return Some(valid.to_string());
-    }
-    if let Some(aid) = arxiv_id {
-        let versionless = strip_arxiv_version(aid);
-        if let Ok(valid) =
-            validate_document_url(&format!("https://arxiv.org/abs/{versionless}"), "arxiv_url")
-        {
-            return Some(valid.to_string());
-        }
-    }
-    doi.and_then(encode_doi_for_url_path)
-        .and_then(|enc| validate_document_url(&format!("https://doi.org/{enc}"), "doi_url").ok())
-        .map(String::from)
-}
-
-fn resolve_final_title(
-    manifest_title: Option<&str>,
-    discovered_title: Option<&str>,
-    path: &Path,
-) -> String {
-    if let Some(t) = manifest_title.map(str::trim).filter(|s| !s.is_empty()) {
-        return t.to_owned();
-    }
-    if let Some(t) = discovered_title.map(str::trim).filter(|s| !s.is_empty()) {
-        return t.to_owned();
-    }
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    let cleaned = stem.replace(['_', '-'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
-    if cleaned.is_empty() { "Untitled Document".to_owned() } else { cleaned }
-}
-
-fn resolve_final_summary(
-    manifest_summary: Option<&str>,
-    discovered_summary: Option<String>,
-) -> Option<String> {
-    if let Some(s) = manifest_summary.map(str::trim).filter(|s| !s.is_empty()) {
-        return Some(s.to_owned());
-    }
-    discovered_summary.and_then(|s| {
-        let clean = HtmlSanitizer::plain_text_truncate(&s, MAX_SUMMARY_CHARS);
-        (!clean.is_empty()).then_some(clean)
-    })
-}
-
-fn merge_document_identifiers(
-    doi: Option<&str>,
-    arxiv_id: Option<&str>,
-    isbn: Option<&str>,
-    extra: &[EntryIdentifier],
-) -> Vec<EntryIdentifier> {
-    let mut out = Vec::new();
-    let mut seen: HashSet<(String, String)> = HashSet::new();
-    let mut push = |scheme: &str, val: &str| {
-        let s = scheme.trim().to_ascii_lowercase();
-        let v = val.trim();
-        if !s.is_empty() && !v.is_empty() && seen.insert((s.clone(), v.to_owned())) {
-            out.push(EntryIdentifier { scheme: s, value: v.to_owned() });
-        }
-    };
-    if let Some(d) = doi {
-        push("doi", d);
-    }
-    if let Some(a) = arxiv_id {
-        push("arxiv", a);
-    }
-    if let Some(i) = isbn {
-        push("isbn", i);
-    }
-    for ident in extra {
-        push(&ident.scheme, &ident.value);
-    }
-    out
+async fn compute_sha256_hex(bytes: Arc<[u8]>) -> Result<String> {
+    tokio::task::spawn_blocking(move || hex::encode(Sha256::digest(&bytes)))
+        .await
+        .context("SHA-256 hash task failed")
 }

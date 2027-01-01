@@ -75,6 +75,7 @@ export function linkedSourceFormatTag(source: {
   }
   if (source.content_type === 'audio') return 'Audio';
   if (source.content_type === 'pdf') return 'PDF';
+  if (source.content_type === 'epub') return 'EPUB';
   if (source.entry_kind === 'article' || source.content_type === 'article') return 'Article';
   return entryKindLabel(source.entry_kind);
 }

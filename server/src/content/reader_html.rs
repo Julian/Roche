@@ -1,4 +1,7 @@
-use roche_core::html::{dom::DomElement, reader::sanitize_and_harden_reader_html_with_highlighter};
+use roche_core::html::{
+    dom::DomElement,
+    reader::{CodeHighlightHook, sanitize_and_harden_reader_html_with_highlighter},
+};
 use url::Url;
 
 pub use roche_core::html::reader::{estimate_html_reading_minutes, render_summary_paragraphs_html};
@@ -33,6 +36,16 @@ fn highlight_pre_code_element(
     }
 }
 
+/// Runs `f` with a lazily initialized server-side `CodeHighlightHook` backed by Roche's
+/// `CodeHighlighter`, shared between web article hardening and EPUB chapter rendering.
+pub fn with_code_highlighter<R>(f: impl FnOnce(CodeHighlightHook<'_>) -> R) -> R {
+    let mut code_highlighter: Option<CodeHighlighter> = None;
+    let mut hook = |code_el: &mut DomElement, pre_lang: Option<&str>| {
+        highlight_pre_code_element(code_el, pre_lang, &mut code_highlighter);
+    };
+    f(&mut hook)
+}
+
 /// Sanitizes untrusted article/board HTML with `ammonia`, applies Roche's shared reader prose
 /// accessibility/privacy hardening from `roche-core`, and syntax-highlights `<pre><code>` blocks
 /// with `CodeHighlighter`.
@@ -42,15 +55,9 @@ pub fn sanitize_and_harden_reader_html(
     article_url: Option<&Url>,
     article_title: Option<&str>,
 ) -> String {
-    let mut code_highlighter: Option<CodeHighlighter> = None;
-    sanitize_and_harden_reader_html_with_highlighter(
-        raw_html,
-        article_url,
-        article_title,
-        &mut |code_el, pre_lang| {
-            highlight_pre_code_element(code_el, pre_lang, &mut code_highlighter);
-        },
-    )
+    with_code_highlighter(|hook| {
+        sanitize_and_harden_reader_html_with_highlighter(raw_html, article_url, article_title, hook)
+    })
 }
 
 #[cfg(test)]

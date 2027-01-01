@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use axum::{Json, extract::State, http::StatusCode};
-use roche_core::{found_in::FoundInSource, math::strip_inline_math_delimiters};
+use roche_core::{
+    crdt::EpubReadingPosition, found_in::FoundInSource, math::strip_inline_math_delimiters,
+};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -155,6 +157,9 @@ pub(super) struct UpdateItemRequest {
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     progress_source: Option<ProgressSource>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    epub_position: Option<EpubReadingPosition>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -170,10 +175,10 @@ pub(super) struct AddItemTagRequest {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct SaveItemResponse {
     #[serde(flatten)]
-    detail: ItemDetail,
-    title_plain: String,
+    pub(super) detail: ItemDetail,
+    pub(super) title_plain: String,
     #[serde(default)]
-    was_newly_inserted: bool,
+    pub(super) was_newly_inserted: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -280,12 +285,13 @@ pub(super) async fn items_update(
 ) -> Result<Json<ItemDetail>, ApiError> {
     let mut detail = service
         .items()
-        .update_with_source(
+        .update_with_source_and_epub_position(
             &id,
             req.status,
             req.is_favorite,
             req.read_progress,
             req.progress_source,
+            req.epub_position.as_ref(),
         )
         .await?;
     sanitize_item_detail_for_web(&mut detail);

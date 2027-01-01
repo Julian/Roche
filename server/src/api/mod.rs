@@ -3,6 +3,9 @@ mod auth;
 mod boards;
 mod catalog;
 mod dearrow;
+mod documents;
+#[cfg(test)]
+pub use documents::test_zip;
 mod error;
 mod feeds;
 #[cfg(test)]
@@ -56,6 +59,7 @@ const API_REPAIR_BODY_LIMIT: usize = 256 * 1024;
 const API_BATCH_BODY_LIMIT: usize = 512 * 1024;
 const API_OPML_BODY_LIMIT: usize = 16 * 1024 * 1024;
 const API_LARGE_BODY_LIMIT: usize = 64 * 1024 * 1024;
+const API_DOCUMENT_UPLOAD_BODY_LIMIT: usize = roche_core::epub::MAX_EPUB_ARCHIVE_BYTES;
 const API_ANTENNAPOD_BODY_LIMIT: usize = 512 * 1024 * 1024;
 const MAX_CONCURRENT_REQUESTS: usize = 256;
 const STANDARD_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -128,7 +132,11 @@ impl ApiRoutes {
                     "/api/v1/items/{id}/audio",
                     get(views::item_audio_get).layer(auth_layer.clone()),
                 )
-                .route("/api/v1/media/{id}", get(media::media_get).layer(auth_layer)),
+                .route("/api/v1/media/{id}", get(media::media_get).layer(auth_layer.clone()))
+                .route(
+                    "/api/v1/media/{id}/epub-asset/{*path}",
+                    get(documents::media_epub_asset_get).layer(auth_layer),
+                ),
             API_STANDARD_BODY_LIMIT,
         );
 
@@ -177,7 +185,8 @@ impl ApiRoutes {
                 .and(NotForContentType::new("text/html"))
                 .and(NotForContentType::new("video/"))
                 .and(NotForContentType::new("audio/"))
-                .and(NotForContentType::new("application/pdf")),
+                .and(NotForContentType::new("application/pdf"))
+                .and(NotForContentType::new("application/epub+zip")),
         );
 
         let request_permits = Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS));
@@ -204,6 +213,11 @@ impl ApiRoutes {
         let large_body_routes = Self::with_body_limit(
             Router::new().route("/api/v1/sync/peer", post(sync::sync_peer)),
             API_LARGE_BODY_LIMIT,
+        );
+
+        let document_upload_routes = Self::with_body_limit(
+            Router::new().route("/api/v1/documents/upload", post(documents::documents_upload)),
+            API_DOCUMENT_UPLOAD_BODY_LIMIT,
         );
 
         let antennapod_routes = Self::with_body_limit(
@@ -234,8 +248,14 @@ impl ApiRoutes {
                     "/api/v1/sync/collection-memberships",
                     get(sync::sync_collection_memberships),
                 )
-                // Reader extraction & catalog enrichment
+                // Reader extraction, EPUB rendering & catalog enrichment
                 .route("/api/v1/items/{id}/reader", get(views::item_reader_get))
+                .route("/api/v1/items/{id}/epub/package", get(documents::item_epub_package_get))
+                .route(
+                    "/api/v1/items/{id}/epub/chapters/{spine_index}",
+                    get(documents::item_epub_chapter_get),
+                )
+                .route("/api/v1/items/{id}/epub/search", get(documents::item_epub_search_get))
                 .route(
                     "/api/v1/items/{id}/fetch-full-content",
                     post(views::item_fetch_full_content_post),
@@ -254,6 +274,7 @@ impl ApiRoutes {
         .merge(repair_routes)
         .merge(opml_routes)
         .merge(large_body_routes)
+        .merge(document_upload_routes)
         .merge(antennapod_routes)
     }
 

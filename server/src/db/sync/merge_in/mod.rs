@@ -1599,6 +1599,15 @@ fn find_max_request_hlc<'a>(
         if let Some(ref fs) = entry.feed_source {
             consider(&fs.hlc);
         }
+        if let Some(pos_hlc) = entry
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get(roche_core::crdt::ENTRY_EPUB_POSITION_META_KEY))
+            .and_then(|p| p.get("updated_hlc"))
+            .and_then(serde_json::Value::as_str)
+        {
+            consider(pos_hlc);
+        }
     }
     for ce in &req.collection_entries {
         consider(&ce.hlc);

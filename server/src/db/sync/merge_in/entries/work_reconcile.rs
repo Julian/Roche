@@ -745,9 +745,15 @@ fn compute_merged_entry_row(
     };
     let merged = resolve_merged_entry_fields(&ex_snap, &inc_snap, target.now, true);
     let creators_json = serde_json::to_string(&merged.creators).unwrap_or_else(|_| "[]".to_owned());
+    let clamped_incoming_meta = roche_core::crdt::clamp_entry_metadata_epub_position_hlc(
+        rec.metadata.as_ref(),
+        target.entry_hlc,
+        target.now,
+        target.peer_id,
+    );
     let mut metadata_json = merge_entry_metadata_json(
         &existing.metadata_json,
-        rec.metadata.as_ref(),
+        clamped_incoming_meta.as_deref(),
         merged.metadata_incoming_wins,
     );
     let incoming_omits_fetch_error = !incoming_metadata_has_fetch_error(rec.metadata.as_ref());

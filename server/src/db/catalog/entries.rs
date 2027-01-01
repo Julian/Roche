@@ -155,6 +155,56 @@ enum MediaArtWritePolicy {
 }
 
 impl CatalogRepo<'_> {
+    /// Looks up the live canonical `entry_id` owning `(scheme, value)`, if any.
+    pub async fn find_entry_id_by_identifier(
+        &self,
+        scheme: &str,
+        value: &str,
+    ) -> DbResult<Option<String>> {
+        let mut tx = crate::db::begin_read(self.pool).await?;
+        let found = match crate::db::entries_core::find_entry_id_by_identifier_in_tx(
+            tx.conn(),
+            scheme,
+            value,
+        )
+        .await?
+        {
+            Some(raw_id) => Self::follow_merged_id_in_tx(tx.conn(), &raw_id).await?,
+            None => None,
+        };
+        tx.commit().await?;
+        Ok(found)
+    }
+
+    /// Replaces any prior identifier rows for `(entry_id, scheme)` with a single canonical `value`
+    /// (used when a replacement local document upload overwrites an existing entry's file).
+    pub async fn replace_entry_identifier_for_scheme(
+        &self,
+        entry_id: &str,
+        scheme: &str,
+        value: &str,
+    ) -> DbResult<()> {
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        sqlx::query(
+            "DELETE FROM entry_identifiers
+             WHERE entry_id = ? AND scheme = ? AND value != ?",
+        )
+        .bind(entry_id)
+        .bind(scheme)
+        .bind(value)
+        .execute(tx.conn())
+        .await?;
+        let _ = crate::db::entries_core::upsert_entry_identifier_changed_in_tx(
+            tx.conn(),
+            entry_id,
+            scheme,
+            value,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn get_entry(&self, id: &str) -> DbResult<Option<CatalogEntry>> {
         let mut tx = crate::db::begin_read(self.pool).await?;
         let entry = Self::get_entry_in_tx(tx.conn(), id).await?;
@@ -1445,7 +1495,7 @@ impl CatalogRepo<'_> {
         let Some(cur_ct) = existing_ct else {
             return Ok(());
         };
-        if cur_ct == ContentType::Pdf {
+        if matches!(cur_ct, ContentType::Pdf | ContentType::Epub) {
             return Ok(());
         }
         let next_ct = match target_kind {

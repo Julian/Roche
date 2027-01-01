@@ -1,5 +1,6 @@
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -17,9 +18,10 @@ use crate::{
         HttpFetchError, TextFetcher,
         document::{
             discover_pdf_metadata_from_bytes, fetch_arxiv_atom_record, fetch_arxiv_html5,
-            lookup_external_document_metadata, seed_identifiers_from_url, truncate_doc_summary,
+            inspect_epub_shared_bytes, lookup_external_document_metadata,
+            seed_identifiers_from_url, store_cover_thumbnail_if_missing, truncate_doc_summary,
         },
-        extract_reflowed_pdf_html, is_valid_pdf_bytes, resolve_pdf_url,
+        extract_reflowed_pdf_html, is_valid_pdf_bytes, resolve_epub_url, resolve_pdf_url,
     },
     db::EntryDetailView,
     domain::{ContentType, EntryKind, MediaType},
@@ -90,6 +92,8 @@ fn has_document_enrichment_source(detail: &EntryDetailView) -> bool {
     entry.url.as_deref().map(str::trim).is_some_and(|u| !u.is_empty())
         || entry.identifier("doi").is_some()
         || entry.identifier("arxiv").is_some()
+        || entry.identifier("isbn").is_some()
+        || entry.identifier("doc_sha256").is_some()
 }
 
 async fn apply_youtube_watch_html_enrichment(
@@ -225,7 +229,9 @@ pub fn classify_html_fetch_error(
             match fetch_err {
                 HttpFetchError::OfflineModeBlocked { .. }
                 | HttpFetchError::BinaryHtmlResponse { .. } => return None,
-                HttpFetchError::DisallowedContentType { .. } if fetch_err.is_pdf_content_type() => {
+                HttpFetchError::DisallowedContentType { .. }
+                    if fetch_err.is_pdf_content_type() || fetch_err.is_epub_content_type() =>
+                {
                     return None;
                 }
                 HttpFetchError::BotChallenge { status, provider } => {
@@ -280,6 +286,7 @@ pub fn classify_html_fetch_error(
                 | HttpFetchError::ContentLengthExceeded { .. }
                 | HttpFetchError::BodyLimitExceeded { .. }
                 | HttpFetchError::InvalidPdfMagic { .. }
+                | HttpFetchError::InvalidEpubMagic { .. }
                 | HttpFetchError::InvalidHeader { .. }
                 | HttpFetchError::UnsupportedContentEncoding { .. }
                 | HttpFetchError::DecompressionFailed { .. }
@@ -332,9 +339,83 @@ pub fn classify_snapshot_error_for_entry(
 }
 
 /// Shared background enrichment workflow for manually saved items and board-promoted items:
+enum HtmlEnrichOutcome {
+    Continue { fetched_youtube_watch_html: bool },
+    HandledAsEpub,
+}
+
+async fn run_background_html_enrichment(
+    service: &RocheService,
+    spec: &SavedItemBackgroundEnrichSpec<'_>,
+) -> HtmlEnrichOutcome {
+    if spec.html_policy == HtmlEnrichPolicy::Skip || spec.arxiv_id.is_some() {
+        return HtmlEnrichOutcome::Continue { fetched_youtube_watch_html: false };
+    }
+    let is_youtube_video = spec.content_type == ContentType::Video
+        && extract_youtube_video_id(spec.item_url).is_some();
+    let fetch_url = if is_youtube_video {
+        canonical_youtube_watch_url(spec.item_url).unwrap_or_else(|| spec.item_url.clone())
+    } else {
+        spec.item_url.clone()
+    };
+
+    match tokio::time::timeout(Duration::from_secs(10), service.fetcher.fetch_html(&fetch_url))
+        .await
+    {
+        Ok(Ok(Some(raw_html))) => {
+            if is_youtube_video {
+                apply_youtube_watch_html_enrichment(
+                    service,
+                    spec.item_id,
+                    &fetch_url,
+                    raw_html,
+                    spec.html_policy == HtmlEnrichPolicy::VideoMetadata,
+                )
+                .await;
+                return HtmlEnrichOutcome::Continue { fetched_youtube_watch_html: true };
+            }
+            apply_general_html_enrichment(service, spec, &fetch_url, raw_html).await;
+        }
+        Ok(Ok(None)) => {}
+        Ok(Err(e)) => {
+            let is_epub_upstream = e.chain().any(|cause| {
+                cause
+                    .downcast_ref::<HttpFetchError>()
+                    .is_some_and(HttpFetchError::is_epub_content_type)
+            });
+            if is_epub_upstream {
+                let ctx = service.media_ingest_context();
+                FeedIngester::ingest_epub_media(&ctx, spec.item_id, &fetch_url).await;
+                return HtmlEnrichOutcome::HandledAsEpub;
+            }
+            tracing::warn!(url = %fetch_url, error = %e, "Failed to fetch HTML snapshot in background");
+            if spec.html_policy == HtmlEnrichPolicy::FullSnapshot
+                && let Some(fetch_err) = classify_html_fetch_error(&e, now_utc())
+            {
+                let _ = service.db.items().record_fetch_error(spec.item_id, &fetch_err).await;
+            }
+        }
+        Err(_) => {
+            tracing::warn!(url = %fetch_url, "Timed out fetching HTML snapshot in background");
+            if spec.html_policy == HtmlEnrichPolicy::FullSnapshot {
+                let timeout_err = ArticleFetchError {
+                    kind: ArticleFetchErrorKind::Timeout,
+                    message: "Timed out fetching original article".to_owned(),
+                    status: None,
+                    provider: None,
+                    at: Some(now_utc().to_rfc3339_secs()),
+                };
+                let _ = service.db.items().record_fetch_error(spec.item_id, &timeout_err).await;
+            }
+        }
+    }
+    HtmlEnrichOutcome::Continue { fetched_youtube_watch_html: false }
+}
+
+/// Runs post-save background enrichment for an item:
 /// 1. Queries the arXiv Atom API when `spec.arxiv_id` is present and valid.
 /// 2. Optionally fetches and sanitizes an HTML snapshot (with optional Crossref DOI lookup).
-/// 3. Optionally downloads and caches item media (PDF, audio, thumbnails).
+/// 3. Optionally downloads and caches item media (PDF, EPUB, audio, thumbnails).
 pub async fn enrich_saved_item_in_background(
     service: &RocheService,
     spec: SavedItemBackgroundEnrichSpec<'_>,
@@ -361,59 +442,10 @@ pub async fn enrich_saved_item_in_background(
             .await;
     }
 
-    let mut fetched_youtube_watch_html = false;
-
-    if spec.html_policy != HtmlEnrichPolicy::Skip && spec.arxiv_id.is_none() {
-        let is_youtube_video = spec.content_type == ContentType::Video
-            && extract_youtube_video_id(spec.item_url).is_some();
-        let fetch_url = if is_youtube_video {
-            canonical_youtube_watch_url(spec.item_url).unwrap_or_else(|| spec.item_url.clone())
-        } else {
-            spec.item_url.clone()
-        };
-
-        match tokio::time::timeout(Duration::from_secs(10), service.fetcher.fetch_html(&fetch_url))
-            .await
-        {
-            Ok(Ok(Some(raw_html))) => {
-                if is_youtube_video {
-                    fetched_youtube_watch_html = true;
-                    apply_youtube_watch_html_enrichment(
-                        service,
-                        spec.item_id,
-                        &fetch_url,
-                        raw_html,
-                        spec.html_policy == HtmlEnrichPolicy::VideoMetadata,
-                    )
-                    .await;
-                } else {
-                    apply_general_html_enrichment(service, &spec, &fetch_url, raw_html).await;
-                }
-            }
-            Ok(Ok(None)) => {}
-            Ok(Err(e)) => {
-                tracing::warn!(url = %fetch_url, error = %e, "Failed to fetch HTML snapshot in background");
-                if spec.html_policy == HtmlEnrichPolicy::FullSnapshot
-                    && let Some(fetch_err) = classify_html_fetch_error(&e, now_utc())
-                {
-                    let _ = service.db.items().record_fetch_error(spec.item_id, &fetch_err).await;
-                }
-            }
-            Err(_) => {
-                tracing::warn!(url = %fetch_url, "Timed out fetching HTML snapshot in background");
-                if spec.html_policy == HtmlEnrichPolicy::FullSnapshot {
-                    let timeout_err = ArticleFetchError {
-                        kind: ArticleFetchErrorKind::Timeout,
-                        message: "Timed out fetching original article".to_owned(),
-                        status: None,
-                        provider: None,
-                        at: Some(now_utc().to_rfc3339_secs()),
-                    };
-                    let _ = service.db.items().record_fetch_error(spec.item_id, &timeout_err).await;
-                }
-            }
-        }
-    }
+    let fetched_youtube_watch_html = match run_background_html_enrichment(service, &spec).await {
+        HtmlEnrichOutcome::Continue { fetched_youtube_watch_html } => fetched_youtube_watch_html,
+        HtmlEnrichOutcome::HandledAsEpub => return,
+    };
 
     if spec.run_media_ingest {
         let ctx = service.media_ingest_context();
@@ -439,8 +471,72 @@ pub async fn enrich_saved_item_in_background(
     }
 }
 
-/// Enriches a `Paper`, `Article`, or `Book` entry using its local cached PDF (if any), remote PDF
-/// download, embedded/linked arXiv or Crossref API lookup, and/or HTML page snapshot.
+async fn inspect_document_sources<M: TextFetcher>(
+    service: &RocheService,
+    detail: &EntryDetailView,
+    parsed_url: Option<&Url>,
+    preserve_existing_cover: bool,
+    fetcher: Option<&M>,
+    meta: &mut ExtractedDocumentMetadata,
+) -> (bool, bool) {
+    let entry_id = detail.entry.id.as_str();
+    let mut inspected_epub =
+        inspect_local_cached_epub(service, entry_id, preserve_existing_cover, meta).await;
+    let mut inspected_pdf = if inspected_epub {
+        false
+    } else {
+        inspect_local_cached_pdf(service, entry_id, detail.entry.url.as_deref(), meta).await
+    };
+    if !inspected_epub
+        && !inspected_pdf
+        && fetcher.is_some()
+        && let Some(url) = parsed_url
+    {
+        if detail.entry.kind == EntryKind::Paper {
+            inspected_pdf = fetch_and_inspect_remote_pdf(service, entry_id, url, meta).await;
+        } else if detail.entry.kind == EntryKind::Book {
+            inspected_epub = fetch_and_inspect_remote_epub(
+                service,
+                entry_id,
+                url,
+                preserve_existing_cover,
+                meta,
+            )
+            .await;
+        }
+    }
+    (inspected_epub, inspected_pdf)
+}
+
+async fn resolve_paper_html_if_needed<M: TextFetcher>(
+    service: &RocheService,
+    entry_id: &str,
+    entry_kind: EntryKind,
+    fallback_title: &str,
+    force_refresh: bool,
+    meta: &ExtractedDocumentMetadata,
+    fetcher: Option<&M>,
+) -> Option<String> {
+    if entry_kind != EntryKind::Paper {
+        return None;
+    }
+    let already_has_full = !force_refresh
+        && service.db.items().get(entry_id).await.ok().flatten().is_some_and(|existing| {
+            existing.content_html.as_deref().is_some_and(|h| {
+                roche_core::html::has_full_paper_reader_html(h, existing.summary.as_deref())
+            })
+        });
+    if already_has_full {
+        return None;
+    }
+    let strip_title = meta.title.as_deref().or(Some(fallback_title));
+    extract_paper_reader_html(service, entry_id, meta.arxiv_id.as_deref(), strip_title, fetcher)
+        .await
+}
+
+/// Enriches a `Paper`, `Article`, or `Book` entry using its local cached EPUB/PDF (if any),
+/// remote EPUB/PDF download, embedded/linked arXiv or Crossref API lookup, and/or HTML page
+/// snapshot.
 pub async fn enrich_document_detail_with_fetcher<M: TextFetcher>(
     service: &RocheService,
     detail: &mut EntryDetailView,
@@ -462,49 +558,45 @@ pub async fn enrich_document_detail_with_fetcher<M: TextFetcher>(
     seed_identifiers_from_url(&mut meta, entry_url.as_deref());
 
     let parsed_url = entry_url.as_deref().and_then(|u| Url::parse(u.trim()).ok());
-    let mut inspected_pdf =
-        inspect_local_cached_pdf(service, &entry_id, entry_url.as_deref(), &mut meta).await;
-
-    if !inspected_pdf
-        && fetcher.is_some()
-        && detail.entry.kind == EntryKind::Paper
-        && let Some(ref url) = parsed_url
-    {
-        inspected_pdf = fetch_and_inspect_remote_pdf(service, &entry_id, url, &mut meta).await;
-    }
+    let preserve_existing_cover = detail.entry.thumbnail_url.is_some()
+        || roche_core::crdt::extract_entry_edited_hlc_from_value(Some(&detail.entry.metadata))
+            .is_some();
+    let (inspected_epub, inspected_pdf) = inspect_document_sources(
+        service,
+        detail,
+        parsed_url.as_ref(),
+        preserve_existing_cover,
+        fetcher,
+        &mut meta,
+    )
+    .await;
 
     if let Some(f) = fetcher {
         lookup_external_document_metadata(&mut meta, f).await;
     }
 
-    let (thumb, mut content_html) = enrich_from_html_snapshot(
-        service,
-        detail.entry.kind,
-        parsed_url.as_ref(),
-        fetcher,
-        inspected_pdf,
-        &mut meta,
-    )
-    .await;
+    let (thumb, mut content_html) = if inspected_epub {
+        (None, None)
+    } else {
+        enrich_from_html_snapshot(
+            service,
+            detail.entry.kind,
+            parsed_url.as_ref(),
+            fetcher,
+            inspected_pdf,
+            &mut meta,
+        )
+        .await
+    };
 
-    let already_has_full_paper_html = detail.entry.kind == EntryKind::Paper
-        && !force_refresh
-        && service.db.items().get(&entry_id).await.ok().flatten().is_some_and(|existing| {
-            existing.content_html.as_deref().is_some_and(|h| {
-                roche_core::html::has_full_paper_reader_html(h, existing.summary.as_deref())
-            })
-        });
-
-    if detail.entry.kind == EntryKind::Paper
-        && content_html.is_none()
-        && !already_has_full_paper_html
-    {
-        let strip_title = meta.title.as_deref().or(Some(detail.entry.title.as_str()));
-        content_html = extract_paper_reader_html(
+    if content_html.is_none() {
+        content_html = resolve_paper_html_if_needed(
             service,
             &entry_id,
-            meta.arxiv_id.as_deref(),
-            strip_title,
+            detail.entry.kind,
+            &detail.entry.title,
+            force_refresh,
+            &meta,
             fetcher,
         )
         .await;
@@ -517,19 +609,28 @@ pub async fn enrich_document_detail_with_fetcher<M: TextFetcher>(
     } else {
         content_html.as_deref()
     };
-    if service
-        .db
-        .items()
-        .apply_document_enrichment(
-            &entry_id,
-            &meta,
-            thumb.as_deref(),
-            pass_html_to_apply,
-            force_refresh,
-        )
-        .await
-        .is_ok()
-    {
+    let enriched_ok = if inspected_epub {
+        service
+            .db
+            .items()
+            .apply_epub_document_enrichment(&entry_id, &meta, force_refresh)
+            .await
+            .is_ok()
+    } else {
+        service
+            .db
+            .items()
+            .apply_document_enrichment(
+                &entry_id,
+                &meta,
+                thumb.as_deref(),
+                pass_html_to_apply,
+                force_refresh,
+            )
+            .await
+            .is_ok()
+    };
+    if enriched_ok {
         if detail.entry.kind == EntryKind::Paper
             && !force_refresh
             && let Some(ref paper_html) = content_html
@@ -583,6 +684,82 @@ async fn find_cached_pdf_path(service: &RocheService, entry_id: &str) -> Option<
         service.media_store.validate_path_async(Path::new(&pdf_media.path)).await.ok()?;
     let file_meta = tokio::fs::metadata(&safe_path).await.ok()?;
     (file_meta.len() <= MAX_PDF_READ_BYTES).then_some(safe_path)
+}
+
+async fn inspect_local_cached_epub(
+    service: &RocheService,
+    entry_id: &str,
+    preserve_existing_cover: bool,
+    meta: &mut ExtractedDocumentMetadata,
+) -> bool {
+    let Ok(media_list) = service.db.media().list_for_item(entry_id).await else {
+        return false;
+    };
+    let Some(epub_media) = media_list.iter().find(|m| m.media_type == MediaType::Epub) else {
+        return false;
+    };
+    let extract_cover = !preserve_existing_cover
+        && !media_list.iter().any(|m| m.media_type == MediaType::Thumbnail);
+    let media_store = service.media_store.clone();
+    let stored_path = epub_media.path.clone();
+    let Ok(Ok((epub_meta, cover))) = tokio::task::spawn_blocking(move || {
+        let (_safe_path, file) = media_store.open_std_file(&stored_path)?;
+        let mut doc = roche_core::epub::EpubDocument::from_reader(file)?;
+        let doc_meta = doc.metadata().to_document_metadata();
+        let cover = if extract_cover { doc.extract_cover().ok().flatten() } else { None };
+        Ok::<_, anyhow::Error>((doc_meta, cover))
+    })
+    .await
+    else {
+        return false;
+    };
+    let _ = store_cover_thumbnail_if_missing(
+        &service.media_store,
+        &service.db,
+        entry_id,
+        cover.as_ref(),
+        true,
+    )
+    .await;
+    meta.fill_missing_from(epub_meta);
+    true
+}
+
+async fn fetch_and_inspect_remote_epub(
+    service: &RocheService,
+    entry_id: &str,
+    url: &Url,
+    preserve_existing_cover: bool,
+    meta: &mut ExtractedDocumentMetadata,
+) -> bool {
+    let Some(epub_url) = resolve_epub_url(url) else {
+        return false;
+    };
+    if validate_public_url(&epub_url).is_err() {
+        return false;
+    }
+    let Ok(Ok(Some(bytes))) =
+        tokio::time::timeout(Duration::from_secs(12), service.fetcher.fetch_epub(&epub_url)).await
+    else {
+        return false;
+    };
+    let shared: Arc<[u8]> = bytes.into();
+    let Ok((epub_meta, cover)) =
+        inspect_epub_shared_bytes(Arc::clone(&shared), !preserve_existing_cover).await
+    else {
+        return false;
+    };
+    let _ = service.media_store.store_epub_with_db(&service.db, entry_id, &shared, false).await;
+    let _ = store_cover_thumbnail_if_missing(
+        &service.media_store,
+        &service.db,
+        entry_id,
+        cover.as_ref(),
+        true,
+    )
+    .await;
+    meta.fill_missing_from(epub_meta);
+    true
 }
 
 async fn inspect_local_cached_pdf(
@@ -662,8 +839,9 @@ async fn enrich_from_html_snapshot<M: TextFetcher>(
     let Some(url) = parsed_url else {
         return (None, None);
     };
-    let is_direct_pdf =
-        Path::new(url.path()).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+    let is_direct_doc = Path::new(url.path())
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf") || ext.eq_ignore_ascii_case("epub"));
     let has_missing_title = meta.title.is_none();
     let has_missing_authors = meta.authors.is_empty();
     let has_missing_date = meta.published_at.is_none() && meta.release_year.is_none();
@@ -672,7 +850,7 @@ async fn enrich_from_html_snapshot<M: TextFetcher>(
         || has_missing_date
         || meta.summary.is_none()
         || meta.doi.is_none();
-    if is_direct_pdf || (inspected_pdf && !needs_more) || validate_public_url(url).is_err() {
+    if is_direct_doc || (inspected_pdf && !needs_more) || validate_public_url(url).is_err() {
         return (None, None);
     }
     let Some(raw_html) = fetch_html_for_enrichment(service, f, url).await else {
@@ -711,10 +889,27 @@ async fn fetch_html_for_enrichment<M: TextFetcher>(
     fetcher: &M,
     url: &Url,
 ) -> Option<String> {
-    if let Ok(Ok(Some(html))) =
-        tokio::time::timeout(Duration::from_secs(8), service.fetcher.fetch_html(url)).await
-    {
-        return Some(html);
+    match tokio::time::timeout(Duration::from_secs(8), service.fetcher.fetch_html(url)).await {
+        Ok(Ok(Some(html))) => return Some(html),
+        Ok(Err(err))
+            if err.chain().any(|cause| {
+                matches!(
+                    cause.downcast_ref::<HttpFetchError>(),
+                    Some(
+                        HttpFetchError::DisallowedContentType { .. }
+                            | HttpFetchError::BinaryHtmlResponse { .. }
+                            | HttpFetchError::InvalidPdfMagic { .. }
+                            | HttpFetchError::InvalidEpubMagic { .. }
+                            | HttpFetchError::BotChallenge { .. }
+                            | HttpFetchError::BlockedUrl(_)
+                            | HttpFetchError::OfflineModeBlocked { .. }
+                    )
+                )
+            }) =>
+        {
+            return None;
+        }
+        Ok(Ok(None) | Err(_)) | Err(_) => {}
     }
     fetcher.fetch_text(url, 2 * 1024 * 1024).await
 }

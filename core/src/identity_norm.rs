@@ -226,6 +226,7 @@ pub fn normalize_identifier_value(kind: EntryKind, scheme: &str, raw_value: &str
     match normalize_identifier_scheme(scheme).as_str() {
         "url" | "feed_url" => canonicalize_sync_url(trimmed),
         "slug" | "tag" => trimmed.to_lowercase(),
+        "doc_sha256" => trimmed.to_ascii_lowercase(),
         "spotify" => normalize_spotify_identifier(kind, trimmed),
         "imdb" => normalize_imdb_identifier(trimmed),
         "wikipedia" => normalize_wikipedia_identifier(trimmed),

@@ -60,6 +60,9 @@ pub enum HttpFetchError {
     #[error("Upstream response from {url} is binary, not HTML")]
     BinaryHtmlResponse { url: String },
 
+    #[error("Upstream response from {url} is not a valid EPUB archive")]
+    InvalidEpubMagic { url: String },
+
     #[error("Outbound HTTP request to {url} blocked in offline mode")]
     OfflineModeBlocked { url: String },
 
@@ -143,6 +146,7 @@ impl HttpFetchError {
             | Self::ContentLengthExceeded { .. }
             | Self::BodyLimitExceeded { .. }
             | Self::InvalidPdfMagic { .. }
+            | Self::InvalidEpubMagic { .. }
             | Self::BinaryHtmlResponse { .. }
             | Self::OfflineModeBlocked { .. }
             | Self::InvalidHeader { .. }
@@ -157,6 +161,13 @@ impl HttpFetchError {
     #[must_use]
     pub fn is_pdf_content_type(&self) -> bool {
         matches!(self, Self::DisallowedContentType { mime, .. } if mime.eq_ignore_ascii_case("application/pdf"))
+    }
+
+    /// Returns `true` when an HTML fetch was rejected specifically because the upstream responded
+    /// with `application/epub+zip`.
+    #[must_use]
+    pub fn is_epub_content_type(&self) -> bool {
+        matches!(self, Self::DisallowedContentType { mime, .. } if mime.eq_ignore_ascii_case("application/epub+zip"))
     }
 }
 
@@ -317,6 +328,7 @@ enum FetchValidation {
     JsonText,
     HtmlText,
     PdfMagic,
+    EpubMagic,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -682,6 +694,17 @@ impl SafeHttpClient {
         max_bytes: usize,
     ) -> Result<Vec<u8>, HttpFetchError> {
         Ok(self.fetch_bytes_with_validation(url, max_bytes, FetchValidation::PdfMagic).await?.bytes)
+    }
+
+    pub async fn fetch_epub_bytes(
+        &self,
+        url: &Url,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, HttpFetchError> {
+        Ok(self
+            .fetch_bytes_with_validation(url, max_bytes, FetchValidation::EpubMagic)
+            .await?
+            .bytes)
     }
 
     pub async fn fetch_text(&self, url: &Url, max_bytes: usize) -> Result<String, HttpFetchError> {
@@ -1231,7 +1254,7 @@ impl SafeHttpClient {
                 reqwest::header::HeaderValue::from_static(HTML_ACCEPT),
             );
         }
-        if validation == FetchValidation::PdfMagic {
+        if matches!(validation, FetchValidation::PdfMagic | FetchValidation::EpubMagic) {
             req = req.header(
                 reqwest::header::ACCEPT_ENCODING,
                 reqwest::header::HeaderValue::from_static("identity"),
@@ -1300,15 +1323,22 @@ impl SafeHttpClient {
         validate_content_encoding_header(content_encoding.as_deref())?;
 
         let require_pdf_magic = validation == FetchValidation::PdfMagic;
-        let check_pdf_prefix_during_stream =
-            require_pdf_magic && !has_non_identity_content_encoding(content_encoding.as_deref());
-        let mut checked_pdf_magic = false;
+        let require_epub_magic = validation == FetchValidation::EpubMagic;
+        let identity_encoded = !has_non_identity_content_encoding(content_encoding.as_deref());
+        let check_pdf_prefix_during_stream = require_pdf_magic && identity_encoded;
+        let check_epub_prefix_during_stream = require_epub_magic && identity_encoded;
+        let mut checked_prefix_magic = false;
         let wire_bytes = read_bounded_response_bytes_with(response, max_bytes, |buf| {
-            if check_pdf_prefix_during_stream && !checked_pdf_magic && buf.len() >= 5 {
+            if check_pdf_prefix_during_stream && !checked_prefix_magic && buf.len() >= 5 {
                 if !is_valid_pdf_bytes(buf) {
                     return Err(HttpFetchError::InvalidPdfMagic { url: url.to_string() });
                 }
-                checked_pdf_magic = true;
+                checked_prefix_magic = true;
+            } else if check_epub_prefix_during_stream && !checked_prefix_magic && buf.len() >= 4 {
+                if &buf[..4] != b"PK\x03\x04" {
+                    return Err(HttpFetchError::InvalidEpubMagic { url: url.to_string() });
+                }
+                checked_prefix_magic = true;
             }
             Ok(())
         })
@@ -1328,6 +1358,20 @@ impl SafeHttpClient {
         if require_pdf_magic && !is_valid_pdf_bytes(&buffer) {
             return Err(HttpFetchError::InvalidPdfMagic { url: url.to_string() });
         }
+        let buffer = if require_epub_magic {
+            let (checked_buf, is_valid) = tokio::task::spawn_blocking(move || {
+                let valid = roche_core::classify::is_valid_epub_bytes(&buffer);
+                (buffer, valid)
+            })
+            .await
+            .map_err(|_| HttpFetchError::InvalidEpubMagic { url: url.to_string() })?;
+            if !is_valid {
+                return Err(HttpFetchError::InvalidEpubMagic { url: url.to_string() });
+            }
+            checked_buf
+        } else {
+            buffer
+        };
         Ok(FetchedResponseBody { bytes: buffer, content_type })
     }
 

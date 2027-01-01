@@ -246,6 +246,7 @@ export function contentTypeBadge(
   if (contentType === 'video' || entryKind === 'video') return null;
   if (contentType === 'paper') return 'Paper';
   if (contentType === 'pdf') return 'PDF';
+  if (contentType === 'epub') return 'EPUB';
   if (contentType === 'audio' || hasAudio) return 'Audio';
   return null;
 }

@@ -30,6 +30,9 @@ pub fn sanitize_upstream_error(err: &anyhow::Error) -> String {
                 crate::content::HttpFetchError::InvalidPdfMagic { .. } => {
                     return "Upstream response is not a valid PDF document".to_owned();
                 }
+                crate::content::HttpFetchError::InvalidEpubMagic { .. } => {
+                    return "Upstream response is not a valid EPUB archive".to_owned();
+                }
                 crate::content::HttpFetchError::BinaryHtmlResponse { .. } => {
                     return "Upstream response is binary, not HTML".to_owned();
                 }

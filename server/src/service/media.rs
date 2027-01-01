@@ -30,16 +30,7 @@ impl MediaService<'_> {
             Ok(meta) => meta.len(),
             Err(_) => media.file_size.and_then(|s| u64::try_from(s).ok()).unwrap_or(0),
         };
-        let filename = std::path::Path::new(&media.path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(|name| {
-                name.chars()
-                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-                    .collect::<String>()
-            })
-            .filter(|s| !s.trim_matches('.').is_empty() && !s.starts_with('.'))
-            .unwrap_or_else(|| "media".to_string());
+        let filename = MediaStore::safe_download_filename(&media.path, "media");
         Ok(MediaStream { content_type, filename, total_len, file })
     }
 

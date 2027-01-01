@@ -96,6 +96,7 @@ struct WorkMergeTarget<'a> {
     target_kind: EntryKind,
     final_title: &'a str,
     entry_hlc: &'a str,
+    peer_id: &'a str,
     now: UtcDateTime,
 }
 

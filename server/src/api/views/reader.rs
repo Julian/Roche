@@ -198,6 +198,12 @@ pub(in crate::api) struct ItemReaderPayload {
     rank_entry_id: Option<String>,
     entry_release_year: Option<i32>,
     pdf_media_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    epub_media_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    epub_position: Option<roche_core::crdt::EpubReadingPosition>,
     video_media_id: Option<String>,
     audio_media_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1070,6 +1076,8 @@ async fn build_item_reader_payload(
 
     let pdf_media_id =
         detail.media.iter().find(|m| m.media_type == MediaType::Pdf).map(|m| m.id.clone());
+    let epub_media_id =
+        detail.media.iter().find(|m| m.media_type == MediaType::Epub).map(|m| m.id.clone());
     let video_media_id =
         detail.media.iter().find(|m| m.media_type == MediaType::Video).map(|m| m.id.clone());
     let audio_media_id =
@@ -1138,7 +1146,8 @@ async fn build_item_reader_payload(
         (selected_raw_html, prose_base_url, None)
     };
 
-    let reading_minutes = if is_paper {
+    let is_epub = detail.item.content_type == ContentType::Epub || epub_media_id.is_some();
+    let reading_minutes = if is_paper || is_epub {
         selected_raw_html
             .as_deref()
             .filter(|s| !s.trim().is_empty())
@@ -1349,6 +1358,7 @@ async fn build_item_reader_payload(
     let fetch_error = (content_html.is_none() && summary_html.is_none())
         .then(|| roche_core::fetch_error::extract_fetch_error_from_value(metadata.as_ref()))
         .flatten();
+    let epub_position = roche_core::crdt::extract_epub_position_from_value(metadata.as_ref());
 
     let rebroadcast = chain.as_ref().map(|c| {
         build_reader_rebroadcast_info(c, id, &resolved_id, redirected_to_latest, notes_fallback)
@@ -1376,6 +1386,8 @@ async fn build_item_reader_payload(
         rank_entry_id: rank_info.rank_entry_id,
         entry_release_year: rank_info.release_year,
         pdf_media_id,
+        epub_media_id,
+        epub_position,
         video_media_id,
         audio_media_id,
         video_url,

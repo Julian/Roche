@@ -388,7 +388,7 @@ impl CatalogRepo<'_> {
         let dup_content =
             crate::db::content_codec::select_entry_content_in_tx(tx.conn(), dup_resolved).await?;
         if let Some((dup_html, dup_ct)) = dup_content {
-            crate::db::content_codec::upsert_encoded_entry_content_if_empty_in_tx(
+            let content_changed = crate::db::entries_core::upsert_entry_content_in_tx(
                 tx.conn(),
                 canon_resolved,
                 dup_html.as_deref(),
@@ -396,11 +396,13 @@ impl CatalogRepo<'_> {
                 false,
             )
             .await?;
-            if dup_html.as_deref().is_some_and(|h| !h.trim().is_empty())
-                && crate::db::entries_core::clear_entry_fetch_error_in_tx(tx.conn(), canon_resolved)
-                    .await?
-                && !meta_changed
-            {
+            let cleared_err = dup_html.as_deref().is_some_and(|h| !h.trim().is_empty())
+                && crate::db::entries_core::clear_entry_fetch_error_in_tx(
+                    tx.conn(),
+                    canon_resolved,
+                )
+                .await?;
+            if (content_changed || cleared_err) && !meta_changed {
                 crate::db::entries_core::touch_entry_with_hlc_in_tx(tx, canon_resolved, now)
                     .await?;
             }

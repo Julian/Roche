@@ -1150,6 +1150,14 @@ pub const HAS_LINKED_PDF_SQL_I: &str = exists_linked_live_sibling_sql!(
     concat!(entry_content_type_sql!("e_sib", "ec_sib"), " = 'pdf'")
 );
 
+/// Linked-sibling EPUB content-type predicate for entry alias `i`.
+pub const HAS_LINKED_EPUB_SQL_I: &str = exists_linked_live_sibling_sql!(
+    "i.id",
+    "e_sib",
+    "LEFT JOIN entry_content ec_sib ON ec_sib.entry_id = e_sib.id",
+    concat!(entry_content_type_sql!("e_sib", "ec_sib"), " = 'epub'")
+);
+
 /// Returns the linked-sibling SQL capability predicate for any [`ContentType`] on entry alias `i`.
 #[must_use]
 pub const fn has_linked_content_type_sql_i(ct: ContentType) -> &'static str {
@@ -1159,6 +1167,7 @@ pub const fn has_linked_content_type_sql_i(ct: ContentType) -> &'static str {
         ContentType::Article => HAS_LINKED_ARTICLE_SQL_I,
         ContentType::Paper => HAS_LINKED_PAPER_SQL_I,
         ContentType::Pdf => HAS_LINKED_PDF_SQL_I,
+        ContentType::Epub => HAS_LINKED_EPUB_SQL_I,
     }
 }
 
@@ -2252,29 +2261,35 @@ pub async fn insert_entry_content_in_tx(
 }
 
 /// Resolves the appropriate `entry_content.content_type` for `entry_id`, preferring
-/// [`ContentType::Pdf`] whenever local PDF media is attached in `entry_media`.
+/// [`ContentType::Epub`] or [`ContentType::Pdf`] whenever local document media is attached in
+/// `entry_media`.
 pub async fn resolve_entry_content_type_in_tx(
     tx: &mut SqliteConnection,
     entry_id: &str,
     entry_kind: EntryKind,
 ) -> std::result::Result<ContentType, sqlx::Error> {
-    let has_local_pdf: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM entry_media
-         WHERE entry_id = ? AND media_type = 'pdf' AND local_path IS NOT NULL
+    let local_doc_media: Option<String> = sqlx::query_scalar(
+        "SELECT media_type FROM entry_media
+         WHERE entry_id = ? AND media_type IN ('epub', 'pdf') AND local_path IS NOT NULL
+         ORDER BY CASE media_type WHEN 'epub' THEN 0 ELSE 1 END ASC
          LIMIT 1",
     )
     .bind(entry_id)
     .fetch_optional(&mut *tx)
     .await?;
-    Ok(if has_local_pdf.is_some() { ContentType::Pdf } else { entry_kind.default_content_type() })
+    Ok(match local_doc_media.as_deref() {
+        Some("epub") => ContentType::Epub,
+        Some("pdf") => ContentType::Pdf,
+        _ => entry_kind.default_content_type(),
+    })
 }
 
 /// Inserts or updates an `entry_content` row, returning `true` when the row was inserted or
 /// modified.
 ///
 /// When `overwrite_html` is `false`, existing non-empty `content_html` is preserved. When
-/// `content_type` is `ContentType::Pdf`, an existing `'paper'` or `'article'` row is upgraded to
-/// `'pdf'` so clients recognize cached local PDF media.
+/// `content_type` is [`ContentType::Pdf`] or [`ContentType::Epub`], an existing `'paper'` or
+/// `'article'` row is upgraded so clients recognize cached local document media.
 pub async fn upsert_entry_content_in_tx(
     tx: &mut SqliteConnection,
     entry_id: &str,
@@ -2300,7 +2315,7 @@ pub async fn upsert_entry_content_in_tx(
     let next_html = clean_html.map_or(cur_html.as_deref(), |new_html| {
         if overwrite_html || !has_cur_html { Some(new_html) } else { cur_html.as_deref() }
     });
-    let next_ct = if content_type == ContentType::Pdf
+    let next_ct = if matches!(content_type, ContentType::Pdf | ContentType::Epub)
         && matches!(cur_ct, ContentType::Paper | ContentType::Article)
     {
         content_type

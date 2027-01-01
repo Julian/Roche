@@ -8,12 +8,17 @@ use std::{
 
 use roche_core::{
     boards::{BoardOrderMode, BoardType, DiscussionLink},
+    crdt::EpubReadingPosition,
     dearrow::{DeArrowBranding, DeArrowPresentation, DeArrowThumbnailSource, DeArrowTitleSource},
     domain::{
         AudioQueuePlacement, CollectionRole, ConsumptionStatus, ContentType, EntryIdentifier,
         EntryKind, EntryTriageState, FeedType, HexColor, InboxState, ItemSortField, ItemStatus,
         ItemStatusFilter, ListStatusFilter, MediaType, NewEpisodesAction, PodcastFeedSettings,
         PodcastFeedSettingsPatch, ProgressSource, SortOrder, VolumeBoost,
+    },
+    epub::{
+        EpubIdentifier, EpubLandmarks, EpubMetadata, EpubPackage, EpubRenderedChapter,
+        EpubSearchMatch, EpubSpineItem, EpubTocEntry, EpubVersion,
     },
     feeds::{AntennaPodImportReport, PodcastChapter, PodcastEpisodeMeta},
     fetch_error::{ArticleFetchError, ArticleFetchErrorKind},
@@ -36,6 +41,7 @@ use super::{
         UpsertEntryResponse,
     },
     dearrow::DeArrowBrandingRequest,
+    documents::{EpubSearchQuery, UploadDocumentQuery},
     feeds::{BackfillFeedRequest, CreateFeedRequest, FeedsListResponse, OpmlImportResponse},
     items::{
         AddItemTagRequest, ArchiveBatchRequest, ArchiveBatchResponse, AttachFoundInRequest,
@@ -81,11 +87,12 @@ use crate::{
     service::{
         BoardDismissOutcome, BoardPreviewsResponse, BoardPromoteResult, BoardReaderFallbackReason,
         BoardReaderView, CreateBoardInput, DeArrowBrandingResponse, DiscoveredEntryLinkView,
-        EntryListAppearance, EntryQueueToggleOutcome, FeedBackfillResult, FeedLinkSuggestionView,
-        InProgressRow, ItemDetail, MAX_BOARD_PREVIEW_BATCH_URLS, QuickLogInput,
-        RankedCollectionView, RankedEntryRow, RebroadcastScanSummary, SimulcastScanReport,
-        SyncStatus, TvControlAction, TvControlResult, TvDeviceStatus, TvPlayResult, TvQueueResult,
-        UpdateEntryPatch, UpdateFeedInput, WorkspaceSearchResults,
+        EntryListAppearance, EntryQueueToggleOutcome, EpubPackageResponse, EpubSearchResponse,
+        FeedBackfillResult, FeedLinkSuggestionView, InProgressRow, ItemDetail,
+        MAX_BOARD_PREVIEW_BATCH_URLS, QuickLogInput, RankedCollectionView, RankedEntryRow,
+        RebroadcastScanSummary, SimulcastScanReport, SyncStatus, TvControlAction, TvControlResult,
+        TvDeviceStatus, TvPlayResult, TvQueueResult, UpdateEntryPatch, UpdateFeedInput,
+        WorkspaceSearchResults,
         enrich::{AlbumTrack, DiscographyAlbum},
         smarttube::{TvPlaybackState, TvPlaybackStatus},
     },
@@ -119,7 +126,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
              // Do not edit manually. Regenerate with:\n\
              //   ROCHE_UPDATE_TS_BINDINGS=1 SQLX_OFFLINE=true cargo test -p roche-server web_ts_bindings_are_up_to_date\n\n\
              export type TierLetter = \"S\" | \"A\" | \"B\" | \"C\" | \"D\";\n\n\
-             export type ItemMetadata = PodcastEpisodeMeta & { fetch_error?: ArticleFetchError | null, found_in?: Array<FoundInSource> } & Record<string, unknown>;\n\n",
+             export type ItemMetadata = PodcastEpisodeMeta & { fetch_error?: ArticleFetchError | null, found_in?: Array<FoundInSource>, epub_position?: EpubReadingPosition | null } & Record<string, unknown>;\n\n",
         ),
         declared_names: HashSet::from(["TierLetter".to_owned(), "ItemMetadata".to_owned()]),
         referenced_names: BTreeSet::new(),
@@ -187,6 +194,7 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<FeedLinkOrigin>(&cfg, &mut bundle);
     push_decl::<EntryLinkOrigin>(&cfg, &mut bundle);
     push_decl::<FeedMatchReason>(&cfg, &mut bundle);
+    push_decl::<EpubVersion>(&cfg, &mut bundle);
 
     // --- Core & Shared Wire Models ---
     push_decl::<HexColor>(&cfg, &mut bundle);
@@ -200,6 +208,17 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<FoundInSource>(&cfg, &mut bundle);
     push_decl::<EntryIdentifier>(&cfg, &mut bundle);
     push_decl::<Score>(&cfg, &mut bundle);
+    push_decl::<EpubReadingPosition>(&cfg, &mut bundle);
+    push_decl::<EpubIdentifier>(&cfg, &mut bundle);
+    push_decl::<EpubMetadata>(&cfg, &mut bundle);
+    push_decl::<EpubSpineItem>(&cfg, &mut bundle);
+    push_decl::<EpubTocEntry>(&cfg, &mut bundle);
+    push_decl::<EpubLandmarks>(&cfg, &mut bundle);
+    push_decl::<EpubPackage>(&cfg, &mut bundle);
+    push_decl::<EpubRenderedChapter>(&cfg, &mut bundle);
+    push_decl::<EpubSearchMatch>(&cfg, &mut bundle);
+    push_decl::<EpubPackageResponse>(&cfg, &mut bundle);
+    push_decl::<EpubSearchResponse>(&cfg, &mut bundle);
 
     // --- Auth & Sync ---
     push_decl::<SessionStatusResponse>(&cfg, &mut bundle);
@@ -354,6 +373,8 @@ fn render_web_ts_bindings() -> GeneratedBundle {
     push_decl::<EntryDetailRichQuery>(&cfg, &mut bundle);
     push_decl::<DiaryPageQuery>(&cfg, &mut bundle);
     push_decl::<RankSessionApiQuery>(&cfg, &mut bundle);
+    push_decl::<UploadDocumentQuery>(&cfg, &mut bundle);
+    push_decl::<EpubSearchQuery>(&cfg, &mut bundle);
 
     // --- SmartTube / TV Casting ---
     push_decl::<TvDeviceSummary>(&cfg, &mut bundle);

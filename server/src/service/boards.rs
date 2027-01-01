@@ -908,13 +908,15 @@ impl BoardService<'_> {
             && !had_cached_snapshot
             && matches!(
                 outcome.content_type,
-                ContentType::Paper | ContentType::Pdf | ContentType::Video
+                ContentType::Paper | ContentType::Pdf | ContentType::Epub | ContentType::Video
             );
         let should_heal_arxiv_on_finish =
             is_finish && !is_self_post && lacks_paper_html && has_arxiv_id;
         let should_run_media = !is_self_post
             && outcome.content_type != ContentType::Article
-            && ((outcome.created_new && (!is_finish || outcome.content_type == ContentType::Pdf))
+            && ((outcome.created_new
+                && (!is_finish
+                    || matches!(outcome.content_type, ContentType::Pdf | ContentType::Epub)))
                 || (!is_finish && lacks_paper_html));
         if (outcome.needs_html_enrichment
             || should_run_media
@@ -1021,7 +1023,7 @@ impl BoardService<'_> {
                     extracted_summary: None,
                 };
             }
-            ContentType::Audio => {
+            ContentType::Audio | ContentType::Epub => {
                 return BoardReaderFetchOutcome::Fallback {
                     reason: BoardReaderFallbackReason::Unextractable,
                     extracted_summary: None,

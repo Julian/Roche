@@ -2,6 +2,7 @@ mod auth;
 mod boards;
 mod catalog;
 mod dearrow;
+mod documents;
 pub mod enrich;
 mod error;
 mod feeds;
@@ -47,6 +48,10 @@ pub use self::{
         SongDeduplicationReport, SongMatchReason, UpdateEntryPatch, WantQueueSort,
     },
     dearrow::{DeArrowBrandingResponse, DeArrowCache, DeArrowService},
+    documents::{
+        DocumentService, EpubPackageResponse, EpubSearchResponse, MAX_UPLOAD_EPUB_BYTES,
+        UploadDocumentOptions, UploadedDocKind,
+    },
     error::AppError,
     feeds::{
         CreateFeedInput, FeedAvatarRefreshOutcome, FeedAvatarRefreshReport, FeedBackfillOptions,
@@ -74,6 +79,8 @@ pub use self::{
 pub use self::auth::create_device_token;
 #[cfg(test)]
 pub use self::boards::BoardReaderFallbackReason;
+#[cfg(test)]
+pub use self::enrich::enrich_document_detail_with_fetcher;
 #[cfg(test)]
 pub use self::link_preview::MAX_BOARD_PREVIEW_BATCH_URLS;
 #[cfg(test)]
@@ -245,6 +252,7 @@ pub struct RocheService {
     simulcast_scan_semaphore: Arc<Semaphore>,
     rebroadcast_scan_semaphore: Arc<Semaphore>,
     antennapod_import_semaphore: Arc<Semaphore>,
+    document_upload_semaphore: Arc<Semaphore>,
     active_refreshes: Arc<AtomicUsize>,
     feed_poll_locks: FeedPollLocks,
     favicon_cooldown: FaviconDiscoveryCooldown,
@@ -280,6 +288,7 @@ impl RocheService {
             simulcast_scan_semaphore: Arc::new(Semaphore::new(1)),
             rebroadcast_scan_semaphore: Arc::new(Semaphore::new(1)),
             antennapod_import_semaphore: Arc::new(Semaphore::new(1)),
+            document_upload_semaphore: Arc::new(Semaphore::new(2)),
             active_refreshes: Arc::new(AtomicUsize::new(0)),
             feed_poll_locks: FeedPollLocks::new(),
             favicon_cooldown: FaviconDiscoveryCooldown::new(),
@@ -423,6 +432,21 @@ impl RocheService {
         Arc::clone(&self.antennapod_import_semaphore).try_acquire_owned().map_err(|_| {
             AppError::Conflict("An AntennaPod import is already in progress".to_owned())
         })
+    }
+
+    pub fn try_acquire_document_upload_permit(
+        &self,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, AppError> {
+        Arc::clone(&self.document_upload_semaphore).try_acquire_owned().map_err(|_| {
+            AppError::Conflict(
+                "Too many document uploads in progress; try again shortly".to_owned(),
+            )
+        })
+    }
+
+    #[must_use]
+    pub const fn documents(&self) -> DocumentService<'_> {
+        DocumentService { service: self }
     }
 
     #[must_use]
@@ -783,6 +807,14 @@ impl RocheService {
                     }) || err.to_string().contains("application/pdf")
                     {
                         return Err(ArticleSnapshotError::Pdf);
+                    }
+                    if err.chain().any(|cause| {
+                        cause
+                            .downcast_ref::<HttpFetchError>()
+                            .is_some_and(HttpFetchError::is_epub_content_type)
+                    }) || err.to_string().contains("application/epub+zip")
+                    {
+                        return Err(ArticleSnapshotError::Binary);
                     }
                     if err.chain().any(|cause| {
                         matches!(

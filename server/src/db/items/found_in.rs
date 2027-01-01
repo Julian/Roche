@@ -720,7 +720,7 @@ async fn load_live_reader_found_in_targets_in_tx(
                                WHERE em.entry_id = i.id
                                  AND (
                                      em.local_path IS NOT NULL
-                                     OR (em.remote_url IS NOT NULL AND em.media_type IN ('audio', 'video', 'pdf'))
+                                     OR (em.remote_url IS NOT NULL AND em.media_type IN ('audio', 'video', 'pdf', 'epub'))
                                  )
                            ))",
                 );

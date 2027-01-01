@@ -379,6 +379,13 @@ fn resolve_unedited_entry_fields(
     let is_collection = existing.kind == EntryKind::Collection;
     let next_kind = if is_collection || incoming.kind == EntryKind::Collection {
         existing.kind
+    } else if matches!(
+        (existing.kind, incoming.kind),
+        (EntryKind::Article, EntryKind::Book) | (EntryKind::Book, EntryKind::Article)
+    ) {
+        // Commutative monotone upgrade for extension-less EPUB auto-promotion: unedited `Book`
+        // dominates unedited `Article` regardless of timestamp order so peers never split-brain.
+        EntryKind::Book
     } else if inc_newer && existing.kind.is_reader_openable() && incoming.kind.is_reader_openable()
     {
         incoming.kind
@@ -1387,6 +1394,182 @@ pub fn stamp_user_edited_feed_settings(metadata_json: &str, fields: &[&str]) -> 
     stamp_user_edited_feed_settings_changed(metadata_json, fields).0
 }
 
+/// Metadata JSON key storing the HLC-stamped EPUB reading position (`spine_index`,
+/// `chapter_progress`, optional normalized `fragment`, and `updated_hlc`).
+pub const ENTRY_EPUB_POSITION_META_KEY: &str = "epub_position";
+
+const MAX_EPUB_POSITION_SPINE_INDEX: u32 = 2_000;
+const MAX_EPUB_POSITION_HLC_BYTES: usize = 128;
+
+/// Synced, CRDT-merged reading location inside an EPUB book.
+///
+/// Overall book progress (`0.0..=1.0`) continues to live on `entry_state.progress`, while this
+/// structured bookmark tracks the exact spine chapter, intra-chapter scroll fraction, and optional
+/// anchor fragment so multi-device reading resumes at the exact paragraph.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct EpubReadingPosition {
+    pub spine_index: u32,
+    pub chapter_progress: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub fragment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub updated_hlc: Option<String>,
+}
+
+impl EpubReadingPosition {
+    /// Returns a validated, clamped copy of this reading position, or `None` if `spine_index` or
+    /// `chapter_progress` is invalid.
+    #[must_use]
+    pub fn sanitized(&self) -> Option<Self> {
+        if self.spine_index > MAX_EPUB_POSITION_SPINE_INDEX || !self.chapter_progress.is_finite() {
+            return None;
+        }
+        let clamped = self.chapter_progress.clamp(0.0, 1.0);
+        let chapter_progress = if clamped == 0.0 { 0.0 } else { clamped };
+        let fragment =
+            self.fragment.as_deref().map(str::trim).filter(|s| !s.is_empty()).and_then(|raw| {
+                let bare = raw.strip_prefix('#').unwrap_or(raw);
+                crate::html::policy::normalize_prose_id(bare).map(std::borrow::Cow::into_owned)
+            });
+        let updated_hlc = self
+            .updated_hlc
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= MAX_EPUB_POSITION_HLC_BYTES
+                    && !crate::url_guard::has_ascii_control_byte(s)
+            })
+            .and_then(crate::hlc::HlcTimestamp::parse)
+            .map(|ts| ts.encode());
+        Some(Self { spine_index: self.spine_index, chapter_progress, fragment, updated_hlc })
+    }
+}
+
+/// Drift-clamps incoming `metadata_json.epub_position.updated_hlc` to `now + MAX_CLOCK_DRIFT_MS`.
+///
+/// Synthesizes from `fallback_hlc` when omitted or invalid, preventing a future-skewed or rogue
+/// peer from freezing local EPUB reading progress.
+#[must_use]
+pub fn clamp_entry_metadata_epub_position_hlc<'a>(
+    meta: Option<&'a serde_json::Value>,
+    fallback_hlc: &str,
+    now: UtcDateTime,
+    peer_id: &str,
+) -> Option<std::borrow::Cow<'a, serde_json::Value>> {
+    let root = meta?;
+    let Some(raw_pos) = root.as_object().and_then(|obj| obj.get(ENTRY_EPUB_POSITION_META_KEY))
+    else {
+        return Some(std::borrow::Cow::Borrowed(root));
+    };
+    let mut cloned = root.clone();
+    let Some(obj) = cloned.as_object_mut() else {
+        return Some(std::borrow::Cow::Borrowed(root));
+    };
+    let Some(mut pos) = serde_json::from_value::<EpubReadingPosition>(raw_pos.clone())
+        .ok()
+        .and_then(|p| p.sanitized())
+    else {
+        obj.remove(ENTRY_EPUB_POSITION_META_KEY);
+        return Some(std::borrow::Cow::Owned(cloned));
+    };
+    let raw_hlc = pos.updated_hlc.as_deref().unwrap_or(fallback_hlc);
+    let clamped_hlc = crate::hlc::resolve_or_synthesize_hlc(raw_hlc, None, now, peer_id);
+    if pos.updated_hlc.as_deref() == Some(clamped_hlc.as_str()) {
+        return Some(std::borrow::Cow::Borrowed(root));
+    }
+    pos.updated_hlc = Some(clamped_hlc);
+    if let Ok(val) = serde_json::to_value(pos) {
+        obj.insert(ENTRY_EPUB_POSITION_META_KEY.to_owned(), val);
+    }
+    Some(std::borrow::Cow::Owned(cloned))
+}
+
+fn compare_epub_positions(a: &EpubReadingPosition, b: &EpubReadingPosition) -> std::cmp::Ordering {
+    match (a.updated_hlc.as_deref(), b.updated_hlc.as_deref()) {
+        (Some(ha), Some(hb)) => compare_hlc(ha, hb),
+        (Some(_), None) => std::cmp::Ordering::Greater,
+        (None, Some(_)) => std::cmp::Ordering::Less,
+        (None, None) => std::cmp::Ordering::Equal,
+    }
+    .then_with(|| a.spine_index.cmp(&b.spine_index))
+    .then_with(|| a.chapter_progress.total_cmp(&b.chapter_progress))
+    .then_with(|| a.fragment.cmp(&b.fragment))
+}
+
+/// Extracts and validates an [`EpubReadingPosition`] from a parsed `entries.metadata_json` value.
+#[must_use]
+pub fn extract_epub_position_from_value(
+    meta: Option<&serde_json::Value>,
+) -> Option<EpubReadingPosition> {
+    let raw = meta
+        .and_then(serde_json::Value::as_object)
+        .and_then(|obj| obj.get(ENTRY_EPUB_POSITION_META_KEY))?;
+    serde_json::from_value::<EpubReadingPosition>(raw.clone()).ok()?.sanitized()
+}
+
+/// Writes a validated [`EpubReadingPosition`] into `entries.metadata_json` without HLC regression.
+///
+/// Returns `None` when the position is invalid, rejected by HLC ordering, or already matches the
+/// stored `(spine_index, chapter_progress, fragment)` so no-op saves do not churn `sync_seq`.
+#[must_use]
+pub fn write_epub_position_into_metadata_json(
+    metadata_json: &str,
+    pos: &EpubReadingPosition,
+    hlc: &str,
+) -> Option<String> {
+    let mut candidate = pos.sanitized()?;
+    let trimmed_hlc = hlc.trim();
+    if let Some(parsed) = crate::hlc::HlcTimestamp::parse(trimmed_hlc) {
+        candidate.updated_hlc = Some(parsed.encode());
+    }
+    let mut obj = serde_json::from_str::<serde_json::Value>(metadata_json)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    if let Some(cur) = obj
+        .get(ENTRY_EPUB_POSITION_META_KEY)
+        .and_then(|v| serde_json::from_value::<EpubReadingPosition>(v.clone()).ok())
+        .and_then(|p| p.sanitized())
+    {
+        if !compare_epub_positions(&candidate, &cur).is_ge() {
+            return None;
+        }
+        if cur.updated_hlc.is_some()
+            && cur.spine_index == candidate.spine_index
+            && cur.chapter_progress.to_bits() == candidate.chapter_progress.to_bits()
+            && cur.fragment == candidate.fragment
+        {
+            return None;
+        }
+    }
+    let val = serde_json::to_value(&candidate).ok()?;
+    obj.insert(ENTRY_EPUB_POSITION_META_KEY.to_owned(), val);
+    Some(serde_json::Value::Object(obj).to_string())
+}
+
+fn sanitize_entry_metadata_epub_position(meta: &mut serde_json::Value) {
+    let Some(obj) = meta.as_object_mut() else {
+        return;
+    };
+    let Some(raw) = obj.get(ENTRY_EPUB_POSITION_META_KEY) else {
+        return;
+    };
+    let sanitized = serde_json::from_value::<EpubReadingPosition>(raw.clone())
+        .ok()
+        .and_then(|p| p.sanitized())
+        .and_then(|p| serde_json::to_value(p).ok());
+    if let Some(clean) = sanitized {
+        obj.insert(ENTRY_EPUB_POSITION_META_KEY.to_owned(), clean);
+    } else {
+        obj.remove(ENTRY_EPUB_POSITION_META_KEY);
+    }
+}
+
 /// Extracts a non-empty `edited_hlc` marker from a parsed JSON metadata value.
 #[must_use]
 pub fn extract_entry_edited_hlc_from_value(meta: Option<&serde_json::Value>) -> Option<&str> {
@@ -1435,6 +1618,41 @@ pub fn stamp_entry_edited_hlc(metadata_json: &str, hlc: &str) -> String {
     serde_json::Value::Object(obj).to_string()
 }
 
+/// Merges the `"epub_position"` JSON value using total HLC ordering with deterministic
+/// tie-breaking so concurrent reading updates across devices are commutative and idempotent.
+fn merge_epub_position_field(
+    cur_obj: &mut serde_json::Map<String, serde_json::Value>,
+    incoming: &serde_json::Value,
+) {
+    let inc_pos = serde_json::from_value::<EpubReadingPosition>(incoming.clone())
+        .ok()
+        .and_then(|p| p.sanitized());
+    let cur_pos = cur_obj
+        .get(ENTRY_EPUB_POSITION_META_KEY)
+        .and_then(|val| serde_json::from_value::<EpubReadingPosition>(val.clone()).ok())
+        .and_then(|p| p.sanitized());
+    let winner = match (cur_pos, inc_pos) {
+        (Some(cur), Some(inc)) => {
+            if compare_epub_positions(&inc, &cur).is_gt() {
+                Some(inc)
+            } else {
+                Some(cur)
+            }
+        }
+        (None, Some(inc)) => Some(inc),
+        (Some(cur), None) => Some(cur),
+        (None, None) => None,
+    };
+    match winner.and_then(|w| serde_json::to_value(w).ok()) {
+        Some(val) => {
+            cur_obj.insert(ENTRY_EPUB_POSITION_META_KEY.to_owned(), val);
+        }
+        None => {
+            cur_obj.remove(ENTRY_EPUB_POSITION_META_KEY);
+        }
+    }
+}
+
 /// Merges incoming JSON metadata object keys into `existing_json`, overwriting existing keys only
 /// when `inc_newer` is true and backfilling missing keys regardless.
 ///
@@ -1443,6 +1661,7 @@ pub fn stamp_entry_edited_hlc(metadata_json: &str, hlc: &str) -> String {
 /// The `"found_in"` array performs a grow-only commutative, bounded set-union across `entry_id`
 /// and canonicalized `url` regardless of `inc_newer`.
 /// The `"edited_hlc"` marker always takes the lexicographical maximum regardless of `inc_newer`.
+/// The `"epub_position"` object performs HLC-ordered LWW merge with deterministic tie-breaking.
 #[must_use]
 pub fn merge_entry_metadata_json(
     existing_json: &str,
@@ -1516,6 +1735,10 @@ pub fn merge_entry_metadata_json(
                 }
                 continue;
             }
+            if k == ENTRY_EPUB_POSITION_META_KEY {
+                merge_epub_position_field(&mut cur_obj, v);
+                continue;
+            }
             if k == crate::fetch_error::ENTRY_FETCH_ERROR_META_KEY {
                 if inc_newer {
                     if v.is_null() {
@@ -1533,6 +1756,7 @@ pub fn merge_entry_metadata_json(
         let mut merged = serde_json::Value::Object(cur_obj);
         crate::feeds::sanitize_entry_metadata_podcast_fields(&mut merged);
         crate::fetch_error::sanitize_entry_metadata_fetch_error(&mut merged);
+        sanitize_entry_metadata_epub_position(&mut merged);
         if !saw_found_in {
             sanitize_entry_metadata_found_in(&mut merged);
         }
@@ -2671,5 +2895,183 @@ mod tests {
         let parsed: serde_json::Value =
             serde_json::from_str(&sanitized).expect("valid sanitized metadata json");
         assert!(parsed.get(ENTRY_USER_EDITED_FEED_SETTINGS_META_KEY).is_none());
+    }
+
+    #[test]
+    fn test_epub_reading_position_hlc_merge_commutativity_and_sanitization() {
+        let older = EpubReadingPosition {
+            spine_index: 2,
+            chapter_progress: 0.25,
+            fragment: Some("#sec-1".to_owned()),
+            updated_hlc: Some("001780315200000-0001-peer-a".to_owned()),
+        };
+        let newer = EpubReadingPosition {
+            spine_index: 5,
+            chapter_progress: 0.75,
+            fragment: Some("prose-ch5".to_owned()),
+            updated_hlc: Some("001780315300000-0001-peer-b".to_owned()),
+        };
+        let json_a =
+            write_epub_position_into_metadata_json("{}", &older, "001780315200000-0001-peer-a")
+                .expect("valid older position");
+        let val_a: serde_json::Value = serde_json::from_str(&json_a).expect("valid json");
+        let json_b =
+            write_epub_position_into_metadata_json("{}", &newer, "001780315300000-0001-peer-b")
+                .expect("valid newer position");
+        let val_b: serde_json::Value = serde_json::from_str(&json_b).expect("valid json");
+
+        // Newer HLC wins regardless of `inc_newer` or merge order (commutative & idempotent).
+        for merged in [
+            merge_entry_metadata_json(&json_a, Some(&val_b), false),
+            merge_entry_metadata_json(&json_a, Some(&val_b), true),
+            merge_entry_metadata_json(&json_b, Some(&val_a), false),
+            merge_entry_metadata_json(&json_b, Some(&val_a), true),
+        ] {
+            let parsed: serde_json::Value = serde_json::from_str(&merged).expect("valid json");
+            let pos = extract_epub_position_from_value(Some(&parsed)).expect("epub_position");
+            assert_eq!(pos.spine_index, 5);
+            assert!((pos.chapter_progress - 0.75).abs() < f64::EPSILON);
+            assert_eq!(pos.fragment.as_deref(), Some("prose-ch5"));
+        }
+
+        // Invalid spine_index / NaN progress is rejected, and out-of-range progress clamps cleanly.
+        assert!(
+            EpubReadingPosition {
+                spine_index: 9999,
+                chapter_progress: 0.5,
+                fragment: None,
+                updated_hlc: None,
+            }
+            .sanitized()
+            .is_none()
+        );
+        assert!(
+            EpubReadingPosition {
+                spine_index: 0,
+                chapter_progress: f64::NAN,
+                fragment: None,
+                updated_hlc: None,
+            }
+            .sanitized()
+            .is_none()
+        );
+        let clamped = EpubReadingPosition {
+            spine_index: 1,
+            chapter_progress: 1.5,
+            fragment: Some("fn1".to_owned()),
+            updated_hlc: Some("bad\nctrl".to_owned()),
+        }
+        .sanitized()
+        .expect("sanitized");
+        assert!((clamped.chapter_progress - 1.0).abs() < f64::EPSILON);
+        assert_eq!(clamped.fragment.as_deref(), Some("prose-fn1"));
+        assert_eq!(clamped.updated_hlc, None);
+    }
+
+    #[test]
+    fn test_epub_position_idempotency_clamping_and_article_to_book_transition() {
+        let older = EpubReadingPosition {
+            spine_index: 2,
+            chapter_progress: 0.25,
+            fragment: Some("#sec-1".to_owned()),
+            updated_hlc: Some("001780315200000-0001-peer-a".to_owned()),
+        };
+        let newer = EpubReadingPosition {
+            spine_index: 5,
+            chapter_progress: 0.75,
+            fragment: Some("prose-ch5".to_owned()),
+            updated_hlc: Some("001780315300000-0001-peer-b".to_owned()),
+        };
+        let json_b =
+            write_epub_position_into_metadata_json("{}", &newer, "001780315300000-0001-peer-b")
+                .expect("valid newer position");
+
+        // Idempotency for 123..=128-byte fragments (bare and already `prose-`-prefixed).
+        let long_frag = "a".repeat(125);
+        let once = EpubReadingPosition {
+            spine_index: 3,
+            chapter_progress: 0.5,
+            fragment: Some(long_frag.clone()),
+            updated_hlc: Some("001780315200000-0001-peer-a".to_owned()),
+        }
+        .sanitized()
+        .expect("first sanitize");
+        assert_eq!(once.fragment.as_deref(), Some(format!("prose-{long_frag}").as_str()));
+        let twice = once.sanitized().expect("second sanitize");
+        assert_eq!(twice, once, "sanitized() must be idempotent for 123..=128-byte fragments");
+
+        // No-op re-save and HLC regression return `None` to avoid spurious `sync_seq` churn.
+        assert!(
+            write_epub_position_into_metadata_json(&json_b, &newer, "001780315400000-0001-peer-b")
+                .is_none(),
+            "identical position save should be a no-op"
+        );
+        assert!(
+            write_epub_position_into_metadata_json(&json_b, &older, "001780315200000-0001-peer-a")
+                .is_none(),
+            "stale HLC write should be rejected as None"
+        );
+
+        // Future-skewed peer `epub_position.updated_hlc` is drift-clamped to `now + MAX_CLOCK_DRIFT_MS`.
+        let now = UtcDateTime::from_unix_secs(1_780_315_200).expect("valid ts");
+        let rogue_meta = serde_json::json!({
+            "epub_position": {
+                "spine_index": 1,
+                "chapter_progress": 0.4,
+                "updated_hlc": "999999999999999-ffff-rogue"
+            }
+        });
+        let clamped_meta = clamp_entry_metadata_epub_position_hlc(
+            Some(&rogue_meta),
+            "001780315200000-0001-peer-a",
+            now,
+            "rogue",
+        )
+        .expect("clamped meta");
+        let clamped_pos = extract_epub_position_from_value(Some(clamped_meta.as_ref()))
+            .expect("clamped epub_position");
+        let parsed_hlc = crate::hlc::HlcTimestamp::parse(
+            clamped_pos.updated_hlc.as_deref().expect("clamped hlc"),
+        )
+        .expect("valid hlc");
+        assert_eq!(parsed_hlc.wall_ms, now.timestamp_millis() + crate::hlc::MAX_CLOCK_DRIFT_MS);
+        assert_eq!(parsed_hlc.counter, 0);
+
+        // Unedited Article <-> Book resolution is commutative regardless of HLC ordering.
+        for (article_hlc, book_hlc) in [
+            ("001780315200000-0001-peer-a", "001780315300000-0001-peer-b"),
+            ("001780315400000-0001-peer-a", "001780315300000-0001-peer-b"),
+        ] {
+            let article_snap = EntryBibliographicSnapshot {
+                kind: EntryKind::Article,
+                title: "https://books.example.org/download-book/84".to_owned(),
+                creators: Vec::new(),
+                url: Some("https://books.example.org/download-book/84".to_owned()),
+                published_at: None,
+                release_year: None,
+                summary: None,
+                thumbnail_url: None,
+                edited_hlc: None,
+                hlc: article_hlc.to_owned(),
+            };
+            let book_snap = EntryBibliographicSnapshot {
+                kind: EntryKind::Book,
+                title: "Frankenstein".to_owned(),
+                creators: vec!["Mary Shelley".to_owned()],
+                url: Some("https://books.example.org/download-book/84".to_owned()),
+                published_at: None,
+                release_year: Some(1818),
+                summary: None,
+                thumbnail_url: None,
+                edited_hlc: None,
+                hlc: book_hlc.to_owned(),
+            };
+            let ab = resolve_merged_entry_fields(&article_snap, &book_snap, now, true);
+            let ba = resolve_merged_entry_fields(&book_snap, &article_snap, now, true);
+            assert_eq!(ab.kind, EntryKind::Book);
+            assert_eq!(ba.kind, EntryKind::Book);
+            assert_eq!(ab.title, "Frankenstein");
+            assert_eq!(ba.title, "Frankenstein");
+        }
     }
 }

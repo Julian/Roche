@@ -873,3 +873,46 @@ async fn test_polite_enrichment_fetcher_honors_concurrent_backoff_pushed_during_
         "waiter bypassed concurrently pushed backoff: elapsed={elapsed:?}"
     );
 }
+
+#[tokio::test]
+async fn test_import_local_documents_supports_epub_with_cover_and_idempotent_reuse() {
+    let temp_dir = std::env::temp_dir().join(format!("roche-import-epub-{}", uuid::Uuid::new_v4()));
+    tokio::fs::create_dir_all(&temp_dir).await.unwrap();
+    let epub_bytes = crate::api::test_zip::build_sample_server_epub();
+    tokio::fs::write(temp_dir.join("frankenstein.epub"), &epub_bytes).await.unwrap();
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let media_store = MediaStore::new(temp_dir.join("media"));
+    let manifest = LocalDocsImportManifest {
+        base_dir: Some(temp_dir.clone()),
+        documents: vec![LocalDocSpec {
+            path: PathBuf::from("frankenstein.epub"),
+            want_to_read: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    let opts = LocalDocsImportOptions::default();
+    let r1 = import_local_documents(&db, &media_store, &manifest, &opts).await.unwrap();
+    assert_eq!(r1.entries_created, 1);
+    assert_eq!(r1.epub_media_stored, 1);
+    assert_eq!(r1.items[0].kind, EntryKind::Book);
+    assert_eq!(r1.items[0].title, "Frankenstein");
+    assert_eq!(r1.items[0].creators, vec!["Mary Shelley"]);
+    assert!(r1.items[0].epub_stored_path.as_deref().is_some_and(|p| {
+        std::path::Path::new(p).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("epub"))
+    }));
+
+    let media = db.media().list_for_item(&r1.items[0].entry_id).await.unwrap();
+    assert!(media.iter().any(|m| m.media_type == crate::domain::MediaType::Epub));
+    assert!(media.iter().any(|m| m.media_type == crate::domain::MediaType::Thumbnail));
+
+    // Re-importing the exact same EPUB reuses the stored file cleanly.
+    let r2 = import_local_documents(&db, &media_store, &manifest, &opts).await.unwrap();
+    assert_eq!(r2.entries_created, 0);
+    assert_eq!(r2.entries_updated, 1);
+    assert_eq!(r2.epub_media_reused, 1);
+
+    let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+}

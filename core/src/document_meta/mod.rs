@@ -162,6 +162,31 @@ mod tests {
             "On the recently proposed o(n log n) integer multiplication algorithm",
             url
         ));
+        let epub_url = Some("https://books.example.org/files/frankenstein.epub");
+        assert!(is_placeholder_entry_title("frankenstein.epub", epub_url));
+        assert!(is_placeholder_entry_title("frankenstein", epub_url));
+        assert!(is_placeholder_entry_title(
+            "pg84-images",
+            Some("https://books.example.org/files/pg84-images.epub")
+        ));
+        assert!(!is_placeholder_entry_title("Frankenstein", epub_url));
+        assert!(!is_placeholder_entry_title(
+            "Frankenstein",
+            Some("https://books.example.org/files/Frankenstein.epub")
+        ));
+        assert!(!is_placeholder_entry_title("1984", Some("https://books.example.org/1984.epub")));
+        assert!(!is_placeholder_entry_title(
+            "Catch-22",
+            Some("https://books.example.org/Catch-22.epub")
+        ));
+        assert!(!is_placeholder_entry_title(
+            "Slaughterhouse-Five",
+            Some("https://books.example.org/Slaughterhouse-Five.epub")
+        ));
+        assert!(!is_placeholder_entry_title(
+            "羅生門",
+            Some("https://books.example.org/%E7%BE%85%E7%94%9F%E9%96%80.epub")
+        ));
     }
 
     #[test]

@@ -1,6 +1,8 @@
 use std::{
+    collections::HashSet,
     ffi::OsStr,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -15,14 +17,17 @@ use roche_core::{
         parse_crossref_work_json, parse_datacite_doi_json, select_verified_crossref_match,
         strip_references_section,
     },
+    epub::{EpubDocument, EpubError, EpubResource, MAX_EPUB_ARCHIVE_BYTES},
     html::{ExtractedSnapshot, HtmlSanitizer, MAX_SUMMARY_CHARS, extract_arxiv_html5_snapshot},
 };
 use url::Url;
 
 use super::{TextFetcher, extract_reflowed_pdf_html, process::run_bounded_command_stdout};
 use crate::{
-    domain::FeedType,
+    db::{Db, EntryIdentifier},
+    domain::{FeedType, MediaType},
     feeds::parse_feed_xml,
+    media::MediaStore,
     util::{
         media_urls::{arxiv_html_url, extract_arxiv_id, is_valid_arxiv_id, strip_arxiv_version},
         url_guard::validate_public_url,
@@ -722,6 +727,232 @@ async fn extract_pages_with_pdftotext(pdf_path: &Path, last_page: u32) -> Option
     .await?;
     let text = String::from_utf8_lossy(&buf).into_owned();
     (!text.trim().is_empty()).then_some(text)
+}
+
+/// Distinguishes local filesystem I/O errors from EPUB validation/parsing errors when inspecting
+/// a staged or stored EPUB file on disk (so server-side I/O failures map to 500 without leaking
+/// host filesystem paths).
+#[derive(Debug)]
+pub enum EpubFileInspectError {
+    Io(std::io::Error),
+    Epub(EpubError),
+}
+
+/// Inspects an EPUB archive directly from an open local file descriptor on a blocking thread,
+/// checking file type and size limits before parsing OPF metadata and optionally extracting its
+/// raster cover image.
+pub fn inspect_epub_file_blocking(
+    path: &Path,
+    extract_cover: bool,
+) -> Result<(ExtractedDocumentMetadata, Option<EpubResource>), EpubFileInspectError> {
+    let file = std::fs::File::open(path).map_err(EpubFileInspectError::Io)?;
+    let meta = file.metadata().map_err(EpubFileInspectError::Io)?;
+    if !meta.is_file() {
+        return Err(EpubFileInspectError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "EPUB path is not a regular file",
+        )));
+    }
+    if meta.len() > MAX_EPUB_ARCHIVE_BYTES as u64 {
+        return Err(EpubFileInspectError::Epub(EpubError::TooLarge {
+            max_bytes: MAX_EPUB_ARCHIVE_BYTES as u64,
+        }));
+    }
+    let mut doc = EpubDocument::from_reader(file).map_err(EpubFileInspectError::Epub)?;
+    let doc_meta = doc.metadata().to_document_metadata();
+    let cover = if extract_cover { doc.extract_cover().ok().flatten() } else { None };
+    Ok((doc_meta, cover))
+}
+
+/// Parses EPUB metadata (and optionally extracts its cover) off the async runtime using a shared
+/// `Arc<[u8]>` handle so large archives up to 100 MiB are never cloned in RAM.
+pub async fn inspect_epub_shared_bytes(
+    bytes: Arc<[u8]>,
+    extract_cover: bool,
+) -> Result<(ExtractedDocumentMetadata, Option<EpubResource>), EpubError> {
+    tokio::task::spawn_blocking(move || {
+        let mut doc = EpubDocument::from_bytes(&bytes)?;
+        let doc_meta = doc.metadata().to_document_metadata();
+        let cover = if extract_cover { doc.extract_cover().ok().flatten() } else { None };
+        Ok::<_, EpubError>((doc_meta, cover))
+    })
+    .await
+    .map_err(|_| EpubError::InvalidArchive("EPUB metadata task failed".to_owned()))?
+}
+
+/// Persists an extracted EPUB cover image as a local `MediaType::Thumbnail` when `entry_id` does
+/// not already have a local thumbnail, optionally respecting existing `entries.thumbnail_url` and
+/// user edits (`edited_hlc`) so custom or cleared covers are never overwritten.
+pub async fn store_cover_thumbnail_if_missing(
+    media_store: &MediaStore,
+    db: &Db,
+    entry_id: &str,
+    cover: Option<&EpubResource>,
+    respect_entry_cover_and_edits: bool,
+) -> bool {
+    let Some(cover_res) = cover else {
+        return false;
+    };
+    let Ok(existing_media) = db.media().list_for_item(entry_id).await else {
+        return false;
+    };
+    if existing_media.iter().any(|m| m.media_type == MediaType::Thumbnail) {
+        return false;
+    }
+    if respect_entry_cover_and_edits
+        && let Ok(Some(entry)) = db.catalog().get_entry(entry_id).await
+        && (entry.thumbnail_url.is_some()
+            || roche_core::crdt::extract_entry_edited_hlc_from_value(Some(&entry.metadata))
+                .is_some())
+    {
+        return false;
+    }
+    match media_store
+        .store_thumbnail_with_db(db, entry_id, &cover_res.media_type, &cover_res.bytes)
+        .await
+    {
+        Ok(Some(_)) => true,
+        Ok(None) => false,
+        Err(err) => {
+            tracing::debug!(
+                entry_id = %entry_id,
+                error = %err,
+                "Failed persisting extracted EPUB cover thumbnail"
+            );
+            false
+        }
+    }
+}
+
+/// Strips control characters, collapses ASCII/Unicode whitespace, and caps length to `max_chars`.
+#[must_use]
+pub fn sanitize_document_text(raw: &str, max_chars: usize) -> Option<String> {
+    let filtered: String = raw.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let collapsed = filtered.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let truncated: String = collapsed.chars().take(max_chars).collect();
+    let trimmed = truncated.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Resolves a clean document title across explicit user/manifest title, discovered document
+/// metadata, filename stem, and format fallback.
+#[must_use]
+pub fn resolve_document_title(
+    explicit_title: Option<&str>,
+    discovered_title: Option<&str>,
+    filename: Option<&str>,
+    fallback: &str,
+    max_chars: usize,
+) -> String {
+    for cand in [explicit_title, discovered_title] {
+        if let Some(clean) = cand.and_then(|s| sanitize_document_text(s, max_chars)) {
+            return clean;
+        }
+    }
+    if let Some(fname) = filename
+        && let Some(stem) = Path::new(fname).file_stem().and_then(|s| s.to_str())
+    {
+        let spaced = stem.replace(['_', '-'], " ");
+        if let Some(clean) = sanitize_document_text(&spaced, max_chars) {
+            return clean;
+        }
+    }
+    fallback.to_owned()
+}
+
+/// Resolves a bounded plain-text document summary across explicit user/manifest summary and
+/// discovered document description/abstract.
+#[must_use]
+pub fn resolve_document_summary(
+    explicit_summary: Option<&str>,
+    discovered_summary: Option<&str>,
+) -> Option<String> {
+    if let Some(explicit) = explicit_summary.map(str::trim).filter(|s| !s.is_empty()) {
+        let clean = HtmlSanitizer::plain_text_truncate(explicit, MAX_SUMMARY_CHARS);
+        if !clean.is_empty() {
+            return Some(clean);
+        }
+    }
+    discovered_summary.and_then(|raw| {
+        let clean = HtmlSanitizer::plain_text_truncate(raw, MAX_SUMMARY_CHARS);
+        (!clean.is_empty()).then_some(clean)
+    })
+}
+
+/// Builds a deduplicated identifier list across optional `doc_sha256`, `doi`, `arxiv`, `isbn`,
+/// and any extra identifiers so HTTP upload and CLI `import-docs` share identical dedup keys.
+#[must_use]
+pub fn build_document_identifiers(
+    sha256_hex: Option<&str>,
+    doi: Option<&str>,
+    arxiv_id: Option<&str>,
+    isbn: Option<&str>,
+    extra: &[EntryIdentifier],
+) -> Vec<EntryIdentifier> {
+    let mut out = Vec::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut push = |scheme: &str, val: &str| {
+        let s = scheme.trim().to_ascii_lowercase();
+        let v =
+            if s == "doc_sha256" { val.trim().to_ascii_lowercase() } else { val.trim().to_owned() };
+        if !s.is_empty() && !v.is_empty() && seen.insert((s.clone(), v.clone())) {
+            out.push(EntryIdentifier { scheme: s, value: v });
+        }
+    };
+    if let Some(hash) = sha256_hex {
+        push("doc_sha256", hash);
+    }
+    if let Some(d) = doi {
+        push("doi", d);
+    }
+    if let Some(a) = arxiv_id {
+        push("arxiv", a);
+    }
+    if let Some(i) = isbn {
+        push("isbn", i);
+    }
+    for ident in extra {
+        push(&ident.scheme, &ident.value);
+    }
+    out
+}
+
+/// Derives a canonical, Android-syncable public HTTPS URL for a PDF from (in priority order):
+/// explicit manifest/upload URL, published (non-arXiv-DataCite) DOI, arXiv abstract URL, or
+/// preprint DOI. Percent-encodes special DOI characters (`<`, `>`, `#`, `?`, `[`, `]`) safely.
+#[must_use]
+pub fn derive_pdf_canonical_url(
+    explicit_url: Option<&str>,
+    doi: Option<&str>,
+    arxiv_id: Option<&str>,
+) -> Option<String> {
+    if let Some(u) = explicit_url.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(u.to_owned());
+    }
+    if let Some(d) = doi
+        && extract_arxiv_id_from_doi(d).is_none()
+        && let Some(encoded) = encode_doi_for_url_path(d)
+        && let Ok(parsed) = Url::parse(&format!("https://doi.org/{encoded}"))
+        && validate_public_url(&parsed).is_ok()
+    {
+        return Some(parsed.to_string());
+    }
+    if let Some(aid) = arxiv_id {
+        let clean = strip_arxiv_version(aid);
+        if let Ok(parsed) = Url::parse(&format!("https://arxiv.org/abs/{clean}"))
+            && validate_public_url(&parsed).is_ok()
+        {
+            return Some(parsed.to_string());
+        }
+    }
+    doi.and_then(encode_doi_for_url_path).and_then(|enc| {
+        let parsed = Url::parse(&format!("https://doi.org/{enc}")).ok()?;
+        validate_public_url(&parsed).ok()?;
+        Some(parsed.to_string())
+    })
 }
 
 #[cfg(test)]

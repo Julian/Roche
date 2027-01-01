@@ -33,7 +33,8 @@ use crate::{
         ConditionalTextResponse, HtmlHeadPrefix, HttpFetchError, SafeHttpClient, TextFetchError,
         TextFetcher, classify_url,
         document::{
-            discover_pdf_metadata_from_bytes, fetch_arxiv_html5, resolve_paper_reader_html,
+            discover_pdf_metadata_from_bytes, fetch_arxiv_html5, inspect_epub_shared_bytes,
+            resolve_paper_reader_html, store_cover_thumbnail_if_missing,
         },
         is_valid_pdf_bytes, resolve_pdf_url, retry_with_delays,
     },
@@ -54,6 +55,7 @@ use crate::{
 const MAX_FEED_BYTES: usize = 50 * 1024 * 1024; // 50 MiB
 const MAX_HTML_BYTES: usize = 5 * 1024 * 1024; // 5 MiB
 const MAX_PDF_BYTES: usize = 50 * 1024 * 1024; // 50 MiB
+const MAX_EPUB_BYTES: usize = roche_core::epub::MAX_EPUB_ARCHIVE_BYTES; // 100 MiB
 const DEFAULT_TEXT_FETCH_TIMEOUT: Duration = Duration::from_secs(12);
 const YOUTUBE_METADATA_FETCH_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_YOUTUBE_METADATA_FETCHES_PER_POLL: usize = 20;
@@ -195,6 +197,10 @@ pub trait FeedFetcher: Send + Sync + 'static {
         std::future::ready(Ok(None))
     }
 
+    fn fetch_epub(&self, _url: &Url) -> impl Future<Output = Result<Option<Vec<u8>>>> + Send {
+        std::future::ready(Ok(None))
+    }
+
     fn post_json(
         &self,
         _url: &Url,
@@ -303,6 +309,7 @@ mod boxed_fetcher {
             max_bytes: usize
         ) -> Result<Option<HtmlHeadPrefix>>;
         fn fetch_pdf<'a>(&self, url: &'a Url) -> Result<Option<Vec<u8>>>;
+        fn fetch_epub<'a>(&self, url: &'a Url) -> Result<Option<Vec<u8>>>;
         fn post_json<'a>(&self, url: &'a Url, json_body: &'a str) -> Result<Option<String>>;
         fn probe_favicon<'a>(&self, url: &'a Url) -> Result<bool>;
     }
@@ -412,6 +419,10 @@ impl FeedFetcher for DynFeedFetcher {
         dispatch_dyn_fetcher!(self, fetch_pdf(url))
     }
 
+    async fn fetch_epub(&self, url: &Url) -> Result<Option<Vec<u8>>> {
+        dispatch_dyn_fetcher!(self, fetch_epub(url))
+    }
+
     async fn post_json(&self, url: &Url, json_body: &str) -> Result<Option<String>> {
         dispatch_dyn_fetcher!(self, post_json(url, json_body))
     }
@@ -506,6 +517,10 @@ impl FeedFetcher for OfflineFeedFetcher {
         std::future::ready(Err(Self::reject(url)))
     }
 
+    fn fetch_epub(&self, url: &Url) -> impl Future<Output = Result<Option<Vec<u8>>>> {
+        std::future::ready(Err(Self::reject(url)))
+    }
+
     fn post_json(
         &self,
         url: &Url,
@@ -575,6 +590,10 @@ impl FeedFetcher for HttpFeedFetcher {
 
     async fn fetch_pdf(&self, url: &Url) -> Result<Option<Vec<u8>>> {
         Ok(Some(self.client.fetch_pdf_bytes(url, MAX_PDF_BYTES).await?))
+    }
+
+    async fn fetch_epub(&self, url: &Url) -> Result<Option<Vec<u8>>> {
+        Ok(Some(self.client.fetch_epub_bytes(url, MAX_EPUB_BYTES).await?))
     }
 
     async fn post_json(&self, url: &Url, json_body: &str) -> Result<Option<String>> {
@@ -1134,6 +1153,9 @@ impl FeedIngester {
             ContentType::Pdf => {
                 Self::ingest_pdf_media(ctx, item_id, url, false, None).await;
             }
+            ContentType::Epub => {
+                Self::ingest_epub_media(ctx, item_id, url).await;
+            }
             ContentType::Video => {
                 Self::ingest_video_media(ctx, item_id, url, yt_meta_remaining, fetch_youtube_meta)
                     .await;
@@ -1297,6 +1319,106 @@ impl FeedIngester {
                     "Failed to download PDF for item"
                 );
             }
+        }
+    }
+
+    /// Downloads, validates, stores, and enriches a remote EPUB archive for `item_id`, rejecting
+    /// DRM-encrypted or malformed archives cleanly (recording a sanitized `fetch_error` on failure)
+    /// and storing any extracted raster cover image as a local `MediaType::Thumbnail`.
+    pub async fn ingest_epub_media<F: FeedFetcher>(
+        ctx: &MediaIngestContext<'_, F>,
+        item_id: &str,
+        url: &Url,
+    ) {
+        if validate_public_url(url).is_err() {
+            return;
+        }
+        let Ok(Some(canon_id)) = ctx.db.catalog().follow_merged_id(item_id).await else {
+            return;
+        };
+        let existing_media = ctx.db.media().list_for_item(&canon_id).await.unwrap_or_default();
+        if existing_media.iter().any(|m| m.media_type == crate::domain::MediaType::Epub) {
+            return;
+        }
+        let has_existing_thumb =
+            existing_media.iter().any(|m| m.media_type == crate::domain::MediaType::Thumbnail);
+
+        let fetched = {
+            let _permit = match ctx.download_semaphore {
+                Some(sem) => sem.acquire().await.ok(),
+                None => None,
+            };
+            ctx.fetcher.fetch_epub(url).await
+        };
+        let bytes: Arc<[u8]> = match fetched {
+            Ok(Some(bytes)) => bytes.into(),
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(
+                    item_id = %canon_id,
+                    epub_url = %url,
+                    error = %e,
+                    "Failed to download EPUB for item"
+                );
+                let fetch_err = roche_core::fetch_error::ArticleFetchError {
+                    kind: roche_core::fetch_error::ArticleFetchErrorKind::Network,
+                    message: crate::util::url_guard::sanitize_upstream_error(&e),
+                    status: None,
+                    provider: None,
+                    at: Some(crate::util::clock::now_utc().to_rfc3339_secs()),
+                };
+                let _ = ctx.db.items().record_fetch_error(&canon_id, &fetch_err).await;
+                return;
+            }
+        };
+
+        let (doc_meta, cover) =
+            match inspect_epub_shared_bytes(Arc::clone(&bytes), !has_existing_thumb).await {
+                Ok(res) => res,
+                Err(err) => {
+                    tracing::warn!(
+                        item_id = %canon_id,
+                        epub_url = %url,
+                        error = %err,
+                        "Rejected remote EPUB during validation"
+                    );
+                    let fetch_err = roche_core::fetch_error::ArticleFetchError {
+                        kind: roche_core::fetch_error::ArticleFetchErrorKind::Unextractable,
+                        message: err.to_string(),
+                        status: None,
+                        provider: None,
+                        at: Some(crate::util::clock::now_utc().to_rfc3339_secs()),
+                    };
+                    let _ = ctx.db.items().record_fetch_error(&canon_id, &fetch_err).await;
+                    return;
+                }
+            };
+
+        if let Err(err) = ctx.media_store.store_epub_with_db(ctx.db, &canon_id, &bytes, false).await
+        {
+            tracing::warn!(
+                item_id = %canon_id,
+                error = %err,
+                "Failed to store or record EPUB media"
+            );
+            return;
+        }
+
+        let _ = store_cover_thumbnail_if_missing(
+            ctx.media_store,
+            ctx.db,
+            &canon_id,
+            cover.as_ref(),
+            true,
+        )
+        .await;
+
+        if let Err(err) = ctx.db.items().promote_entry_to_epub(&canon_id, &doc_meta).await {
+            tracing::warn!(
+                item_id = %canon_id,
+                error = %err,
+                "Failed promoting ingested entry metadata to EPUB"
+            );
         }
     }
 

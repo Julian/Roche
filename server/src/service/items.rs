@@ -59,7 +59,8 @@ pub(super) fn select_saved_item_html_enrich_policy(
         HtmlEnrichPolicy::FullSnapshot
     } else if is_youtube_video {
         HtmlEnrichPolicy::VideoMetadata
-    } else if allow_metadata_only && !matches!(content_type, ContentType::Pdf | ContentType::Audio)
+    } else if allow_metadata_only
+        && !matches!(content_type, ContentType::Pdf | ContentType::Epub | ContentType::Audio)
     {
         HtmlEnrichPolicy::MetadataOnly
     } else {
@@ -233,7 +234,7 @@ impl ItemService<'_> {
 
         match detail.item.content_type {
             ContentType::Article | ContentType::Paper => {}
-            ContentType::Video | ContentType::Audio | ContentType::Pdf => {
+            ContentType::Video | ContentType::Audio | ContentType::Pdf | ContentType::Epub => {
                 return Err(AppError::bad_request(
                     "Full article extraction is only supported for web articles",
                 ));
@@ -243,10 +244,18 @@ impl ItemService<'_> {
         let parsed = parse_public_url(detail.item.url.as_str())
             .map_err(|e| AppError::ssrf_blocked(format!("Invalid article URL: {e}")))?;
 
-        if classify_url(&parsed) == ContentType::Pdf {
-            return Err(AppError::bad_request(
-                "This link points to a PDF rather than a web article",
-            ));
+        match classify_url(&parsed) {
+            ContentType::Pdf => {
+                return Err(AppError::bad_request(
+                    "This link points to a PDF rather than a web article",
+                ));
+            }
+            ContentType::Epub => {
+                return Err(AppError::bad_request(
+                    "This link points to an EPUB rather than a web article",
+                ));
+            }
+            _ => {}
         }
 
         let snap = match self.service.fetch_and_extract_article_snapshot(&parsed).await {
@@ -569,6 +578,7 @@ impl ItemService<'_> {
         .await;
     }
 
+    #[cfg(test)]
     pub async fn update_with_source(
         &self,
         id: &str,
@@ -577,22 +587,59 @@ impl ItemService<'_> {
         read_progress: Option<f64>,
         progress_source: Option<ProgressSource>,
     ) -> Result<ItemDetail, AppError> {
+        self.update_with_source_and_epub_position(
+            id,
+            status,
+            is_favorite,
+            read_progress,
+            progress_source,
+            None,
+        )
+        .await
+    }
+
+    pub async fn update_with_source_and_epub_position(
+        &self,
+        id: &str,
+        status: Option<ItemStatus>,
+        is_favorite: Option<bool>,
+        read_progress: Option<f64>,
+        progress_source: Option<ProgressSource>,
+        epub_position: Option<&roche_core::crdt::EpubReadingPosition>,
+    ) -> Result<ItemDetail, AppError> {
         if let Some(p) = read_progress
             && (!p.is_finite() || !(0.0..=1.0).contains(&p))
         {
             return Err(AppError::bad_request("read_progress must be between 0.0 and 1.0"));
         }
+        let validated_pos = match epub_position {
+            Some(pos) => {
+                if !pos.chapter_progress.is_finite() || !(0.0..=1.0).contains(&pos.chapter_progress)
+                {
+                    return Err(AppError::bad_request(
+                        "epub_position.chapter_progress must be between 0.0 and 1.0",
+                    ));
+                }
+                Some(pos.sanitized().ok_or_else(|| {
+                    AppError::bad_request(
+                        "epub_position must have a valid spine_index and finite chapter_progress in 0.0..=1.0",
+                    )
+                })?)
+            }
+            None => None,
+        };
         if !self
             .service
             .db
             .items()
-            .update_with_source(
+            .update_with_source_and_epub_position(
                 id,
                 status,
                 is_favorite,
                 read_progress,
                 ReadAtPatch::Unchanged,
                 progress_source,
+                validated_pos.as_ref(),
             )
             .await?
         {
