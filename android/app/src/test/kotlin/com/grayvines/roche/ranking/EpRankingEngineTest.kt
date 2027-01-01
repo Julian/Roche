@@ -142,7 +142,7 @@ class EpRankingEngineTest {
 
     @Test
     fun `selectRankCluster forceRandomSeed explores beyond k2`() {
-        val items = (0 until 6).map { "i$it" }
+        val items = (0..<6).map { "i$it" }
         val scores =
             items.withIndex().associate { (idx, id) ->
                 id to EpRankingEngine.Score(mean = 0.0, variance = 1.0 - idx * 0.05)

@@ -815,7 +815,7 @@ class BatchDismissSafetyAndPerformanceTest {
         val states = ArrayList<EntryStateEntity>(count)
         val contents = ArrayList<EntryContentEntity>(count)
         val memberships = ArrayList<CollectionEntryEntity>(count)
-        for (i in 0 until count) {
+        for (i in 0..<count) {
             val id = "$idPrefix$i"
             entries.add(
                 EntryEntity(

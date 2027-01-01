@@ -69,7 +69,7 @@ class RankSkipAndEnrichmentSessionTest {
             fm.skipCluster()
         }
 
-        for (step in 0 until 4) {
+        for (step in 0..<4) {
             val cur = fm.session.value ?: break
             val pair = cur.cluster.map { it.entryId }.toSet()
             assertEquals(2, pair.size)
@@ -96,7 +96,7 @@ class RankSkipAndEnrichmentSessionTest {
         runTest {
             val ids = seedEntries(EntryKind.ALBUM, count = 10, prefix = "Album")
             val calibrated = ids.drop(1)
-            for (start in 0 until calibrated.size - 1 step 2) {
+            for (start in 0..<calibrated.size - 1 step 2) {
                 val end = minOf(start + 5, calibrated.size)
                 if (end - start >= 2) {
                     env.repository.catalog.recordComparison(
@@ -293,7 +293,7 @@ class RankSkipAndEnrichmentSessionTest {
     @Test
     fun `deterministic fallback strictly enforces confusability at k=3 and scans past 64 seeds`() {
         val separatedScores =
-            (0 until 80).associate { idx ->
+            (0..<80).associate { idx ->
                 val id = "sep-$idx"
                 id to EpRankingEngine.Score(mean = idx * 8.0, variance = 0.05)
             }
@@ -389,7 +389,7 @@ class RankSkipAndEnrichmentSessionTest {
 
     @Test
     fun `deterministic fallback stays fast on 600 tied uncompared items with skipped pairs`() {
-        val ids = (0 until 600).map { idx -> "tied-%04d".format(idx) }
+        val ids = (0..<600).map { idx -> "tied-%04d".format(idx) }
         val scores = ids.associateWith { EpRankingEngine.Score(mean = 0.0, variance = 1.0) }
         val snapshot =
             RankCandidatePoolSnapshot(

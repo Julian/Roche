@@ -36,7 +36,7 @@ internal class FeedFaviconDiscoveryCooldown(
         val k = key(feedId, feedUrl)
         val recordedAt = misses[k] ?: return false
         val elapsed = clockMs() - recordedAt
-        return if (elapsed in 0L until ttlMs) {
+        return if (elapsed in 0L..<ttlMs) {
             true
         } else {
             misses.remove(k, recordedAt)

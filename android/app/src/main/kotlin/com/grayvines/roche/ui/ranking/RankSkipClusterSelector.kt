@@ -237,7 +237,7 @@ internal object RankSkipClusterSelector {
         initialBest: CandidateMatch?,
     ): CandidateMatch? {
         var best = initialBest
-        for (retry in 0 until retries) {
+        for (retry in 0..<retries) {
             val selected =
                 catalog.selectClusterIdsFromSnapshot(
                     snapshot = ctx.snapshot,

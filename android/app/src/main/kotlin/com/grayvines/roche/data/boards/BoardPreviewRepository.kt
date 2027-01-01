@@ -135,7 +135,7 @@ private data class PreviewCacheRecord(
             } else {
                 PREVIEW_AUTHORITATIVE_EMPTY_TTL_MS
             }
-        return elapsed in 0L until ttl
+        return elapsed in 0L..<ttl
     }
 
     fun readableThumbnail(nowMs: Long): String? {

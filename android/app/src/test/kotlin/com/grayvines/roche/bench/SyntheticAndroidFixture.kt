@@ -407,7 +407,7 @@ private fun makeRichHtmlAndText(
     val html =
         buildString(3_000) {
             append("<article><h1>").append(title).append("</h1>")
-            for (section in 0 until 8) {
+            for (section in 0..<8) {
                 append("<p>").append(para).append(" Revision pass ").append(section)
                 append(
                     " confirms deterministic query plans, zero transient temp sorts, and bounded " +
@@ -419,7 +419,7 @@ private fun makeRichHtmlAndText(
     val plain =
         buildString(2_400) {
             append(title)
-            for (section in 0 until 8) {
+            for (section in 0..<8) {
                 append(' ').append(para).append(" Revision pass ").append(section)
             }
         }
@@ -450,7 +450,7 @@ private fun buildFeeds(scale: BenchScale, rng: SplitMix64): List<SeedFeedSpec> {
     val hiddenTarget = (feedCount * 33 / 1000).coerceAtLeast(1)
     var hiddenAssigned = 0
     val out = ArrayList<SeedFeedSpec>(feedCount)
-    for (idx in 0 until feedCount) {
+    for (idx in 0..<feedCount) {
         val (sourceType, entryKind) = chooseFeedType(idx, rng)
         val hideFeed = idx >= 4 && sourceType == "podcast" && hiddenAssigned < hiddenTarget
         val showInInbox =
@@ -525,7 +525,7 @@ private fun buildFeedItems(
     val mergeHistory = MergeHistory()
 
     val out = ArrayList<SeedFeedItemSpec>(count)
-    for (idx in 0 until count) {
+    for (idx in 0..<count) {
         val (kind, contentType, feedIdx) = chooseFeedItemKindAndFeed(idx, buckets, rng)
         val padded = idx.toString().padStart(6, '0')
         val id = "bench-fi-$padded"
@@ -585,7 +585,7 @@ private fun durationForKind(kind: String, rng: SplitMix64): Int? =
 
 private fun buildCatalogItems(count: Int, rng: SplitMix64): List<SeedCatalogItemSpec> {
     val out = ArrayList<SeedCatalogItemSpec>(count)
-    for (idx in 0 until count) {
+    for (idx in 0..<count) {
         val bucket = rng.nextBps()
         val kind =
             when {
@@ -938,7 +938,7 @@ private fun insertAndroidTagAndSystemMemberships(
         val totalN = feedItems.size + catalogItems.size
         val tagAssignTarget = (totalN * 7 / 10_000).coerceAtLeast(28).coerceAtMost(liveUnread.size)
         val step = (liveUnread.size / tagAssignTarget.coerceAtLeast(1)).coerceAtLeast(1)
-        for (idx in 0 until tagAssignTarget) {
+        for (idx in 0..<tagAssignTarget) {
             val item = liveUnread[idx * step % liveUnread.size]
             val tagIdx = if (idx % 3 == 0) 0 else idx % TAG_SPECS.size
             bindCollectionMember(stmt, "bench-tag-$tagIdx", item.id, null, item.createdAt)
@@ -1177,7 +1177,7 @@ private fun insertAndroidSimulcastLinks(
                 "VALUES (?, ?, 'linked', 'auto_match', 0.95, ?, ?, ?, 0)"
         )
     try {
-        for (idx in 0 until simTarget) {
+        for (idx in 0..<simTarget) {
             val vid = liveVideos[idx]
             val pod = selectSimulcastPod(idx, simTarget, hiddenPods, visiblePods)
             if (pod != null && pod.id != vid.id) {
@@ -1225,7 +1225,7 @@ private fun insertAndroidComparisons(
                 "`createdAt`, `hlc`, `isLocalDirty`) VALUES (?, ?, NULL, ?, ?, ?, 0)"
         )
     try {
-        for (idx in 0 until compTarget) {
+        for (idx in 0..<compTarget) {
             val base = idx % numComponents * itemsPerComp
             if (base + 2 <= rankable.size) {
                 val compLen = (rankable.size - base).coerceAtMost(itemsPerComp)

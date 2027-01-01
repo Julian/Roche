@@ -316,7 +316,7 @@ class SlimBulkPreviewEdgeCasesTest {
 
     private fun buildUnicodeChaptersArray(count: Int): String = buildString {
         append('[')
-        for (idx in 0 until count) {
+        for (idx in 0..<count) {
             if (idx > 0) append(',')
             append(
                 """{"start_ms":${idx * 30_000L},""" +

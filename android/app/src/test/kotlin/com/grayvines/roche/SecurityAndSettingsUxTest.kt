@@ -209,7 +209,7 @@ class SecurityAndSettingsUxTest {
 
     @Test
     fun `H9 hardens EP width cap, extreme logit tails, NaN deltas, and PeerConsensus NaN weights`() {
-        val ok = (0 until EpRankingEngine.MAX_COMPARISON_WIDTH).map { listOf("e$it") }
+        val ok = (0..<EpRankingEngine.MAX_COMPARISON_WIDTH).map { listOf("e$it") }
         assertTrue(EpRankingEngine.validateOrdering(ok).isSuccess)
         val tooWide = (0..EpRankingEngine.MAX_COMPARISON_WIDTH).map { listOf("e$it") }
         assertTrue(EpRankingEngine.validateOrdering(tooWide).isFailure)

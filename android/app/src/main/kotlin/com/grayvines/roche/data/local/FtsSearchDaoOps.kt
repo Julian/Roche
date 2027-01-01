@@ -128,7 +128,7 @@ internal fun buildInboxWorkspaceSearchRawQuery(
         sql.append(")")
     }
     sql.append(", matched_ids(id) AS (SELECT e.id FROM t0 ")
-    for (index in 1 until terms.size) {
+    for (index in 1..<terms.size) {
         sql.append("INNER JOIN t")
             .append(index)
             .append(" ON t")
@@ -166,7 +166,7 @@ internal fun buildDiaryWorkspaceSearchRawQuery(
         sql.append(")")
     }
     sql.append(", matched(logRowId) AS (SELECT t0.logRowId FROM t0 ")
-    for (index in 1 until terms.size) {
+    for (index in 1..<terms.size) {
         sql.append("INNER JOIN t")
             .append(index)
             .append(" ON t")

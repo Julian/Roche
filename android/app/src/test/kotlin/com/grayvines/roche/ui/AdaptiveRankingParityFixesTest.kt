@@ -476,14 +476,14 @@ class AdaptiveRankingParityFixesTest {
     }
 
     private suspend fun calibrateLadder(ids: List<String>) {
-        for (start in 0 until ids.size - 1 step 2) {
+        for (start in 0..<ids.size - 1 step 2) {
             val end = minOf(start + 5, ids.size)
             if (end - start >= 2) {
                 env.repository.catalog.recordComparison(ids.subList(start, end).map(::listOf))
             }
         }
         val stride = maxOf(1, ids.size / 5)
-        val anchors = (0 until ids.size step stride).take(5).map { ids[it] }
+        val anchors = (0..<ids.size step stride).take(5).map { ids[it] }
         if (anchors.size >= 2) {
             env.repository.catalog.recordComparison(anchors.map(::listOf))
         }

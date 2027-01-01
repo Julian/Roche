@@ -156,7 +156,7 @@ internal class CachedVpnTunnelProbe(
 
     private fun isWithinTtl(nowMs: Long, capturedAtMs: Long): Boolean {
         val elapsed = nowMs - capturedAtMs
-        return elapsed in 0L until ttlMs
+        return elapsed in 0L..<ttlMs
     }
 }
 

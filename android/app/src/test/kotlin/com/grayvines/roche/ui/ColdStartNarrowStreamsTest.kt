@@ -235,7 +235,7 @@ class ColdStartNarrowStreamsTest {
                 showInInbox = true,
             )
         )
-        for (i in 0 until unreadCount) {
+        for (i in 0..<unreadCount) {
             dao.upsertItem(
                 sampleItem(
                     id = "unread-$i",
@@ -245,7 +245,7 @@ class ColdStartNarrowStreamsTest {
                 )
             )
         }
-        for (i in 0 until dismissedCount) {
+        for (i in 0..<dismissedCount) {
             dao.upsertItem(
                 sampleItem(
                     id = "dismissed-$i",

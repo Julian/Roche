@@ -86,7 +86,7 @@ private class BlockedClusterMatcher(
     private fun addAllPairs(cluster: Set<String>, out: MutableSet<Pair<String, String>>) {
         val list = cluster.toList()
         for (i in list.indices) {
-            for (j in i + 1 until list.size) {
+            for (j in i + 1..<list.size) {
                 out.add(canonicalPair(list[i], list[j]))
             }
         }
@@ -484,7 +484,7 @@ internal object RankUnblockedClusterFallback {
         val scores = req.snapshot.scores
         val seedLimit = resolveSeedLimit(index.eligible.size, req.requireMinConfusability)
         val state = PairSearchState()
-        for (seedIdx in 0 until seedLimit) {
+        for (seedIdx in 0..<seedLimit) {
             val seed = index.eligible[seedIdx]
             val seedAvoid = if (seed in req.softAvoidIds) 1 else 0
             val best = state.best
@@ -665,7 +665,7 @@ internal object RankUnblockedClusterFallback {
         }
         if (pos < 0) return false
         indices[pos] += 1
-        for (i in pos + 1 until k) {
+        for (i in pos + 1..<k) {
             indices[i] = indices[i - 1] + 1
         }
         return true

@@ -143,7 +143,7 @@ class OutboundSyncReviewRegressionTest {
             assertNotNull(coordinator.syncAndCooperativePoll(env.settings.settings.first()))
             assertTrue("e1-small" in acceptedEntryIds, "small entry must not be quarantined")
             assertTrue(
-                acceptedSnapshotSizes.any { it in 1 until 80 },
+                acceptedSnapshotSizes.any { it in 1..<80 },
                 "oversized board snapshot must halve and sync cleanly",
             )
             assertEquals(false, dao.getEntryById("e1-small")?.isLocalDirty)

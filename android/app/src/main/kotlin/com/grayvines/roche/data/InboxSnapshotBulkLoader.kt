@@ -365,7 +365,7 @@ private fun extractUnescapedSingleJsonString(rawJson: String): String? {
             rawJson[len - SINGLE_ITEM_END_OFFSET] == '"'
     if (!isSingleQuotedArray) return null
     val endIdx = len - SINGLE_ITEM_END_OFFSET
-    for (i in SINGLE_ITEM_START_INDEX until endIdx) {
+    for (i in SINGLE_ITEM_START_INDEX..<endIdx) {
         val ch = rawJson[i]
         if (ch == '"' || ch == '\\' || ch < ' ') return null
     }

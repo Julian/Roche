@@ -125,7 +125,7 @@ class SecurityParserMathParityTest {
         val rssXml = buildString {
             append("""<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel>""")
             append("<title>Huge Feed</title>")
-            for (i in 0 until total) {
+            for (i in 0..<total) {
                 append("<item><title>Item $i</title><link>https://example.com/$i</link></item>")
             }
             append("</channel></rss>")
@@ -137,7 +137,7 @@ class SecurityParserMathParityTest {
         val atomXml = buildString {
             append("""<?xml version="1.0" encoding="UTF-8"?>""")
             append("""<feed xmlns="http://www.w3.org/2005/Atom"><title>Huge Atom</title>""")
-            for (i in 0 until total) {
+            for (i in 0..<total) {
                 append("<entry><title>Atom $i</title>")
                 append("""<link rel="alternate" href="https://example.com/atom/$i"/></entry>""")
             }

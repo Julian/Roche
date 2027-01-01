@@ -454,7 +454,7 @@ private fun verifyNoTrailingContent(stream: InputStream) {
     while (true) {
         val count = stream.read(buf)
         if (count == -1) break
-        for (i in 0 until count) {
+        for (i in 0..<count) {
             val ch = buf[i].toInt()
             val isWhitespace =
                 ch == ASCII_SPACE || ch == ASCII_TAB || ch == ASCII_LF || ch == ASCII_CR

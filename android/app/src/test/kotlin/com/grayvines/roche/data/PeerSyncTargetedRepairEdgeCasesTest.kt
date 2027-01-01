@@ -292,7 +292,7 @@ class PeerSyncTargetedRepairEdgeCasesTest {
         val expectedPairs = seedManyDanglingGenerators(totalCols)
         val serverDigest = computeMembershipsDigest(expectedPairs)
         val snapshotCollectionsJson =
-            (0 until totalCols).joinToString(",") { idx ->
+            (0..<totalCols).joinToString(",") { idx ->
                 """{"collection_id":"gen-col-$idx","entry_ids":["gen-valid-$idx"]}"""
             }
         val chunkSizes = ArrayList<Int>()
@@ -445,7 +445,7 @@ class PeerSyncTargetedRepairEdgeCasesTest {
         val dao = env.database.dao()
         val expectedPairs = ArrayList<Pair<String, String>>(totalCols)
         env.database.inWriteTx {
-            for (idx in 0 until totalCols) {
+            for (idx in 0..<totalCols) {
                 val colId = "gen-col-$idx"
                 val validId = "gen-valid-$idx"
                 val staleId = "gen-stale-$idx"

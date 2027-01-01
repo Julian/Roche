@@ -308,12 +308,12 @@ class LargeListStatusAndEdgeCasesTest {
         entries.add(entryEntity("mov-unlogged-compared-b", EntryKind.MOVIE, "Compared B"))
         memberships.add(membership("large-manual-col", "mov-unlogged-compared-a"))
         memberships.add(membership("large-manual-col", "mov-unlogged-compared-b"))
-        for (i in 0 until 505) {
+        for (i in 0..<505) {
             val id = "mov-c-$i"
             entries.add(entryEntity(id, EntryKind.MOVIE, "Movie C $i"))
             logs.add(log("lc-$i", id, "consumed", EDGE_TS_T1))
         }
-        for (i in 0 until 505) {
+        for (i in 0..<505) {
             val id = "mov-u-$i"
             entries.add(entryEntity(id, EntryKind.MOVIE, "Movie U $i"))
             memberships.add(membership("large-manual-col", id))

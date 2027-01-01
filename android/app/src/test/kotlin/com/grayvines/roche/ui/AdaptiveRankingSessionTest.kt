@@ -331,7 +331,7 @@ class AdaptiveRankingSessionTest {
 
             // Calibrate 12 books so the banded list has a real main component.
             val calibratedIds = (1..12).map { "old-book-%03d".format(it) }
-            for (start in 0 until calibratedIds.size - 1 step 2) {
+            for (start in 0..<calibratedIds.size - 1 step 2) {
                 val end = minOf(start + 5, calibratedIds.size)
                 if (end - start >= 2) {
                     catalog.recordComparison(calibratedIds.subList(start, end).map(::listOf))
@@ -396,13 +396,13 @@ class AdaptiveRankingSessionTest {
 
     private suspend fun seedCalibratedAlbumLadder(count: Int): List<String> {
         val ids =
-            (0 until count).map { idx ->
+            (0..<count).map { idx ->
                 seedSingleAlbum(
                     title = "Calibrated %02d".format(idx),
                     tsIso = "2025-01-%02dT12:00:00Z".format(idx % 28 + 1),
                 )
             }
-        for (start in 0 until ids.size - 1 step 2) {
+        for (start in 0..<ids.size - 1 step 2) {
             val end = minOf(start + 5, ids.size)
             if (end - start >= 2) {
                 env.repository.catalog.recordComparison(ids.subList(start, end).map(::listOf))

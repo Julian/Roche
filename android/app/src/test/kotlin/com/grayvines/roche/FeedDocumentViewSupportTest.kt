@@ -344,21 +344,21 @@ private fun readLocalFeedManifestFilters(): List<LocalManifestFilterSpec> {
     val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(manifestFile)
     val aliases = doc.getElementsByTagName("activity-alias")
     val alias =
-        (0 until aliases.length)
+        (0..<aliases.length)
             .map { aliases.item(it) as Element }
             .first { it.getAttribute("android:name") == ".ViewSubscribeFeedAlias" }
     val filters = alias.getElementsByTagName("intent-filter")
-    return (0 until filters.length)
+    return (0..<filters.length)
         .map { parseManifestFilter(filters.item(it) as Element) }
         .filter { "content" in it.schemes || "file" in it.schemes }
 }
 
 private fun parseManifestFilter(filter: Element): LocalManifestFilterSpec {
     val dataNodes = filter.getElementsByTagName("data")
-    val dataElements = (0 until dataNodes.length).map { dataNodes.item(it) as Element }
+    val dataElements = (0..<dataNodes.length).map { dataNodes.item(it) as Element }
     val catNodes = filter.getElementsByTagName("category")
     val categories =
-        (0 until catNodes.length)
+        (0..<catNodes.length)
             .mapNotNull {
                 (catNodes.item(it) as Element).getAttribute("android:name").ifEmpty { null }
             }

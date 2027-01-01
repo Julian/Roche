@@ -24,13 +24,20 @@ plugins {
     alias(libs.plugins.baselineprofile)
 }
 
-val home: String = System.getProperty("user.home")
-val defaultStore =
-    if (System.getProperty("os.name").startsWith("Mac")) {
-        "$home/Library/Application Support/Roche/release.p12"
+val home = providers.systemProperty("user.home")
+val isMac = providers.systemProperty("os.name").map { it.startsWith("Mac") }
+val xdgDataHome =
+    providers
+        .environmentVariable("XDG_DATA_HOME")
+        .filter { it.isNotEmpty() }
+        .orElse(home.map { "$it/.local/share" })
+val defaultStore = isMac.flatMap { mac ->
+    if (mac) {
+        home.map { "$it/Library/Application Support/Roche/release.p12" }
     } else {
-        "${System.getenv("XDG_DATA_HOME") ?: "$home/.local/share"}/roche/release.p12"
+        xdgDataHome.map { "$it/roche/release.p12" }
     }
+}
 val releaseStore = providers.gradleProperty("rocheStoreFile").orElse(defaultStore).map(::file)
 
 val versionNameFromTag =
@@ -217,7 +224,7 @@ private class JnaLibraryPathProvider(
 }
 
 tasks.withType<Test>().configureEach {
-    jvmArgumentProviders.add(JnaLibraryPathProvider(hostFfiLib.get()))
+    jvmArgumentProviders.add(JnaLibraryPathProvider(files(hostFfiLib)))
 }
 
 @DisableCachingByDefault(

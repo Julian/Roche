@@ -106,7 +106,7 @@ class DbWriteLockAndTxTest {
             val allowFirstExit = CompletableDeferred<Unit>()
             withContext(Dispatchers.Default) {
                 val jobs =
-                    (0 until CONCURRENT_WRITER_COUNT).map { index ->
+                    (0..<CONCURRENT_WRITER_COUNT).map { index ->
                         async {
                             lock.withLock {
                                 val concurrent = activeInside.incrementAndGet()

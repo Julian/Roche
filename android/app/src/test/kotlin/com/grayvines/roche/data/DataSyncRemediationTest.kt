@@ -752,7 +752,7 @@ private suspend fun seedPayloadTooLargeFixture(
     listId: String,
     nowIso: String,
 ): List<String> = dao.executeInTransaction {
-    val entryIds = (0 until 4).map { "entry-413-$it" }
+    val entryIds = (0..<4).map { "entry-413-$it" }
     val body = "x".repeat(400_000)
     for ((idx, id) in entryIds.withIndex()) {
         val hlc = PersistedHlcClock.tickInTx(dao, "android-test")

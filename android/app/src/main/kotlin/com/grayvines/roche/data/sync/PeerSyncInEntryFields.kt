@@ -123,7 +123,7 @@ internal fun normalizeHexColorTolerant(raw: String?): String? {
     val valid =
         trimmed.length == HEX_COLOR_LENGTH &&
             trimmed[0] == '#' &&
-            (1 until HEX_COLOR_LENGTH).all { isAsciiHexDigit(trimmed[it]) }
+            (1..<HEX_COLOR_LENGTH).all { isAsciiHexDigit(trimmed[it]) }
     return trimmed.lowercase(Locale.ROOT).takeIf { valid }
 }
 

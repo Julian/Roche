@@ -314,7 +314,7 @@ private fun fallbackColumnMaxChars(block: ArticleBlock.TableBlock): List<Int> {
             block.rows.maxOfOrNull { it.size } ?: 0,
         )
     if (columnCount == 0) return emptyList()
-    return (0 until columnCount).map { colIndex ->
+    return (0..<columnCount).map { colIndex ->
         val headerLen = plainCellLineLength(block.headers.getOrNull(colIndex))
         val maxRowLen = block.rows.maxOfOrNull { plainCellLineLength(it.getOrNull(colIndex)) } ?: 0
         maxOf(headerLen, maxRowLen)

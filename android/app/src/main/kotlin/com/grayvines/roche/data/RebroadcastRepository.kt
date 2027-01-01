@@ -276,7 +276,7 @@ internal constructor(
         val upserts = ArrayList<RebroadcastLinkEntity>()
         var primary: RebroadcastLinkEntity? = null
         for (lo in orderedIds.indices) {
-            for (hi in lo + 1 until orderedIds.size) {
+            for (hi in lo + 1..<orderedIds.size) {
                 val pair = orderedIds[lo] to orderedIds[hi]
                 val revPair = pair.second to pair.first
                 existingByPair[revPair]
@@ -515,7 +515,7 @@ internal fun computeManualStepUpdates(
     val directLo = orderedIds.indexOf(directPair.first).coerceAtLeast(0)
     val directHi = orderedIds.indexOf(directPair.second).coerceAtLeast(0)
     val stepUpdates = BooleanArray(orderedIds.size)
-    for (hi in 1 until orderedIds.size) {
+    for (hi in 1..<orderedIds.size) {
         stepUpdates[hi] =
             if (hi - 1 == directLo && hi == directHi) {
                 hasUpdates
@@ -549,8 +549,8 @@ internal fun preservePreviouslyAdjacentUpdates(
     stepUpdates: BooleanArray,
     explicitUnupdatedAdjHi: Int?,
 ) {
-    for (hi in 2 until orderedIds.size) {
-        for (lo in 0 until hi - 1) {
+    for (hi in 2..<orderedIds.size) {
+        for (lo in 0..<hi - 1) {
             if (
                 shouldPropagatePreviouslyAdjacentUpdate(
                     orderedIds,
@@ -581,7 +581,7 @@ internal fun shouldPropagatePreviouslyAdjacentUpdate(
             prev.hasUpdates
     if (!prevUpdated || hasUpdatesInRange(stepUpdates, lo + 1, hi)) return false
     val hasLinkedIntermediate =
-        (lo + 1 until hi).any { mid ->
+        (lo + 1..<hi).any { mid ->
             val midLink = existingByPair[orderedIds[lo] to orderedIds[mid]]
             midLink != null && LinkStatus.fromWireValue(midLink.status) == LinkStatus.LINKED
         }

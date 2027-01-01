@@ -668,7 +668,7 @@ private suspend fun runEdgeAutoScrollLoop(
                 edgeZonePx = edgeZonePx,
                 maxSpeedPxPerSec = maxSpeedPxPerSec,
             )
-        if (speed != 0f && dtSec > 0f && scrollState.maxValue in 1 until Int.MAX_VALUE) {
+        if (speed != 0f && dtSec > 0f && scrollState.maxValue in 1..<Int.MAX_VALUE) {
             val consumed = scrollState.scrollBy(speed * dtSec)
             if (consumed != 0f) {
                 dragController.onAutoScrolled(consumed)

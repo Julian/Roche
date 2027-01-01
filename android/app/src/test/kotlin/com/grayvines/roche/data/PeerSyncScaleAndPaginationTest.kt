@@ -90,7 +90,7 @@ class PeerSyncScaleAndPaginationTest {
             coordinator.syncAndCooperativePoll(env.settings.settings.first())
 
             assertEquals(totalPages, seenSinceSeqs.size)
-            assertEquals((0L until totalPages.toLong()).toList(), seenSinceSeqs)
+            assertEquals((0L..<totalPages.toLong()).toList(), seenSinceSeqs)
             assertEquals(totalPages.toString(), env.settings.settings.first().lastPeerSyncCursor)
             assertEquals(totalPages, env.database.dao().countConsumedEntriesForKind("song"))
         }

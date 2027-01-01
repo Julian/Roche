@@ -125,7 +125,7 @@ class PeerSyncRetryAndSchedulingTest {
             )
             assertEquals(entryIds.size + 1, attemptEntryCounts[0], "first attempt sends full batch")
             assertTrue(
-                attemptEntryCounts[1] in 1 until attemptEntryCounts[0],
+                attemptEntryCounts[1] in 1..<attemptEntryCounts[0],
                 "first retry must split in memory instead of stripping to 0, got $attemptEntryCounts",
             )
             assertTrue(uploadedIds.containsAll(entryIds))

@@ -55,7 +55,7 @@ internal class OfflineDownloadBackoffTracker(
     fun isInCooldown(itemId: String): Boolean {
         val entry = backoffs[itemId] ?: return false
         val elapsed = clockMs() - entry.failedAtMs
-        return elapsed in 0L until entry.delayMs
+        return elapsed in 0L..<entry.delayMs
     }
 
     fun recordFailure(itemId: String): FailureBackoff {
@@ -87,7 +87,7 @@ internal class OfflineDownloadBackoffTracker(
     private fun pruneBackoffs(nowMs: Long) {
         backoffs.entries.removeIf { (_, entry) ->
             val elapsed = nowMs - entry.failedAtMs
-            elapsed !in 0L until entry.delayMs
+            elapsed !in 0L..<entry.delayMs
         }
         while (backoffs.size >= MAX_BACKOFF_ENTRIES) {
             val soonestKey =

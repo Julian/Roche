@@ -478,7 +478,7 @@ class PeerSyncAuditRegressionTest {
             SinglePeerSyncResult(
                 response = PeerSyncResponseDto(serverPeerId = "srv", syncTimestamp = AUDIT_TS),
                 sentEntryIds = setOf("e0", "e1"),
-                byteOverflowEntryIds = (2 until 20).mapTo(LinkedHashSet()) { "e$it" },
+                byteOverflowEntryIds = (2..<20).mapTo(LinkedHashSet()) { "e$it" },
                 sentAnyPayload = true,
                 had413Retry = true,
                 acceptedSplitBudgetBytes = 500_000,

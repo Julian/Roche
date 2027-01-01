@@ -260,7 +260,7 @@ private fun resolveAuthorityStartIndex(trimmed: String): Int? {
 
 private fun isValidRfc3986Scheme(scheme: String): Boolean {
     if (scheme.isEmpty() || !isAsciiLetter(scheme[0])) return false
-    for (i in 1 until scheme.length) {
+    for (i in 1..<scheme.length) {
         val ch = scheme[i]
         val ok = isAsciiLetter(ch) || ch in '0'..'9' || ch == '+' || ch == '-' || ch == '.'
         if (!ok) return false
@@ -271,7 +271,7 @@ private fun isValidRfc3986Scheme(scheme: String): Boolean {
 private fun isAsciiLetter(ch: Char): Boolean = ch in 'a'..'z' || ch in 'A'..'Z'
 
 private fun findAuthorityEndIndex(url: String, authorityStart: Int): Int {
-    for (i in authorityStart until url.length) {
+    for (i in authorityStart..<url.length) {
         val ch = url[i]
         if (ch == '/' || ch == '?' || ch == '#') return i
     }

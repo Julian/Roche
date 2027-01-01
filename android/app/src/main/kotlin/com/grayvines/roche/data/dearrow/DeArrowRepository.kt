@@ -83,7 +83,7 @@ private data class PrefixCacheBucket(
         }
         val ttl = if (notFound) NOT_FOUND_TTL_MS else POSITIVE_TTL_MS
         val elapsed = nowMs - dataFetchedAtMs
-        return elapsed in 0L until ttl
+        return elapsed in 0L..<ttl
     }
 
     fun toPersisted(): PersistedDeArrowBucket? =

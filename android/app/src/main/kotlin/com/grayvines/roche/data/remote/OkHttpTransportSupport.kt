@@ -579,7 +579,7 @@ private fun startsWithXmlDecl(text: String): Boolean =
 private fun asciiPrefix(bytes: ByteArray): String {
     val len = minOf(bytes.size, CHARSET_SNIFF_BYTES)
     val chars = CharArray(len)
-    for (i in 0 until len) {
+    for (i in 0..<len) {
         val value = bytes[i].toInt() and BYTE_MASK
         chars[i] = if (value < ASCII_LIMIT) Char(value) else ' '
     }
@@ -1004,7 +1004,7 @@ internal fun buildRedirectedOkHttpRequest(
         isSameOriginHost(currentUrl, nextRawUrl) && isSameOriginHost(currentUrl, nextCanonicalUrl)
     val filteredHeaders = Headers.Builder()
     val originalHeaders = currentRequest.headers
-    for (i in 0 until originalHeaders.size) {
+    for (i in 0..<originalHeaders.size) {
         val name = originalHeaders.name(i)
         if (shouldRetainRedirectHeader(name, sameOrigin, dropPayloadHeaders = switchToGet)) {
             filteredHeaders.add(name, originalHeaders.value(i))
@@ -1030,7 +1030,7 @@ internal fun extractRedirectLocation(response: Response): String? =
 internal fun flattenOkHttpHeaders(headers: Headers): Map<String, String> {
     val result = LinkedHashMap<String, String>(headers.size)
     val canonicalKeyByLower = HashMap<String, String>(headers.size)
-    for (i in 0 until headers.size) {
+    for (i in 0..<headers.size) {
         val rawName = headers.name(i)
         if (rawName.equals(INTERNAL_PERMANENT_REDIRECT_HEADER, ignoreCase = true)) continue
         val rawValue = headers.value(i)

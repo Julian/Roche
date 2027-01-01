@@ -620,7 +620,7 @@ class EntryEditAndSyncTest {
                 appendLine("0 $size")
                 appendLine("0000000000 65535 f ")
             }
-        for (objNum in 1 until size) {
+        for (objNum in 1..<size) {
             val off = offsets[objNum]
             if (off != null) {
                 xref.append(off.toString().padStart(10, '0')).append(" 00000 n \n")

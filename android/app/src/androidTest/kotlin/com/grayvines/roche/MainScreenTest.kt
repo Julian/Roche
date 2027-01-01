@@ -638,7 +638,7 @@ class MainScreenTest {
     @Test
     fun backFromReaderPreservesExactScrollPositionInInboxList() {
         val entries =
-            (0 until 40).map { index ->
+            (0..<40).map { index ->
                 createSampleEntry()
                     .copy(
                         id = "entry-$index",

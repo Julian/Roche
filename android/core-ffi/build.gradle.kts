@@ -156,7 +156,7 @@ private object FfiBuildHelpers {
         val aParts = a.split('.').map { it.toIntOrNull() ?: 0 }
         val bParts = b.split('.').map { it.toIntOrNull() ?: 0 }
         val maxLen = maxOf(aParts.size, bParts.size)
-        for (i in 0 until maxLen) {
+        for (i in 0..<maxLen) {
             val cmp = aParts.getOrElse(i) { 0 }.compareTo(bParts.getOrElse(i) { 0 })
             if (cmp != 0) return cmp
         }

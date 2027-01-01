@@ -363,7 +363,7 @@ private fun collectSlicedEntryIds(
     val end = toIndex.coerceAtMost(entries.size)
     if (start >= end) return emptySet()
     val ids = LinkedHashSet<String>(end - start)
-    for (idx in start until end) {
+    for (idx in start..<end) {
         ids.add(entries[idx].id)
     }
     return ids

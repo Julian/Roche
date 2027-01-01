@@ -85,7 +85,7 @@ internal open class PdfDocumentSession<T : Any>(
         get() = totalPageCount > pageCount
 
     fun getCachedPage(pageIndex: Int): RenderedPage<T>? {
-        if (closed || closeRequested.get() || pageIndex !in 0 until pageCount) return null
+        if (closed || closeRequested.get() || pageIndex !in 0..<pageCount) return null
         return synchronized(zoomPageCache) { zoomPageCache[pageIndex]?.page }
             ?: synchronized(pageCache) { pageCache[pageIndex]?.page }
     }
@@ -95,7 +95,7 @@ internal open class PdfDocumentSession<T : Any>(
         targetWidthPx: Int,
         allowHighResZoom: Boolean = false,
     ): RenderedPage<T>? {
-        if (closed || closeRequested.get() || pageIndex !in 0 until pageCount) return null
+        if (closed || closeRequested.get() || pageIndex !in 0..<pageCount) return null
         val maxWidth = if (allowHighResZoom) MAX_ZOOM_RENDER_WIDTH_PX else MAX_RENDER_WIDTH_PX
         val maxHeight = if (allowHighResZoom) MAX_ZOOM_RENDER_HEIGHT_PX else MAX_RENDER_HEIGHT_PX
         val clampedWidthPx = targetWidthPx.coerceIn(MIN_RENDER_WIDTH_PX, maxWidth)

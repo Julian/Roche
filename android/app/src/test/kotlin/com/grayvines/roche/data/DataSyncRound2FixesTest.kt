@@ -1108,7 +1108,7 @@ class DataSyncRound2FixesTest {
 
             val dao = database.dao()
             val nowIso = "2026-11-19T12:00:00Z"
-            val entryIds = (0 until 8).map { "entry-maxbytes-$it" }
+            val entryIds = (0..<8).map { "entry-maxbytes-$it" }
             for ((idx, id) in entryIds.withIndex()) {
                 val hlc = database.inWriteTx { PersistedHlcClock.tickInTx(dao, "android-test") }
                 dao.upsertEntry(

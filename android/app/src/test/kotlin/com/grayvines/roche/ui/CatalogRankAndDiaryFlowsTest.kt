@@ -165,7 +165,7 @@ class CatalogRankAndDiaryFlowsTest {
         runTest {
             val albumIds = seedAlbums(12)
             val calibrated = albumIds.drop(1)
-            for (start in 0 until calibrated.size - 1 step 2) {
+            for (start in 0..<calibrated.size - 1 step 2) {
                 val end = minOf(start + 5, calibrated.size)
                 if (end - start >= 2) {
                     env.repository.catalog.recordComparison(

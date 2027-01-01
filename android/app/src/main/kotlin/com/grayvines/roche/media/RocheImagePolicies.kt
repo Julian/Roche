@@ -142,7 +142,7 @@ internal class ImageFailureTracker(
         val cleanKey = key.trim()
         val failedAt = failedKeys[cleanKey] ?: return false
         val elapsed = clockMs() - failedAt
-        return if (elapsed in 0L until cooldownMs) {
+        return if (elapsed in 0L..<cooldownMs) {
             true
         } else {
             failedKeys.remove(cleanKey, failedAt)

@@ -155,7 +155,7 @@ internal fun readRawShareIntentData(
 ): RawShareIntentData? {
     val current = intent ?: return null
     val clipItems =
-        current.clipData?.let { clip -> (0 until clip.itemCount).map(clip::getItemAt) }.orEmpty()
+        current.clipData?.let { clip -> (0..<clip.itemCount).map(clip::getItemAt) }.orEmpty()
     val firstClipUri = clipItems.firstNotNullOfOrNull { it.uri }
     val bestClipText =
         clipItems

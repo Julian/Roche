@@ -547,7 +547,7 @@ class SlimBulkPreviewAndHydrationTest {
 
     private fun buildChaptersMetadataJson(count: Int): String = buildString {
         append("""{"chapters":[""")
-        for (idx in 0 until count) {
+        for (idx in 0..<count) {
             if (idx > 0) append(',')
             append("""{"start_ms":${idx * 60_000L},"title":"Chapter ${idx + 1}"}""")
         }

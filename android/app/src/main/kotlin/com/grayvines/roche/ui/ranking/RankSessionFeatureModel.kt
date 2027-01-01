@@ -1157,7 +1157,7 @@ private fun probeGeneralEpRetries(
             listOf(EpRankingEngine.MIN_CONFUSABILITY)
         }
     for (minConf in minConfs) {
-        for (attempt in 0 until MAX_NON_FOCUSED_COVERED_RETRIES) {
+        for (attempt in 0..<MAX_NON_FOCUSED_COVERED_RETRIES) {
             val excludedForAttempt = if (attempt == 0) baseExcluded + collidingIds else baseExcluded
             val cand =
                 catalog.selectClusterIdsFromSnapshot(

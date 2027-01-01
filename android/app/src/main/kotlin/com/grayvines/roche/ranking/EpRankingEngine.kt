@@ -98,7 +98,7 @@ object EpRankingEngine {
     )
 
     fun tierLabel(quantile: Int): Char =
-        if (quantile in 0 until N_QUANTILES) TIER_LETTERS[quantile] else 'S'
+        if (quantile in 0..<N_QUANTILES) TIER_LETTERS[quantile] else 'S'
 
     fun validateOrdering(ordering: List<List<String>>): Result<Unit> =
         try {

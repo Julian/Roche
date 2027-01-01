@@ -292,7 +292,7 @@ internal constructor(
         val members = group.sorted()
         val closureLinks = ArrayList<EntryLinkEntity>()
         for (i in members.indices) {
-            for (j in i + 1 until members.size) {
+            for (j in i + 1..<members.size) {
                 val x = members[i]
                 val y = members[j]
                 if (x == explicitA && y == explicitB) continue

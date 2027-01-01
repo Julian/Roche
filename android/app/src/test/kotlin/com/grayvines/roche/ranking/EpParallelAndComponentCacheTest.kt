@@ -87,7 +87,7 @@ class EpParallelAndComponentCacheTest {
 
         val upsetChain = buildList {
             repeat(10) {
-                for (i in 0 until 15) add(i to i + 1)
+                for (i in 0..<15) add(i to i + 1)
             }
             add(15 to 0)
         }
@@ -101,8 +101,8 @@ class EpParallelAndComponentCacheTest {
         val width64Items = List(EpRankingEngine.MAX_COMPARISON_WIDTH) { "w%02d".format(it) }
         val width64Strict = ArrayList<Pair<Int, Int>>()
         val width64Tie = ArrayList<Pair<Int, Int>>()
-        for (w in 0 until EpRankingEngine.MAX_COMPARISON_WIDTH) {
-            for (l in w + 1 until EpRankingEngine.MAX_COMPARISON_WIDTH) {
+        for (w in 0..<EpRankingEngine.MAX_COMPARISON_WIDTH) {
+            for (l in w + 1..<EpRankingEngine.MAX_COMPARISON_WIDTH) {
                 width64Strict.add(w to l)
                 width64Tie.add(w to l)
                 width64Tie.add(l to w)
@@ -281,7 +281,7 @@ class EpParallelAndComponentCacheTest {
             // Build a 45-node chain (>= OFFLOAD_MIN_MAX_N) so the solver dispatches to
             // Dispatchers.Default and genuinely suspends while waiters join Claim.Wait.
             val comparisons =
-                (0 until 44).map { idx ->
+                (0..<44).map { idx ->
                     makeGlobalComp(
                         id = "chain-$idx",
                         ts = "2026-01-01T00:00:${"%02d".format(idx)}Z",

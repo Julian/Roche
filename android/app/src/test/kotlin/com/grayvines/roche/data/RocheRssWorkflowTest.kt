@@ -378,7 +378,7 @@ class RocheRssWorkflowTest {
         val splitNow = java.time.Instant.ofEpochSecond(1_780_000_000L)
         val countWins = { active: List<PeerNodeDto>, targetId: String ->
             val cache = PeerPollDecisionCache(targetId, active)
-            (0 until 100).count { i ->
+            (0..<100).count { i ->
                 val feed =
                     FeedRow(
                         id = "f-$i",

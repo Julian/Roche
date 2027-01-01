@@ -62,7 +62,7 @@ class BoardAndQueueEdgeCasesTest {
                 val baseTime = Instant.parse("2026-01-01T00:00:00Z")
                 val entries = ArrayList<EntryEntity>(LARGE_WANT_COUNT)
                 val memberships = ArrayList<CollectionEntryEntity>(LARGE_WANT_COUNT)
-                for (index in 0 until LARGE_WANT_COUNT) {
+                for (index in 0..<LARGE_WANT_COUNT) {
                     val ts = baseTime.plusSeconds(index * SECONDS_PER_MINUTE).toString()
                     val id = "want-large-%04d".format(index)
                     entries.add(

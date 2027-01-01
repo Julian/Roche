@@ -116,7 +116,7 @@ class ViewModeSettingsPersistenceTest {
 
         // LRU promotion: updating oldest key keeps it alive on cap eviction.
         var overrides = emptyMap<String, ViewModeOverride>()
-        for (i in 0 until MAX_VIEW_MODE_OVERRIDES) {
+        for (i in 0..<MAX_VIEW_MODE_OVERRIDES) {
             overrides =
                 overrides.withViewModeOverride(
                     "list:col-$i",
