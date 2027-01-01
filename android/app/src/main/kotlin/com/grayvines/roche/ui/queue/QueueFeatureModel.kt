@@ -6,6 +6,7 @@ import com.grayvines.roche.data.AudioQueueStore
 import com.grayvines.roche.data.InboxRepository
 import com.grayvines.roche.data.local.AudioQueuePlacement
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.model.PLAYED_OFFLINE_THRESHOLD
 import com.grayvines.roche.playback.PodcastPlaybackOrchestrator
 import com.grayvines.roche.playback.PodcastPlayerController
 import com.grayvines.roche.ui.shell.SNACKBAR_TITLE_LIMIT
@@ -123,21 +124,43 @@ internal class QueueFeatureModel(
     }
 
     suspend fun evictPlayedOffline() {
-        val targets = inbox.loadOfflineCachedEntries().filter { isPlayedOrReadOfflineEntry(it) }
+        val playedEntries =
+            inbox.loadOfflineCachedEntries().filter { isPlayedOrReadOfflineEntry(it) }
+        val initialActiveId = playerController.state.value.currentEntryId
+        val targets = playedEntries.filter { isEvictablePlayedOfflineEntry(it, initialActiveId) }
+        var skippedActive = playedEntries.size > targets.size
         if (targets.isEmpty()) {
-            onShowStatusMessage("No played or read offline copies to remove")
+            onShowStatusMessage(formatEvictEmptyMessage(skippedActive))
             return
         }
         var removedCount = 0
         for (entry in targets) {
+            if (
+                !isEvictablePlayedOfflineEntry(entry, playerController.state.value.currentEntryId)
+            ) {
+                skippedActive = true
+                continue
+            }
             runSuspendCatching { inbox.removeOfflineCache(entry.id) }
                 .onSuccess { removedCount += 1 }
         }
-        onRefreshOfflineSizes()
-        val noun = if (removedCount == 1) "copy" else "copies"
-        onShowStatusMessage("Removed $removedCount played/read offline $noun")
+        if (removedCount == 0) {
+            onShowStatusMessage(formatEvictEmptyMessage(skippedActive))
+        } else {
+            onRefreshOfflineSizes()
+            val noun = if (removedCount == 1) "copy" else "copies"
+            val suffix = if (skippedActive) " (kept active episode)" else ""
+            onShowStatusMessage("Removed $removedCount played/read offline $noun$suffix")
+        }
     }
 }
+
+internal fun formatEvictEmptyMessage(skippedActive: Boolean): String =
+    if (skippedActive) {
+        "Skipped the currently active episode"
+    } else {
+        "No played or read offline copies to remove"
+    }
 
 internal fun applyVisibleQueueReorder(
     currentQueueIds: List<String>,
@@ -158,8 +181,17 @@ internal fun applyVisibleQueueReorder(
 }
 
 internal fun isPlayedOrReadOfflineEntry(entry: InboxEntry): Boolean =
-    entry.isArchived ||
-        entry.isRead ||
-        entry.isPlayableAudio && entry.readProgress >= PLAYED_OFFLINE_THRESHOLD
+    if (entry.isPlayableAudio) {
+        entry.isArchived || entry.isFinished || entry.readProgress >= PLAYED_OFFLINE_THRESHOLD
+    } else {
+        entry.isArchived || entry.isFinished || entry.isRead
+    }
 
-private const val PLAYED_OFFLINE_THRESHOLD = 0.90
+internal fun isEvictablePlayedOfflineEntry(
+    entry: InboxEntry,
+    activeAudioEntryId: String?,
+): Boolean {
+    val normalizedActiveId = activeAudioEntryId?.trim()?.takeIf { it.isNotEmpty() }
+    return isPlayedOrReadOfflineEntry(entry) &&
+        (normalizedActiveId == null || entry.id != normalizedActiveId)
+}

@@ -131,6 +131,13 @@ class AppGraph(context: Context) : AutoCloseable {
             serverConnectivity = serverConnectivity,
             peekBoardPreviewThumbnail = boardPreviewRepository::peekThumbnail,
             onBoardExtractedThumbnail = boardPreviewRepository::seedFound,
+            activeAudioEntryIdProvider = {
+                if (playerControllerDelegate.isInitialized()) {
+                    playerController.state.value.currentEntryId
+                } else {
+                    null
+                }
+            },
         )
     }
 
@@ -169,7 +176,7 @@ class AppGraph(context: Context) : AutoCloseable {
         )
     }
 
-    val playerController: PodcastPlayerController by lazy {
+    private val playerControllerDelegate = lazy {
         createManagedPlayerController(
             scope = appScope,
             repository = repository,
@@ -179,6 +186,8 @@ class AppGraph(context: Context) : AutoCloseable {
             observerScope = appScope,
         )
     }
+
+    val playerController: PodcastPlayerController by playerControllerDelegate
 
     private val castSessionManagerDelegate = lazy { CastSessionManager(appContext) }
 

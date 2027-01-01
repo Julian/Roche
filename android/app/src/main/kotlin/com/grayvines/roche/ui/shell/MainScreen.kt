@@ -82,6 +82,7 @@ internal data class MainScreenStateEnv(
     val slicesProvider: () -> MainScreenSlices,
     val playerStateFlowProvider: () -> StateFlow<PodcastPlayerState>,
     val activeAudioEntryIdProvider: () -> String?,
+    val activeAudioRemoteUrlProvider: () -> String?,
     val isAudioPlayingProvider: () -> Boolean,
     val castStateProvider: () -> ChromecastUiState,
     val smartTubeStateProvider: () -> SmartTubeUiState,
@@ -122,15 +123,16 @@ fun MainScreen(
     },
     onRevealSavedBearerToken: suspend () -> String = { "" },
 ) {
-    val (activeAudioEntryId, isAudioPlaying) = rememberAudioPlaybackFlags(playerStateFlow)
+    val playbackFlags = rememberAudioPlaybackFlags(playerStateFlow)
     val castState by castStateFlow.collectAsStateWithLifecycle()
     val smartTubeState by smartTubeStateFlow.collectAsStateWithLifecycle()
     val stateEnv =
         rememberMainScreenStateEnv(
             slices = slices,
             playerStateFlow = playerStateFlow,
-            activeAudioEntryId = activeAudioEntryId,
-            isAudioPlaying = isAudioPlaying,
+            activeAudioEntryId = playbackFlags.activeAudioEntryId,
+            activeAudioRemoteUrl = playbackFlags.activeAudioRemoteUrl,
+            isAudioPlaying = playbackFlags.isAudioPlaying,
             castState = castState,
             smartTubeState = smartTubeState,
         )
@@ -149,7 +151,7 @@ fun MainScreen(
         )
     val castHeader = rememberCastHeaderController(castState, smartTubeState, callbacks.onAction)
     CompositionLocalProvider(
-        LocalIsAudioActuallyPlaying provides isAudioPlaying,
+        LocalIsAudioActuallyPlaying provides playbackFlags.isAudioPlaying,
         LocalCastHeaderController provides castHeader,
         LocalSmartTubeConnected provides smartTubeState.isConnected,
         LocalOnOpenVideo provides callbacks.onOpenVideo,
@@ -253,6 +255,7 @@ private fun MainDestinationLayer(
             shellState = shellState,
             slices = slices,
             activeAudioEntryIdProvider = stateEnv.activeAudioEntryIdProvider,
+            activeAudioRemoteUrlProvider = stateEnv.activeAudioRemoteUrlProvider,
             playerStateFlowProvider = stateEnv.playerStateFlowProvider,
             castStateProvider = stateEnv.castStateProvider,
             smartTubeStateProvider = stateEnv.smartTubeStateProvider,
@@ -500,7 +503,12 @@ private fun PlayerEntry(
             modal.isPlayerSpeedOpen to modal.playerDrawerTab
         }
     val cast = stateEnv.castStateProvider()
-    val isCastingThisEpisode = cast.isConnected && !shouldShowExternalCastBar(cast, key.entryId)
+    val activeAudioRemoteUrl =
+        stateEnv.activeAudioRemoteUrlProvider()?.takeIf {
+            stateEnv.activeAudioEntryIdProvider() == key.entryId
+        }
+    val isCastingThisEpisode =
+        cast.isConnected && !shouldShowExternalCastBar(cast, key.entryId, activeAudioRemoteUrl)
     PlayerDestination(
         entryId = key.entryId,
         readerStateFlow = slices.readerState,
@@ -514,23 +522,38 @@ private fun PlayerEntry(
     )
 }
 
+private data class AudioPlaybackChromeFlags(
+    val activeAudioEntryId: String?,
+    val isAudioPlaying: Boolean,
+    val activeAudioRemoteUrl: String?,
+)
+
 @Composable
 private fun rememberAudioPlaybackFlags(
     playerStateFlow: StateFlow<PodcastPlayerState>
-): Pair<String?, Boolean> {
-    val activeAudioIdFlow =
+): AudioPlaybackChromeFlags {
+    val flagsFlow =
         remember(playerStateFlow) {
-            playerStateFlow.map { it.currentEntryId }.distinctUntilChanged()
+            playerStateFlow
+                .map {
+                    AudioPlaybackChromeFlags(
+                        activeAudioEntryId = it.currentEntryId,
+                        isAudioPlaying = it.isPlaying,
+                        activeAudioRemoteUrl = it.currentRemoteAudioUrl,
+                    )
+                }
+                .distinctUntilChanged()
         }
-    val isAudioPlayingFlow =
-        remember(playerStateFlow) { playerStateFlow.map { it.isPlaying }.distinctUntilChanged() }
-    val initialAudioEntryId = remember(playerStateFlow) { playerStateFlow.value.currentEntryId }
-    val initialIsPlaying = remember(playerStateFlow) { playerStateFlow.value.isPlaying }
-    val activeAudioEntryId by
-        activeAudioIdFlow.collectAsStateWithLifecycle(initialValue = initialAudioEntryId)
-    val isAudioPlaying by
-        isAudioPlayingFlow.collectAsStateWithLifecycle(initialValue = initialIsPlaying)
-    return activeAudioEntryId to isAudioPlaying
+    val initial =
+        remember(playerStateFlow) {
+            val state = playerStateFlow.value
+            AudioPlaybackChromeFlags(
+                activeAudioEntryId = state.currentEntryId,
+                isAudioPlaying = state.isPlaying,
+                activeAudioRemoteUrl = state.currentRemoteAudioUrl,
+            )
+        }
+    return flagsFlow.collectAsStateWithLifecycle(initialValue = initial).value
 }
 
 @Composable
@@ -566,6 +589,7 @@ private fun rememberMainScreenStateEnv(
     slices: MainScreenSlices,
     playerStateFlow: StateFlow<PodcastPlayerState>,
     activeAudioEntryId: String?,
+    activeAudioRemoteUrl: String?,
     isAudioPlaying: Boolean,
     castState: ChromecastUiState,
     smartTubeState: SmartTubeUiState,
@@ -573,6 +597,7 @@ private fun rememberMainScreenStateEnv(
     val currentSlices by rememberUpdatedState(slices)
     val currentPlayerFlow by rememberUpdatedState(playerStateFlow)
     val currentAudioId by rememberUpdatedState(activeAudioEntryId)
+    val currentRemoteAudioUrl by rememberUpdatedState(activeAudioRemoteUrl)
     val currentIsPlaying by rememberUpdatedState(isAudioPlaying)
     val currentCast by rememberUpdatedState(castState)
     val currentSmartTube by rememberUpdatedState(smartTubeState)
@@ -581,6 +606,7 @@ private fun rememberMainScreenStateEnv(
             slicesProvider = { currentSlices },
             playerStateFlowProvider = { currentPlayerFlow },
             activeAudioEntryIdProvider = { currentAudioId },
+            activeAudioRemoteUrlProvider = { currentRemoteAudioUrl },
             isAudioPlayingProvider = { currentIsPlaying },
             castStateProvider = { currentCast },
             smartTubeStateProvider = { currentSmartTube },
@@ -706,7 +732,8 @@ internal fun MainTabDestinationContent(
         AppTab.FEEDS -> FeedsTabSlot(slices.feedsState, scrollStates, onAction)
         AppTab.BOARDS ->
             BoardsTabSlot(slices.boardsState, scrollStates, onAction, onOpenExternalUrl)
-        AppTab.OFFLINE -> OfflineTabSlot(slices.offlineState, scrollStates, onAction)
+        AppTab.OFFLINE ->
+            OfflineTabSlot(slices.offlineState, scrollStates, activeAudioEntryId, onAction)
         AppTab.LISTS ->
             ListsTabSlot(
                 slices.listsState,
@@ -843,6 +870,7 @@ private fun BoardsTabSlot(
 private fun OfflineTabSlot(
     stateFlow: StateFlow<OfflineUiState>,
     scrollStates: MainScrollStateHolder,
+    activeAudioEntryId: String?,
     onAction: (MainAction) -> Unit,
 ) {
     val state by stateFlow.collectAsStateWithLifecycle()
@@ -850,6 +878,7 @@ private fun OfflineTabSlot(
         state = state,
         onAction = onAction,
         listState = scrollStates.lazyListState("offline"),
+        activeAudioEntryId = activeAudioEntryId,
     )
 }
 

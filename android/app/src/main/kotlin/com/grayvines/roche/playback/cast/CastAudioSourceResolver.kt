@@ -3,6 +3,7 @@ package com.grayvines.roche.playback.cast
 import androidx.media3.common.MediaItem
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.data.remote.validatePublicHttpTarget
+import com.grayvines.roche.model.InboxEntry
 import java.util.Locale
 
 internal const val EXTRA_CAST_REMOTE_AUDIO_URL = "com.grayvines.roche.cast.REMOTE_AUDIO_URL"
@@ -18,6 +19,14 @@ internal object CastAudioSourceResolver {
 
     fun resolvePublicAudioUrl(remoteAudioUrl: String?, fallbackSource: String?): String? =
         canonicalizePublicCastUrl(remoteAudioUrl) ?: canonicalizePublicCastUrl(fallbackSource)
+
+    fun resolveEntryPublicAudioUrl(entry: InboxEntry): String? =
+        resolvePublicAudioUrl(
+            remoteAudioUrl =
+                entry.audioUrl?.takeIf { it.isNotBlank() }
+                    ?: entry.videoUrl?.takeIf { entry.isPodcastEpisode && it.isNotBlank() },
+            fallbackSource = entry.url,
+        )
 
     fun resolvePublicArtworkUrl(artworkUrl: String?): String? =
         canonicalizePublicCastUrl(artworkUrl)

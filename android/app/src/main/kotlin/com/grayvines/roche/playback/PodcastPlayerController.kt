@@ -81,6 +81,7 @@ data class PodcastPlayerState(
     val currentEpisodeTitle: String = "",
     val currentPodcastTitle: String = "",
     val currentArtworkUrl: String? = null,
+    val currentRemoteAudioUrl: String? = null,
     val hasNextQueuedAudio: Boolean = false,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
@@ -320,8 +321,7 @@ class PodcastPlayerController(
         skipSilenceEnabled: Boolean,
         hasNextQueuedAudio: Boolean = _state.value.hasNextQueuedAudio,
         smartRewindEnabled: Boolean = _state.value.smartRewindEnabled,
-        remoteAudioUrl: String? =
-            CastAudioSourceResolver.resolvePublicAudioUrl(entry.audioUrl, entry.url),
+        remoteAudioUrl: String? = CastAudioSourceResolver.resolveEntryPublicAudioUrl(entry),
         skipIntroSecs: Int = 0,
         skipEndingSecs: Int = 0,
         globalSkipSilenceEnabled: Boolean = skipSilenceEnabled,
@@ -332,12 +332,14 @@ class PodcastPlayerController(
         durationMsOverride: Long? = null,
     ) {
         tickerJob?.cancel()
+        val resolvedRemoteAudioUrl =
+            CastAudioSourceResolver.resolvePublicAudioUrl(remoteAudioUrl, fallbackSource = null)
         val prepared =
             prepareRuntimeForPlayEntry(
                 runtime = runtime,
                 entry = entry,
                 sourceUriOrPath = sourceUriOrPath,
-                remoteAudioUrl = remoteAudioUrl,
+                remoteAudioUrl = resolvedRemoteAudioUrl,
                 skipIntroSecs = skipIntroSecs,
                 skipEndingSecs = skipEndingSecs,
                 sleepTimerMode = _state.value.sleepTimerMode,
@@ -352,6 +354,7 @@ class PodcastPlayerController(
                     entry = entry,
                     bounds = prepared.bounds,
                     resolvedArtworkUrl = prepared.resolvedArtworkUrl,
+                    resolvedRemoteAudioUrl = resolvedRemoteAudioUrl,
                     clampedSpeed = clampPlaybackSpeed(speed),
                     skipSilenceEnabled = skipSilenceEnabled,
                     globalSkipSilenceEnabled = globalSkipSilenceEnabled,
@@ -380,7 +383,7 @@ class PodcastPlayerController(
                 nextState,
                 entry.id,
                 sourceUriOrPath,
-                remoteAudioUrl,
+                resolvedRemoteAudioUrl,
                 prepared.publicArtworkUrl,
             )
         )

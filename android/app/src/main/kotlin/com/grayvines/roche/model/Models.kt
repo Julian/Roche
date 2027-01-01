@@ -448,6 +448,7 @@ private const val SECONDS_PER_HOUR = 3_600L
 private const val SECONDS_PER_DAY = 86_400L
 private const val SECONDS_PER_MONTH = 2_592_000L
 internal const val IN_PROGRESS_MIN_PROGRESS = 0.03
+internal const val PLAYED_OFFLINE_THRESHOLD = 0.90
 internal const val IN_PROGRESS_MAX_PROGRESS = 0.98
 private const val COMPLETED_PROGRESS_THRESHOLD = IN_PROGRESS_MAX_PROGRESS
 private const val PERCENT_SCALE = 100

@@ -344,6 +344,7 @@ internal fun buildPlayEntryState(
     hasNextQueuedAudio: Boolean,
     smartRewindEnabled: Boolean,
     parsedChapters: List<PodcastChapter>,
+    resolvedRemoteAudioUrl: String? = null,
     volumeBoost: VolumeBoost = VolumeBoost.DEFAULT_FOR_PODCAST,
     globalVolumeBoost: VolumeBoost = volumeBoost,
 ): PodcastPlayerState =
@@ -352,6 +353,7 @@ internal fun buildPlayEntryState(
         currentEpisodeTitle = stripInlineMathDelimiters(entry.title),
         currentPodcastTitle = stripInlineMathDelimiters(entry.feedTitle),
         currentArtworkUrl = resolvedArtworkUrl,
+        currentRemoteAudioUrl = resolvedRemoteAudioUrl,
         hasNextQueuedAudio = hasNextQueuedAudio,
         isPlaying = true,
         isBuffering = true,

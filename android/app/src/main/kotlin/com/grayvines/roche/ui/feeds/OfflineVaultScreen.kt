@@ -19,6 +19,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,6 +63,7 @@ import com.grayvines.roche.ui.components.formatHumanByteSize
 import com.grayvines.roche.ui.components.formatOfflineDownloadStatusLabel
 import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.rocheAnimateItem
+import com.grayvines.roche.ui.queue.isEvictablePlayedOfflineEntry
 import com.grayvines.roche.ui.queue.isPlayedOrReadOfflineEntry
 import com.grayvines.roche.ui.shell.MainAction
 import com.grayvines.roche.ui.shell.OfflineUiState
@@ -75,6 +77,7 @@ fun OfflineTabContent(
     state: OfflineUiState,
     onAction: (MainAction) -> Unit,
     listState: LazyListState = rememberLazyListState(),
+    activeAudioEntryId: String? = null,
 ) {
     val offlineEntries = state.offlineEntries
     val downloadingOnly =
@@ -86,31 +89,31 @@ fun OfflineTabContent(
         }
     val playedCount =
         remember(offlineEntries) { offlineEntries.count(::isPlayedOrReadOfflineEntry) }
+    val removablePlayedCount =
+        remember(offlineEntries, activeAudioEntryId) {
+            offlineEntries.count { isEvictablePlayedOfflineEntry(it, activeAudioEntryId) }
+        }
     var confirmRemovePlayed by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(removablePlayedCount) {
+        if (removablePlayedCount == 0) {
+            confirmRemovePlayed = false
+        }
+    }
 
     RocheRefreshableTabScaffold(
         isRefreshing = state.isManualRefreshing,
         onRefresh = { onAction(MainAction.ManualRefresh) },
         pullToRefreshTestTag = "offline_pull_to_refresh",
         header = {
-            OfflineTopHeaderBar(
+            OfflineVaultHeader(
                 state = state,
-                count = offlineEntries.size,
+                cachedCount = offlineEntries.size,
+                downloadingCount = downloadingOnly.size,
                 playedCount = playedCount,
+                removablePlayedCount = removablePlayedCount,
                 onRemovePlayed = { confirmRemovePlayed = true },
                 onAction = onAction,
             )
-            if (
-                downloadingOnly.isNotEmpty() ||
-                    offlineEntries.isNotEmpty() ||
-                    state.totalOfflineCacheBytes > 0L
-            ) {
-                OfflineVaultSubHeader(
-                    totalBytes = state.totalOfflineCacheBytes,
-                    playedCount = playedCount,
-                    downloadingCount = downloadingOnly.size,
-                )
-            }
         },
     ) {
         OfflineVaultBody(
@@ -121,14 +124,40 @@ fun OfflineTabContent(
             onAction = onAction,
         )
     }
-    if (confirmRemovePlayed) {
+    if (confirmRemovePlayed && removablePlayedCount > 0) {
         OfflineRemovePlayedDialog(
-            playedCount = playedCount,
+            playedCount = removablePlayedCount,
             onDismiss = { confirmRemovePlayed = false },
             onConfirm = {
                 confirmRemovePlayed = false
                 onAction(MainAction.EvictPlayedOfflineEntries)
             },
+        )
+    }
+}
+
+@Composable
+private fun OfflineVaultHeader(
+    state: OfflineUiState,
+    cachedCount: Int,
+    downloadingCount: Int,
+    playedCount: Int,
+    removablePlayedCount: Int,
+    onRemovePlayed: () -> Unit,
+    onAction: (MainAction) -> Unit,
+) {
+    OfflineTopHeaderBar(
+        state = state,
+        count = cachedCount,
+        playedCount = removablePlayedCount,
+        onRemovePlayed = onRemovePlayed,
+        onAction = onAction,
+    )
+    if (downloadingCount > 0 || cachedCount > 0 || state.totalOfflineCacheBytes > 0L) {
+        OfflineVaultSubHeader(
+            totalBytes = state.totalOfflineCacheBytes,
+            playedCount = playedCount,
+            downloadingCount = downloadingCount,
         )
     }
 }
@@ -468,12 +497,7 @@ private fun OfflineVaultMetaColumn(
     val colors = LocalRocheColors.current
     val sizePart =
         cachedBytes?.takeIf { it > 0L }?.let { " · ${formatHumanByteSize(it)}" }.orEmpty()
-    val playedLabel =
-        if (entry.contentType == ContentType.AUDIO || entry.isPlayableAudio && !entry.isArchived) {
-            "Played"
-        } else {
-            "Read"
-        }
+    val playedLabel = if (entry.isPlayableAudio) "Played" else "Read"
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(
             text =

@@ -8,6 +8,7 @@ import androidx.room3.RawQuery
 import androidx.room3.RoomRawQuery
 import androidx.room3.Transaction
 import androidx.room3.Update
+import com.grayvines.roche.model.PLAYED_OFFLINE_THRESHOLD
 
 private const val INBOX_SQL_MODE_ALL = "all"
 private const val INBOX_SQL_MODE_ARCHIVED = "archived"
@@ -513,7 +514,7 @@ interface InboxDao {
             "AND NOT $IS_GROUP_DISMISSED_ES_EXPR " +
             "AND NOT $IS_FINISHED_EXPR " +
             "AND NOT $IS_SHADOWED_BY_NEWER_REBROADCAST_EXPR " +
-            "AND (es.readAt IS NULL OR es.readAt = '') " +
+            "AND $EFFECTIVE_READ_PROGRESS_EXPR < $PLAYED_OFFLINE_THRESHOLD " +
             "AND (LOWER(COALESCE(ec.contentType, '')) = 'audio' " +
             "OR (ec.audioUrl IS NOT NULL AND ec.audioUrl != '') " +
             "OR (LOWER(COALESCE(e.kind, '')) = 'podcast_episode' " +

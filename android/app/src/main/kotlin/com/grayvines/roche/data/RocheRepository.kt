@@ -165,6 +165,7 @@ internal constructor(
         val beforeDomainLoad: (suspend () -> Unit)? = null,
         val peekBoardPreviewThumbnail: (String) -> String? = { null },
         val onBoardExtractedThumbnail: (url: String, thumbnailUrl: String?) -> Unit = { _, _ -> },
+        val activeAudioEntryIdProvider: () -> String? = { null },
     )
 
     private class CoreGraph(
@@ -200,6 +201,7 @@ internal constructor(
             beforeDomainLoad: (suspend () -> Unit)? = null,
             peekBoardPreviewThumbnail: (String) -> String? = { null },
             onBoardExtractedThumbnail: (url: String, thumbnailUrl: String?) -> Unit = { _, _ -> },
+            activeAudioEntryIdProvider: () -> String? = { null },
         ): RocheRepository {
             val inputs =
                 GraphInputs(
@@ -220,6 +222,7 @@ internal constructor(
                     beforeDomainLoad = beforeDomainLoad,
                     peekBoardPreviewThumbnail = peekBoardPreviewThumbnail,
                     onBoardExtractedThumbnail = onBoardExtractedThumbnail,
+                    activeAudioEntryIdProvider = activeAudioEntryIdProvider,
                 )
             return assembleRepositories(inputs, createCoreGraph(inputs))
         }
@@ -239,6 +242,7 @@ internal constructor(
                     isServerReachable = inputs.serverConnectivity::isServerEndpointReachable,
                     onServerTransportFailure = inputs.serverConnectivity::recordTransportFailure,
                     networkTierProvider = inputs.networkTierProvider,
+                    activeAudioEntryIdProvider = inputs.activeAudioEntryIdProvider,
                 )
             val boardRegistry = BoardAdapterRegistry.default(inputs.publicWebFetcher)
             val sync =

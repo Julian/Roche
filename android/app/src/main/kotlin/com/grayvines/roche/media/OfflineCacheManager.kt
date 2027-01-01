@@ -47,6 +47,7 @@ internal class OfflineCacheManager(
     private val networkTierProvider: NetworkTierProvider = NetworkTierProvider { NetworkTier.WIFI },
     clockMs: () -> Long = ::defaultOfflineMonotonicClockMs,
     diskUsageScanner: (File) -> List<CachedItemDirInfo> = ::scanCachedItemDirectories,
+    private val activeAudioEntryIdProvider: () -> String? = { null },
 ) {
     private val layout = MediaStorageLayout(cacheDir)
     internal val autoDownloadBackoff = OfflineDownloadBackoffTracker(clockMs = clockMs)
@@ -633,12 +634,17 @@ internal class OfflineCacheManager(
                 val protectedIds =
                     flightRegistry.activeEntryIdsSnapshot() +
                         localPdfIds +
-                        listOfNotNull(protectedItemId)
+                        listOfNotNull(protectedItemId, currentActiveAudioEntryId())
                 val candidates = sortQuotaEvictionCandidates(entries, protectedIds, archivedIds)
                 evictCandidatesUntilUnderQuota(candidates, totalBytes)
             }
         }
     }
+
+    private fun currentActiveAudioEntryId(): String? =
+        activeAudioEntryIdProvider()?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun isActiveAudioEntry(itemId: String): Boolean = currentActiveAudioEntryId() == itemId
 
     private suspend fun evictCandidatesUntilUnderQuota(
         candidates: List<CachedItemDirInfo>,
@@ -648,7 +654,9 @@ internal class OfflineCacheManager(
         for (candidate in candidates) {
             if (remainingBytes <= maxOfflineCacheBytes) break
             if (
-                !flightRegistry.isInFlight(candidate.itemId) && evictSingleQuotaCandidate(candidate)
+                !flightRegistry.isInFlight(candidate.itemId) &&
+                    !isActiveAudioEntry(candidate.itemId) &&
+                    evictSingleQuotaCandidate(candidate)
             ) {
                 remainingBytes = (remainingBytes - candidate.sizeBytes).coerceAtLeast(0L)
             }
@@ -657,7 +665,9 @@ internal class OfflineCacheManager(
 
     private suspend fun evictSingleQuotaCandidate(candidate: CachedItemDirInfo): Boolean =
         itemLocks.withKeyLock(candidate.itemId) {
-            if (flightRegistry.isInFlight(candidate.itemId)) {
+            if (
+                flightRegistry.isInFlight(candidate.itemId) || isActiveAudioEntry(candidate.itemId)
+            ) {
                 false
             } else {
                 withContext(NonCancellable) {

@@ -517,12 +517,7 @@ internal constructor(
             ?: entry.url
 
     internal fun resolveRemoteAudioUrl(entry: InboxEntry): String? =
-        CastAudioSourceResolver.resolvePublicAudioUrl(
-            remoteAudioUrl =
-                entry.audioUrl?.takeIf { it.isNotBlank() }
-                    ?: entry.videoUrl?.takeIf { entry.isPodcastEpisode && it.isNotBlank() },
-            fallbackSource = entry.url,
-        )
+        CastAudioSourceResolver.resolveEntryPublicAudioUrl(entry)
 
     internal suspend fun updateReadProgress(
         itemId: String,

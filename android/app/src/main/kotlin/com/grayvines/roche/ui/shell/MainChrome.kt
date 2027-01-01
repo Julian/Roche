@@ -155,6 +155,7 @@ internal fun MainDestinationScaffold(
     shellState: ShellUiState,
     slices: MainScreenSlices,
     activeAudioEntryIdProvider: () -> String?,
+    activeAudioRemoteUrlProvider: () -> String? = { null },
     playerStateFlowProvider: () -> StateFlow<PodcastPlayerState>,
     castStateProvider: () -> ChromecastUiState,
     smartTubeStateProvider: () -> SmartTubeUiState,
@@ -187,6 +188,7 @@ internal fun MainDestinationScaffold(
                     shellState = shellState,
                     activeTab = activeTabForBar,
                     activeAudioEntryId = activeAudioEntryIdProvider(),
+                    activeAudioRemoteUrl = activeAudioRemoteUrlProvider(),
                     readerStateFlow = slices.readerState,
                     playerStateFlow = playerStateFlowProvider(),
                     castState = castState,
@@ -375,60 +377,85 @@ internal fun MainBottomBarChrome(
     onSelectTab: (AppTab) -> Unit,
     onAction: (MainAction) -> Unit,
     modifier: Modifier = Modifier,
+    activeAudioRemoteUrl: String? = null,
     castState: ChromecastUiState = ChromecastUiState(),
     smartTubeState: SmartTubeUiState = SmartTubeUiState(),
 ) {
     val castDeviceName = castState.connectedDeviceName.takeIf { castState.isConnected }
-    val showExternalCastBar = shouldShowExternalCastBar(castState, activeAudioEntryId)
-    val displayedAudioId = rememberLastNonNull(activeAudioEntryId)
-    val displayedSmartTube = rememberLastNonNull(smartTubeState.takeIf { it.isCastingVideo })
-    val displayedCastRemote = rememberLastNonNull(castState.takeIf { showExternalCastBar })
+    val showExternalCastBar =
+        shouldShowExternalCastBar(castState, activeAudioEntryId, activeAudioRemoteUrl)
     Column(modifier = modifier) {
-        RocheVerticalRevealVisibility(
-            visible = smartTubeState.isCastingVideo,
-            edge = Alignment.Bottom,
-        ) {
-            if (displayedSmartTube != null) {
-                DockedSmartTubeMiniBar(
-                    smartTubeState = displayedSmartTube,
-                    onAction = onAction,
-                    isInteractive = smartTubeState.isCastingVideo,
-                )
-            }
-        }
-        RocheVerticalRevealVisibility(
-            visible = showExternalCastBar,
-            edge = Alignment.Bottom,
-        ) {
-            if (displayedCastRemote != null) {
-                DockedChromecastMiniBar(
-                    castState = displayedCastRemote,
-                    onAction = onAction,
-                    isInteractive = showExternalCastBar,
-                )
-            }
-        }
-        RocheVerticalRevealVisibility(
-            visible = activeAudioEntryId != null,
-            edge = Alignment.Bottom,
-        ) {
-            if (displayedAudioId != null) {
-                DockedMiniPlayerSlot(
-                    activeAudioEntryId = displayedAudioId,
-                    readerStateFlow = readerStateFlow,
-                    playerStateFlow = playerStateFlow,
-                    castDeviceName = if (showExternalCastBar) null else castDeviceName,
-                    isInteractive = activeAudioEntryId != null,
-                    onAction = onAction,
-                )
-            }
-        }
+        MainBottomBarMediaSlots(
+            activeAudioEntryId = activeAudioEntryId,
+            readerStateFlow = readerStateFlow,
+            playerStateFlow = playerStateFlow,
+            castState = castState,
+            castDeviceName = castDeviceName,
+            showExternalCastBar = showExternalCastBar,
+            smartTubeState = smartTubeState,
+            onAction = onAction,
+        )
         RocheBottomBar(
             activeTab = activeTab,
             sideTabs = shellState.bottomNavTabs,
             inboxUnreadCount = shellState.inboxUnreadCount,
             onSelectTab = onSelectTab,
         )
+    }
+}
+
+@Composable
+private fun MainBottomBarMediaSlots(
+    activeAudioEntryId: String?,
+    readerStateFlow: StateFlow<ReaderUiState>,
+    playerStateFlow: StateFlow<PodcastPlayerState>,
+    castState: ChromecastUiState,
+    castDeviceName: String?,
+    showExternalCastBar: Boolean,
+    smartTubeState: SmartTubeUiState,
+    onAction: (MainAction) -> Unit,
+) {
+    val displayedAudioId = rememberLastNonNull(activeAudioEntryId)
+    val displayedSmartTube = rememberLastNonNull(smartTubeState.takeIf { it.isCastingVideo })
+    val displayedCastRemote = rememberLastNonNull(castState.takeIf { showExternalCastBar })
+    RocheVerticalRevealVisibility(
+        visible = smartTubeState.isCastingVideo,
+        edge = Alignment.Bottom,
+    ) {
+        if (displayedSmartTube != null) {
+            DockedSmartTubeMiniBar(
+                smartTubeState = displayedSmartTube,
+                onAction = onAction,
+                isInteractive = smartTubeState.isCastingVideo,
+            )
+        }
+    }
+    RocheVerticalRevealVisibility(
+        visible = showExternalCastBar,
+        edge = Alignment.Bottom,
+    ) {
+        if (displayedCastRemote != null) {
+            DockedChromecastMiniBar(
+                castState = displayedCastRemote,
+                onAction = onAction,
+                isInteractive = showExternalCastBar,
+            )
+        }
+    }
+    RocheVerticalRevealVisibility(
+        visible = activeAudioEntryId != null,
+        edge = Alignment.Bottom,
+    ) {
+        if (displayedAudioId != null) {
+            DockedMiniPlayerSlot(
+                activeAudioEntryId = displayedAudioId,
+                readerStateFlow = readerStateFlow,
+                playerStateFlow = playerStateFlow,
+                castDeviceName = if (showExternalCastBar) null else castDeviceName,
+                isInteractive = activeAudioEntryId != null,
+                onAction = onAction,
+            )
+        }
     }
 }
 
