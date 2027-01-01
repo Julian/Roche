@@ -1,6 +1,3 @@
-// UniFFI `#[uniffi::export]` requires concrete owned types (e.g. `Vec`, `String`).
-#![allow(clippy::needless_pass_by_value)]
-
 use roche_core::document_meta::{
     ExtractedDocumentMetadata, ParsedPublicationDate, encode_doi_for_url_path,
     extract_arxiv_id_from_text, extract_doi_from_text, extract_metadata_from_plain_text_cleaned,

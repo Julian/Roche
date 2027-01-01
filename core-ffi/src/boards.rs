@@ -1,5 +1,3 @@
-#![allow(clippy::needless_pass_by_value)]
-
 use roche_core::{
     boards::{
         BoardSourceSpec, BoardType, DiscussionLink, HackerNewsSection, ParsedHnItem,

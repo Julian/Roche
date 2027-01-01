@@ -1,6 +1,3 @@
-// UniFFI `#[uniffi::export]` requires concrete owned types (e.g. `Vec`, `String`).
-#![allow(clippy::needless_pass_by_value)]
-
 use roche_core::{
     boards::extract_hn_item_id,
     catalog_url::{ClassifiedCatalogUrl, classify_catalog_url as core_classify_catalog_url},

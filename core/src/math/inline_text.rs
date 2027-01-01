@@ -1229,17 +1229,11 @@ impl PlainStripEmitter {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct StyledInlineCtx {
     italic: bool,
     bold: bool,
     script: MathScript,
-}
-
-impl Default for StyledInlineCtx {
-    fn default() -> Self {
-        Self { italic: false, bold: false, script: MathScript::Normal }
-    }
 }
 
 fn emit_styled_inline_nodes(

@@ -3,7 +3,7 @@ mod favicon;
 
 #[cfg(test)]
 use std::{collections::HashMap, sync::Mutex};
-use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 
 #[cfg(test)]
 pub use boards::HackerNewsAdapter;
@@ -97,13 +97,12 @@ struct FetcherAsText<'a, F: FeedFetcher> {
 }
 
 impl<F: FeedFetcher> TextFetcher for FetcherAsText<'_, F> {
-    fn fetch_text_classified<'a>(
-        &'a self,
-        url: &'a Url,
+    fn fetch_text_classified(
+        &self,
+        url: &Url,
         max_bytes: usize,
-    ) -> Pin<Box<dyn Future<Output = std::result::Result<String, TextFetchError>> + Send + 'a>>
-    {
-        Box::pin(fetch_text_classified_via_fetcher(self.fetcher, self.timeout, url, max_bytes))
+    ) -> impl Future<Output = std::result::Result<String, TextFetchError>> + Send {
+        fetch_text_classified_via_fetcher(self.fetcher, self.timeout, url, max_bytes)
     }
 }
 
@@ -185,10 +184,7 @@ pub trait FeedFetcher: Send + Sync + 'static {
             if html.len() <= max_bytes {
                 return Ok(Some(HtmlHeadPrefix { html, final_url }));
             }
-            let mut cut = max_bytes;
-            while cut > 0 && !html.is_char_boundary(cut) {
-                cut -= 1;
-            }
+            let cut = html.floor_char_boundary(max_bytes);
             Ok(Some(HtmlHeadPrefix { html: html[..cut].to_owned(), final_url }))
         }
     }
@@ -433,18 +429,12 @@ impl FeedFetcher for DynFeedFetcher {
 }
 
 impl TextFetcher for DynFeedFetcher {
-    fn fetch_text_classified<'a>(
-        &'a self,
-        url: &'a Url,
+    fn fetch_text_classified(
+        &self,
+        url: &Url,
         max_bytes: usize,
-    ) -> Pin<Box<dyn Future<Output = std::result::Result<String, TextFetchError>> + Send + 'a>>
-    {
-        Box::pin(fetch_text_classified_via_fetcher(
-            self,
-            DEFAULT_TEXT_FETCH_TIMEOUT,
-            url,
-            max_bytes,
-        ))
+    ) -> impl Future<Output = std::result::Result<String, TextFetchError>> + Send {
+        fetch_text_classified_via_fetcher(self, DEFAULT_TEXT_FETCH_TIMEOUT, url, max_bytes)
     }
 }
 
@@ -2227,6 +2217,8 @@ impl FeedIngester {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use std::pin::Pin;
+
     use super::*;
 
     struct StaticFetcher {

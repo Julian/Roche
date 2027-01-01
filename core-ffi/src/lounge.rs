@@ -1,6 +1,3 @@
-// UniFFI `#[uniffi::export]` requires concrete owned types (e.g. `String`, `Option<String>`).
-#![allow(clippy::needless_pass_by_value)]
-
 use roche_core::lounge::{
     ParsedLoungeBindState, ParsedLoungeScreen, ParsedLoungeTokenRefresh, ParsedYouTubeOembed,
     compute_resume_start_seconds, parse_availability_response, parse_get_screen_response,

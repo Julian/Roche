@@ -2,7 +2,6 @@ use std::{
     error::Error as _,
     future::Future,
     net::SocketAddr,
-    pin::Pin,
     sync::{Arc, OnceLock},
     time::Duration,
 };
@@ -232,18 +231,18 @@ pub enum TextFetchError {
 /// Pure async text-fetching capability used by document, bibliographic, artist/album, and
 /// canonical-song resolvers without coupling lower layers to `service::*` or `ingest::*`.
 pub trait TextFetcher: Send + Sync {
-    fn fetch_text_classified<'a>(
-        &'a self,
-        url: &'a Url,
+    fn fetch_text_classified(
+        &self,
+        url: &Url,
         max_bytes: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<String, TextFetchError>> + Send + 'a>>;
+    ) -> impl Future<Output = Result<String, TextFetchError>> + Send;
 
-    fn fetch_text<'a>(
-        &'a self,
-        url: &'a Url,
+    fn fetch_text(
+        &self,
+        url: &Url,
         max_bytes: usize,
-    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
-        Box::pin(async move { self.fetch_text_classified(url, max_bytes).await.ok() })
+    ) -> impl Future<Output = Option<String>> + Send {
+        async move { self.fetch_text_classified(url, max_bytes).await.ok() }
     }
 }
 
@@ -276,14 +275,12 @@ pub struct SafeHttpClient {
 }
 
 impl TextFetcher for SafeHttpClient {
-    fn fetch_text_classified<'a>(
-        &'a self,
-        url: &'a Url,
+    async fn fetch_text_classified(
+        &self,
+        url: &Url,
         max_bytes: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<String, TextFetchError>> + Send + 'a>> {
-        Box::pin(async move {
-            self.fetch_text(url, max_bytes).await.map_err(|err| err.to_text_fetch_error())
-        })
+    ) -> Result<String, TextFetchError> {
+        self.fetch_text(url, max_bytes).await.map_err(|err| err.to_text_fetch_error())
     }
 }
 
@@ -292,13 +289,12 @@ impl<T> TextFetcher for T
 where
     T: Fn(&Url) -> Option<String> + Send + Sync,
 {
-    fn fetch_text_classified<'a>(
-        &'a self,
-        url: &'a Url,
+    fn fetch_text_classified(
+        &self,
+        url: &Url,
         _max_bytes: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<String, TextFetchError>> + Send + 'a>> {
-        let res = self(url).ok_or(TextFetchError::NotFound);
-        Box::pin(async move { res })
+    ) -> impl Future<Output = Result<String, TextFetchError>> + Send {
+        std::future::ready(self(url).ok_or(TextFetchError::NotFound))
     }
 }
 

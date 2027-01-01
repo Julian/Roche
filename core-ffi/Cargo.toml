@@ -1,10 +1,10 @@
 [package]
 name = "roche-core-ffi"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.99"
-license = "GPL-3.0-or-later"
-publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
 
 [lib]
 name = "roche_core_ffi"
@@ -20,10 +20,10 @@ default = []
 bindgen = ["uniffi/cli", "uniffi/cargo-metadata"]
 
 [dependencies]
-roche-core = { version = "0.1.0", path = "../core", features = ["uniffi"] }
-thiserror = "2"
-uniffi = { version = "0.33", default-features = false, features = ["macro-scaffolding"] }
-url = "2"
+roche-core = { workspace = true, features = ["uniffi"] }
+thiserror.workspace = true
+uniffi.workspace = true
+url.workspace = true
 
 [lints.rust]
 # UniFFI macro scaffolding emits `unsafe` FFI glue; write zero manual `unsafe` in `core-ffi/src/`.
@@ -36,3 +36,5 @@ nursery = { level = "warn", priority = -1 }
 unwrap_used = "warn"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
+# UniFFI `#[uniffi::export]` functions take owned values across the FFI boundary.
+needless_pass_by_value = "allow"

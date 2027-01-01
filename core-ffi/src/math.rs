@@ -1,6 +1,3 @@
-// UniFFI `#[uniffi::export]` requires concrete owned types (e.g. `Vec`, `String`).
-#![allow(clippy::needless_pass_by_value)]
-
 use roche_core::math::{
     StyledMathRun, normalize_feed_plain_text, normalize_plain_paragraphs, normalize_plain_text,
     normalize_title_text, render_inline_math_styled_runs, should_heal_unnormalized_title,

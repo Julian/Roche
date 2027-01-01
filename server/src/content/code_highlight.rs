@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, OnceLock},
+    sync::{Arc, LazyLock},
 };
 
 use arborium::{Config, GrammarStore, Highlighter};
@@ -16,10 +16,11 @@ pub const MAX_HIGHLIGHT_BLOCKS_PER_DOC: usize = 64;
 /// Maximum total characters highlighted across all `<pre><code>` blocks in a single article.
 pub const MAX_HIGHLIGHT_TOTAL_CHARS_PER_DOC: usize = 200_000;
 
-static SHARED_GRAMMAR_STORE: OnceLock<Arc<GrammarStore>> = OnceLock::new();
+static SHARED_GRAMMAR_STORE: LazyLock<Arc<GrammarStore>> =
+    LazyLock::new(|| Arc::new(GrammarStore::new()));
 
 fn shared_grammar_store() -> &'static Arc<GrammarStore> {
-    SHARED_GRAMMAR_STORE.get_or_init(|| Arc::new(GrammarStore::new()))
+    &SHARED_GRAMMAR_STORE
 }
 
 /// Detects a supported scripting language from a leading `#!` shebang line when no explicit

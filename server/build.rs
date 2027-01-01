@@ -7,7 +7,7 @@ use std::{
 };
 
 fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Box<dyn Error>> {
-    println!("cargo:rerun-if-changed={}", dir.display());
+    println!("cargo::rerun-if-changed={}", dir.display());
     let mut entries = Vec::new();
     for entry_res in fs::read_dir(dir)? {
         let entry = entry_res?;
@@ -27,7 +27,7 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Box<dyn Error
         if is_dir {
             collect_files(&path, out)?;
         } else if is_file {
-            println!("cargo:rerun-if-changed={}", path.display());
+            println!("cargo::rerun-if-changed={}", path.display());
             out.push(path);
         }
     }
@@ -76,7 +76,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let index_path = dist_dir.join("index.html");
     if !index_path.is_file() {
-        println!("cargo:rerun-if-changed={}", dist_dir.display());
+        println!("cargo::rerun-if-changed={}", dist_dir.display());
         return Err(
             "web/dist/index.html not found; build the Svelte frontend first with `pnpm --dir web build`"
                 .into(),

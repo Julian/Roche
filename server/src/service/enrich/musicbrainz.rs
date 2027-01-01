@@ -1560,7 +1560,7 @@ fn parse_mb_recordings_list_json(body: &str) -> Vec<MbRecordingRecord> {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashMap, pin::Pin, sync::Mutex};
+    use std::{collections::HashMap, sync::Mutex};
 
     use super::*;
 
@@ -1575,14 +1575,14 @@ mod tests {
     }
 
     impl TextFetcher for MockFetcher {
-        fn fetch_text_classified<'a>(
-            &'a self,
-            url: &'a Url,
+        fn fetch_text_classified(
+            &self,
+            url: &Url,
             _max_bytes: usize,
-        ) -> Pin<Box<dyn Future<Output = Result<String, TextFetchError>> + Send + 'a>> {
+        ) -> impl Future<Output = Result<String, TextFetchError>> + Send {
             let res =
                 self.responses.get(url.as_str()).cloned().unwrap_or(Err(TextFetchError::NotFound));
-            Box::pin(async move { res })
+            std::future::ready(res)
         }
     }
 
@@ -1593,11 +1593,11 @@ mod tests {
     }
 
     impl TextFetcher for FlakyFetcher {
-        fn fetch_text_classified<'a>(
-            &'a self,
-            url: &'a Url,
+        fn fetch_text_classified(
+            &self,
+            url: &Url,
             _max_bytes: usize,
-        ) -> Pin<Box<dyn Future<Output = Result<String, TextFetchError>> + Send + 'a>> {
+        ) -> impl Future<Output = Result<String, TextFetchError>> + Send {
             let key = url.as_str().to_owned();
             let attempt = {
                 let mut guard = self.attempts.lock().expect("lock");
@@ -1611,7 +1611,7 @@ mod tests {
             } else {
                 self.responses.get(&key).cloned().ok_or(TextFetchError::NotFound)
             };
-            Box::pin(async move { res })
+            std::future::ready(res)
         }
     }
 

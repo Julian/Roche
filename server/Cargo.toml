@@ -1,10 +1,10 @@
 [package]
 name = "roche-server"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.99"
-license = "GPL-3.0-or-later"
-publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
 default-run = "roche-server"
 
 [[bin]]
@@ -16,7 +16,7 @@ name = "roche-bench"
 path = "src/bin/roche_bench.rs"
 
 [dependencies]
-roche-core = { version = "0.1.0", path = "../core", features = ["sqlx"] }
+roche-core = { workspace = true, features = ["sqlx"] }
 mel-suite = "2026.12.13"
 
 # HTTP framework
@@ -31,11 +31,11 @@ tokio-util = { version = "0.7", features = ["io", "rt"] }
 tower-http = { version = "0.7", features = ["compression-br", "compression-gzip", "compression-zstd", "trace"] }
 
 # Database
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+sqlx = { workspace = true, features = ["runtime-tokio", "migrate"] }
 
 # Serialization
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde.workspace = true
+serde_json.workspace = true
 
 # CLI & TUI
 clap = { version = "4", features = ["derive"] }
@@ -46,17 +46,17 @@ ratatui = { version = "0.30", default-features = false, features = ["crossterm",
 # Auth & Crypto
 hmac = "0.13"
 rand = "0.10"
-sha2 = "0.11"
+sha2.workspace = true
 subtle = "2.6"
 
 # HTTP client
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "native-tls-vendored", "http2"] }
 
 # XML utilities
-quick-xml = "0.43"
+quick-xml.workspace = true
 
 # Validation
-url = { version = "2", features = ["serde"] }
+url = { workspace = true, features = ["serde"] }
 
 # Server-side syntax highlighting (HTML parsing & sanitization live in roche-core)
 arborium = { version = "2.18", default-features = false, features = [
@@ -84,29 +84,29 @@ arborium = { version = "2.18", default-features = false, features = [
 
 # Utilities
 governor = { version = "0.10", default-features = false, features = ["std"] }
-hex = "0.4"
-mime_guess = { version = "2", default-features = false }
+hex.workspace = true
+mime_guess.workspace = true
 moka = { version = "0.12", default-features = false, features = ["sync"] }
-percent-encoding = "2"
+percent-encoding.workspace = true
 strip-ansi-escapes = "0.2"
 tempfile = "3"
-uuid = { version = "1", features = ["v4"] }
+uuid = { workspace = true, default-features = true, features = ["v4"] }
 walkdir = "3"
-jiff = { version = "1", default-features = false, features = ["std"] }
+jiff.workspace = true
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-anyhow = "1"
-thiserror = "2"
+anyhow.workspace = true
+thiserror.workspace = true
 figment = { version = "0.10", features = ["toml", "env"] }
 zstd = { version = "0.14", default-features = false }
 
 [build-dependencies]
-mime_guess = { version = "2", default-features = false }
+mime_guess.workspace = true
 
 [dev-dependencies]
-roche-core = { version = "0.1.0", path = "../core", features = ["sqlx", "ts"] }
+roche-core = { workspace = true, features = ["sqlx", "ts"] }
 tower = { version = "0.5", features = ["util"] }
-ts-rs = { version = "12", features = ["no-serde-warnings", "serde-json-impl", "url-impl"] }
+ts-rs = { workspace = true, features = ["serde-json-impl", "url-impl"] }
 
 [lints]
 workspace = true

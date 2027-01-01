@@ -1,6 +1,3 @@
-// UniFFI `#[uniffi::export]` requires concrete owned types (e.g. `Vec`, `String`).
-#![allow(clippy::needless_pass_by_value)]
-
 use std::collections::{HashMap, HashSet};
 
 use roche_core::{

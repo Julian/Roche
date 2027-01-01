@@ -1,6 +1,5 @@
-// UniFFI `#[uniffi::export]` requires concrete owned types (e.g. `Vec`, `HashMap`, `String`)
-// and cannot export generic hasher parameters across the FFI boundary.
-#![allow(clippy::implicit_hasher, clippy::needless_pass_by_value)]
+// UniFFI `#[uniffi::export]` cannot export generic `HashMap` hasher parameters across FFI.
+#![allow(clippy::implicit_hasher)]
 
 use std::collections::HashMap;
 

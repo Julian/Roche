@@ -21,9 +21,10 @@ const MAX_DISPLAY_MATH_LEN: usize = 2048;
 const MAX_MATH_DEPTH: usize = 16;
 
 /// Vertical baseline shift for a styled inline-math text run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum MathScript {
+    #[default]
     Normal,
     Subscript,
     Superscript,

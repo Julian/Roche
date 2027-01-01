@@ -16,7 +16,7 @@ pub fn interval_limiter(min_interval: Duration) -> Option<DefaultDirectRateLimit
 /// per minute.
 #[must_use]
 pub fn per_minute_quota(max_per_minute: u32) -> Quota {
-    let nz = NonZeroU32::new(max_per_minute.max(1)).expect("max(1) is always non-zero");
+    let nz = NonZeroU32::new(max_per_minute).unwrap_or(NonZeroU32::MIN);
     Quota::per_minute(nz)
 }
 

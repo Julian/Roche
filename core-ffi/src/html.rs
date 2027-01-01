@@ -1,6 +1,3 @@
-// UniFFI `#[uniffi::export]` requires concrete owned types (e.g. `Vec`, `String`).
-#![allow(clippy::needless_pass_by_value)]
-
 use roche_core::html::{
     ExtractSnapshotOptions, ExtractedSnapshot, HtmlSanitizer, extract_arxiv_html5_snapshot,
     has_full_paper_reader_html, is_abstract_only_paper_html,

@@ -2,7 +2,6 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     future::Future,
-    pin::Pin,
     time::Duration,
 };
 
@@ -459,12 +458,12 @@ impl CatalogService<'_> {
 struct NoopFetcher;
 
 impl TextFetcher for NoopFetcher {
-    fn fetch_text_classified<'a>(
-        &'a self,
-        _url: &'a url::Url,
+    fn fetch_text_classified(
+        &self,
+        _url: &url::Url,
         _max_bytes: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<String, TextFetchError>> + Send + 'a>> {
-        Box::pin(async { Err(TextFetchError::NotFound) })
+    ) -> impl Future<Output = Result<String, TextFetchError>> + Send {
+        std::future::ready(Err(TextFetchError::NotFound))
     }
 }
 
@@ -1605,13 +1604,13 @@ mod tests {
     }
 
     impl TextFetcher for MockFetcher {
-        fn fetch_text_classified<'a>(
-            &'a self,
-            url: &'a Url,
+        fn fetch_text_classified(
+            &self,
+            url: &Url,
             _max_bytes: usize,
-        ) -> Pin<Box<dyn Future<Output = Result<String, TextFetchError>> + Send + 'a>> {
+        ) -> impl Future<Output = Result<String, TextFetchError>> + Send {
             let res = self.responses.get(url.as_str()).cloned().ok_or(TextFetchError::NotFound);
-            Box::pin(async move { res })
+            std::future::ready(res)
         }
     }
 
@@ -1621,14 +1620,14 @@ mod tests {
     }
 
     impl TextFetcher for TrackingFetcher {
-        fn fetch_text_classified<'a>(
-            &'a self,
-            url: &'a Url,
+        fn fetch_text_classified(
+            &self,
+            url: &Url,
             _max_bytes: usize,
-        ) -> Pin<Box<dyn Future<Output = Result<String, TextFetchError>> + Send + 'a>> {
+        ) -> impl Future<Output = Result<String, TextFetchError>> + Send {
             self.requested.lock().expect("lock").push(url.as_str().to_owned());
             let res = self.responses.get(url.as_str()).cloned().ok_or(TextFetchError::NotFound);
-            Box::pin(async move { res })
+            std::future::ready(res)
         }
     }
 

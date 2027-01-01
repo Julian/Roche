@@ -433,8 +433,7 @@ impl EnrichService<'_> {
             return Vec::new();
         }
 
-        let completed =
-            Arc::new(tokio::sync::Mutex::new(std::collections::HashSet::<String>::new()));
+        let completed = Arc::new(std::sync::Mutex::new(std::collections::HashSet::<String>::new()));
         let mut handles = Vec::with_capacity(needy_ids.len());
         for id in &needy_ids {
             let service = self.service.clone();
@@ -442,7 +441,7 @@ impl EnrichService<'_> {
             let done_set = Arc::clone(&completed);
             let handle = tokio::spawn(async move {
                 let _ = service.enrich().enrich_entry_now(&entry_id).await;
-                done_set.lock().await.insert(entry_id);
+                done_set.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(entry_id);
             });
             handles.push(handle);
         }
@@ -466,7 +465,7 @@ impl EnrichService<'_> {
             *focus = updated;
         }
 
-        let done_ids = completed.lock().await;
+        let done_ids = completed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         needy_ids.into_iter().filter(|id| !done_ids.contains(id)).collect()
     }
 
@@ -1365,7 +1364,7 @@ pub(super) fn truncate_summary(raw: &str) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use std::{collections::HashMap, future::Future, pin::Pin};
+    use std::{collections::HashMap, future::Future};
 
     use super::*;
     use crate::{
@@ -1394,18 +1393,17 @@ mod tests {
     }
 
     impl TextFetcher for MapTextFetcher {
-        fn fetch_text_classified<'a>(
-            &'a self,
-            url: &'a Url,
+        fn fetch_text_classified(
+            &self,
+            url: &Url,
             _max_bytes: usize,
-        ) -> Pin<Box<dyn Future<Output = Result<String, crate::content::TextFetchError>> + Send + 'a>>
-        {
+        ) -> impl Future<Output = Result<String, crate::content::TextFetchError>> + Send {
             let found = self
                 .responses
                 .get(url.as_str())
                 .cloned()
                 .ok_or(crate::content::TextFetchError::NotFound);
-            Box::pin(async move { found })
+            std::future::ready(found)
         }
     }
 
@@ -2155,13 +2153,12 @@ mod tests {
     struct RetryableErrorFetcher;
 
     impl TextFetcher for RetryableErrorFetcher {
-        fn fetch_text_classified<'a>(
-            &'a self,
-            _url: &'a Url,
+        fn fetch_text_classified(
+            &self,
+            _url: &Url,
             _max_bytes: usize,
-        ) -> Pin<Box<dyn Future<Output = Result<String, crate::content::TextFetchError>> + Send + 'a>>
-        {
-            Box::pin(async { Err(crate::content::TextFetchError::Retryable) })
+        ) -> impl Future<Output = Result<String, crate::content::TextFetchError>> + Send {
+            std::future::ready(Err(crate::content::TextFetchError::Retryable))
         }
     }
 
@@ -2606,19 +2603,18 @@ mod tests {
     }
 
     impl TextFetcher for PartialRetryableFetcher {
-        fn fetch_text_classified<'a>(
-            &'a self,
-            url: &'a Url,
+        fn fetch_text_classified(
+            &self,
+            url: &Url,
             _max_bytes: usize,
-        ) -> Pin<Box<dyn Future<Output = Result<String, crate::content::TextFetchError>> + Send + 'a>>
-        {
+        ) -> impl Future<Output = Result<String, crate::content::TextFetchError>> + Send {
             let key = url.as_str();
             let res = if self.retryable_urls.iter().any(|u| u == key) {
                 Err(crate::content::TextFetchError::Retryable)
             } else {
                 self.ok_responses.get(key).cloned().ok_or(crate::content::TextFetchError::NotFound)
             };
-            Box::pin(async move { res })
+            std::future::ready(res)
         }
     }
 
@@ -2762,15 +2758,12 @@ mod tests {
         }
 
         impl TextFetcher for CountingFetcher {
-            fn fetch_text_classified<'a>(
-                &'a self,
-                url: &'a Url,
+            fn fetch_text_classified(
+                &self,
+                url: &Url,
                 _max_bytes: usize,
-            ) -> Pin<
-                Box<
-                    dyn Future<Output = Result<String, crate::content::TextFetchError>> + Send + 'a,
-                >,
-            > {
+            ) -> impl Future<Output = Result<String, crate::content::TextFetchError>> + Send
+            {
                 if url.host_str().is_some_and(|h| h.ends_with("wikipedia.org")) {
                     self.wiki_calls.fetch_add(1, Ordering::SeqCst);
                 }
@@ -2779,7 +2772,7 @@ mod tests {
                     .get(url.as_str())
                     .cloned()
                     .ok_or(crate::content::TextFetchError::NotFound);
-                Box::pin(async move { res })
+                std::future::ready(res)
             }
         }
 
@@ -3803,22 +3796,19 @@ mod tests {
             requested: std::sync::Mutex<Vec<String>>,
         }
         impl TextFetcher for RecordingFetcher {
-            fn fetch_text_classified<'a>(
-                &'a self,
-                url: &'a Url,
+            fn fetch_text_classified(
+                &self,
+                url: &Url,
                 _max_bytes: usize,
-            ) -> Pin<
-                Box<
-                    dyn Future<Output = Result<String, crate::content::TextFetchError>> + Send + 'a,
-                >,
-            > {
+            ) -> impl Future<Output = Result<String, crate::content::TextFetchError>> + Send
+            {
                 self.requested.lock().unwrap().push(url.as_str().to_owned());
                 let res = self
                     .responses
                     .get(url.as_str())
                     .cloned()
                     .ok_or(crate::content::TextFetchError::NotFound);
-                Box::pin(async move { res })
+                std::future::ready(res)
             }
         }
 

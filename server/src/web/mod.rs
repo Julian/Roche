@@ -3,7 +3,7 @@ mod tests;
 
 use std::{
     collections::HashMap,
-    sync::{Arc, OnceLock},
+    sync::{Arc, LazyLock},
 };
 
 use axum::{
@@ -40,8 +40,7 @@ struct CompiledAsset {
 }
 
 fn asset_index() -> &'static HashMap<&'static str, CompiledAsset> {
-    static INDEX: OnceLock<HashMap<&'static str, CompiledAsset>> = OnceLock::new();
-    INDEX.get_or_init(|| {
+    static INDEX: LazyLock<HashMap<&'static str, CompiledAsset>> = LazyLock::new(|| {
         let mut map = HashMap::with_capacity(spa_assets::EMBEDDED_ASSETS.len());
         for asset in spa_assets::EMBEDDED_ASSETS {
             let digest = sha256_bytes_hex(asset.bytes);
@@ -56,7 +55,8 @@ fn asset_index() -> &'static HashMap<&'static str, CompiledAsset> {
             map.insert(asset.path, CompiledAsset { asset, etag });
         }
         map
-    })
+    });
+    &INDEX
 }
 
 #[derive(Debug, Default, Deserialize)]

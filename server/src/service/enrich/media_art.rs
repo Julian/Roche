@@ -642,7 +642,7 @@ fn isbn10_to_isbn13(isbn10: &str) -> Option<String> {
         .enumerate()
         .map(|(idx, b)| {
             let digit = u32::from(b - b'0');
-            if idx % 2 == 0 { digit } else { digit * 3 }
+            if idx.is_multiple_of(2) { digit } else { digit * 3 }
         })
         .sum();
     let check = (10 - (sum % 10)) % 10;

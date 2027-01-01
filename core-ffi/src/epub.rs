@@ -1,6 +1,3 @@
-// UniFFI `#[uniffi::export]` requires concrete owned types (e.g. `Vec`, `String`).
-#![allow(clippy::needless_pass_by_value)]
-
 use std::{fs::File, io::Cursor, path::Path, sync::Mutex};
 
 use roche_core::{

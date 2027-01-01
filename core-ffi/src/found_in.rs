@@ -1,6 +1,3 @@
-// UniFFI `#[uniffi::export]` requires concrete owned types (e.g. `Vec`, `String`).
-#![allow(clippy::needless_pass_by_value)]
-
 use roche_core::found_in::{
     FoundInSource, extract_found_in_from_metadata_json, is_self_reference,
     merge_found_in_into_metadata_json,

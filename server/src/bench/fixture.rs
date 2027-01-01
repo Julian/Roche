@@ -656,12 +656,12 @@ fn build_feed_items(
             }
         }
 
-        let is_unread = (idx % 2) == 0;
+        let is_unread = idx.is_multiple_of(2);
         let inbox_state = if is_unread { "unread" } else { "dismissed" };
         let (progress, interaction_updated_at) = if merged_into_id.is_none()
             && is_unread
             && in_progress_assigned < in_progress_target
-            && (idx % 17 == 0 || idx < in_progress_target * 2)
+            && (idx.is_multiple_of(17) || idx < in_progress_target * 2)
         {
             in_progress_assigned += 1;
             let p = 0.08 + f64::from(rng.next_bps() % 82) / 100.0;
@@ -678,7 +678,7 @@ fn build_feed_items(
         let url_match_key = format!("bench.invalid/items/{idx:06}");
         let summary = make_summary(rng, idx, kind.as_str());
         let has_rich_html = matches!(kind, EntryKind::Article | EntryKind::Paper)
-            || (kind == EntryKind::PodcastEpisode && idx % 5 == 0);
+            || (kind == EntryKind::PodcastEpisode && idx.is_multiple_of(5));
         let duration_secs = match kind {
             EntryKind::PodcastEpisode => Some(1_200 + i64::from(rng.next_bps() % 3_600)),
             EntryKind::Video => Some(300 + i64::from(rng.next_bps() % 2_400)),
@@ -1010,7 +1010,7 @@ async fn insert_tags_and_system_memberships(
     let step = (live_unread.len() / tag_assign_target.max(1)).max(1);
     for idx in 0..tag_assign_target {
         let item = live_unread[(idx * step) % live_unread.len()];
-        let tag_idx = if idx % 3 == 0 { 0 } else { idx % TAG_SPECS.len() };
+        let tag_idx = if idx.is_multiple_of(3) { 0 } else { idx % TAG_SPECS.len() };
         rows.push((format!("bench-tag-{tag_idx}"), item.id.clone(), None, item.created_at.clone()));
     }
 

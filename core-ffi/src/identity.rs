@@ -1,6 +1,3 @@
-// UniFFI `#[uniffi::export]` requires concrete owned types (e.g. `Vec`, `String`).
-#![allow(clippy::needless_pass_by_value)]
-
 use roche_core::{
     discography::{
         CleanedReleaseTitle, canonical_release_type, classify_and_clean_release_title,

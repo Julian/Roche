@@ -1085,26 +1085,18 @@ mod tests {
     struct PanicOnBinaryEpubTextFetcher;
 
     impl crate::content::TextFetcher for PanicOnBinaryEpubTextFetcher {
-        fn fetch_text_classified<'a>(
-            &'a self,
-            url: &'a Url,
+        fn fetch_text_classified(
+            &self,
+            url: &Url,
             _max_bytes: usize,
-        ) -> std::pin::Pin<
-            Box<
-                dyn std::future::Future<
-                        Output = std::result::Result<String, crate::content::TextFetchError>,
-                    > + Send
-                    + 'a,
-            >,
-        > {
-            let u = url.to_string();
-            Box::pin(async move {
-                assert!(
-                    !u.contains("download-book"),
-                    "fetch_text must never be called on binary EPUB URL: {u}"
-                );
-                Err(crate::content::TextFetchError::Failed)
-            })
+        ) -> impl std::future::Future<
+            Output = std::result::Result<String, crate::content::TextFetchError>,
+        > + Send {
+            assert!(
+                !url.as_str().contains("download-book"),
+                "fetch_text must never be called on binary EPUB URL: {url}"
+            );
+            std::future::ready(Err(crate::content::TextFetchError::Failed))
         }
     }
 

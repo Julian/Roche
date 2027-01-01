@@ -292,7 +292,7 @@ fn build_dearrow_corpus() -> (String, String, Vec<(String, String)>) {
     let mut dearrow_video_ids = Vec::with_capacity(matching_ids.len());
     for (idx, vid) in matching_ids.into_iter().enumerate() {
         let idx_f = f64::from(u32::try_from(idx).unwrap_or(0));
-        let entry = if idx % 3 == 0 {
+        let entry = if idx.is_multiple_of(3) {
             json!({
                 "titles": [
                     {"title": format!(">macOS and >iPhone SQLite Benchmark #{idx}"), "original": false, "votes": 14, "locked": false, "casualMode": false},
@@ -320,7 +320,7 @@ fn build_dearrow_corpus() -> (String, String, Vec<(String, String)>) {
             })
         };
         root.insert(vid.clone(), entry);
-        let orig_title = if idx % 2 == 0 {
+        let orig_title = if idx.is_multiple_of(2) {
             format!("YOU WON'T BELIEVE THIS CRAZY SQLITE INDEXING TRICK #{idx}!!!")
         } else {
             format!("Building an AI/ML HTTP/2 Server on macOS #{idx}")

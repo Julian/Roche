@@ -99,7 +99,7 @@ pub fn is_valid_isbn_checksum(normalized: &str) -> bool {
             .enumerate()
             .map(|(i, &b)| {
                 let d = u32::from(b - b'0');
-                if i % 2 == 0 { d } else { d * 3 }
+                if i.is_multiple_of(2) { d } else { d * 3 }
             })
             .sum();
         return sum.is_multiple_of(10);

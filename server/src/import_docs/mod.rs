@@ -5,9 +5,7 @@ mod tests;
 
 use std::{
     collections::HashMap,
-    future::Future,
     path::PathBuf,
-    pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -139,35 +137,32 @@ impl PoliteEnrichmentFetcher {
 }
 
 impl TextFetcher for PoliteEnrichmentFetcher {
-    fn fetch_text_classified<'a>(
-        &'a self,
-        url: &'a Url,
+    async fn fetch_text_classified(
+        &self,
+        url: &Url,
         max_bytes: usize,
-    ) -> Pin<Box<dyn Future<Output = std::result::Result<String, TextFetchError>> + Send + 'a>>
-    {
-        Box::pin(async move {
-            let host = url.host_str().unwrap_or("").to_ascii_lowercase();
-            retry_async(
-                MAX_ENRICH_FETCH_ATTEMPTS.saturating_sub(1),
-                || async {
-                    if !host.is_empty() {
-                        self.wait_for_host_slot(&host).await;
-                    }
-                    self.client.fetch_text(url, max_bytes).await
-                },
-                HttpFetchError::is_retryable,
-                |attempt, _| {
-                    let mult = u64::try_from(attempt + 1).unwrap_or(u64::MAX);
-                    let backoff = Duration::from_secs(2u64.saturating_mul(mult));
-                    if !host.is_empty() {
-                        self.push_host_backoff(&host, backoff);
-                    }
-                    std::future::ready(())
-                },
-            )
-            .await
-            .map_err(|err| err.to_text_fetch_error())
-        })
+    ) -> std::result::Result<String, TextFetchError> {
+        let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+        retry_async(
+            MAX_ENRICH_FETCH_ATTEMPTS.saturating_sub(1),
+            || async {
+                if !host.is_empty() {
+                    self.wait_for_host_slot(&host).await;
+                }
+                self.client.fetch_text(url, max_bytes).await
+            },
+            HttpFetchError::is_retryable,
+            |attempt, _| {
+                let mult = u64::try_from(attempt + 1).unwrap_or(u64::MAX);
+                let backoff = Duration::from_secs(2u64.saturating_mul(mult));
+                if !host.is_empty() {
+                    self.push_host_backoff(&host, backoff);
+                }
+                std::future::ready(())
+            },
+        )
+        .await
+        .map_err(|err| err.to_text_fetch_error())
     }
 }
 
