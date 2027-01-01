@@ -705,6 +705,31 @@ internal fun PausedFeedBadge(modifier: Modifier = Modifier) {
 }
 
 @Composable
+internal fun FinishedFeedBadge(modifier: Modifier = Modifier) {
+    val colors = LocalRocheColors.current
+    val shape = RocheShapes.Pill
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            modifier
+                .clip(shape)
+                .background(colors.surfaceElevated)
+                .border(1.dp, colors.accentVerdigris.copy(alpha = 0.45f), shape)
+                .padding(horizontal = 5.dp, vertical = 1.dp),
+    ) {
+        Text(
+            text = "Finished",
+            color = colors.accentVerdigris,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 9.5.sp,
+            lineHeight = 13.sp,
+            fontWeight = FontWeight.Normal,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
 internal fun HiddenFromInboxBadge(
     modifier: Modifier = Modifier,
     fontSize: TextUnit = 9.5.sp,

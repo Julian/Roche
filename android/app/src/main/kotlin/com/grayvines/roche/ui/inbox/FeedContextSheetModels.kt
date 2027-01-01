@@ -78,6 +78,7 @@ internal fun formatFeedContextSubtitle(feed: FeedItem): String =
     listOfNotNull(
             feed.feedType.wireValue.uppercase(),
             "PAUSED".takeIf { feed.isPaused },
+            "FINISHED".takeIf { !feed.isPaused && feed.isFinishedPodcast },
             feed.displayDomain.takeIf { it.isNotBlank() },
         )
         .joinToString(" · ")

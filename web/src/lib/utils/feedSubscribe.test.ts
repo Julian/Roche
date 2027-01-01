@@ -359,5 +359,54 @@ describe('feedSubscribe', () => {
       changed: true,
       kindChanged: false,
     });
+
+    // Subscribing to a new podcast while viewing Finished resets statusFilter to 'all'
+    expect(
+      computePostSubscribeFilterReset(createdPodcast, 'Design Radio', {
+        statusFilter: 'finished',
+        kindFilter: 'podcast',
+        searchQuery: '',
+      }),
+    ).toEqual({
+      statusFilter: 'all',
+      kindFilter: 'podcast',
+      searchQuery: '',
+      changed: true,
+      kindChanged: false,
+    });
+
+    // Re-subscribing to an already-finished paused podcast keeps it visible in 'finished'
+    const reactivatedFinishedPodcast = {
+      ...createdPodcast,
+      entry_count: 8,
+      consumed_count: 8,
+      unread_count: 0,
+    };
+    expect(
+      computePostSubscribeFilterReset(reactivatedFinishedPodcast, 'Design Radio', {
+        statusFilter: 'all',
+        kindFilter: 'podcast',
+        searchQuery: '',
+      }),
+    ).toEqual({
+      statusFilter: 'finished',
+      kindFilter: 'podcast',
+      searchQuery: '',
+      changed: true,
+      kindChanged: false,
+    });
+    expect(
+      computePostSubscribeFilterReset(reactivatedFinishedPodcast, 'Design Radio', {
+        statusFilter: 'finished',
+        kindFilter: 'podcast',
+        searchQuery: '',
+      }),
+    ).toEqual({
+      statusFilter: 'finished',
+      kindFilter: 'podcast',
+      searchQuery: '',
+      changed: false,
+      kindChanged: false,
+    });
   });
 });

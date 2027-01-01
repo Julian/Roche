@@ -226,6 +226,8 @@ sealed interface MainAction {
 
     data class SetShowArchivedFeeds(val show: Boolean) : FeedsUi
 
+    data class SetShowFinishedPodcasts(val show: Boolean) : FeedsUi
+
     data class UpdateFeedsSearchQuery(val query: String) : FeedsUi
 
     data object ClearFeedsFilters : FeedsUi

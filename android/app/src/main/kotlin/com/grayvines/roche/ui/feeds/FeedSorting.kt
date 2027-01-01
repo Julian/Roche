@@ -18,24 +18,76 @@ internal fun filterAndSortFeeds(
     searchQuery: String = "",
     sortOrder: FeedSortOrder = FeedSortOrder.MOST_CONSUMED,
     showArchived: Boolean = false,
+    showFinished: Boolean = false,
 ): List<FeedItem> {
     val normalizedQuery = searchQuery.trim()
-    val filteredActive =
+    val (finishedActive, ongoingActive) = activeFeeds.partition { it.isFinishedPodcast }
+    val filteredOngoing =
         sortFeeds(
-            activeFeeds.filter {
+            ongoingActive.filter {
                 it.matchesComposableFilters(statusFilter, typeFilter, normalizedQuery)
             },
             sortOrder,
         )
-    if (!showArchived) return filteredActive
+    val includeFinished = showFinished || statusFilter == FeedStatusFilter.ERRORS
+    val filteredFinished =
+        if (includeFinished) {
+            sortFeeds(
+                finishedActive.filter {
+                    it.matchesComposableFilters(statusFilter, typeFilter, normalizedQuery)
+                },
+                sortOrder,
+            )
+        } else {
+            emptyList()
+        }
     val filteredArchived =
-        sortFeeds(
-            archivedFeeds.filter {
-                it.matchesComposableFilters(statusFilter, typeFilter, normalizedQuery)
-            },
-            sortOrder,
-        )
-    return filteredActive + filteredArchived
+        if (showArchived) {
+            sortFeeds(
+                archivedFeeds.filter {
+                    it.matchesComposableFilters(statusFilter, typeFilter, normalizedQuery)
+                },
+                sortOrder,
+            )
+        } else {
+            emptyList()
+        }
+    return filteredOngoing + filteredFinished + filteredArchived
+}
+
+internal data class FeedSections(
+    val ongoing: List<FeedItem>,
+    val finished: List<FeedItem>,
+    val archived: List<FeedItem>,
+)
+
+internal fun partitionFeedSections(feeds: List<FeedItem>): FeedSections {
+    val ongoing = mutableListOf<FeedItem>()
+    val finished = mutableListOf<FeedItem>()
+    val archived = mutableListOf<FeedItem>()
+    for (feed in feeds) {
+        when {
+            feed.isArchived -> archived.add(feed)
+            feed.isFinishedPodcast -> finished.add(feed)
+            else -> ongoing.add(feed)
+        }
+    }
+    return FeedSections(ongoing = ongoing, finished = finished, archived = archived)
+}
+
+internal fun countHiddenFinishedPodcastMatches(
+    activeFeeds: List<FeedItem>,
+    statusFilter: FeedStatusFilter,
+    typeFilter: FeedTypeFilter,
+    searchQuery: String,
+    showFinished: Boolean,
+): Int {
+    if (showFinished || statusFilter == FeedStatusFilter.ERRORS) return 0
+    val normalizedQuery = searchQuery.trim()
+    return activeFeeds.count { feed ->
+        feed.isFinishedPodcast &&
+            feed.matchesComposableFilters(statusFilter, typeFilter, normalizedQuery)
+    }
 }
 
 internal fun sortFeeds(feeds: List<FeedItem>, sortOrder: FeedSortOrder): List<FeedItem> =

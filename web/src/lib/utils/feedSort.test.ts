@@ -1,15 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import type { Feed } from '../api/types';
 import {
+  countHiddenFinishedPodcasts,
   DEFAULT_FEED_SORT,
   FEED_SORT_OPTIONS,
   FEED_SORT_STORAGE_KEY,
   formatFeedStatsLabel,
+  isActiveFinishedPodcast,
+  isFinishedPodcast,
   loadSavedFeedSortKey,
+  matchesFeedStatusFilter,
+  resolveFeedsEmptyMessage,
   resolveInitialFeedSortKey,
+  resolveViewFinishedKindFilter,
   saveFeedSortKey,
   shouldEmitFeedSortQueryParam,
   sortFeeds,
+  summarizeFeedCounts,
   tryParseFeedSortKey,
 } from './feedSort';
 
@@ -334,5 +341,278 @@ describe('feedSort', () => {
         delete (globalThis as Record<string, unknown>).localStorage;
       }
     }
+  });
+
+  it('classifies finished podcasts accurately and keeps active, finished, paused, and error buckets coherent', () => {
+    const ongoingRss = makeFeed('rss-1', 'Systems Blog', {
+      feed_type: 'rss',
+      entry_count: 5,
+      consumed_count: 5,
+      unread_count: 0,
+    });
+    const emptyPod = makeFeed('pod-empty', 'Brand New Cast', {
+      feed_type: 'podcast',
+      entry_count: 0,
+      consumed_count: 0,
+      unread_count: 0,
+    });
+    const ongoingPod = makeFeed('pod-open', 'Weekly Dev Cast', {
+      feed_type: 'podcast',
+      entry_count: 4,
+      consumed_count: 3,
+      unread_count: 1,
+    });
+    const dismissedOnlyPod = makeFeed('pod-dismissed', 'Dismissed Cast', {
+      feed_type: 'podcast',
+      entry_count: 4,
+      consumed_count: 3,
+      unread_count: 0,
+    });
+    const finishedPod = makeFeed('pod-fin', 'Revolutions', {
+      feed_type: 'podcast',
+      entry_count: 10,
+      consumed_count: 10,
+      unread_count: 0,
+    });
+    const finishedFailingPod = makeFeed('pod-fin-err', 'Hardcore History', {
+      feed_type: 'podcast',
+      entry_count: 6,
+      consumed_count: 6,
+      unread_count: 0,
+      last_error: 'HTTP 503',
+    });
+    const pausedFinishedPod = makeFeed('pod-paused', 'Paused Miniseries', {
+      feed_type: 'podcast',
+      is_active: false,
+      entry_count: 8,
+      consumed_count: 8,
+      unread_count: 0,
+    });
+
+    expect(isFinishedPodcast(ongoingRss)).toBe(false);
+    expect(isFinishedPodcast(emptyPod)).toBe(false);
+    expect(isFinishedPodcast(ongoingPod)).toBe(false);
+    expect(isFinishedPodcast(dismissedOnlyPod)).toBe(false);
+    expect(isFinishedPodcast(finishedPod)).toBe(true);
+    expect(isFinishedPodcast(finishedFailingPod)).toBe(true);
+    expect(isFinishedPodcast(pausedFinishedPod)).toBe(true);
+
+    expect(isActiveFinishedPodcast(finishedPod)).toBe(true);
+    expect(isActiveFinishedPodcast(finishedFailingPod)).toBe(true);
+    expect(isActiveFinishedPodcast(pausedFinishedPod)).toBe(false);
+
+    const allFeeds = [
+      ongoingRss,
+      emptyPod,
+      ongoingPod,
+      dismissedOnlyPod,
+      finishedPod,
+      finishedFailingPod,
+      pausedFinishedPod,
+    ];
+
+    expect(summarizeFeedCounts(allFeeds)).toEqual({
+      finishedCount: 2,
+      activeCount: 4,
+      pausedCount: 1,
+      errorCount: 1,
+      visibleAllCount: 5,
+    });
+
+    expect(allFeeds.filter((f) => matchesFeedStatusFilter(f, 'all')).map((f) => f.id)).toEqual([
+      'rss-1',
+      'pod-empty',
+      'pod-open',
+      'pod-dismissed',
+      'pod-paused',
+    ]);
+    expect(allFeeds.filter((f) => matchesFeedStatusFilter(f, 'active')).map((f) => f.id)).toEqual([
+      'rss-1',
+      'pod-empty',
+      'pod-open',
+      'pod-dismissed',
+    ]);
+    expect(allFeeds.filter((f) => matchesFeedStatusFilter(f, 'errors')).map((f) => f.id)).toEqual([
+      'pod-fin-err',
+    ]);
+    expect(allFeeds.filter((f) => matchesFeedStatusFilter(f, 'paused')).map((f) => f.id)).toEqual([
+      'pod-paused',
+    ]);
+    expect(allFeeds.filter((f) => matchesFeedStatusFilter(f, 'finished')).map((f) => f.id)).toEqual(
+      ['pod-fin', 'pod-fin-err'],
+    );
+
+    expect(
+      countHiddenFinishedPodcasts(allFeeds, {
+        statusFilter: 'all',
+        kindFilter: 'all',
+        searchQuery: '',
+        labelFn,
+      }),
+    ).toBe(2);
+    expect(
+      countHiddenFinishedPodcasts(allFeeds, {
+        statusFilter: 'all',
+        kindFilter: 'all',
+        searchQuery: 'history',
+        labelFn,
+      }),
+    ).toBe(1);
+    expect(
+      countHiddenFinishedPodcasts(allFeeds, {
+        statusFilter: 'active',
+        kindFilter: 'rss',
+        searchQuery: '',
+        labelFn,
+      }),
+    ).toBe(0);
+    expect(
+      countHiddenFinishedPodcasts(allFeeds, {
+        statusFilter: 'errors',
+        kindFilter: 'all',
+        searchQuery: '',
+        labelFn,
+      }),
+    ).toBe(0);
+    expect(
+      countHiddenFinishedPodcasts(allFeeds, {
+        statusFilter: 'finished',
+        kindFilter: 'all',
+        searchQuery: '',
+        labelFn,
+      }),
+    ).toBe(0);
+  });
+
+  it('resolves view-finished kind filter transitions and tailored empty-state messages accurately', () => {
+    expect(resolveViewFinishedKindFilter('all')).toEqual({ kindFilter: 'all', resetKind: false });
+    expect(resolveViewFinishedKindFilter('podcast')).toEqual({
+      kindFilter: 'podcast',
+      resetKind: false,
+    });
+    expect(resolveViewFinishedKindFilter('rss')).toEqual({ kindFilter: 'all', resetKind: true });
+    expect(resolveViewFinishedKindFilter('youtube')).toEqual({
+      kindFilter: 'all',
+      resetKind: true,
+    });
+    expect(resolveViewFinishedKindFilter('arxiv')).toEqual({ kindFilter: 'all', resetKind: true });
+
+    // Search scope differentiates 'all' (visible, includes paused) vs 'active' (excludes paused)
+    expect(
+      resolveFeedsEmptyMessage({
+        statusFilter: 'all',
+        kindFilter: 'all',
+        searchQuery: 'history',
+        hiddenFinishedCount: 1,
+        pausedCount: 1,
+      }),
+    ).toBe('No visible feeds matched “history”. 1 finished podcast matches.');
+    expect(
+      resolveFeedsEmptyMessage({
+        statusFilter: 'active',
+        kindFilter: 'all',
+        searchQuery: 'history',
+        hiddenFinishedCount: 2,
+        pausedCount: 1,
+      }),
+    ).toBe('No active feeds matched “history”. 2 finished podcasts match.');
+
+    // Kind=podcast with hidden finished podcasts
+    expect(
+      resolveFeedsEmptyMessage({
+        statusFilter: 'all',
+        kindFilter: 'podcast',
+        searchQuery: '',
+        hiddenFinishedCount: 1,
+        pausedCount: 0,
+      }),
+    ).toBe('No ongoing podcasts. 1 finished podcast is hidden.');
+    expect(
+      resolveFeedsEmptyMessage({
+        statusFilter: 'all',
+        kindFilter: 'podcast',
+        searchQuery: '',
+        hiddenFinishedCount: 3,
+        pausedCount: 0,
+      }),
+    ).toBe('No ongoing podcasts. 3 finished podcasts are hidden.');
+
+    // All subscribed feeds finished vs combined with paused feeds
+    expect(
+      resolveFeedsEmptyMessage({
+        statusFilter: 'all',
+        kindFilter: 'all',
+        searchQuery: '',
+        hiddenFinishedCount: 1,
+        pausedCount: 0,
+      }),
+    ).toBe('Your subscribed podcast is finished.');
+    expect(
+      resolveFeedsEmptyMessage({
+        statusFilter: 'all',
+        kindFilter: 'all',
+        searchQuery: '',
+        hiddenFinishedCount: 2,
+        pausedCount: 0,
+      }),
+    ).toBe('All 2 subscribed podcasts are finished.');
+    expect(
+      resolveFeedsEmptyMessage({
+        statusFilter: 'active',
+        kindFilter: 'all',
+        searchQuery: '',
+        hiddenFinishedCount: 2,
+        pausedCount: 1,
+      }),
+    ).toBe('No ongoing feeds. 2 finished podcasts are hidden.');
+
+    // Empty Finished view: kind=podcast has no restricting filter -> "No finished podcasts yet."
+    expect(
+      resolveFeedsEmptyMessage({
+        statusFilter: 'finished',
+        kindFilter: 'all',
+        searchQuery: '',
+        hiddenFinishedCount: 0,
+        pausedCount: 0,
+      }),
+    ).toBe('No finished podcasts yet.');
+    expect(
+      resolveFeedsEmptyMessage({
+        statusFilter: 'finished',
+        kindFilter: 'podcast',
+        searchQuery: '',
+        hiddenFinishedCount: 0,
+        pausedCount: 0,
+      }),
+    ).toBe('No finished podcasts yet.');
+    expect(
+      resolveFeedsEmptyMessage({
+        statusFilter: 'finished',
+        kindFilter: 'rss',
+        searchQuery: '',
+        hiddenFinishedCount: 0,
+        pausedCount: 0,
+      }),
+    ).toBe('No finished podcasts match the current filters.');
+    expect(
+      resolveFeedsEmptyMessage({
+        statusFilter: 'finished',
+        kindFilter: 'podcast',
+        searchQuery: 'missing',
+        hiddenFinishedCount: 0,
+        pausedCount: 0,
+      }),
+    ).toBe('No finished podcasts match the current filters.');
+
+    // Generic empty filter fallback
+    expect(
+      resolveFeedsEmptyMessage({
+        statusFilter: 'paused',
+        kindFilter: 'all',
+        searchQuery: '',
+        hiddenFinishedCount: 0,
+        pausedCount: 0,
+      }),
+    ).toBe('No feeds match the current filters.');
   });
 });

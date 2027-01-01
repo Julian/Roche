@@ -32,6 +32,8 @@ private fun reduceFeedsUiAction(
             state.copy(feedsFilter = state.feedsFilter.copy(typeFilter = action.filter))
         is MainAction.SetShowArchivedFeeds ->
             state.copy(feedsFilter = state.feedsFilter.copy(showArchived = action.show))
+        is MainAction.SetShowFinishedPodcasts ->
+            state.copy(feedsFilter = state.feedsFilter.copy(showFinished = action.show))
         is MainAction.UpdateFeedsSearchQuery ->
             state.copy(feedsFilter = state.feedsFilter.copy(searchQuery = action.query))
         MainAction.ClearFeedsFilters -> state.copy(feedsFilter = FeedsFilterState())

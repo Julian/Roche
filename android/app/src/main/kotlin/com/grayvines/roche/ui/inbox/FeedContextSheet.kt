@@ -295,7 +295,7 @@ internal fun FeedContextHeaderRow(feed: FeedItem) {
     val colors = LocalRocheColors.current
     val cleanFeedTitle = remember(feed.title) { stripInlineMathDelimiters(feed.title) }
     val subtitle =
-        remember(feed.feedType, feed.isPaused, feed.displayDomain) {
+        remember(feed.feedType, feed.isPaused, feed.isFinishedPodcast, feed.displayDomain) {
             formatFeedContextSubtitle(feed)
         }
     val affinitySummary =

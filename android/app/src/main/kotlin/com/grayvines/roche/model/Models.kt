@@ -224,6 +224,13 @@ data class FeedItem(
     val isPaused: Boolean = !isActive
     val isArchived: Boolean = !isActive
 
+    val isFinishedPodcast: Boolean
+        get() =
+            feedType == FeedType.PODCAST &&
+                entryCount > 0 &&
+                consumedCount >= entryCount &&
+                unreadCount == 0
+
     val displayDomain: String by
         lazy(LazyThreadSafetyMode.PUBLICATION) {
             extractCleanDomain(siteUrl?.takeIf { it.isNotBlank() } ?: url)

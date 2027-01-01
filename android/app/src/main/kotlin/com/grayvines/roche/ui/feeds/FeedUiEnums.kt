@@ -45,5 +45,6 @@ data class FeedsFilterState(
     val statusFilter: FeedStatusFilter = FeedStatusFilter.ALL,
     val typeFilter: FeedTypeFilter = FeedTypeFilter.ALL,
     val showArchived: Boolean = false,
+    val showFinished: Boolean = false,
     val searchQuery: String = "",
 )

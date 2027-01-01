@@ -1,10 +1,11 @@
 import type { CreateFeedRequest, Feed, FeedType } from '../api/types';
+import { isActiveFinishedPodcast, matchesFeedStatusFilter } from './feedSort';
 import { buildPodcastCreatePayload, type PodcastSettingsDraft } from './podcastSettings';
 import { matchesFeedFilter } from './textSearch';
 import { isYouTubeChannelInput } from './video';
 
 export type SubscribeFeedTypeOption = 'auto' | FeedType;
-export type FeedStatusFilter = 'all' | 'active' | 'errors' | 'paused';
+export type FeedStatusFilter = 'all' | 'active' | 'errors' | 'paused' | 'finished';
 export type FeedKindFilter = 'all' | FeedType;
 
 // Aligned with server `FeedsConfig::default()` (`[5, 1440]`) and peer-sync clamping.
@@ -788,17 +789,20 @@ export function computePostSubscribeFilterReset(
   feed: Pick<
     Feed,
     'feed_type' | 'is_active' | 'last_error' | 'title' | 'url' | 'site_url' | 'description'
-  >,
+  > &
+    Partial<Pick<Feed, 'entry_count' | 'consumed_count' | 'unread_count'>>,
   displayLabel: string,
   current: PostSubscribeFilterState,
 ): PostSubscribeFilterResetResult {
+  const normalizedFeed = {
+    ...feed,
+    entry_count: feed.entry_count ?? 0,
+    consumed_count: feed.consumed_count ?? 0,
+    unread_count: feed.unread_count ?? 0,
+  };
   let nextStatus = current.statusFilter;
-  if (
-    (current.statusFilter === 'paused' && feed.is_active) ||
-    (current.statusFilter === 'active' && !feed.is_active) ||
-    (current.statusFilter === 'errors' && (!feed.is_active || !feed.last_error))
-  ) {
-    nextStatus = 'all';
+  if (!matchesFeedStatusFilter(normalizedFeed, current.statusFilter)) {
+    nextStatus = isActiveFinishedPodcast(normalizedFeed) ? 'finished' : 'all';
   }
 
   let nextKind = current.kindFilter;

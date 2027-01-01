@@ -769,21 +769,40 @@ internal suspend fun performApplyTagToFeed(host: MainViewModel, feedId: String, 
     }
 }
 
+internal fun formatToggleFeedArchiveMessage(
+    title: String,
+    isArchived: Boolean,
+    isFinishedPodcast: Boolean,
+): String {
+    val clipped = title.take(SNACKBAR_TITLE_LIMIT)
+    return when {
+        isArchived -> "Paused feed \"$clipped\""
+        isFinishedPodcast -> "Resumed \"$clipped\" (in Finished podcasts)"
+        else -> "Resumed feed \"$clipped\""
+    }
+}
+
 internal suspend fun performToggleFeedArchive(
     host: MainViewModel,
     feedId: String,
     onPaused: (String) -> Unit,
 ) {
+    val wasFinishedPodcast =
+        host.feedsState.value.feeds.firstOrNull { it.id == feedId }?.isFinishedPodcast == true
     host.repository.feeds
         .toggleFeedArchive(feedId)
         .onSuccess { (title, isArchived) ->
             if (isArchived) {
                 onPaused(feedId)
             }
-            val verb = if (isArchived) "Paused feed" else "Resumed feed"
             host.showFeedStatusFeedback(
                 feedId = feedId,
-                message = "$verb \"${title.take(SNACKBAR_TITLE_LIMIT)}\"",
+                message =
+                    formatToggleFeedArchiveMessage(
+                        title = title,
+                        isArchived = isArchived,
+                        isFinishedPodcast = wasFinishedPodcast,
+                    ),
             )
         }
         .onFailure { error ->

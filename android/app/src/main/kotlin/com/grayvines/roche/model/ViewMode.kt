@@ -713,7 +713,11 @@ internal fun buildFeedTileContentDescription(
     val cleanTitle = stripInlineMathDelimiters(feed.title).ifBlank { feed.displayDomain }
     add("${feedTypeDisplayLabel(feed.feedType)}: $cleanTitle")
     if (feed.unreadCount > 0) add("${feed.unreadCount} new")
-    if (feed.isArchived) add("Paused")
+    if (feed.isArchived) {
+        add("Paused")
+    } else if (feed.isFinishedPodcast) {
+        add("Finished")
+    }
     if (feed.hasPollError) add("Sync error")
     if (isRefreshing) add("Refreshing")
 }

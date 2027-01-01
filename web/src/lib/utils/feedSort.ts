@@ -1,5 +1,7 @@
 import type { Feed } from '../api/types';
+import type { FeedKindFilter, FeedStatusFilter } from './feedSubscribe';
 import { compareTitlesIgnoringArticles } from './sort';
+import { matchesFeedFilter } from './textSearch';
 
 export type FeedSortKey =
   | 'consumed'
@@ -170,6 +172,175 @@ export function sortFeeds(
     if (activeRankA !== activeRankB) return activeRankA - activeRankB;
     return compareWithinActiveGroup(a, b, sortKey, labelFn);
   });
+}
+
+/**
+ * Returns `true` for a podcast feed with at least one episode where every episode has been
+ * played (`consumed_count >= entry_count`) and none remain unread.
+ */
+export function isFinishedPodcast(
+  feed: Pick<Feed, 'feed_type' | 'entry_count' | 'consumed_count' | 'unread_count'>,
+): boolean {
+  return (
+    feed.feed_type === 'podcast' &&
+    feed.entry_count > 0 &&
+    feed.consumed_count >= feed.entry_count &&
+    feed.unread_count === 0
+  );
+}
+
+/**
+ * Returns `true` for an active (non-paused) finished podcast feed.
+ * Paused feeds belong exclusively to the Paused bucket and are never double-counted as Finished.
+ */
+export function isActiveFinishedPodcast(
+  feed: Pick<Feed, 'feed_type' | 'is_active' | 'entry_count' | 'consumed_count' | 'unread_count'>,
+): boolean {
+  return feed.is_active && isFinishedPodcast(feed);
+}
+
+export interface FeedStatusCounts {
+  finishedCount: number;
+  activeCount: number;
+  pausedCount: number;
+  errorCount: number;
+  visibleAllCount: number;
+}
+
+/**
+ * Summarizes disjoint feed status counts for the Feeds directory:
+ * - `activeCount`: active feeds that are not finished podcasts
+ * - `finishedCount`: active finished podcasts (hidden from default All/Active views)
+ * - `pausedCount`: inactive feeds (never double-counted as finished)
+ * - `errorCount`: active feeds with a poll error (includes failing finished podcasts)
+ * - `visibleAllCount`: `activeCount + pausedCount` (matches the default `'all'` filter)
+ */
+export function summarizeFeedCounts(
+  feeds: readonly Pick<
+    Feed,
+    'feed_type' | 'is_active' | 'last_error' | 'entry_count' | 'consumed_count' | 'unread_count'
+  >[],
+): FeedStatusCounts {
+  let finishedCount = 0;
+  let activeCount = 0;
+  let pausedCount = 0;
+  let errorCount = 0;
+  for (const feed of feeds) {
+    if (!feed.is_active) {
+      pausedCount += 1;
+      continue;
+    }
+    if (feed.last_error) {
+      errorCount += 1;
+    }
+    if (isFinishedPodcast(feed)) {
+      finishedCount += 1;
+    } else {
+      activeCount += 1;
+    }
+  }
+  return {
+    finishedCount,
+    activeCount,
+    pausedCount,
+    errorCount,
+    visibleAllCount: activeCount + pausedCount,
+  };
+}
+
+export function matchesFeedStatusFilter(
+  feed: Pick<
+    Feed,
+    'feed_type' | 'is_active' | 'last_error' | 'entry_count' | 'consumed_count' | 'unread_count'
+  >,
+  statusFilter: FeedStatusFilter,
+): boolean {
+  switch (statusFilter) {
+    case 'all':
+      return !isActiveFinishedPodcast(feed);
+    case 'active':
+      return feed.is_active && !isFinishedPodcast(feed);
+    case 'errors':
+      return feed.is_active && Boolean(feed.last_error);
+    case 'paused':
+      return !feed.is_active;
+    case 'finished':
+      return isActiveFinishedPodcast(feed);
+  }
+}
+
+export function countHiddenFinishedPodcasts(
+  feeds: readonly Feed[],
+  opts: {
+    statusFilter: FeedStatusFilter;
+    kindFilter: FeedKindFilter;
+    searchQuery: string;
+    labelFn: (feed: Feed) => string;
+  },
+): number {
+  if (opts.statusFilter !== 'all' && opts.statusFilter !== 'active') return 0;
+  let count = 0;
+  for (const feed of feeds) {
+    if (!isActiveFinishedPodcast(feed)) continue;
+    if (opts.kindFilter !== 'all' && feed.feed_type !== opts.kindFilter) continue;
+    if (!matchesFeedFilter(feed, opts.searchQuery, opts.labelFn(feed))) continue;
+    count += 1;
+  }
+  return count;
+}
+
+/**
+ * Resolves the `kindFilter` when switching into the `'finished'` status view:
+ * preserves `'all'` and `'podcast'`, while resetting incompatible non-podcast kinds
+ * (`'rss'`, `'youtube'`, `'arxiv'`) back to `'all'` so finished podcasts are visible.
+ */
+export function resolveViewFinishedKindFilter(kindFilter: FeedKindFilter): {
+  kindFilter: FeedKindFilter;
+  resetKind: boolean;
+} {
+  const resetKind = kindFilter !== 'all' && kindFilter !== 'podcast';
+  return {
+    kindFilter: resetKind ? 'all' : kindFilter,
+    resetKind,
+  };
+}
+
+function formatHiddenFinishedCount(count: number): string {
+  return count === 1 ? '1 finished podcast is hidden.' : `${count} finished podcasts are hidden.`;
+}
+
+export function resolveFeedsEmptyMessage(opts: {
+  statusFilter: FeedStatusFilter;
+  kindFilter: FeedKindFilter;
+  searchQuery: string;
+  hiddenFinishedCount: number;
+  pausedCount: number;
+}): string {
+  const trimmedQuery = opts.searchQuery.trim();
+  if (opts.hiddenFinishedCount > 0) {
+    if (trimmedQuery) {
+      const scope = opts.statusFilter === 'all' ? 'visible' : 'active';
+      const verb = opts.hiddenFinishedCount === 1 ? 'podcast matches' : 'podcasts match';
+      return `No ${scope} feeds matched “${trimmedQuery}”. ${opts.hiddenFinishedCount} finished ${verb}.`;
+    }
+    if (opts.kindFilter === 'podcast') {
+      return `No ongoing podcasts. ${formatHiddenFinishedCount(opts.hiddenFinishedCount)}`;
+    }
+    if (opts.statusFilter === 'all' && opts.pausedCount === 0) {
+      return opts.hiddenFinishedCount === 1
+        ? 'Your subscribed podcast is finished.'
+        : `All ${opts.hiddenFinishedCount} subscribed podcasts are finished.`;
+    }
+    return `No ongoing feeds. ${formatHiddenFinishedCount(opts.hiddenFinishedCount)}`;
+  }
+  if (opts.statusFilter === 'finished') {
+    const hasRestrictingFilter =
+      (opts.kindFilter !== 'all' && opts.kindFilter !== 'podcast') || trimmedQuery.length > 0;
+    return hasRestrictingFilter
+      ? 'No finished podcasts match the current filters.'
+      : 'No finished podcasts yet.';
+  }
+  return 'No feeds match the current filters.';
 }
 
 /**

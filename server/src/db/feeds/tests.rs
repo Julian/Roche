@@ -3074,3 +3074,252 @@ async fn test_poll_batch_podcast_auto_upgrade_bookkeeping_and_pre_poll_edit_guar
         "non-upgraded RSS feed must clamp pre-stamped Audio back to URL-derived Article"
     );
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_finished_podcast_stats_lifecycle_and_feeds_cache_invalidation() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let pod_url = Url::parse("https://series.example.com/podcast.xml").unwrap();
+    let yt_url =
+        Url::parse("https://www.youtube.com/feeds/videos.xml?channel_id=UCFIN123").unwrap();
+    let pod = db
+        .feeds()
+        .create(FeedType::Podcast, &pod_url, Some("History Miniseries"), None)
+        .await
+        .unwrap();
+    let yt = db
+        .feeds()
+        .create(FeedType::Youtube, &yt_url, Some("History Companion"), None)
+        .await
+        .unwrap();
+
+    let is_finished = |f: &super::Feed| {
+        f.feed_type == FeedType::Podcast
+            && f.entry_count > 0
+            && f.consumed_count >= f.entry_count
+            && f.unread_count == 0
+    };
+
+    let fetch_pod =
+        || async { db.feeds().list().await.unwrap().into_iter().find(|f| f.id == pod.id).unwrap() };
+
+    let mk_ep = |title: &str, slug: &str, guid: &str| PollItemCandidate {
+        title: title.to_owned(),
+        url: Url::parse(&format!("https://series.example.com/ep/{slug}")).unwrap(),
+        guid: Some(guid.to_owned()),
+        creators: vec!["Host".to_owned()],
+        published_at: None,
+        summary: title.to_owned(),
+        content_html: None,
+        thumbnail_url: None,
+        audio_url: Some(format!("https://cdn.series.example.com/{slug}.mp3")),
+        video_url: None,
+        duration: Some(1800),
+        podcast_meta: None,
+        content_type: ContentType::Audio,
+        has_shared_url: false,
+    };
+
+    // 0. Fresh podcast with 0 entries is NOT finished.
+    let initial = fetch_pod().await;
+    assert_eq!((initial.entry_count, initial.consumed_count, initial.unread_count), (0, 0, 0));
+    assert!(!is_finished(&initial));
+
+    // 1. Poll 2 episodes -> unread=2, not finished.
+    let inserted = db
+        .feeds()
+        .record_poll_batch(
+            &pod.id,
+            &PollBatch {
+                title: Some("History Miniseries".to_owned()),
+                items: vec![
+                    mk_ep("Episode 1", "ep1", "guid-1"),
+                    mk_ep("Episode 2", "ep2", "guid-2"),
+                ],
+                ..PollBatch::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(inserted.len(), 2);
+    let ep1_id = inserted[0].0.clone();
+    let ep2_id = inserted[1].0.clone();
+
+    let after_poll = fetch_pod().await;
+    assert_eq!(
+        (after_poll.entry_count, after_poll.consumed_count, after_poll.unread_count),
+        (2, 0, 2)
+    );
+    assert!(!is_finished(&after_poll));
+
+    // 2. Finish both episodes -> feeds_all_cache invalidates and podcast is finished,
+    //    while STILL remaining active for cooperative polling!
+    db.items().finish_reader_item(&ep1_id, None).await.unwrap();
+    db.items().finish_reader_item(&ep2_id, None).await.unwrap();
+
+    let finished = fetch_pod().await;
+    assert_eq!((finished.entry_count, finished.consumed_count, finished.unread_count), (2, 2, 0));
+    assert!(finished.is_active);
+    assert!(is_finished(&finished));
+    let active_for_poll = db.feeds().get_active_for_cooperative_polling().await.unwrap();
+    assert!(
+        active_for_poll.iter().any(|f| f.id == pod.id),
+        "finished podcasts must remain active for cooperative polling"
+    );
+
+    // 3. New episode polled -> feeds_all_cache invalidates and podcast reappears!
+    let ep3_ins = db
+        .feeds()
+        .record_poll_batch(
+            &pod.id,
+            &PollBatch {
+                title: Some("History Miniseries".to_owned()),
+                items: vec![mk_ep("Episode 3", "ep3", "guid-3")],
+                ..PollBatch::default()
+            },
+        )
+        .await
+        .unwrap();
+    let ep3_id = ep3_ins[0].0.clone();
+
+    let reappeared = fetch_pod().await;
+    assert_eq!(
+        (reappeared.entry_count, reappeared.consumed_count, reappeared.unread_count),
+        (3, 2, 1)
+    );
+    assert!(!is_finished(&reappeared));
+
+    // 4. Finish Episode 3 -> finished again; then unfinish -> reappears!
+    db.items().finish_reader_item(&ep3_id, None).await.unwrap();
+    let finished_again = fetch_pod().await;
+    assert_eq!(
+        (finished_again.entry_count, finished_again.consumed_count, finished_again.unread_count),
+        (3, 3, 0)
+    );
+    assert!(is_finished(&finished_again));
+
+    assert!(db.items().unfinish_reader_item(&ep3_id).await.unwrap());
+    let unfinished = fetch_pod().await;
+    assert_eq!(
+        (unfinished.entry_count, unfinished.consumed_count, unfinished.unread_count),
+        (3, 2, 1)
+    );
+    assert!(!is_finished(&unfinished));
+
+    // Finish Episode 3 again so we can test rebroadcasts, simulcasts, and dismiss.
+    db.items().finish_reader_item(&ep3_id, None).await.unwrap();
+    assert!(is_finished(&fetch_pod().await));
+
+    // 5. Un-updated rebroadcast (has_updates = false) of ep1 -> stays finished!
+    let ep1_reb_ins = db
+        .feeds()
+        .record_poll_batch(
+            &pod.id,
+            &PollBatch {
+                title: Some("History Miniseries".to_owned()),
+                items: vec![mk_ep("Episode 1 (Encore)", "ep1-encore", "guid-1-reb")],
+                ..PollBatch::default()
+            },
+        )
+        .await
+        .unwrap();
+    let ep1_reb_id = ep1_reb_ins[0].0.clone();
+    db.rebroadcast().link_entries_manual(&ep1_id, &ep1_reb_id, false).await.unwrap();
+
+    let after_plain_reb = fetch_pod().await;
+    assert_eq!(
+        (after_plain_reb.entry_count, after_plain_reb.consumed_count, after_plain_reb.unread_count),
+        (4, 4, 0)
+    );
+    assert!(is_finished(&after_plain_reb));
+
+    // 6. Updated rebroadcast (has_updates = true) of ep2 -> reappears!
+    let ep2_upd_ins = db
+        .feeds()
+        .record_poll_batch(
+            &pod.id,
+            &PollBatch {
+                title: Some("History Miniseries".to_owned()),
+                items: vec![mk_ep("Episode 2 (Updated Edition)", "ep2-updated", "guid-2-upd")],
+                ..PollBatch::default()
+            },
+        )
+        .await
+        .unwrap();
+    let ep2_upd_id = ep2_upd_ins[0].0.clone();
+    db.rebroadcast().link_entries_manual(&ep2_id, &ep2_upd_id, true).await.unwrap();
+
+    let after_upd_reb = fetch_pod().await;
+    assert_eq!(
+        (after_upd_reb.entry_count, after_upd_reb.consumed_count, after_upd_reb.unread_count),
+        (5, 4, 1)
+    );
+    assert!(!is_finished(&after_upd_reb));
+
+    // Consume updated rebroadcast -> finished again.
+    db.items().finish_reader_item(&ep2_upd_id, None).await.unwrap();
+    assert!(is_finished(&fetch_pod().await));
+
+    // 7. Simulcast episode consumed on companion YouTube feed -> stays finished!
+    let ep4_ins = db
+        .feeds()
+        .record_poll_batch(
+            &pod.id,
+            &PollBatch {
+                title: Some("History Miniseries".to_owned()),
+                items: vec![mk_ep("Episode 4", "ep4", "guid-4")],
+                ..PollBatch::default()
+            },
+        )
+        .await
+        .unwrap();
+    let ep4_id = ep4_ins[0].0.clone();
+    let yt4 = db
+        .items()
+        .create(&NewItem {
+            feed_id: Some(&yt.id),
+            title: "Episode 4 (Video)",
+            url: &Url::parse("https://www.youtube.com/watch?v=finpod00004").unwrap(),
+            author: None,
+            published_at: None,
+            summary: None,
+            content_type: ContentType::Video,
+        })
+        .await
+        .unwrap();
+    db.items().finish_reader_item(&yt4.id, None).await.unwrap();
+    db.simulcast()
+        .link_entries(&ep4_id, &yt4.id, roche_core::simulcast::EntryLinkOrigin::Manual, None)
+        .await
+        .unwrap();
+
+    let after_simulcast = fetch_pod().await;
+    assert_eq!(
+        (after_simulcast.entry_count, after_simulcast.consumed_count, after_simulcast.unread_count),
+        (6, 6, 0)
+    );
+    assert!(is_finished(&after_simulcast));
+
+    // 8. Dismissed-only episode (not played) -> NOT finished!
+    let ep5_ins = db
+        .feeds()
+        .record_poll_batch(
+            &pod.id,
+            &PollBatch {
+                title: Some("History Miniseries".to_owned()),
+                items: vec![mk_ep("Episode 5 (Trailer)", "ep5", "guid-5")],
+                ..PollBatch::default()
+            },
+        )
+        .await
+        .unwrap();
+    let ep5_id = ep5_ins[0].0.clone();
+    assert!(db.items().dismiss(&ep5_id).await.unwrap());
+
+    let after_dismiss = fetch_pod().await;
+    assert_eq!(
+        (after_dismiss.entry_count, after_dismiss.consumed_count, after_dismiss.unread_count),
+        (7, 6, 0)
+    );
+    assert!(!is_finished(&after_dismiss));
+}

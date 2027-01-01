@@ -5,6 +5,7 @@
 <script lang="ts">
   import type { Feed } from '../lib/api/types';
   import type { FeedEditDraft } from '../lib/utils/unsavedChanges';
+  import { isActiveFinishedPodcast } from '../lib/utils/feedSort';
   import { extractDisplayHost, feedTypeLabel, formatRelativeAge } from '../lib/utils/format';
   import { MAX_FEED_POLL_INTERVAL, MIN_FEED_POLL_INTERVAL } from '../lib/utils/feedSubscribe';
   import { feedInboxHref } from '../lib/utils/searchFeeds';
@@ -59,6 +60,8 @@
       <span class="badge">{feedTypeLabel(feed.feed_type)}</span>
       {#if !feed.is_active}
         <span class="badge badge-dismissed">Paused</span>
+      {:else if isActiveFinishedPodcast(feed)}
+        <span class="badge badge-finished">Finished</span>
       {/if}
       {#if feed.unread_count > 0}
         <span class="list-count-badge">{feed.unread_count} new</span>

@@ -9,10 +9,12 @@ import type {
   Item,
   RankedEntryRow,
 } from '../lib/api/types';
+import { createFeedEditDraft } from '../lib/utils/unsavedChanges';
 import BoardsVisualGrid from './boards/BoardsVisualGrid.svelte';
 import BoardStoryRow from './boards/BoardStoryRow.svelte';
 import CatalogVisualGrid from './CatalogVisualGrid.svelte';
 import DiaryVisualGrid from './DiaryVisualGrid.svelte';
+import FeedEditForm from './FeedEditForm.svelte';
 import FeedsVisualGrid from './FeedsVisualGrid.svelte';
 import HomeQueueRow from './HomeQueueRow.svelte';
 import ItemRow from './ItemRow.svelte';
@@ -612,6 +614,85 @@ describe('Refactored visual-grid components preserve DOM contracts in Grid & Gal
     expect(wall.body).toContain('feed-gallery-unread');
     expect(wall.body).toContain('feed-gallery-settings-btn');
     expect(wall.body).not.toContain('visual-gallery-actions');
+  });
+
+  it('FeedsVisualGrid and FeedEditForm render Finished indicators for active finished podcasts only', () => {
+    const finishedPod = makeFeed({
+      id: 'pod-fin-1',
+      title: 'Revolutions',
+      is_active: true,
+      last_error: null,
+      entry_count: 12,
+      consumed_count: 12,
+      unread_count: 0,
+    });
+    const pausedFinishedPod = makeFeed({
+      id: 'pod-paused-fin-1',
+      title: 'Paused Series',
+      is_active: false,
+      last_error: null,
+      entry_count: 12,
+      consumed_count: 12,
+      unread_count: 0,
+    });
+    const commonProps = {
+      displayLabel: (f: Feed) => f.title ?? f.url,
+      onOpenEdit: () => {},
+    };
+
+    const gridFinished = render(FeedsVisualGrid, {
+      props: { ...commonProps, feeds: [finishedPod], showLabels: true },
+    });
+    expect(gridFinished.body).toContain('badge badge-finished');
+    expect(gridFinished.body).toContain('Finished');
+
+    const wallFinished = render(FeedsVisualGrid, {
+      props: { ...commonProps, feeds: [finishedPod], showLabels: false },
+    });
+    expect(wallFinished.body).toContain(
+      'aria-label="Revolutions — Podcast — Finished — 12 consumed · 12 entries"',
+    );
+    expect(wallFinished.body).toContain('feed-gallery-finished');
+    expect(wallFinished.body).toContain('· Finished');
+
+    const wallPausedFinished = render(FeedsVisualGrid, {
+      props: { ...commonProps, feeds: [pausedFinishedPod], showLabels: false },
+    });
+    expect(wallPausedFinished.body).toContain('feed-gallery-paused');
+    expect(wallPausedFinished.body).not.toContain('feed-gallery-finished');
+    expect(wallPausedFinished.body).not.toContain('· Finished');
+
+    const modalFinished = render(FeedEditForm, {
+      props: {
+        feed: finishedPod,
+        draft: createFeedEditDraft(finishedPod),
+        title: 'Revolutions',
+        idPrefix: 'modal-fin',
+        busy: false,
+        backfilling: false,
+        showQuickActions: true,
+        onSubmit: () => {},
+        onCopyUrl: () => {},
+      },
+    });
+    expect(modalFinished.body).toContain('badge badge-finished');
+    expect(modalFinished.body).not.toContain('badge-dismissed');
+
+    const modalPausedFinished = render(FeedEditForm, {
+      props: {
+        feed: pausedFinishedPod,
+        draft: createFeedEditDraft(pausedFinishedPod),
+        title: 'Paused Series',
+        idPrefix: 'modal-paused-fin',
+        busy: false,
+        backfilling: false,
+        showQuickActions: true,
+        onSubmit: () => {},
+        onCopyUrl: () => {},
+      },
+    });
+    expect(modalPausedFinished.body).toContain('badge-dismissed');
+    expect(modalPausedFinished.body).not.toContain('badge-finished');
   });
 
   it('RowActionMenu, ItemRow, StreamCard, BoardStoryRow & BoardsVisualGrid render consistent ⋯ menus across variants', () => {

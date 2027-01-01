@@ -43,6 +43,7 @@ class SavedNavigationBundleTest {
                         statusFilter = FeedStatusFilter.ERRORS,
                         typeFilter = FeedTypeFilter.PODCAST,
                         showArchived = true,
+                        showFinished = true,
                         searchQuery = "oxide",
                     ),
                 searchQuery = "navigation3",
@@ -102,6 +103,36 @@ class SavedNavigationBundleTest {
         assertEquals(
             listOf(RocheNavKey.Tab(AppTab.HOME), RocheNavKey.Tab(AppTab.FEEDS)),
             decoded.resolveInitialBackStack(),
+        )
+    }
+
+    @Test
+    fun savedNavigationUiStateDefaultsMissingShowFinishedFromLegacyBundle() {
+        val original =
+            SavedNavigationUiState(
+                backStack = listOf(RocheNavKey.Tab(AppTab.FEEDS)),
+                feedsFilter =
+                    FeedsFilterState(
+                        statusFilter = FeedStatusFilter.ALL,
+                        typeFilter = FeedTypeFilter.PODCAST,
+                        showArchived = true,
+                        showFinished = true,
+                        searchQuery = "history",
+                    ),
+            )
+        val legacyBundle = encodeToSavedState(SavedNavigationUiState.serializer(), original)
+        legacyBundle.getBundle("feedsFilter")?.remove("showFinished")
+
+        val decoded = decodeFromSavedState(SavedNavigationUiState.serializer(), legacyBundle)
+        assertEquals(
+            FeedsFilterState(
+                statusFilter = FeedStatusFilter.ALL,
+                typeFilter = FeedTypeFilter.PODCAST,
+                showArchived = true,
+                showFinished = false,
+                searchQuery = "history",
+            ),
+            decoded.feedsFilter,
         )
     }
 }

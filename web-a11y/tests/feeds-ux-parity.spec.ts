@@ -627,5 +627,215 @@ describeRocheA11y(
         await releaseChapterArtMock();
       }
     });
+
+    test('Finished podcasts are hidden by default, accessible via Finished filter & health card, and reappear on new episode (light & dark)', async ({
+      page,
+    }) => {
+      await ctx.authenticatePage(page);
+      const { baseUrl, serverBin, dataDir } = ctx.server;
+      const token = await pairSyncToken(serverBin, dataDir, baseUrl, 'a11y-finished-pod-seeder');
+
+      const nowIso = new Date().toISOString();
+      const hlcMs = String(Date.now()).padStart(15, '0');
+      const podFeedId = 'a11y-finished-pod-feed';
+      const ep1Id = 'a11y-finished-pod-ep-1';
+
+      await pushPeerSync(baseUrl, token, {
+        peer_id: 'a11y-finished-pod-seeder',
+        entries: [
+          makeFeedSyncEntry({
+            id: podFeedId,
+            kind: 'podcast',
+            sourceType: 'podcast',
+            title: 'Finished History Series',
+            url: 'https://finished-series.example/feed.xml',
+            createdAt: nowIso,
+            hlc: `${hlcMs}-0001-finpod`,
+          }),
+          {
+            id: ep1Id,
+            kind: 'podcast_episode',
+            title: 'Finale Episode',
+            url: 'https://finished-series.example/ep/1',
+            summary: 'The final chapter.',
+            published_at: nowIso,
+            created_at: nowIso,
+            updated_at: nowIso,
+            hlc: `${hlcMs}-0002-finpod`,
+            content: {
+              content_type: 'audio',
+              audio_url: 'https://cdn.finished-series.example/ep1.mp3',
+              duration: 1800,
+            },
+            state: {
+              inbox_state: 'dismissed',
+              progress: 1.0,
+              read_at: nowIso,
+              interaction_updated_at: nowIso,
+              hlc: `${hlcMs}-0002-finpod`,
+            },
+          },
+        ],
+        collection_entries: [
+          {
+            collection_id: podFeedId,
+            entry_id: ep1Id,
+            added_at: nowIso,
+            hlc: `${hlcMs}-0003-finpod`,
+          },
+        ],
+        consumption_log: [
+          {
+            id: 'a11y-finished-pod-log-1',
+            entry_id: ep1Id,
+            ts: nowIso,
+            status: 'consumed',
+            created_at: nowIso,
+            hlc: `${hlcMs}-0004-finpod`,
+          },
+        ],
+      });
+
+      await gotoAndAssertOk(page, baseUrl, '/feeds', '/feeds');
+      await expect(page.locator('.feed-card', { hasText: 'Editorial Essays' })).toBeVisible();
+      await expect(page.locator('.feed-card', { hasText: 'Finished History Series' })).toHaveCount(
+        0,
+      );
+
+      const finishedPill = page.locator('[aria-label="Feed status filter"] button', {
+        hasText: /^Finished \(1\)$/,
+      });
+      await expect(finishedPill).toBeVisible();
+      await expect(page.locator('.health-stats.has-finished')).toBeVisible();
+      await expect(
+        page.locator('.health-stats.has-finished .health-stat', { hasText: 'Finished' }),
+      ).toContainText('1');
+
+      // Switching to Finished while an incompatible non-podcast kind (RSS) is active resets kind to All
+      const kindSelect = page.locator('#roche-feeds-kind');
+      await kindSelect.selectOption('rss');
+      await expect(kindSelect).toHaveValue('rss');
+      await finishedPill.click();
+      await expect(page).toHaveURL(/status=finished/);
+      expect(new URL(page.url()).searchParams.get('kind')).toBeNull();
+      await expect(kindSelect).toHaveValue('all');
+      await expect(
+        page.locator('.feed-card', { hasText: 'Finished History Series' }),
+      ).toBeVisible();
+
+      // Return to default All view to verify search hint & empty-state CTA
+      await page
+        .locator('[aria-label="Feed status filter"] button', { hasText: /^All \(/ })
+        .click();
+
+      // Non-empty search hint appears when query matches both ongoing and hidden finished podcast
+      const searchInput = page.locator('#roche-feeds-search');
+      await searchInput.fill('e');
+      await expect(page.locator('.feeds-hidden-finished-hint')).toBeVisible();
+      await expect(page.locator('.feeds-hidden-finished-hint')).toContainText(
+        '1 finished podcast also matches',
+      );
+
+      // Search matching only the hidden finished podcast shows tailored empty state + View finished CTA
+      await searchInput.fill('History');
+      await expect(page.locator('.empty-filter')).toContainText('No visible feeds matched');
+      await expect(page.locator('.empty-filter')).toContainText('1 finished podcast matches');
+      await page.locator('.empty-filter button', { hasText: 'View finished (1)' }).click();
+      await expect(page).toHaveURL(/status=finished/);
+      const finishedCard = page.locator('.feed-card', { hasText: 'Finished History Series' });
+      await expect(finishedCard).toBeVisible();
+      await expect(finishedCard.locator('.badge-finished')).toHaveText('Finished');
+
+      await searchInput.fill('');
+      await assertNoHorizontalOverflow(page, '/feeds?status=finished (list light)');
+      await assertAccessible(page, '/feeds?status=finished (list light)');
+      await withDarkTheme(page, async () => {
+        await assertNoHorizontalOverflow(page, '/feeds?status=finished (list dark)');
+        await assertAccessible(page, '/feeds?status=finished (list dark)');
+      });
+
+      // Visual Grid, Gallery wall (labels=off) & Edit Modal show Finished indicators cleanly
+      await page.locator('[aria-label="Feeds view mode"] [data-view-option="grid"]').click();
+      await expect(page.locator('li.feed-tile .badge-finished')).toHaveText('Finished');
+      await assertNoHorizontalOverflow(page, '/feeds?status=finished (grid light)');
+      await assertAccessible(page, '/feeds?status=finished (grid light)');
+
+      await page.locator('[data-grid-labels-toggle="on"]').click();
+      await expect(page.locator('li.feed-tile .feed-gallery-finished')).toHaveText('Finished');
+      await assertNoHorizontalOverflow(page, '/feeds?status=finished (gallery light)');
+      await assertAccessible(page, '/feeds?status=finished (gallery light)');
+      await withDarkTheme(page, async () => {
+        await assertNoHorizontalOverflow(page, '/feeds?status=finished (gallery dark)');
+        await assertAccessible(page, '/feeds?status=finished (gallery dark)');
+      });
+      await page.locator('[data-grid-labels-toggle="off"]').click();
+
+      await page.locator('li.feed-tile .feed-tile-settings-btn').click();
+      const editDialog = page.locator('#roche-feed-edit-dialog');
+      await expect(editDialog).toBeVisible();
+      await expect(editDialog.locator('.feed-modal-summary .badge-finished')).toHaveText(
+        'Finished',
+      );
+      await editDialog.locator('.js-modal-close').click();
+      await page.locator('[aria-label="Feeds view mode"] [data-view-option="list"]').click();
+
+      // Look up the server's canonical deterministic feed ID assigned during peer sync
+      const feedsLookupRes = await fetch(`${baseUrl}/api/v1/feeds`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(feedsLookupRes.status).toBe(200);
+      const { feeds: syncedFeeds } = (await feedsLookupRes.json()) as {
+        feeds: Array<{ id: string; title: string | null }>;
+      };
+      const resolvedPodFeedId =
+        syncedFeeds.find((f) => f.title === 'Finished History Series')?.id ?? '';
+      expect(resolvedPodFeedId).toBeTruthy();
+
+      // New episode arrives -> podcast immediately reappears in default All view and is no longer finished
+      const ep2Id = 'a11y-finished-pod-ep-2';
+      const nextHlcMs = String(Date.now() + 1000).padStart(15, '0');
+      await pushPeerSync(baseUrl, token, {
+        peer_id: 'a11y-finished-pod-seeder',
+        entries: [
+          {
+            id: ep2Id,
+            kind: 'podcast_episode',
+            title: 'Bonus Return Episode',
+            url: 'https://finished-series.example/ep/2',
+            summary: 'A surprise new release.',
+            published_at: nowIso,
+            created_at: nowIso,
+            updated_at: nowIso,
+            hlc: `${nextHlcMs}-0001-finpod`,
+            content: {
+              content_type: 'audio',
+              audio_url: 'https://cdn.finished-series.example/ep2.mp3',
+              duration: 1200,
+            },
+            state: {
+              inbox_state: 'unread',
+              progress: 0.0,
+              interaction_updated_at: nowIso,
+              hlc: `${nextHlcMs}-0001-finpod`,
+            },
+          },
+        ],
+        collection_entries: [
+          {
+            collection_id: resolvedPodFeedId,
+            entry_id: ep2Id,
+            added_at: nowIso,
+            hlc: `${nextHlcMs}-0002-finpod`,
+          },
+        ],
+      });
+
+      await gotoAndAssertOk(page, baseUrl, '/feeds', '/feeds');
+      const reappearedCard = page.locator('.feed-card', { hasText: 'Finished History Series' });
+      await expect(reappearedCard).toBeVisible();
+      await expect(reappearedCard.locator('.badge-finished')).toHaveCount(0);
+      await expect(reappearedCard.locator('.list-count-badge')).toContainText('1 new');
+      await expect(finishedPill).toHaveCount(0);
+    });
   },
 );

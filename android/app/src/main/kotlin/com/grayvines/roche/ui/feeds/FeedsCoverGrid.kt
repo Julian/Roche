@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -72,6 +73,7 @@ import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
 
 private const val ARCHIVED_TILE_ALPHA = 0.78f
 private const val FEED_TILE_LONG_CLICK_LABEL = "More feed actions"
+private const val LABEL_FINISHED = "Finished"
 
 @Composable
 internal fun SubscribedFeedsCoverGrid(
@@ -80,9 +82,11 @@ internal fun SubscribedFeedsCoverGrid(
     config: ViewModeConfig,
     gridState: LazyGridState,
     onAction: (MainAction) -> Unit,
+    hiddenFinishedMatchCount: Int = 0,
+    showSearchFinishedHint: Boolean = false,
+    onShowFinished: () -> Unit = {},
 ) {
-    val activeRows = remember(feeds) { feeds.filter { !it.isArchived } }
-    val archivedRows = remember(feeds) { feeds.filter { it.isArchived } }
+    val sections = remember(feeds) { partitionFeedSections(feeds) }
     val isCoverWall = config.isCoverWall
 
     RocheCoverLazyGrid(
@@ -94,36 +98,98 @@ internal fun SubscribedFeedsCoverGrid(
         testTag = if (isCoverWall) "feeds_gallery_grid" else "feeds_cover_grid",
     ) {
         feedCoverGridItems(
-            feeds = activeRows,
+            feeds = sections.ongoing,
             refreshingFeedIds = refreshingFeedIds,
             isCoverWall = isCoverWall,
             isArchivedSection = false,
             onAction = onAction,
         )
-        if (archivedRows.isNotEmpty()) {
-            item(key = "archived_feeds_grid_header", span = { GridItemSpan(maxLineSpan) }) {
-                val headerHorizontalPadding =
-                    if (isCoverWall) {
-                        GALLERY_SECTION_H_PADDING
-                    } else {
-                        LocalGridTileMetrics.current.fullWidthChromeExtraPadding
-                    }
-                GalleryEditorialSectionHeader(
-                    label = "Paused Feeds",
-                    count = archivedRows.size,
-                    isFirst = activeRows.isEmpty(),
-                    horizontalPadding = headerHorizontalPadding,
-                    modifier = Modifier.testTag("archived_feeds_section_header"),
-                )
+        feedCoverGridTitledSection(
+            key = "finished_podcasts_grid_header",
+            label = "Finished Podcasts",
+            testTag = "finished_podcasts_section_header",
+            feeds = sections.finished,
+            isFirst = sections.ongoing.isEmpty(),
+            refreshingFeedIds = refreshingFeedIds,
+            isCoverWall = isCoverWall,
+            isArchivedSection = false,
+            onAction = onAction,
+        )
+        feedCoverGridTitledSection(
+            key = "archived_feeds_grid_header",
+            label = "Paused Feeds",
+            testTag = "archived_feeds_section_header",
+            feeds = sections.archived,
+            isFirst = sections.ongoing.isEmpty() && sections.finished.isEmpty(),
+            refreshingFeedIds = refreshingFeedIds,
+            isCoverWall = isCoverWall,
+            isArchivedSection = true,
+            onAction = onAction,
+        )
+        feedCoverGridSearchFinishedHint(
+            showHint = showSearchFinishedHint && hiddenFinishedMatchCount > 0,
+            hiddenCount = hiddenFinishedMatchCount,
+            isCoverWall = isCoverWall,
+            onShowFinished = onShowFinished,
+        )
+    }
+}
+
+private fun LazyGridScope.feedCoverGridTitledSection(
+    key: String,
+    label: String,
+    testTag: String,
+    feeds: List<FeedItem>,
+    isFirst: Boolean,
+    refreshingFeedIds: Set<String>,
+    isCoverWall: Boolean,
+    isArchivedSection: Boolean,
+    onAction: (MainAction) -> Unit,
+) {
+    if (feeds.isEmpty()) return
+    item(key = key, span = { GridItemSpan(maxLineSpan) }) {
+        val headerHorizontalPadding =
+            if (isCoverWall) {
+                GALLERY_SECTION_H_PADDING
+            } else {
+                LocalGridTileMetrics.current.fullWidthChromeExtraPadding
             }
-            feedCoverGridItems(
-                feeds = archivedRows,
-                refreshingFeedIds = refreshingFeedIds,
-                isCoverWall = isCoverWall,
-                isArchivedSection = true,
-                onAction = onAction,
-            )
-        }
+        GalleryEditorialSectionHeader(
+            label = label,
+            count = feeds.size,
+            isFirst = isFirst,
+            horizontalPadding = headerHorizontalPadding,
+            modifier = Modifier.testTag(testTag),
+        )
+    }
+    feedCoverGridItems(
+        feeds = feeds,
+        refreshingFeedIds = refreshingFeedIds,
+        isCoverWall = isCoverWall,
+        isArchivedSection = isArchivedSection,
+        onAction = onAction,
+    )
+}
+
+private fun LazyGridScope.feedCoverGridSearchFinishedHint(
+    showHint: Boolean,
+    hiddenCount: Int,
+    isCoverWall: Boolean,
+    onShowFinished: () -> Unit,
+) {
+    if (!showHint) return
+    item(key = "feeds_search_hidden_finished_hint", span = { GridItemSpan(maxLineSpan) }) {
+        val hintHorizontalPadding =
+            if (isCoverWall) {
+                GALLERY_SECTION_H_PADDING
+            } else {
+                LocalGridTileMetrics.current.fullWidthChromeExtraPadding
+            }
+        FeedsHiddenFinishedSearchHint(
+            hiddenCount = hiddenCount,
+            onShowFinished = onShowFinished,
+            modifier = Modifier.padding(horizontal = hintHorizontalPadding, vertical = 6.dp),
+        )
     }
 }
 
@@ -302,7 +368,11 @@ private fun FeedBookplateMetaLine(
 }
 
 internal fun buildFeedGridMetaText(feed: FeedItem, isArchived: Boolean): String = buildList {
-    if (isArchived) add("Paused")
+    if (isArchived) {
+        add("Paused")
+    } else if (feed.isFinishedPodcast) {
+        add(LABEL_FINISHED)
+    }
     if (feed.unreadCount > 0) add("${formatIntegerCount(feed.unreadCount)} new")
     val age =
         feed.latestEntryAt
@@ -628,34 +698,60 @@ private fun BoxScope.FeedGalleryStatusOverlays(
         )
     }
     if (showPausedBadge) {
-        if (isMicroWidth) {
-            CoverStatusDot(
-                color = colors.textMuted,
-                modifier = Modifier.align(Alignment.BottomStart),
-            )
-        } else {
-            Box(
-                modifier =
-                    Modifier.align(Alignment.BottomStart)
-                        .padding(5.dp)
-                        .clip(RocheShapes.Pill)
-                        .background(colors.surface.copy(alpha = 0.90f))
-                        .border(0.75.dp, colors.border, RocheShapes.Pill)
-                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                        .clearAndSetSemantics {}
-            ) {
-                Text(
-                    text = "Paused",
-                    color = colors.textSecondary,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 9.sp,
-                    maxLines = 1,
-                )
-            }
-        }
+        FeedGalleryBottomStartStatusBadge(
+            label = "Paused",
+            textColor = colors.textSecondary,
+            borderColor = colors.border,
+            dotColor = colors.textMuted,
+            isMicroWidth = isMicroWidth,
+            modifier = Modifier.align(Alignment.BottomStart),
+        )
+    } else if (feed.isFinishedPodcast) {
+        FeedGalleryBottomStartStatusBadge(
+            label = LABEL_FINISHED,
+            textColor = colors.accentVerdigris,
+            borderColor = colors.accentVerdigris.copy(alpha = 0.55f),
+            dotColor = colors.accentVerdigris,
+            isMicroWidth = isMicroWidth,
+            modifier = Modifier.align(Alignment.BottomStart),
+        )
     }
     if (isRefreshing) {
         FeedRefreshingSpinnerOverlay(modifier = Modifier.align(Alignment.BottomEnd))
+    }
+}
+
+@Composable
+private fun FeedGalleryBottomStartStatusBadge(
+    label: String,
+    textColor: Color,
+    borderColor: Color,
+    dotColor: Color,
+    isMicroWidth: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRocheColors.current
+    if (isMicroWidth) {
+        CoverStatusDot(color = dotColor, modifier = modifier)
+    } else {
+        Box(
+            modifier =
+                modifier
+                    .padding(5.dp)
+                    .clip(RocheShapes.Pill)
+                    .background(colors.surface.copy(alpha = 0.90f))
+                    .border(0.75.dp, borderColor, RocheShapes.Pill)
+                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                    .clearAndSetSemantics {}
+        ) {
+            Text(
+                text = label,
+                color = textColor,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 9.sp,
+                maxLines = 1,
+            )
+        }
     }
 }
 

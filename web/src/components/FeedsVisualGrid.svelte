@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Feed } from '../lib/api/types';
-  import { formatFeedStatsLabel } from '../lib/utils/feedSort';
+  import { formatFeedStatsLabel, isActiveFinishedPodcast } from '../lib/utils/feedSort';
   import { extractDisplayHost, feedTypeLabel, formatRelativeAge } from '../lib/utils/format';
   import { feedInboxHref } from '../lib/utils/searchFeeds';
   import {
@@ -47,8 +47,13 @@
     }
     if (!feed.is_active) {
       parts.push('Paused');
-    } else if (feed.last_error) {
-      parts.push('Feed error');
+    } else {
+      if (isActiveFinishedPodcast(feed)) {
+        parts.push('Finished');
+      }
+      if (feed.last_error) {
+        parts.push('Feed error');
+      }
     }
     if (statsLabel) {
       parts.push(statsLabel);
@@ -76,6 +81,7 @@
     {@const candidates = feedFavicons[feed.id] ?? []}
     {@const useCover = hasFeedCoverArt(feed)}
     {@const hasError = feed.is_active && Boolean(feed.last_error)}
+    {@const isFinished = isActiveFinishedPodcast(feed)}
     {@const unreadPillText = formatUnreadBadgeCount(feed.unread_count)}
 
     {#snippet editButton(variant: 'grid' | 'gallery')}
@@ -135,7 +141,9 @@
         {:else}
           <div
             class="feed-emblem-plate is-gallery-plate"
-            class:has-top-overlay={!feed.is_active || Boolean(unreadPillText) || hasError}
+            class:has-top-overlay={
+              !feed.is_active || isFinished || Boolean(unreadPillText) || hasError
+            }
             aria-hidden="true"
           >
             <span class="feed-emblem-kicker">{feedTypeLabel(feed.feed_type)}</span>
@@ -159,10 +167,15 @@
           {/if}
           {#if !feed.is_active}
             <span class="badge badge-dismissed">Paused</span>
-          {:else if hasError}
-            <span class="badge feed-tile-err-badge">Error</span>
-          {:else if feed.feed_type !== 'rss'}
-            <span class="badge">{feedTypeLabel(feed.feed_type)}</span>
+          {:else}
+            {#if hasError}
+              <span class="badge feed-tile-err-badge">Error</span>
+            {/if}
+            {#if isFinished}
+              <span class="badge badge-finished">Finished</span>
+            {:else if !hasError && feed.feed_type !== 'rss'}
+              <span class="badge">{feedTypeLabel(feed.feed_type)}</span>
+            {/if}
           {/if}
           {#if latestAge}
             <span class="text-ellipsis feed-tile-age">{latestAge}</span>
@@ -173,10 +186,12 @@
       {/snippet}
 
       {#snippet galleryExtra()}
-        {#if !feed.is_active || unreadPillText}
+        {#if !feed.is_active || isFinished || unreadPillText}
           <div class="feed-gallery-top-right" aria-hidden="true">
             {#if !feed.is_active}
               <span class="art-overlay-pill feed-gallery-paused">Paused</span>
+            {:else if isFinished}
+              <span class="art-overlay-pill feed-gallery-finished">Finished</span>
             {/if}
             {#if unreadPillText}
               <span class="art-overlay-pill feed-gallery-unread">
@@ -201,8 +216,13 @@
         <span>{feedTypeLabel(feed.feed_type)}</span>
         {#if !feed.is_active}
           <span>· Paused</span>
-        {:else if hasError}
-          <span class="scrim-error-text">· Error</span>
+        {:else}
+          {#if isFinished}
+            <span>· Finished</span>
+          {/if}
+          {#if hasError}
+            <span class="scrim-error-text">· Error</span>
+          {/if}
         {/if}
         {#if statsLabel}
           <span>· {statsLabel}</span>
@@ -383,6 +403,16 @@
     background: rgba(24, 20, 16, 0.96);
     color: #fbf7ed;
     border: 1px solid rgba(251, 247, 237, 0.24);
+    font-family: var(--serif);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    font-size: 0.62rem;
+  }
+
+  .feed-gallery-finished {
+    background: rgba(16, 48, 46, 0.94);
+    color: #d7f5f3;
+    border: 1px solid rgba(92, 192, 189, 0.48);
     font-family: var(--serif);
     text-transform: uppercase;
     letter-spacing: 0.06em;

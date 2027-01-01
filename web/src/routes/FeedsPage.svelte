@@ -27,12 +27,18 @@
     normalizeUrlInput,
   } from '../lib/utils/format';
   import {
+    countHiddenFinishedPodcasts,
     FEED_SORT_OPTIONS,
     formatFeedStatsLabel,
+    isFinishedPodcast,
+    matchesFeedStatusFilter,
+    resolveFeedsEmptyMessage,
     resolveInitialFeedSortKey,
+    resolveViewFinishedKindFilter,
     saveFeedSortKey,
     shouldEmitFeedSortQueryParam,
     sortFeeds,
+    summarizeFeedCounts,
     type FeedSortKey,
   } from '../lib/utils/feedSort';
   import { feedInboxHref } from '../lib/utils/searchFeeds';
@@ -47,6 +53,7 @@
     clampFeedPollInterval,
     computePostSubscribeFilterReset,
     resolveAutoSubscribeType,
+    type FeedStatusFilter,
     type SubscribeFeedTypeOption,
   } from '../lib/utils/feedSubscribe';
   import { formatOpmlImportMessage, opmlHasOutlineFeedUrls } from '../lib/utils/opmlImport';
@@ -89,9 +96,9 @@
   let loading = $derived(feedsFetch.loading);
   let errorMsg = $derived(feedsFetch.error);
 
-  function readStatusQuery(q: URLSearchParams): 'all' | 'active' | 'errors' | 'paused' {
+  function readStatusQuery(q: URLSearchParams): FeedStatusFilter {
     const st = q.get('status');
-    return st === 'active' || st === 'errors' || st === 'paused' ? st : 'all';
+    return st === 'active' || st === 'errors' || st === 'paused' || st === 'finished' ? st : 'all';
   }
 
   function readKindQuery(q: URLSearchParams): 'all' | FeedType {
@@ -100,9 +107,7 @@
   }
 
   // Filters and sort initialized synchronously from URL / persisted localStorage preference
-  let statusFilter = $state<'all' | 'active' | 'errors' | 'paused'>(
-    readStatusQuery(router.route.query),
-  );
+  let statusFilter = $state<FeedStatusFilter>(readStatusQuery(router.route.query));
   let kindFilter = $state<'all' | FeedType>(readKindQuery(router.route.query));
   let sortOrder = $state<FeedSortKey>(resolveInitialFeedSortKey(router.route.query.get('sort')));
   let searchQuery = $state(router.route.query.get('q') ?? '');
@@ -183,9 +188,12 @@
     );
   });
 
-  let activeCount = $derived(feeds.filter((f) => f.is_active).length);
-  let pausedCount = $derived(feeds.filter((f) => !f.is_active).length);
-  let errorCount = $derived(feeds.filter((f) => f.is_active && Boolean(f.last_error)).length);
+  let feedCounts = $derived(summarizeFeedCounts(feeds));
+  let finishedCount = $derived(feedCounts.finishedCount);
+  let activeCount = $derived(feedCounts.activeCount);
+  let pausedCount = $derived(feedCounts.pausedCount);
+  let errorCount = $derived(feedCounts.errorCount);
+  let visibleAllCount = $derived(feedCounts.visibleAllCount);
   let hasActiveFilters = $derived(
     statusFilter !== 'all' || kindFilter !== 'all' || searchQuery.trim().length > 0,
   );
@@ -197,20 +205,46 @@
     syncUrl({ resetViewForKind: true });
   }
 
+  function viewFinishedPodcasts(): void {
+    const resolved = resolveViewFinishedKindFilter(kindFilter);
+    if (resolved.resetKind) {
+      kindFilter = resolved.kindFilter;
+    }
+    statusFilter = 'finished';
+    syncUrl({ resetViewForKind: resolved.resetKind });
+  }
+
   function displayFeedLabel(f: Feed): string {
     return feedLabel(f, feedTitlePlain[f.id]);
   }
 
   let filteredFeeds = $derived.by(() => {
     return sortFeeds(feeds, sortOrder, displayFeedLabel).filter((f) => {
-      if (statusFilter === 'active' && !f.is_active) return false;
-      if (statusFilter === 'paused' && f.is_active) return false;
-      if (statusFilter === 'errors' && (!f.is_active || !f.last_error)) return false;
+      if (!matchesFeedStatusFilter(f, statusFilter)) return false;
       if (kindFilter !== 'all' && f.feed_type !== kindFilter) return false;
       if (!matchesFeedFilter(f, searchQuery, displayFeedLabel(f))) return false;
       return true;
     });
   });
+
+  let hiddenFinishedCount = $derived(
+    countHiddenFinishedPodcasts(feeds, {
+      statusFilter,
+      kindFilter,
+      searchQuery,
+      labelFn: displayFeedLabel,
+    }),
+  );
+
+  let emptyFilterMessage = $derived(
+    resolveFeedsEmptyMessage({
+      statusFilter,
+      kindFilter,
+      searchQuery,
+      hiddenFinishedCount,
+      pausedCount,
+    }),
+  );
 
   function syncUrl(opts?: { resetViewForKind?: boolean }): void {
     const sp = new URLSearchParams();
@@ -569,7 +603,9 @@
       toast.show(
         feed.is_active
           ? `Paused '${displayFeedLabel(feed)}'`
-          : `Resumed '${displayFeedLabel(feed)}'`,
+          : isFinishedPodcast(feed)
+            ? `Resumed '${displayFeedLabel(feed)}' (moved to Finished)`
+            : `Resumed '${displayFeedLabel(feed)}'`,
       );
       await loadFeeds({ preserveOpenDrafts: true });
     } catch (err) {
@@ -768,10 +804,13 @@
       <div class="pill-bar mt-0 mb-0" role="group" aria-label="Feed status filter">
         {#each
           [
-            { key: 'all', label: `All (${feeds.length})` },
-            { key: 'active', label: `Active (${activeCount})` },
-            { key: 'errors', label: `Errors (${errorCount})` },
-            { key: 'paused', label: `Paused (${pausedCount})` },
+            { key: 'all' as FeedStatusFilter, label: `All (${visibleAllCount})` },
+            { key: 'active' as FeedStatusFilter, label: `Active (${activeCount})` },
+            { key: 'errors' as FeedStatusFilter, label: `Errors (${errorCount})` },
+            { key: 'paused' as FeedStatusFilter, label: `Paused (${pausedCount})` },
+            ...(finishedCount > 0 || statusFilter === 'finished'
+              ? [{ key: 'finished' as FeedStatusFilter, label: `Finished (${finishedCount})` }]
+              : []),
           ] as opt (opt.key)
         }
           <button
@@ -780,8 +819,12 @@
             class:is-active={statusFilter === opt.key}
             aria-pressed={statusFilter === opt.key}
             onclick={() => {
-              statusFilter = opt.key as typeof statusFilter;
-              syncUrl();
+              if (opt.key === 'finished') {
+                viewFinishedPodcasts();
+              } else {
+                statusFilter = opt.key;
+                syncUrl();
+              }
             }}
           >
             {opt.label}
@@ -890,11 +933,20 @@
       </p>
     {:else if filteredFeeds.length === 0}
       <div class="empty-filter">
-        <p class="empty mt-0 mb-sm">No feeds match the current filters.</p>
-        {#if hasActiveFilters}
-          <button type="button" class="btn btn-small btn-ghost" onclick={clearFilters}>
-            Clear filters
-          </button>
+        <p class="empty mt-0 mb-sm">{emptyFilterMessage}</p>
+        {#if hiddenFinishedCount > 0 || hasActiveFilters}
+          <div class="empty-filter-actions">
+            {#if hiddenFinishedCount > 0}
+              <button type="button" class="btn btn-small btn-ghost" onclick={viewFinishedPodcasts}>
+                View finished ({hiddenFinishedCount})
+              </button>
+            {/if}
+            {#if hasActiveFilters}
+              <button type="button" class="btn btn-small btn-ghost" onclick={clearFilters}>
+                Clear filters
+              </button>
+            {/if}
+          </div>
         {/if}
       </div>
     {:else if viewMode.mode === 'list'}
@@ -945,6 +997,8 @@
                   {/if}
                   {#if !feed.is_active}
                     <span class="badge badge-dismissed">Paused</span>
+                  {:else if isFinishedPodcast(feed)}
+                    <span class="badge badge-finished">Finished</span>
                   {/if}
                   {#if feed.unread_count > 0}
                     <span class="list-count-badge">{feed.unread_count} new</span>
@@ -1059,6 +1113,18 @@
         onOpenEdit={openFeedEditModal}
       />
     {/if}
+
+    {#if filteredFeeds.length > 0 && searchQuery.trim().length > 0 && hiddenFinishedCount > 0}
+      <div class="feeds-hidden-finished-hint" role="status">
+        <span>
+          {hiddenFinishedCount} finished
+          {hiddenFinishedCount === 1 ? 'podcast also matches' : 'podcasts also match'}
+        </span>
+        <button type="button" class="btn btn-small btn-ghost" onclick={viewFinishedPodcasts}>
+          View finished
+        </button>
+      </div>
+    {/if}
   </section>
 
   <aside class="feeds-rail" aria-label="Feed management tools">
@@ -1131,7 +1197,7 @@
 
     <section class="rail-block rail-card">
       <h3 class="mt-0">Feed Health</h3>
-      <div class="health-stats">
+      <div class="health-stats" class:has-finished={finishedCount > 0}>
         <button
           type="button"
           class="health-stat"
@@ -1165,6 +1231,12 @@
           <span class="health-num" class:is-err={errorCount > 0}>{errorCount}</span>
           <span class="health-label">Failing</span>
         </button>
+        {#if finishedCount > 0}
+          <button type="button" class="health-stat" onclick={viewFinishedPodcasts}>
+            <span class="health-num is-finished">{finishedCount}</span>
+            <span class="health-label">Finished</span>
+          </button>
+        {/if}
       </div>
     </section>
 
@@ -1484,6 +1556,10 @@
     gap: 0.5rem;
   }
 
+  .health-stats.has-finished {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
   .health-stat {
     display: flex;
     flex-direction: column;
@@ -1509,6 +1585,31 @@
 
   .health-num.is-err {
     color: var(--accent);
+  }
+
+  .health-num.is-finished {
+    color: var(--status-success);
+  }
+
+  .empty-filter-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+  }
+
+  .feeds-hidden-finished-hint {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-top: 0.85rem;
+    padding-top: 0.65rem;
+    border-top: 1px dashed var(--rule);
+    font-size: 0.84rem;
+    color: var(--ink-soft);
   }
 
   .health-label {
