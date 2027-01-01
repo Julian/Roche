@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import { chromecast } from '../lib/cast/chromecast.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
@@ -112,19 +111,15 @@
     void player.hasNextQueued;
     player.syncMediaSessionNextTrack();
   });
-
-  onMount(() => {
-    const onPageHide = () => {
-      if (player.hasActiveTrack) {
-        player.flushProgress(true);
-      }
-    };
-    window.addEventListener('pagehide', onPageHide);
-    return () => {
-      window.removeEventListener('pagehide', onPageHide);
-    };
-  });
 </script>
+
+<svelte:window
+  onpagehide={() => {
+    if (player.hasActiveTrack) {
+      player.flushProgress(true);
+    }
+  }}
+/>
 
 <aside
   id="roche-player-bar"

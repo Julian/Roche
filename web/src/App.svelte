@@ -112,41 +112,38 @@
         }
       }
     });
+  });
 
-    const onGlobalKeyDown = (e: KeyboardEvent) => {
-      if (!auth.authenticated) return;
+  function onGlobalKeyDown(e: KeyboardEvent): void {
+    if (!auth.authenticated) return;
 
-      if (e.key === '?') {
-        const otherModalOpen = modals.anyOpen && !modals.shortcutsOpen;
-        if (
-          shouldIgnoreGlobalShortcut(e, otherModalOpen, {
-            allowInsideDialog: modals.shortcutsOpen,
-          })
-        ) {
-          return;
-        }
-        e.preventDefault();
-        modals.toggleShortcuts();
+    if (e.key === '?') {
+      const otherModalOpen = modals.anyOpen && !modals.shortcutsOpen;
+      if (
+        shouldIgnoreGlobalShortcut(e, otherModalOpen, {
+          allowInsideDialog: modals.shortcutsOpen,
+        })
+      ) {
         return;
       }
-      if (shouldIgnoreGlobalShortcut(e, modals.anyOpen)) return;
+      e.preventDefault();
+      modals.toggleShortcuts();
+      return;
+    }
+    if (shouldIgnoreGlobalShortcut(e, modals.anyOpen)) return;
 
-      const isRank = router.route.name === 'rank';
-      if (e.key === 'c' && !isRank) {
-        e.preventDefault();
-        modals.openQuickLog('media');
-      } else if (e.key === '/' && !isRank) {
-        e.preventDefault();
-        pageSearch.focusSearch();
-      }
-    };
-
-    window.addEventListener('keydown', onGlobalKeyDown);
-    return () => {
-      window.removeEventListener('keydown', onGlobalKeyDown);
-    };
-  });
+    const isRank = router.route.name === 'rank';
+    if (e.key === 'c' && !isRank) {
+      e.preventDefault();
+      modals.openQuickLog('media');
+    } else if (e.key === '/' && !isRank) {
+      e.preventDefault();
+      pageSearch.focusSearch();
+    }
+  }
 </script>
+
+<svelte:window onkeydown={onGlobalKeyDown} />
 
 {#if !auth.initialized}
   <main id="roche-main" tabindex="-1">

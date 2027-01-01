@@ -171,12 +171,12 @@ describe('infiniteScroll helpers', () => {
     const node = {} as HTMLElement;
     const onIntersect = vi.fn();
 
-    const action = observeIntersection(node, {
+    const cleanup1 = observeIntersection({
       enabled: true,
       rootMargin: '320px 0px',
       reobserveKey: 0,
       onIntersect,
-    });
+    })(node);
     expect(instances).toHaveLength(1);
     expect(instances[0]?.observe).toHaveBeenCalledWith(node);
 
@@ -185,25 +185,26 @@ describe('infiniteScroll helpers', () => {
     expect(instances[0]?.disconnect).toHaveBeenCalledTimes(1);
     expect(onIntersect).toHaveBeenCalledTimes(1);
 
-    // Updating reobserveKey while enabled sets up a fresh observer
-    action?.update?.({
+    // Re-attaching with a new reobserveKey while enabled sets up a fresh observer
+    cleanup1?.();
+    const cleanup2 = observeIntersection({
       enabled: true,
       rootMargin: '320px 0px',
       reobserveKey: 1,
       onIntersect,
-    });
+    })(node);
     expect(instances).toHaveLength(2);
 
-    // Disabling disconnects without creating a new observer
-    action?.update?.({
+    // Cleaning up and re-attaching while disabled disconnects without creating a new observer
+    cleanup2?.();
+    expect(instances[1]?.disconnect).toHaveBeenCalledTimes(1);
+    const cleanup3 = observeIntersection({
       enabled: false,
       rootMargin: '320px 0px',
       reobserveKey: 1,
       onIntersect,
-    });
-    expect(instances[1]?.disconnect).toHaveBeenCalledTimes(1);
+    })(node);
     expect(instances).toHaveLength(2);
-
-    action?.destroy?.();
+    expect(cleanup3).toBeUndefined();
   });
 });

@@ -49,12 +49,12 @@
 {#if variant === 'empty'}
   <div
     class={footerClass}
-    use:observeIntersection={{
+    {@attach observeIntersection({
       enabled: canAutoLoad,
       rootMargin,
       reobserveKey,
-      onIntersect: onAutoLoad,
-    }}
+      onIntersect: () => onAutoLoad(),
+    })}
   >
     {#if loadingMore}
       <p class="empty" role="status">{loadingLabel}</p>
@@ -87,12 +87,12 @@
 {:else}
   <div
     class={`load-more-footer ${footerClass}`.trim()}
-    use:observeIntersection={{
+    {@attach observeIntersection({
       enabled: canAutoLoad,
       rootMargin,
       reobserveKey,
-      onIntersect: onAutoLoad,
-    }}
+      onIntersect: () => onAutoLoad(),
+    })}
   >
     {#if hasMore}
       <button

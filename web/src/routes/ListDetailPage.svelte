@@ -513,7 +513,7 @@
             type="search"
             placeholder="Filter list…"
             bind:value={localFilter}
-            use:registerPageSearch
+            {@attach registerPageSearch}
           />
           {#if !localFilter}
             <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>

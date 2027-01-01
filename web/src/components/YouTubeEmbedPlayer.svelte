@@ -338,16 +338,13 @@
     if (player.isPlaying) {
       player.pause();
     }
-    const onPageHide = () => {
-      flushProgress(true);
-    };
-    window.addEventListener('pagehide', onPageHide);
     return () => {
       flushProgress(true);
-      window.removeEventListener('pagehide', onPageHide);
     };
   });
 </script>
+
+<svelte:window onpagehide={() => flushProgress(true)} />
 
 {#if embedError || !embedSrc}
   <div bind:this={errorBoxEl} class="yt-embed-error" role="alert" tabindex="-1">

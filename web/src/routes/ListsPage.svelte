@@ -448,7 +448,7 @@
               type="search"
               placeholder="e.g. Design"
               bind:value={searchQ}
-              use:registerPageSearch
+              {@attach registerPageSearch}
             />
             {#if !searchQ}
               <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>

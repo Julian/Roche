@@ -265,7 +265,7 @@
           type="search"
           placeholder="Filter page by title, author, feed, or notes…"
           bind:value={localFilter}
-          use:registerPageSearch
+          {@attach registerPageSearch}
         />
         {#if !localFilter}
           <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>

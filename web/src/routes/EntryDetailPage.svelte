@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { apiErrorMessage } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
   import type {
@@ -280,24 +280,18 @@
     }
   });
 
-  onMount(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (
-        !shouldIgnoreEscapeKey(e) &&
-        editOpen &&
-        !modals.anyOpen &&
-        !hasOpenModalDialog() &&
-        !hasOpenAutoPopover()
-      ) {
-        e.preventDefault();
-        void requestCloseEditDrawer();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  });
+  function onKeyDown(e: KeyboardEvent): void {
+    if (
+      !shouldIgnoreEscapeKey(e) &&
+      editOpen &&
+      !modals.anyOpen &&
+      !hasOpenModalDialog() &&
+      !hasOpenAutoPopover()
+    ) {
+      e.preventDefault();
+      void requestCloseEditDrawer();
+    }
+  }
 
   async function handleSaveEdit(body: UpdateEntryRequest): Promise<void> {
     if (!data || busy) return;
@@ -569,6 +563,8 @@
     }
   }
 </script>
+
+<svelte:window onkeydown={onKeyDown} />
 
 {#if errorMsg}
   <div class="notice notice-error" role="alert">{errorMsg}</div>

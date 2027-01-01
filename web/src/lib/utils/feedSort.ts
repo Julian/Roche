@@ -174,7 +174,7 @@ export function sortFeeds(
   sortKey: FeedSortKey,
   labelFn: (feed: Feed) => string,
 ): Feed[] {
-  return [...feeds].sort((a, b) => {
+  return feeds.toSorted((a, b) => {
     const activeRankA = a.is_active ? 0 : 1;
     const activeRankB = b.is_active ? 0 : 1;
     if (activeRankA !== activeRankB) return activeRankA - activeRankB;

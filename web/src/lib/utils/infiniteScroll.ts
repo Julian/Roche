@@ -1,4 +1,4 @@
-import type { ActionReturn } from 'svelte/action';
+import type { Attachment } from 'svelte/attachments';
 
 export const MAX_CONSECUTIVE_ZERO_FRESH_PAGES = 2;
 
@@ -135,55 +135,33 @@ export interface ObserveIntersectionParams {
 }
 
 /**
- * Svelte action that observes a sentinel element with IntersectionObserver while `enabled`
- * is true, disconnecting immediately upon intersection and re-observing whenever `enabled`
- * turns back on or `reobserveKey` changes.
+ * Svelte attachment that observes a sentinel element with IntersectionObserver while `enabled`
+ * is true, disconnecting immediately upon intersection and re-observing whenever reactive params
+ * (`enabled`, `rootMargin`, or `reobserveKey`) change.
  */
 export function observeIntersection(
-  node: HTMLElement,
-  initialParams: ObserveIntersectionParams,
-): ActionReturn<ObserveIntersectionParams> {
-  let current = initialParams;
-  let observer: IntersectionObserver | null = null;
-
-  const disconnect = (): void => {
-    observer?.disconnect();
-    observer = null;
-  };
-
-  const setup = (): void => {
-    disconnect();
-    if (!current.enabled || typeof IntersectionObserver === 'undefined') {
-      return;
+  params: ObserveIntersectionParams,
+): Attachment<HTMLElement> {
+  const { enabled, rootMargin = '320px 0px', reobserveKey, onIntersect } = params;
+  void reobserveKey;
+  return (node) => {
+    if (!enabled || typeof IntersectionObserver === 'undefined') {
+      return undefined;
     }
-    const obs = new IntersectionObserver(
+    let observer: IntersectionObserver | null = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
-          disconnect();
-          current.onIntersect();
+          observer?.disconnect();
+          observer = null;
+          onIntersect();
         }
       },
-      { rootMargin: current.rootMargin ?? '320px 0px' },
+      { rootMargin },
     );
-    observer = obs;
-    obs.observe(node);
-  };
-
-  setup();
-
-  return {
-    update(next: ObserveIntersectionParams) {
-      const needsReobserve =
-        next.enabled !== current.enabled ||
-        next.rootMargin !== current.rootMargin ||
-        next.reobserveKey !== current.reobserveKey;
-      current = next;
-      if (needsReobserve) {
-        setup();
-      }
-    },
-    destroy() {
-      disconnect();
-    },
+    observer.observe(node);
+    return () => {
+      observer?.disconnect();
+      observer = null;
+    };
   };
 }

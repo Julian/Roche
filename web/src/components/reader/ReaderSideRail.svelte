@@ -122,7 +122,7 @@
   .reader-rail {
     position: sticky;
     top: 1.5rem;
-    max-height: calc(100vh - 3rem);
+    max-height: calc(100dvh - 3rem);
     overflow-y: auto;
     font-size: 0.8rem;
     color: var(--ink-soft);

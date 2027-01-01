@@ -68,7 +68,7 @@
 .boards-sidebar {
   position: sticky;
   top: 1.25rem;
-  max-height: calc(100vh - 2.5rem);
+  max-height: calc(100dvh - 2.5rem);
   overflow-y: auto;
   padding-right: 0.75rem;
   border-right: 1px solid var(--rule-soft);

@@ -544,7 +544,7 @@
               placeholder="Filter queue by title, author, feed, or site…"
               bind:value={filterQuery}
               oninput={() => syncUrl()}
-              use:registerPageSearch
+              {@attach registerPageSearch}
             />
             {#if !filterQuery}
               <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>

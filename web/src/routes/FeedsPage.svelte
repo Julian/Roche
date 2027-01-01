@@ -628,8 +628,8 @@
     }
   }
 
-  function handleOpmlFileChange(e: Event): void {
-    const input = e.currentTarget as HTMLInputElement;
+  function handleOpmlFileChange(e: Event & { currentTarget: HTMLInputElement }): void {
+    const input = e.currentTarget;
     const file = input.files?.[0] ?? null;
     opmlFile = file;
     opmlError = null;
@@ -826,7 +826,7 @@
             placeholder="Filter feeds…"
             bind:value={searchQuery}
             oninput={() => syncUrl()}
-            use:registerPageSearch
+            {@attach registerPageSearch}
           />
           {#if !searchQuery}
             <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>
@@ -1018,9 +1018,7 @@
               <details
                 class="feed-edit-details"
                 open={openEditIds.has(feed.id)}
-                ontoggle={(e) =>
-                  handleEditDetailsToggle(feed.id, (e.currentTarget as HTMLDetailsElement).open)
-                }
+                ontoggle={(e) => handleEditDetailsToggle(feed.id, e.currentTarget.open)}
               >
                 <summary>
                   Details &amp; Edit{#if isDraftDirty} <span class="feed-draft-unsaved">· unsaved</span>{/if}

@@ -91,7 +91,7 @@
         aria-label={`Edit ${title}`}
         aria-haspopup="dialog"
         title="Feed details & edit"
-        onclick={(e) => onOpenEdit(feed, e.currentTarget as HTMLElement)}
+        onclick={(e) => onOpenEdit(feed, e.currentTarget)}
       >
         <Icons name="more_dots" size={14} />
       </button>

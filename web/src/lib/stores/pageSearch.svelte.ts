@@ -1,4 +1,5 @@
-import type { ActionReturn } from 'svelte/action';
+import { untrack } from 'svelte';
+import type { Attachment } from 'svelte/attachments';
 
 class PageSearchStore {
   #pageInputs = $state<HTMLInputElement[]>([]);
@@ -8,10 +9,14 @@ class PageSearchStore {
   hasActivePageSearch = $derived(this.activePageSearchEl !== null);
 
   registerPageInput(el: HTMLInputElement): () => void {
-    const filtered = this.#pageInputs.filter((item) => item !== el);
-    this.#pageInputs = [...filtered, el];
+    untrack(() => {
+      const filtered = this.#pageInputs.filter((item) => item !== el);
+      this.#pageInputs = [...filtered, el];
+    });
     return () => {
-      this.#pageInputs = this.#pageInputs.filter((item) => item !== el);
+      untrack(() => {
+        this.#pageInputs = this.#pageInputs.filter((item) => item !== el);
+      });
     };
   }
 
@@ -42,22 +47,10 @@ class PageSearchStore {
 
 export const pageSearch = new PageSearchStore();
 
-/** Svelte action that registers a route-local search input as the `/` shortcut target. */
-export function registerPageSearch(node: HTMLInputElement): ActionReturn<undefined> {
-  const unregister = pageSearch.registerPageInput(node);
-  return {
-    destroy() {
-      unregister();
-    },
-  };
-}
+/** Svelte attachment that registers a route-local search input as the `/` shortcut target. */
+export const registerPageSearch: Attachment<HTMLInputElement> = (node) =>
+  pageSearch.registerPageInput(node);
 
-/** Svelte action that registers the global masthead search input as the `/` fallback target. */
-export function registerGlobalSearch(node: HTMLInputElement): ActionReturn<undefined> {
-  const unregister = pageSearch.registerGlobalInput(node);
-  return {
-    destroy() {
-      unregister();
-    },
-  };
-}
+/** Svelte attachment that registers the global masthead search input as the `/` fallback target. */
+export const registerGlobalSearch: Attachment<HTMLInputElement> = (node) =>
+  pageSearch.registerGlobalInput(node);

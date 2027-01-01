@@ -123,7 +123,7 @@
         class="search-input"
         placeholder="Search feeds, works, lists, queue, inbox, diary…"
         bind:value={draft}
-        use:registerPageSearch
+        {@attach registerPageSearch}
       />
       {#if !draft}
         <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>

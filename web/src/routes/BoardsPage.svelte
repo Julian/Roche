@@ -272,59 +272,59 @@
     return () => boardsFetch.abort();
   });
 
+  function onKeyDown(e: KeyboardEvent): void {
+    handleListKeyDown(e, {
+      items: visibleItems,
+      selectedIdx,
+      modalOpen: modals.anyOpen,
+      setSelectedIdx: (idx) => {
+        selectedIdx = idx;
+      },
+      scrollIntoView: (story) => {
+        document
+          .querySelector(`#roche-board-list li[data-external-id="${CSS.escape(story.external_id)}"]`)
+          ?.scrollIntoView({ block: 'nearest' });
+      },
+      onOpen: (story) => {
+        if (!selectedBoard) return;
+        const didCast = smartTube.tryPlayUrl({
+          url: story.url,
+          itemId: story.linked_entry_id ?? null,
+          title: storyTitlePlain[story.external_id] ?? story.title,
+          channel: story.linked_feed_title?.trim() || story.author?.trim() || story.domain || null,
+          readProgress: story.linked_read_progress ?? undefined,
+          preferServerResume: Boolean(story.linked_entry_id),
+        });
+        markStorySeen(story, selectedBoard.id, didCast);
+        if (didCast) return;
+        router.navigate(storyReaderHref(story, selectedBoard.id));
+      },
+      onDiscussion: (story) => {
+        const discHref = safeHttpHref(story.discussion_url);
+        if (!discHref) return false;
+        window.open(discHref, '_blank', 'noopener,noreferrer');
+        return true;
+      },
+      onDismissOrRestore: (story) => {
+        if (viewMode === 'dismissed') {
+          void handleRestore(story);
+        } else {
+          void handleDismiss(story);
+        }
+      },
+      onStar: (story) => {
+        void handleStar(story);
+      },
+      onQueue: (story) => {
+        void handleQueue(story);
+      },
+    });
+  }
+
   onMount(() => {
     const unsub = refresh.onRefreshComplete(() => {
       void loadBoardsAndItems();
     });
-    const onKeyDown = (e: KeyboardEvent) => {
-      handleListKeyDown(e, {
-        items: visibleItems,
-        selectedIdx,
-        modalOpen: modals.anyOpen,
-        setSelectedIdx: (idx) => {
-          selectedIdx = idx;
-        },
-        scrollIntoView: (story) => {
-          document
-            .querySelector(`#roche-board-list li[data-external-id="${CSS.escape(story.external_id)}"]`)
-            ?.scrollIntoView({ block: 'nearest' });
-        },
-        onOpen: (story) => {
-          if (!selectedBoard) return;
-          const didCast = smartTube.tryPlayUrl({
-            url: story.url,
-            itemId: story.linked_entry_id ?? null,
-            title: storyTitlePlain[story.external_id] ?? story.title,
-            channel: story.linked_feed_title?.trim() || story.author?.trim() || story.domain || null,
-            readProgress: story.linked_read_progress ?? undefined,
-            preferServerResume: Boolean(story.linked_entry_id),
-          });
-          markStorySeen(story, selectedBoard.id, didCast);
-          if (didCast) return;
-          router.navigate(storyReaderHref(story, selectedBoard.id));
-        },
-        onDiscussion: (story) => {
-          const discHref = safeHttpHref(story.discussion_url);
-          if (!discHref) return false;
-          window.open(discHref, '_blank', 'noopener,noreferrer');
-          return true;
-        },
-        onDismissOrRestore: (story) => {
-          if (viewMode === 'dismissed') {
-            void handleRestore(story);
-          } else {
-            void handleDismiss(story);
-          }
-        },
-        onStar: (story) => {
-          void handleStar(story);
-        },
-        onQueue: (story) => {
-          void handleQueue(story);
-        },
-      });
-    };
-    window.addEventListener('keydown', onKeyDown);
     const unsubViewShortcut = layoutView.registerShortcut({
       isEnabled: () => Boolean(selectedBoard),
       isModalOpen: () => modals.anyOpen,
@@ -332,7 +332,6 @@
     return () => {
       unsub();
       unsubViewShortcut();
-      window.removeEventListener('keydown', onKeyDown);
     };
   });
 
@@ -832,6 +831,8 @@
   }
 </script>
 
+<svelte:window onkeydown={onKeyDown} />
+
 {#if errorMsg}
   <div class="notice notice-error" role="alert">{errorMsg}</div>
 {/if}
@@ -984,7 +985,7 @@
               placeholder="Filter stories…"
               bind:value={searchQuery}
               oninput={syncSearchToUrl}
-              use:registerPageSearch
+              {@attach registerPageSearch}
             />
             {#if !searchQuery}
               <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>

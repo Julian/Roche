@@ -265,17 +265,14 @@
   });
 
   onMount(() => {
-    const onPageHide = () => {
-      flushProgress(true);
-    };
-    window.addEventListener('pagehide', onPageHide);
     return () => {
       flushProgress(true);
       destroyed = true;
-      window.removeEventListener('pagehide', onPageHide);
     };
   });
 </script>
+
+<svelte:window onpagehide={() => flushProgress(true)} />
 
 <div class="reader-media-box">
   {#if videoError}

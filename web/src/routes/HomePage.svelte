@@ -634,64 +634,63 @@
 
   watchDataRevision(reloadInPlace, { onRefreshComplete: true });
 
+  function onKeyDown(e: KeyboardEvent): void {
+    handleListKeyDown(e, {
+      items: visibleStreamItems,
+      selectedIdx,
+      modalOpen: modals.anyOpen,
+      setSelectedIdx: (idx) => {
+        selectedIdx = idx;
+      },
+      scrollIntoView: (item) => {
+        document
+          .querySelector(`.home-stream-list li[data-item-id="${CSS.escape(item.id)}"]`)
+          ?.scrollIntoView({ block: 'nearest' });
+      },
+      onOpen: (item) => {
+        if (
+          smartTube.tryPlayUrl({
+            url: item.url,
+            kind: item.entry_kind,
+            itemId: item.id,
+            title: streamTitlePlain[item.id] ?? item.title,
+            channel: item.feed_title ?? item.author ?? null,
+            readProgress: item.read_progress,
+            duration: item.duration,
+            preferServerResume: true,
+          })
+        ) {
+          return;
+        }
+        const extHref = externalOnlyVideoHref(item);
+        if (extHref) {
+          window.open(extHref, '_blank', 'noopener,noreferrer');
+        } else {
+          router.navigate(
+            `/reader/${encodeURIComponent(item.id)}?return_to=${encodeURIComponent(router.fullPath)}`,
+          );
+        }
+      },
+      onDismissOrRestore: handleStreamPrimaryAction,
+      onQueue: handleStreamQueueAction,
+      onStar: handleStreamStarAction,
+      onDiscussion: (item) => {
+        const discHref = item.discussions.map((d) => safeHttpHref(d.url)).find(Boolean);
+        if (!discHref) return false;
+        window.open(discHref, '_blank', 'noopener,noreferrer');
+        return true;
+      },
+    });
+  }
+
   onMount(() => {
     void loadHomeWidgets();
     void loadFeedsAndTags({ force: false });
-    const onKeyDown = (e: KeyboardEvent) => {
-      handleListKeyDown(e, {
-        items: visibleStreamItems,
-        selectedIdx,
-        modalOpen: modals.anyOpen,
-        setSelectedIdx: (idx) => {
-          selectedIdx = idx;
-        },
-        scrollIntoView: (item) => {
-          document
-            .querySelector(`.home-stream-list li[data-item-id="${CSS.escape(item.id)}"]`)
-            ?.scrollIntoView({ block: 'nearest' });
-        },
-        onOpen: (item) => {
-          if (
-            smartTube.tryPlayUrl({
-              url: item.url,
-              kind: item.entry_kind,
-              itemId: item.id,
-              title: streamTitlePlain[item.id] ?? item.title,
-              channel: item.feed_title ?? item.author ?? null,
-              readProgress: item.read_progress,
-              duration: item.duration,
-              preferServerResume: true,
-            })
-          ) {
-            return;
-          }
-          const extHref = externalOnlyVideoHref(item);
-          if (extHref) {
-            window.open(extHref, '_blank', 'noopener,noreferrer');
-          } else {
-            router.navigate(
-              `/reader/${encodeURIComponent(item.id)}?return_to=${encodeURIComponent(router.fullPath)}`,
-            );
-          }
-        },
-        onDismissOrRestore: handleStreamPrimaryAction,
-        onQueue: handleStreamQueueAction,
-        onStar: handleStreamStarAction,
-        onDiscussion: (item) => {
-          const discHref = item.discussions.map((d) => safeHttpHref(d.url)).find(Boolean);
-          if (!discHref) return false;
-          window.open(discHref, '_blank', 'noopener,noreferrer');
-          return true;
-        },
-      });
-    };
-    window.addEventListener('keydown', onKeyDown);
     const unsubViewShortcut = viewMode.registerShortcut({
       isModalOpen: () => modals.anyOpen,
     });
     return () => {
       unsubViewShortcut();
-      window.removeEventListener('keydown', onKeyDown);
     };
   });
 
@@ -1042,6 +1041,8 @@
   }
 </script>
 
+<svelte:window onkeydown={onKeyDown} />
+
 <div class="layout-home">
   <HomeSidebar
     {statusParam}
@@ -1170,7 +1171,7 @@
             type="search"
             placeholder="Search stream…"
             bind:value={searchDraft}
-            use:registerPageSearch
+            {@attach registerPageSearch}
           />
           {#if !searchDraft}
             <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>

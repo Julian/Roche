@@ -99,7 +99,7 @@
         name="q"
         placeholder="Search…"
         autocomplete="off"
-        use:registerGlobalSearch
+        {@attach registerGlobalSearch}
       />
       {#if !hideGlobalSearchKbd}
         <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>
@@ -426,7 +426,6 @@
       flex-wrap: nowrap;
       overflow-x: auto;
       scrollbar-width: none;
-      -webkit-overflow-scrolling: touch;
       gap: 0 0.85rem;
       font-size: 0.75rem;
       padding: 0 1.25rem 0.15rem 0;

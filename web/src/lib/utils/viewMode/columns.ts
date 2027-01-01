@@ -1,3 +1,5 @@
+import { untrack } from 'svelte';
+import type { Attachment } from 'svelte/attachments';
 import {
   MAX_GRID_COLUMNS,
   MIN_GRID_COLUMNS,
@@ -156,36 +158,39 @@ function parseResolvedColumnCount(template: string): number | null {
 }
 
 /**
- * Svelte action observing a `ul.visual-grid-list`'s actual width and computed CSS grid column
+ * Svelte attachment observing a `ul.visual-grid-list`'s actual width and computed CSS grid column
  * tracks so auto-column defaults, max-column caps, and dense tile styling stay aligned live.
  */
-export function observeGridColumns(
-  node: HTMLElement,
-  params?: ObserveGridColumnsParams,
-): { update: (next?: ObserveGridColumnsParams) => void; destroy: () => void } {
-  let callback = params?.onLayout;
-  let lastWidth = -1;
-  let lastCols: number | null = null;
-  let rafId = 0;
+export function observeGridColumns(params?: ObserveGridColumnsParams): Attachment<HTMLElement> {
+  const callback = params?.onLayout;
+  void params?.key;
+  return (node) => {
+    if (!callback || typeof window === 'undefined') return undefined;
+    let lastWidth = -1;
+    let lastCols: number | null = null;
+    let rafId = 0;
 
-  function measure(): void {
-    if (!callback || typeof window === 'undefined') return;
-    const rectWidth = node.getBoundingClientRect().width;
-    const width = Math.round((rectWidth > 0 ? rectWidth : node.clientWidth) * 10) / 10;
-    if (width <= 0) return;
-    const renderedColumns = parseResolvedColumnCount(
-      window.getComputedStyle(node).gridTemplateColumns,
-    );
-    if (width !== lastWidth || renderedColumns !== lastCols) {
-      lastWidth = width;
-      lastCols = renderedColumns;
-      callback({ containerWidth: width, renderedColumns });
+    function measure(): void {
+      if (!callback || typeof window === 'undefined') return;
+      const rectWidth = node.getBoundingClientRect().width;
+      const width = Math.round((rectWidth > 0 ? rectWidth : node.clientWidth) * 10) / 10;
+      if (width <= 0) return;
+      const renderedColumns = parseResolvedColumnCount(
+        window.getComputedStyle(node).gridTemplateColumns,
+      );
+      if (width !== lastWidth || renderedColumns !== lastCols) {
+        lastWidth = width;
+        lastCols = renderedColumns;
+        untrack(() => callback({ containerWidth: width, renderedColumns }));
+      }
     }
-  }
 
-  function scheduleMeasure(): void {
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => measure());
+      observer.observe(node);
+    }
     if (typeof requestAnimationFrame !== 'undefined') {
-      if (rafId) cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => {
         rafId = 0;
         measure();
@@ -193,27 +198,12 @@ export function observeGridColumns(
     } else {
       measure();
     }
-  }
 
-  let observer: ResizeObserver | null = null;
-  if (typeof ResizeObserver !== 'undefined') {
-    observer = new ResizeObserver(() => measure());
-    observer.observe(node);
-  }
-  scheduleMeasure();
-
-  return {
-    update(next?: ObserveGridColumnsParams): void {
-      callback = next?.onLayout;
-      lastWidth = -1;
-      lastCols = null;
-      scheduleMeasure();
-    },
-    destroy(): void {
+    return () => {
       if (rafId && typeof cancelAnimationFrame !== 'undefined') {
         cancelAnimationFrame(rafId);
       }
       observer?.disconnect();
-    },
+    };
   };
 }

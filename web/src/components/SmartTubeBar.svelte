@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import { smartTube } from '../lib/cast/smarttube.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
   import { resolveYoutubeThumbnailFallback } from '../lib/utils/thumbnails';
@@ -20,19 +19,15 @@
   let isPlaying = $derived(playback?.state === 'playing' || playback?.state === 'buffering');
   let duration = $derived(playback && playback.duration > 0 ? playback.duration : 0);
   let resetKey = $derived(`${playback?.videoId ?? ''}:${playback?.deviceId ?? ''}`);
-
-  onMount(() => {
-    const onPageHide = () => {
-      if (smartTube.hasActivePlayback) {
-        smartTube.flushProgress(true);
-      }
-    };
-    window.addEventListener('pagehide', onPageHide);
-    return () => {
-      window.removeEventListener('pagehide', onPageHide);
-    };
-  });
 </script>
+
+<svelte:window
+  onpagehide={() => {
+    if (smartTube.hasActivePlayback) {
+      smartTube.flushProgress(true);
+    }
+  }}
+/>
 
 {#if playback}
   <aside id="roche-tv-bar" class="player-bar" aria-label="TV playback">

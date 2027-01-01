@@ -156,7 +156,6 @@
     flex-wrap: nowrap;
     overflow-x: auto;
     scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
   }
 
   .mobile-status-pills::-webkit-scrollbar {

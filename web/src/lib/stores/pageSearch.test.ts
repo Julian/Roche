@@ -27,31 +27,31 @@ function makeMockInput(connected = true): {
   };
 }
 
-describe('pageSearch store and registration actions', () => {
+describe('pageSearch store and registration attachments', () => {
   it('registers page search inputs LIFO across route transitions and falls back to global search', () => {
     const globalInput = makeMockInput();
     const pageA = makeMockInput();
     const pageB = makeMockInput();
 
-    const globalAction = registerGlobalSearch(globalInput.el);
+    const cleanupGlobal = registerGlobalSearch(globalInput.el);
     expect(pageSearch.hasActivePageSearch).toBe(false);
     expect(pageSearch.focusSearch()).toBe(true);
     expect(globalInput.focus).toHaveBeenCalledTimes(1);
     expect(globalInput.select).toHaveBeenCalledTimes(1);
 
-    const actionA = registerPageSearch(pageA.el);
+    const cleanupA = registerPageSearch(pageA.el);
     expect(pageSearch.hasActivePageSearch).toBe(true);
     expect(pageSearch.activePageSearchEl).toBe(pageA.el);
 
     // Route B mounts before Route A destroys
-    const actionB = registerPageSearch(pageB.el);
+    const cleanupB = registerPageSearch(pageB.el);
     expect(pageSearch.activePageSearchEl).toBe(pageB.el);
     expect(pageSearch.focusSearch()).toBe(true);
     expect(pageB.focus).toHaveBeenCalledTimes(1);
     expect(pageA.focus).not.toHaveBeenCalled();
 
     // Route A destroys — Route B stays active
-    actionA?.destroy?.();
+    cleanupA?.();
     expect(pageSearch.hasActivePageSearch).toBe(true);
     expect(pageSearch.activePageSearchEl).toBe(pageB.el);
 
@@ -60,11 +60,11 @@ describe('pageSearch store and registration actions', () => {
     expect(pageSearch.focusSearch()).toBe(true);
     expect(globalInput.focus).toHaveBeenCalledTimes(2);
 
-    actionB?.destroy?.();
+    cleanupB?.();
     expect(pageSearch.hasActivePageSearch).toBe(false);
     expect(pageSearch.activePageSearchEl).toBeNull();
 
-    globalAction?.destroy?.();
+    cleanupGlobal?.();
     expect(pageSearch.focusSearch()).toBe(false);
   });
 });

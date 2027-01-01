@@ -224,7 +224,7 @@
   }
 
   :global(.reader-layout[data-pdf-mode="split"]) .reader-pdf-frame {
-    height: calc(100vh - 5.5rem);
+    height: calc(100dvh - 5.5rem);
     min-height: 32rem;
   }
 

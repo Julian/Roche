@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import { WANT_TO_READ_COLLECTION_ID, type CatalogEntry } from '../lib/api/types';
   import { smartTube } from '../lib/cast/smarttube.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
@@ -43,13 +42,6 @@
 
   $effect(() => ctrl.syncFromRoute());
 
-  onMount(() => {
-    window.addEventListener('keydown', ctrl.handleKeyDown);
-    return () => {
-      window.removeEventListener('keydown', ctrl.handleKeyDown);
-    };
-  });
-
   let isHeroDuel = $derived(ctrl.activeCount === MIN_K);
   let showCardSummary = $derived(ctrl.activeCount <= 3);
   let normalizedSlug = $derived(slug.trim().toLowerCase());
@@ -89,6 +81,8 @@
     return trimmed.length > 0 ? trimmed : null;
   }
 </script>
+
+<svelte:window onkeydown={ctrl.handleKeyDown} />
 
 {#if ctrl.errorMsg}
   <div class="rank-studio">

@@ -32,12 +32,12 @@
 
 <div
   class="inbox-backfill-footer"
-  use:observeIntersection={{
+  {@attach observeIntersection({
     enabled: canAutoBackfill,
     rootMargin: '240px 0px',
     reobserveKey,
-    onIntersect: onAutoBackfill,
-  }}
+    onIntersect: () => onAutoBackfill(),
+  })}
 >
   {#if cursor?.loadedOnce && !cursor.hasMore}
     <p class="inbox-backfill-note" role="status">All available videos loaded</p>
