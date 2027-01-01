@@ -2,6 +2,7 @@
   "name": "roche-web-a11y",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "description": "Automated Playwright + axe-core WCAG 2.1/2.2 AA accessibility and contrast checks for the Roche web client",
   "packageManager": "pnpm@12.21.0",
   "engines": {

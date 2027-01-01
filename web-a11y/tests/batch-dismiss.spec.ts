@@ -504,8 +504,8 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
     };
     expect(dryShownPayload.all_unread).toBe(false);
     expect(dryShownPayload.dry_run).toBe(true);
-    expect([...dryShownPayload.item_ids].sort()).toEqual(
-      [alphaItem!.id, betaItem!.id].sort()
+    expect(dryShownPayload.item_ids.toSorted()).toEqual(
+      [alphaItem!.id, betaItem!.id].toSorted()
     );
 
     const confirmDialog = page.locator('#roche-confirm-dialog');

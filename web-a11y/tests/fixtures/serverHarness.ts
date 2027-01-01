@@ -26,7 +26,7 @@ export function resolveServerBinary(): string {
   if (process.env.ROCHE_SERVER_BIN) {
     return path.resolve(process.env.ROCHE_SERVER_BIN);
   }
-  const repoRoot = path.resolve(__dirname, '..', '..', '..');
+  const repoRoot = path.resolve(import.meta.dirname, '..', '..', '..');
   const candidates = [
     path.join(repoRoot, 'target', 'debug', 'roche-server'),
     path.join(repoRoot, 'target', 'release', 'roche-server'),
@@ -117,38 +117,38 @@ function matchesForbiddenServerLog(line: string): boolean {
 }
 
 class ServerLogTracker {
-  private logs = '';
-  private readonly pending: Record<'stdout' | 'stderr', string> = { stdout: '', stderr: '' };
-  private readonly outboundViolations: string[] = [];
-  private reportedViolationCount = 0;
+  #logs = '';
+  readonly #pending: Record<'stdout' | 'stderr', string> = { stdout: '', stderr: '' };
+  readonly #outboundViolations: string[] = [];
+  #reportedViolationCount = 0;
 
   append(stream: 'stdout' | 'stderr', chunk: Buffer): void {
     const text = chunk.toString('utf8');
-    this.logs = appendBounded(this.logs, chunk);
-    const lines = (this.pending[stream] + text).split(/\r?\n/);
-    this.pending[stream] = lines.pop() ?? '';
+    this.#logs = appendBounded(this.#logs, chunk);
+    const lines = (this.#pending[stream] + text).split(/\r?\n/);
+    this.#pending[stream] = lines.pop() ?? '';
     for (const line of lines) {
-      this.recordLine(line);
+      this.#recordLine(line);
     }
   }
 
   flush(): void {
     for (const stream of ['stdout', 'stderr'] as const) {
-      if (this.pending[stream].length > 0) {
-        this.recordLine(this.pending[stream]);
-        this.pending[stream] = '';
+      if (this.#pending[stream].length > 0) {
+        this.#recordLine(this.#pending[stream]);
+        this.#pending[stream] = '';
       }
     }
   }
 
   getRecentLogs(): string {
-    return this.logs;
+    return this.#logs;
   }
 
   drainNewOutboundViolations(): string[] {
-    const newViolations = this.outboundViolations.slice(this.reportedViolationCount);
-    this.reportedViolationCount = this.outboundViolations.length;
-    const pendingViolations = [this.pending.stdout, this.pending.stderr].filter((line) =>
+    const newViolations = this.#outboundViolations.slice(this.#reportedViolationCount);
+    this.#reportedViolationCount = this.#outboundViolations.length;
+    const pendingViolations = [this.#pending.stdout, this.#pending.stderr].filter((line) =>
       matchesForbiddenServerLog(line)
     );
     return [...newViolations, ...pendingViolations];
@@ -162,9 +162,9 @@ class ServerLogTracker {
     ).toEqual([]);
   }
 
-  private recordLine(line: string): void {
+  #recordLine(line: string): void {
     if (matchesForbiddenServerLog(line)) {
-      this.outboundViolations.push(line);
+      this.#outboundViolations.push(line);
     }
   }
 }
