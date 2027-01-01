@@ -433,7 +433,7 @@ fn parse_epub2_ncx(
             Err(err) => {
                 return Err(EpubError::MalformedXml {
                     path: ncx_path.to_owned(),
-                    message: err.to_string(),
+                    reason: err.to_string(),
                 });
             }
             _ => {}

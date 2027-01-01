@@ -444,7 +444,7 @@ fn inspect_encryption_xml_for_drm(xml: &str) -> Result<(), EpubError> {
             Err(err) => {
                 return Err(EpubError::MalformedXml {
                     path: ENCRYPTION_XML_PATH.to_owned(),
-                    message: err.to_string(),
+                    reason: err.to_string(),
                 });
             }
             _ => {}

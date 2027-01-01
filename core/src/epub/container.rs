@@ -53,7 +53,7 @@ pub(super) fn parse_container_rootfile<R: Read + Seek>(
             Err(err) => {
                 return Err(EpubError::MalformedXml {
                     path: CONTAINER_XML_PATH.to_owned(),
-                    message: err.to_string(),
+                    reason: err.to_string(),
                 });
             }
             _ => {}
@@ -62,7 +62,7 @@ pub(super) fn parse_container_rootfile<R: Read + Seek>(
 
     fallback_path.ok_or_else(|| EpubError::MalformedXml {
         path: CONTAINER_XML_PATH.to_owned(),
-        message: "No valid <rootfile full-path> declared in container.xml".to_owned(),
+        reason: "No valid <rootfile full-path> declared in container.xml".to_owned(),
     })
 }
 

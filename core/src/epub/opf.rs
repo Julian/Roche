@@ -445,7 +445,7 @@ fn scan_opf_xml(package_path: &str, xml: &str) -> Result<OpfAccumulator, EpubErr
             Err(err) => {
                 return Err(EpubError::MalformedXml {
                     path: package_path.to_owned(),
-                    message: err.to_string(),
+                    reason: err.to_string(),
                 });
             }
             _ => {}
@@ -660,7 +660,7 @@ fn finalize_parsed_opf<R: Read + Seek>(
     if spine.is_empty() {
         return Err(EpubError::MalformedXml {
             path: package_path.to_owned(),
-            message: "OPF package spine contains no readable entries".to_owned(),
+            reason: "OPF package spine contains no readable entries".to_owned(),
         });
     }
 

@@ -78,8 +78,8 @@ pub enum EpubError {
     #[error("Invalid EPUB archive path: {0}")]
     InvalidPath(String),
 
-    #[error("Malformed XML in EPUB entry '{path}': {message}")]
-    MalformedXml { path: String, message: String },
+    #[error("Malformed XML in EPUB entry '{path}': {reason}")]
+    MalformedXml { path: String, reason: String },
 
     #[error("EPUB spine index {index} out of bounds (spine length {count})")]
     InvalidSpineIndex { index: u32, count: u32 },
@@ -514,6 +514,7 @@ pub(crate) fn format_epub_spine_href(spine_index: u32, fragment: Option<&str>) -
 }
 
 /// Returns `true` when `href` is a syntactically valid `#epub-spine-<index>[--prose-<frag>]` link.
+#[cfg(any(feature = "uniffi", test))]
 #[must_use]
 pub(crate) fn is_valid_epub_spine_href(href: &str) -> bool {
     matches!(parse_epub_internal_href(href), Some(EpubLinkTarget::Spine { .. }))
