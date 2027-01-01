@@ -14,7 +14,7 @@ use crate::util::clock::now_utc;
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "MediaAsset"))]
-#[allow(clippy::struct_field_names)]
+#[expect(clippy::struct_field_names)]
 pub struct Media {
     pub id: String,
     pub item_id: String,

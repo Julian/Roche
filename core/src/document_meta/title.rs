@@ -190,7 +190,7 @@ pub(super) fn token_f1(a: &[String], b: &[String]) -> f64 {
     if inter == 0 {
         return 0.0;
     }
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss)]
     let f = (2 * inter) as f64 / (set_a.len() + set_b.len()) as f64;
     f
 }

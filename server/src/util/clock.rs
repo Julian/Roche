@@ -32,7 +32,7 @@ impl MonotonicTestClock {
 
     #[cfg(not(test))]
     #[must_use]
-    #[allow(clippy::unused_self)]
+    #[expect(clippy::unused_self)]
     pub fn now(&self) -> Instant {
         Instant::now()
     }

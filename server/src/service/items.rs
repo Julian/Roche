@@ -774,7 +774,7 @@ impl ItemService<'_> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use std::collections::HashMap;
 
@@ -1089,7 +1089,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn test_fetch_full_content_replaces_summary_respects_user_edits_and_rejects_media() {
         use std::collections::HashMap;
 

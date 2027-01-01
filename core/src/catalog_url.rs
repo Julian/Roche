@@ -455,7 +455,7 @@ fn classify_academic(parsed: &Url, raw_url: &str, host: &str) -> Option<Classifi
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

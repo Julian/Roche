@@ -249,7 +249,7 @@ async fn test_youtube_fetch_html_err_skips_fetch_feed_and_canonicalizes_mobile_s
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_youtube_backfill_preserves_atom_state_skips_known_pages_and_handles_playlists() {
     use std::sync::{Arc, Mutex};
 
@@ -670,7 +670,7 @@ async fn test_youtube_backfill_preserves_atom_state_skips_known_pages_and_handle
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_youtube_backfill_linked_skip_known_pages_channel_title_retention_and_token_cap() {
     use crate::db::{ItemFilter, ItemStatusFilter, PollBatch, PollItemCandidate};
 
@@ -1360,7 +1360,6 @@ impl FeedFetcher for MapBackfillFetcher {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
 async fn test_youtube_backfill_ignores_out_of_range_db_anchors_and_leaves_playlists_unclamped() {
     use roche_core::UtcDateTime;
 
@@ -1571,7 +1570,7 @@ async fn test_youtube_backfill_auto_fills_missing_channel_avatar_from_page_1() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_refresh_youtube_avatars_skips_existing_and_playlists_and_supports_force() {
     let cid_missing = "UCMissingAvatarChan00001";
     let cid_existing = "UCExistingAvatarChan0002";
@@ -1933,7 +1932,7 @@ async fn test_youtube_html_fetch_retries_wrapped_retryable_http_errors_only() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_feed_create_opml_and_refresh_avatars_cover_all_feed_types() {
     struct RichFeedFetcher {
         feeds: HashMap<String, String>,
@@ -2075,7 +2074,7 @@ async fn test_feed_create_opml_and_refresh_avatars_cover_all_feed_types() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines, clippy::items_after_statements)]
+#[expect(clippy::too_many_lines, clippy::items_after_statements)]
 async fn test_slow_favicon_never_aborts_rss_discovery_and_refresh_avatars_surfaces_errors() {
     struct SlowFaviconFetcher;
 
@@ -2202,7 +2201,7 @@ async fn test_slow_favicon_never_aborts_rss_discovery_and_refresh_avatars_surfac
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_podcast_discovery_subscription_unwrapping_title_hygiene_and_manual_override() {
     let subscribe_page = "https://oxfordacademic.blubrry.net/subscribe-to-the-vsi-podcast/";
     let podcast_feed_url = "https://oxfordacademic.blubrry.net/feed/podcast/";
@@ -2367,7 +2366,7 @@ async fn test_podcast_discovery_subscription_unwrapping_title_hygiene_and_manual
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_podcast_resubscription_toggle_update_and_conflict_edge_cases() {
     use std::sync::Mutex;
 
@@ -2648,7 +2647,7 @@ async fn test_podcast_resubscription_toggle_update_and_conflict_edge_cases() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_paused_feed_reactivation_preserves_include_shorts_and_fetch_full_content() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let rss_url = "https://longform.example.com/feed.xml";
@@ -2769,7 +2768,7 @@ async fn test_paused_feed_reactivation_preserves_include_shorts_and_fetch_full_c
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_podcast_directory_resolution_apple_overcast_pocketcasts_spotify_and_json_copy() {
     use std::sync::{Arc, Mutex};
 

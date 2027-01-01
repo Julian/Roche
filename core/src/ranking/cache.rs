@@ -141,7 +141,6 @@ pub fn partition_ep_lpt_buckets(dims: &[(usize, usize)], worker_count: usize) ->
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use std::fmt::Write as _;
 

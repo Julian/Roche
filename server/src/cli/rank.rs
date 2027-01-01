@@ -97,7 +97,7 @@ async fn print_focused_settlement(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn build_cli_cluster_filter(
     args: &RankArgs,
     kind_filter: Option<EntryKind>,
@@ -139,7 +139,7 @@ fn build_cli_cluster_filter(
     }
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 pub(super) async fn run_rank_cmd(db: &Db, args: &RankArgs) -> anyhow::Result<()> {
     let catalog = CatalogService::new(db);
     let kind_filter = EntryKind::parse_optional_media_filter(args.kind.as_deref())?;

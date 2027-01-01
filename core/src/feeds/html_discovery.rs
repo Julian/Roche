@@ -923,7 +923,7 @@ pub fn extract_overcast_itunes_id_from_html(raw_html: &str, base_url: &Url) -> O
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::{url_guard::trim_trailing_url_punctuation, xml_util::decode_html_entities};

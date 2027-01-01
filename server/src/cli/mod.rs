@@ -57,7 +57,7 @@ impl Cli {
         Config::load_with_provider(self.config.as_deref(), &self.overrides)
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     pub async fn run(self) -> anyhow::Result<()> {
         let cfg = self.load_config()?;
         match self.command {

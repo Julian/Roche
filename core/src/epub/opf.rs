@@ -933,7 +933,7 @@ fn resolve_series(
     (calibre_series, calibre_index)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn resolve_cover_image<R: Read + Seek>(
     archive: &mut EpubArchive<R>,
     package_path: &str,

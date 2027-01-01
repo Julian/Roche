@@ -102,7 +102,7 @@ pub(in crate::api) struct HomePayload {
     is_refreshing: bool,
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 pub(in crate::api) async fn home_get(
     State(service): State<Arc<RocheService>>,
     sec: RequestSecurityContext,

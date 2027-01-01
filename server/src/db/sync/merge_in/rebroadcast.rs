@@ -222,7 +222,7 @@ async fn resolve_reverse_link_cycle_in_tx(
 }
 
 impl SyncRepo<'_> {
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     pub(super) async fn merge_incoming_rebroadcast_links_in_tx(
         conn: &mut SqliteConnection,
         links: &[SyncRebroadcastLinkRecord],
@@ -506,7 +506,7 @@ async fn prune_queues_for_newly_linked_consumed_rebroadcasts_in_tx(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::too_many_lines)]
+#[expect(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
     use jiff::SignedDuration;
     use roche_core::{

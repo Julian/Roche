@@ -279,7 +279,7 @@ fn classify_proposed_action(
 /// Runs a rebroadcast discovery scan across subscribed feeds (podcast feeds by default, or all
 /// feeds / a specific feed via [`RebroadcastScanOptions`]), persisting newly discovered links and
 /// standalone cues unless `opts.dry_run` is `true`.
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 pub async fn scan_rebroadcasts(
     db: &Db,
     opts: RebroadcastScanOptions,
@@ -681,7 +681,7 @@ async fn auto_detect_rebroadcasts_after_feed_poll_inner(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::too_many_lines)]
+#[expect(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
     use roche_core::simulcast::EntryLinkOrigin;
     use url::Url;

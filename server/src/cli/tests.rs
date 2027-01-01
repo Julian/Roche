@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used)]
+#![expect(clippy::unwrap_used)]
 
 use std::path::PathBuf;
 
@@ -487,7 +487,7 @@ fn test_cli_parses_catalog_deduplicate_songs_command() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 fn test_cli_parses_feeds_subcommands_and_aliases() {
     let default_list = Cli::try_parse_from(["roche", "feeds"]).unwrap();
     assert_eq!(default_list.command, Some(Command::Feeds { action: None }));
@@ -617,7 +617,7 @@ fn test_cli_parses_feeds_subcommands_and_aliases() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_cli_feeds_add_file_update_refresh_and_remove_end_to_end() {
     use std::collections::HashMap;
 
@@ -882,7 +882,7 @@ fn test_cli_parses_feeds_backfill_command_and_conflicts() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_cli_feeds_backfill_full_archive_all_and_offline_guard() {
     use std::collections::HashMap;
 
@@ -1092,7 +1092,7 @@ fn test_cli_parses_feeds_refresh_avatars_command() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_cli_feeds_refresh_avatars_end_to_end_and_offline_guard() {
     use std::collections::HashMap;
 
@@ -1295,7 +1295,7 @@ fn test_cli_parses_feed_fetch_full_content_flags_and_conflicts() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_cli_feeds_add_and_update_persist_fetch_full_content() {
     use std::future::Future;
 
@@ -1411,7 +1411,7 @@ async fn test_cli_feeds_add_and_update_persist_fetch_full_content() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_cli_feeds_update_podcast_settings_flags_and_clear() {
     use crate::{
         cli::args::{CliNewEpisodesAction, CliSkipSilence, CliVolumeBoost},
@@ -1696,7 +1696,7 @@ async fn test_cli_feeds_update_podcast_settings_flags_and_clear() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_cli_feeds_add_and_update_persist_show_in_inbox() {
     use crate::{config::NetworkMode, ingest::OfflineFeedFetcher, service::RocheService};
 

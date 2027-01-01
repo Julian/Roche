@@ -91,7 +91,7 @@ impl PollableFeed for FeedPollState {
 /// Maps `(peer_id, feed_url, epoch)` deterministically to a uniform value in `(0.0, 1.0)`
 /// using the top 53 bits of SHA-256. Identical across Rust and Kotlin/JVM.
 #[must_use]
-#[allow(clippy::cast_precision_loss)]
+#[expect(clippy::cast_precision_loss)]
 fn rendezvous_uniform_unit(peer_id: &str, feed_url: &str, epoch: i64) -> f64 {
     let mut hasher = Sha256::new();
     hasher.update(b"roche:hrw:v1:");
@@ -200,7 +200,7 @@ pub fn normalize_consecutive_failures(last_error: Option<&str>, raw: i64) -> i64
 /// Before any work is measured (`feeds_completed == 0`), returns `DEFAULT_ONLINE_PEER_WEIGHT` (1.0)
 /// so all online peers start with an equal preliminary allocation.
 #[must_use]
-#[allow(clippy::cast_precision_loss)]
+#[expect(clippy::cast_precision_loss)]
 pub fn compute_throughput_weight(
     feeds_completed: usize,
     items_processed: usize,
@@ -217,7 +217,7 @@ pub fn compute_throughput_weight(
 
 /// Folds a per-feed throughput weight sample into the peer's EWMA throughput weight.
 #[must_use]
-#[allow(clippy::suboptimal_flops)]
+#[expect(clippy::suboptimal_flops)]
 pub fn update_throughput_ewma(current_weight: f64, sample_weight: f64) -> f64 {
     let base = if current_weight.is_finite() && current_weight > 0.0 {
         current_weight.clamp(MIN_PEER_WEIGHT, MAX_PEER_WEIGHT)
@@ -234,7 +234,7 @@ pub fn update_throughput_ewma(current_weight: f64, sample_weight: f64) -> f64 {
 }
 
 #[must_use]
-#[allow(clippy::cast_precision_loss)]
+#[expect(clippy::cast_precision_loss)]
 fn peer_liveness_factor(last_seen_at: UtcDateTime, now: UtcDateTime) -> f64 {
     let stale_secs = (now - last_seen_at).as_secs();
     if stale_secs <= 120 { 1.0 } else { 1.0 / (1.0 + ((stale_secs - 120) as f64) / 180.0) }
@@ -272,7 +272,7 @@ pub fn effective_peer_weight(
 /// Preliminarily splits feeds equally (`weight = 1.0`) and dynamically shifts larger portions
 /// to whichever peer has higher measured processing throughput (`peer.weight`) and liveness.
 #[must_use]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub fn select_feed_poller<'a>(
     peers: &'a [PeerNode],
     feed_url: &str,
@@ -399,7 +399,7 @@ pub fn should_peer_poll_feed_with_policy<F: PollableFeed>(
 /// feeds, single-hop cross-peer rescue on failure #1 (without ping-pong), and progressive overdue
 /// rescue relative to the scheduled due time.
 #[must_use]
-#[allow(clippy::cast_precision_loss)]
+#[expect(clippy::cast_precision_loss)]
 pub fn should_peer_poll_feed<F: PollableFeed>(
     local_peer_id: &str,
     active_peers: &[PeerNode],

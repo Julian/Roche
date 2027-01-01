@@ -35,7 +35,7 @@ const MAX_MERGE_FOLLOW_HOPS: usize = 32;
 
 /// Database projection returned by [`ItemRepo::lookup_by_canonical_url`].
 #[derive(Debug, Clone)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 pub struct ItemUrlLookupMatch {
     pub entry_id: String,
     pub title: String,
@@ -79,7 +79,7 @@ pub struct FoundInTargetResolution {
 }
 
 #[derive(sqlx::FromRow)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 struct RawUrlLookupRow {
     entry_id: String,
     title: String,
@@ -1268,7 +1268,7 @@ impl ItemRepo<'_> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::too_many_lines)]
+#[expect(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
     use roche_core::identity::WANT_TO_READ_COLLECTION_ID;
     use url::Url;

@@ -64,7 +64,7 @@ pub fn lounge_parse_youtube_oembed_response(body: String) -> Option<ParsedYouTub
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use roche_core::lounge::LoungePlayerStatus;
 

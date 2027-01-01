@@ -1,6 +1,6 @@
 // Standard IEEE-754 floating-point evaluation order (without hardware FMA fusion) is preserved
 // intentionally so EP inference matches Python (`choix`) and Kotlin (`EpRankingEngine`) to 1e-12.
-#![allow(clippy::similar_names, clippy::suboptimal_flops, clippy::suspicious_operation_groupings)]
+#![expect(clippy::similar_names, clippy::suboptimal_flops, clippy::suspicious_operation_groupings)]
 
 mod bands;
 mod board;
@@ -79,7 +79,7 @@ pub(super) const fn sanitize_score(score: Score) -> Score {
     }
 }
 
-#[allow(clippy::cast_precision_loss)]
+#[expect(clippy::cast_precision_loss)]
 pub(super) const fn usize_to_f64(value: usize) -> f64 {
     value as f64
 }
@@ -90,7 +90,7 @@ pub const fn tier_label(quantile: usize) -> char {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use std::collections::{HashMap, HashSet};
 

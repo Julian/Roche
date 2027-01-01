@@ -305,7 +305,7 @@ fn label_for_skipped_feed(raw: &RawAntennaPodFeed) -> String {
 
 /// Maps an `AntennaPod` `Feeds` row into a validated Roche podcast feed or a skip reason.
 #[must_use]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 pub fn map_antennapod_feed(raw: &RawAntennaPodFeed) -> MappedAntennaPodFeedOutcome {
     let label = label_for_skipped_feed(raw);
 
@@ -511,7 +511,7 @@ fn ms_to_duration_secs(ms: Option<i64>) -> Option<i64> {
 /// Maps an `AntennaPod` `FeedItems` + optional `FeedMedia` + `SimpleChapters` bundle into a
 /// validated Roche episode or a skip reason.
 #[must_use]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 pub fn map_antennapod_episode(raw: &RawAntennaPodEpisode) -> MappedAntennaPodEpisodeOutcome {
     let parsed_link = clean_opt_str(raw.link.as_deref()).and_then(|u| parse_public_url(&u).ok());
     let parsed_media_url =
@@ -596,7 +596,7 @@ pub fn map_antennapod_episode(raw: &RawAntennaPodEpisode) -> MappedAntennaPodEpi
     let progress = if is_finished {
         1.0
     } else if let (Some(pos), Some(dur)) = (pos_ms, dur_ms) {
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(clippy::cast_precision_loss)]
         let ratio = (pos as f64) / (dur as f64);
         if ratio.is_finite() { ratio.clamp(0.0, MAX_ANTENNAPOD_PROGRESS_UNPLAYED) } else { 0.0 }
     } else {
@@ -934,7 +934,7 @@ pub fn count_antennapod_queue_changes(imported_ids: &[String], existing_ids: &[S
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -1275,7 +1275,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     fn test_merge_feed_settings_and_queue_order_are_non_clobbering_and_idempotent() {
         let existing = PodcastFeedSettings {
             auto_download_episodes: false,
@@ -1329,7 +1329,7 @@ mod tests {
         // Android Float -> Double precision widening (e.g. 1.2f32 as f64 = 1.2000000476837158)
         // must NOT trigger false `changed == true` on re-import!
         for speed_tenths in [6_u32, 7, 8, 9, 11, 12, 13, 14, 16, 17, 18, 19, 21, 22, 23] {
-            #[allow(clippy::cast_precision_loss)]
+            #[expect(clippy::cast_precision_loss)]
             let speed_f32 = (speed_tenths as f32) / 10.0_f32;
             let existing_widened = PodcastFeedSettings {
                 custom_playback_speed: Some(f64::from(speed_f32)),

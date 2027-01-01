@@ -744,7 +744,7 @@ pub fn crdt_resolve_merged_collection_entry(
 
 #[uniffi::export]
 #[must_use]
-#[allow(clippy::implicit_hasher)]
+#[expect(clippy::implicit_hasher)]
 pub fn crdt_canonicalize_comparison_orderings_batch(
     orderings: Vec<Vec<Vec<String>>>,
     redirects: HashMap<String, String>,
@@ -824,7 +824,7 @@ pub fn sync_protocol_limits() -> FfiSyncProtocolLimits {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use roche_core::identity::{canonicalize_sync_url, deterministic_item_id};
 

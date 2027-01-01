@@ -98,7 +98,7 @@ fn validate_oldest_published_at(
 impl FeedService<'_> {
     /// Lazily backfills older videos for a `YouTube` channel or playlist feed by browsing its
     /// `/channel/{id}/videos` or `/playlist?list={id}` page and `InnerTube` continuation API.
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     pub async fn backfill_youtube(
         &self,
         feed_id: &str,

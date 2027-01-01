@@ -12,7 +12,7 @@ mod models;
 mod rankings;
 mod song_dedup;
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::float_cmp, clippy::too_many_lines)]
+#[expect(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests;
 
 #[cfg(test)]

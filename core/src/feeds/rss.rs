@@ -720,7 +720,7 @@ fn transcript_mime_priority(mime: Option<&str>) -> u8 {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::feeds::MAX_PARSED_FEED_ENTRIES;

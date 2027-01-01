@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used)]
+#![expect(clippy::unwrap_used)]
 
 use std::{
     collections::{HashMap, HashSet},
@@ -603,7 +603,6 @@ async fn test_load_tiers_for_entries_excludes_unconsumed_entries() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
 async fn test_ranked_collection_page_filtering_json_creators_monotonic_ranks_and_clamped_page() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let svc = CatalogService::new(&db);
@@ -842,7 +841,6 @@ fn test_split_compared_bands_matches_sort_by_score_with_ties_on_tie_chain_edges(
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
 async fn test_ep_component_cache_isolates_artists_from_albums_and_reuses_on_undo() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let cache = EpScoreCache::new();
@@ -961,7 +959,6 @@ async fn test_ep_component_cache_isolates_artists_from_albums_and_reuses_on_undo
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
 async fn test_prepare_rank_session_focus_row_matches_full_ranked_collection() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let cache = EpScoreCache::new();
@@ -1215,7 +1212,7 @@ async fn test_ep_component_cache_watch_delivers_directly_past_lru_cap() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_load_want_queues_overview_matches_get_ranked_collection_page() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let cache = EpScoreCache::new();
@@ -1481,7 +1478,6 @@ async fn test_load_want_queues_overview_sorting_modes_and_added_at() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
 async fn test_load_want_queues_overview_pagination_across_all_sort_modes() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let cache = EpScoreCache::new();
@@ -1879,7 +1875,7 @@ async fn test_ep_component_cache_sqlite_lru_prune_touch_and_tombstone_hydration_
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_albums_list_includes_all_entries_defaults_to_engaged_and_implies_started_from_tracks()
 {
     use crate::domain::ListStatusFilter;
@@ -2086,7 +2082,7 @@ async fn test_albums_list_includes_all_entries_defaults_to_engaged_and_implies_s
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
     use roche_core::domain::ListStatusFilter;
     let db = Db::connect("sqlite::memory:").await.unwrap();
@@ -2357,7 +2353,7 @@ async fn test_four_band_pagination_abandoned_merged_tracks_and_export_parity() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_abandoned_album_not_implied_started_by_child_song() {
     use roche_core::domain::ListStatusFilter;
     let db = Db::connect("sqlite::memory:").await.unwrap();
@@ -2501,7 +2497,7 @@ async fn test_abandoned_album_not_implied_started_by_child_song() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_article_ignoring_sort_banded_pagination_and_alpha_before_parity() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let svc = CatalogService::new(&db);
@@ -2701,7 +2697,7 @@ async fn test_article_ignoring_sort_banded_pagination_and_alpha_before_parity() 
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_prepare_rank_session_adaptive_focused_settlement_skip_and_keep_refining() {
     use crate::ranking::{
         FOCUSED_REFINE_EXTENSION_ROUNDS, FOCUSED_REFINE_MIN_EXTRA_ROUNDS, focused_safety_round_cap,
@@ -2873,7 +2869,7 @@ async fn test_prepare_rank_session_adaptive_focused_settlement_skip_and_keep_ref
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_prepare_rank_session_unfocused_cadence_recent_preference_and_island_stitching() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let svc = CatalogService::new(&db);
@@ -3059,7 +3055,7 @@ async fn test_prepare_rank_session_unfocused_cadence_recent_preference_and_islan
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_prepare_rank_session_sparse_library_compared_rank_and_tier() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let svc = CatalogService::new(&db);
@@ -3209,7 +3205,6 @@ async fn test_prepare_rank_session_sparse_library_compared_rank_and_tier() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
 async fn test_load_recent_consumed_entry_ids_for_collection_resists_song_scrobble_drowning() {
     use jiff::SignedDuration;
 
@@ -3395,7 +3390,7 @@ async fn test_prepare_rank_session_unfocused_four_and_five_compared_plus_backlog
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_prepare_rank_session_small_list_skip_partial_swap_keep_refining_random_and_merge() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let svc = CatalogService::new(&db);
@@ -3619,7 +3614,7 @@ async fn test_prepare_rank_session_small_list_skip_partial_swap_keep_refining_ra
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_load_recent_consumed_multi_kind_non_song_and_query_plans() {
     use jiff::SignedDuration;
 
@@ -4093,7 +4088,7 @@ async fn test_find_artist_ids_by_names_prefers_newer_non_ascii_uppercase_over_ol
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_load_tiers_for_entries_batched_matches_per_list_ranking_across_kinds_and_edge_cases()
 {
     let db = Db::connect("sqlite::memory:").await.unwrap();

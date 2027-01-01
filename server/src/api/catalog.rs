@@ -262,7 +262,7 @@ pub(super) async fn catalog_list_generator_abandon(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use axum::{
         Router,

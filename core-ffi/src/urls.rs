@@ -511,7 +511,7 @@ pub fn external_strip_youtube_playlist_prefix(id: String) -> String {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

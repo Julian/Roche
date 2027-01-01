@@ -1,6 +1,6 @@
 mod reader;
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::too_many_lines)]
+#[expect(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests;
 
 use std::{
@@ -36,7 +36,7 @@ pub enum ImportAntennaPodError {
     Join(String),
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 fn prepare_backup_sync(backup: reader::ParsedAntennaPodBackup) -> PreparedAntennaPodImport {
     let mut warnings = backup.warnings;
     let mut feeds = Vec::new();

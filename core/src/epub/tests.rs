@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used)]
+#![expect(clippy::unwrap_used)]
 
 use std::{
     fmt::Write as _,
@@ -44,7 +44,7 @@ const TINY_JPG: &[u8] = b"\xff\xd8\xff\xe0\x00\x10JFIF";
 const TINY_GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x00\x00\x00;";
 const TINY_WEBP: &[u8] = b"RIFF\x10\x00\x00\x00WEBPVP8 ";
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 fn build_sample_epub3() -> Vec<u8> {
     let opf = br##"<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">

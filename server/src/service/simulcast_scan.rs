@@ -590,7 +590,7 @@ async fn run_tier1_cross_link_scan(
 /// - When `opts.dry_run` is `true`, performs ZERO database writes while still previewing Tier-2
 ///   entry matches that would be created under the newly auto-discovered feed links.
 /// - Never overrides existing `'linked'` or `'rejected'` rows in `feed_links` or `entry_links`.
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 pub async fn scan_simulcasts(db: &Db, opts: SimulcastScanOptions) -> DbResult<SimulcastScanReport> {
     let loaded = load_feed_candidates_with_thumbs(db).await?;
     let feeds = loaded.candidates;
@@ -1370,7 +1370,7 @@ async fn collect_recent_referrers_to_new_entries(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::too_many_lines)]
+#[expect(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
     use url::Url;
 

@@ -185,7 +185,7 @@ struct RawEditionRow {
 }
 
 #[derive(Debug, sqlx::FromRow)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 struct EntryChronoMeta {
     id: String,
     kind: EntryKind,
@@ -886,7 +886,7 @@ impl<'a> RebroadcastRepo<'a> {
     /// Manually links two live reader-openable entries from the same feed as editions of a
     /// rebroadcast chain, chronologically ordered (`older -> newer`), materializing transitive
     /// closure with accurate adjacent-step `has_updates` up to [`MAX_REBROADCAST_CHAIN_SIZE`].
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     pub async fn link_entries_manual(
         &self,
         first_entry_id: &str,

@@ -915,7 +915,7 @@ async fn fetch_html_for_enrichment<M: TextFetcher>(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::{

@@ -1177,7 +1177,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     fn test_resolve_favicon_candidates_ordering_proxy_https_and_svg_flags() {
         // 1. Proxy feed URL prefers site_url / item_url and omits feedburner DDG fallback
         let cands = resolve_favicon_candidates(

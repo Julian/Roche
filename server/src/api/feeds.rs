@@ -426,7 +426,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines, clippy::unwrap_used)]
+    #[expect(clippy::too_many_lines, clippy::unwrap_used)]
     async fn opml_import_scoped_refresh_opaque_podcast_autodetect_non_utf8_and_validation() {
         use std::sync::{Arc, Mutex};
 

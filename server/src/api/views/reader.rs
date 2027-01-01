@@ -126,7 +126,7 @@ pub(in crate::api) struct ReaderVideoSource {
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 pub(in crate::api) struct ReaderRebroadcastEdition {
     pub(in crate::api) entry_id: String,
     pub(in crate::api) title: String,
@@ -957,7 +957,7 @@ async fn resolve_reader_group_found_in(
     resolve_found_in_links_for_entry_excluding(service, resolved_id, &filtered, &group_ids).await
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn build_item_reader_payload(
     service: &Arc<RocheService>,
     id: &str,
@@ -1876,7 +1876,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines, clippy::unwrap_used)]
+    #[expect(clippy::too_many_lines, clippy::unwrap_used)]
     async fn test_reader_fetches_and_caches_podcast_json_chapters_and_exposes_transcript_url() {
         use std::sync::{
             Arc,

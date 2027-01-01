@@ -476,7 +476,7 @@ async fn test_backfill_rss_audio_enclosure_bumps_entry_hlc() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_update_feed_url_preserves_id_dedups_items_migrates_tombstones_and_blocks_conflicts() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let old_url = Url::parse("https://oldblog.example.com/rss.xml").unwrap();
@@ -673,7 +673,7 @@ async fn test_poll_html_backfill_treats_unicode_whitespace_only_content_as_empty
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_reverse_order_board_finish_and_dismiss_dedup_when_feed_polls_later() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let spec = roche_core::boards::BoardSourceSpec::for_hacker_news(
@@ -1261,7 +1261,7 @@ async fn test_update_url_change_and_placeholder_healing_edge_cases() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_podcast_feed_guid_dai_rotation_metadata_backfill_and_video_enclosure_preservation() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let feed_url = Url::parse("https://dai.example.com/podcast.xml").unwrap();
@@ -1493,7 +1493,7 @@ async fn test_podcast_feed_guid_dai_rotation_metadata_backfill_and_video_enclosu
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_podcast_poll_filters_new_episodes_action_first_poll_guard_and_cap() {
     use jiff::SignedDuration;
     use roche_core::UtcDateTime;
@@ -1801,7 +1801,7 @@ async fn test_repoll_heals_unnormalized_titles_and_respects_user_edits() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_feed_site_url_migration_trigger_opml_and_poll_icon_persistence() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
 
@@ -1944,7 +1944,7 @@ async fn test_feed_site_url_migration_trigger_opml_and_poll_icon_persistence() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_feed_show_in_inbox_migration_trigger_opml_and_reactivation() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
 
@@ -2309,7 +2309,7 @@ async fn seed_feed_with_consumed_items(
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_feed_metrics_consumed_entry_count_and_latest_entry_at() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let feed_url = Url::parse("https://metrics.example.com/rss.xml").unwrap();
@@ -2838,7 +2838,7 @@ async fn test_patch_clearing_placeholder_feed_title_also_clears_entries_title() 
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_migrate_feed_url_success_bookkeeping_and_guard_lifecycle() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let url_a = Url::parse("https://mig-a.example.com/feed.xml").unwrap();
@@ -2962,7 +2962,7 @@ async fn test_migrate_feed_url_success_bookkeeping_and_guard_lifecycle() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_poll_batch_podcast_auto_upgrade_bookkeeping_and_pre_poll_edit_guard() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let url_ok = Url::parse("https://opaque-pod-1.example.com/feed").unwrap();

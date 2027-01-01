@@ -34,7 +34,7 @@ impl WeightedQuantileRun<'_> {
 /// materializing `uncompared_count` zero-mean entries, producing bit-for-bit identical buckets to
 /// [`rescale_to_quantiles`].
 #[must_use]
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[expect(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn rescale_to_quantiles_with_uncompared<S: BuildHasher>(
     compared_scores: &HashMap<String, Score, S>,
     uncompared_count: usize,

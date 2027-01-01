@@ -1078,7 +1078,7 @@ async fn test_load_collection_preview_thumbnails_honors_dynamic_creator_filter()
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_internal_schemes_batch_caps_diary_crud_and_fts_search() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let catalog = db.catalog();
@@ -1999,7 +1999,7 @@ async fn test_diary_month_counts_for_year_filters_kinds_status_and_validates_yea
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_dynamic_creator_collection_sql_filtering_ascii_unicode_escaping_and_pagination() {
     use std::collections::HashSet;
 

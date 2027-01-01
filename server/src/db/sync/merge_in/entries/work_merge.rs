@@ -39,7 +39,7 @@ use crate::db::{
     entries_core::{self, EntryInsertParams},
 };
 
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 struct WorkUpsertOutcome {
     target_id: String,
     was_created_new: bool,

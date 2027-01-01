@@ -133,7 +133,7 @@ impl Default for BackupConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-#[allow(clippy::struct_field_names)]
+#[expect(clippy::struct_field_names)]
 pub struct FeedsConfig {
     pub default_poll_interval: i64,
     pub max_poll_interval: i64,
@@ -510,7 +510,7 @@ impl Config {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use clap::Parser;
 

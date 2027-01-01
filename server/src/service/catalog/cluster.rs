@@ -72,7 +72,7 @@ pub struct RankSessionRequest<'a> {
 
 /// Prepared state for one interactive ranking round without hydrating unselected collection entries.
 #[derive(Debug, Clone)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 pub struct RankSessionSelection {
     pub collection: CollectionSummary,
     pub is_priority_scope: bool,
@@ -224,7 +224,7 @@ impl CatalogService<'_> {
 
     /// Prepares one interactive ranking session round without hydrating thousands of unselected
     /// collection members and without solving unrelated global EP components.
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     pub async fn prepare_rank_session<F, T>(
         &self,
         req: &RankSessionRequest<'_>,

@@ -55,7 +55,7 @@ pub(in crate::api) struct EntryParentListLink {
 
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 pub(in crate::api) struct EntryDetailRichPayload {
     detail: EntryDetailView,
     needs_enrich: bool,
@@ -88,7 +88,7 @@ pub(in crate::api) struct EntryDetailRichPayload {
     merge_preview_error: Option<String>,
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 pub(in crate::api) async fn entry_detail_rich_get(
     State(service): State<Arc<RocheService>>,
     sec: RequestSecurityContext,

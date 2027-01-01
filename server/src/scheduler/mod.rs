@@ -363,7 +363,7 @@ impl<F: FeedFetcher> PollScheduler<F> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use url::Url;
 
@@ -700,7 +700,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::significant_drop_tightening)]
+    #[expect(clippy::significant_drop_tightening)]
     async fn test_spawn_feed_poll_task_drops_guards_when_aborted_before_first_poll() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 

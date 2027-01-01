@@ -527,7 +527,7 @@ async fn load_song_comparison_counts_in_tx(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::{

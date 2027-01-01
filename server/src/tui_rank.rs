@@ -464,7 +464,6 @@ pub fn open_system_browser(url: &str) -> Result<()> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use ratatui::backend::TestBackend;
     use roche_core::UtcDateTime;

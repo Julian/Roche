@@ -227,7 +227,7 @@ pub(super) async fn media_epub_asset_get(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 pub mod test_zip {
     fn crc32_ieee(bytes: &[u8]) -> u32 {
         let mut crc: u32 = 0xFFFF_FFFF;
@@ -346,7 +346,7 @@ pub mod test_zip {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use std::time::Duration;
 

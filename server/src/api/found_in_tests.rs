@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::too_many_lines)]
+#![expect(clippy::unwrap_used, clippy::too_many_lines)]
 
 use axum::{
     Router,

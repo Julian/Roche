@@ -2766,7 +2766,7 @@ async fn test_antennapod_review_regressions_abandoned_log_rewind_user_edit_react
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_antennapod_final_gate_regressions() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let feed_url_str = "https://gate.example.com/rss.xml";
@@ -2988,7 +2988,7 @@ async fn test_antennapod_final_gate_regressions() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_antennapod_precommit_audit_regressions() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
 

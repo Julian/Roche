@@ -858,7 +858,7 @@ struct PurePullPeerRow {
     paging_target_seq: i64,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 const fn compute_peer_sync_reset_state(
     pre_merge_seq: i64,
     restore_epoch: i64,
@@ -1012,7 +1012,7 @@ impl SyncRepo<'_> {
         .await
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     pub(super) async fn merge_peer_state_prepared_with_limit(
         &self,
         req: &PeerSyncRequest,
@@ -1237,7 +1237,7 @@ impl SyncRepo<'_> {
     /// empty). Falls back to `Ok(None)` — releasing the `ReadTx` before any write lock acquisition
     /// — whenever peer metadata, freshness, reset markers, HLC causality, or stale local
     /// generators require a write transaction.
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[expect(clippy::too_many_arguments, clippy::too_many_lines)]
     async fn try_read_only_pure_pull(
         &self,
         req: &PeerSyncRequest,
@@ -1648,7 +1648,7 @@ fn find_max_request_hlc<'a>(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use jiff::SignedDuration;
     use roche_core::UtcDateTime;

@@ -3,7 +3,7 @@ mod backfill;
 mod discover;
 mod import_export;
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests;
 
 use std::{collections::HashSet, sync::Arc};
@@ -229,7 +229,7 @@ impl FeedService<'_> {
         Ok(feed)
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     pub async fn update(
         &self,
         id: &str,

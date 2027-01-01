@@ -179,7 +179,7 @@ impl SyncRepo<'_> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub(super) async fn upsert_peer_in_tx(
         conn: &mut SqliteConnection,
         peer_id: &str,

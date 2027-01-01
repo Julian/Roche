@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::too_many_lines)]
+#![expect(clippy::unwrap_used, clippy::too_many_lines)]
 
 use std::collections::HashSet;
 
@@ -15,7 +15,7 @@ use crate::db::{
     UpdateFeedParams,
 };
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn make_feed_sync_entry(
     id: &str,
     url: &str,
@@ -1277,7 +1277,7 @@ fn test_cross_stack_golden_vectors() {
     }
 
     #[derive(Deserialize)]
-    #[allow(clippy::struct_field_names)]
+    #[expect(clippy::struct_field_names)]
     struct ThroughputEwmaStepVector {
         current_weight: f64,
         sample_weight: f64,
@@ -4273,7 +4273,7 @@ async fn test_protected_collections_history_tombstone_and_peer_pruning() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_sync_hlc_monotonicity_reserved_schemes_and_page_budget() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let now = UtcDateTime::now();
@@ -4728,7 +4728,7 @@ async fn test_comparison_tombstone_sync_deletes_and_blocks_stale_resurrection() 
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_rust_hlc_causal_monotonicity_under_peer_clock_skew() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let now = UtcDateTime::now();
@@ -5606,7 +5606,7 @@ async fn test_sync_never_auto_upgrades_rss_to_podcast_and_reverts_via_newer_hlc(
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_sync_audio_reclassification_duration_paper_video_and_feed_split_brain() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let now = UtcDateTime::now();
@@ -6161,7 +6161,7 @@ async fn test_peer_sync_feed_url_edit_lww_conflict_and_moved_delete_tombstone() 
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_peer_sync_feed_url_edge_cases_resubscribe_swap_tombstones_and_stale_poll() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let u1 = Url::parse("https://edge-one.example.com/rss.xml").unwrap();
@@ -7656,7 +7656,7 @@ async fn test_collection_memberships_snapshot_filters_and_binary_ordering() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_peer_sync_podcast_feed_settings_hlc_lww_and_legacy_wire_compat() {
     use crate::domain::{NewEpisodesAction, PodcastFeedSettingsPatch, VolumeBoost};
 
@@ -7984,7 +7984,6 @@ async fn test_peer_sync_podcast_feed_settings_hlc_lww_and_legacy_wire_compat() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
 async fn test_peer_sync_video_podcast_episode_guid_and_chapters_roundtrip() {
     let peer_a = Db::connect("sqlite::memory:").await.unwrap();
     let peer_b = Db::connect("sqlite::memory:").await.unwrap();
@@ -8085,7 +8084,7 @@ async fn test_peer_sync_video_podcast_episode_guid_and_chapters_roundtrip() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_peer_sync_metadata_ssrf_tombstone_suppression_feed_guid_remap_and_hybrid_video() {
     use roche_core::identity::SCHEME_FEED_GUID;
 
@@ -8329,7 +8328,7 @@ async fn test_peer_sync_metadata_ssrf_tombstone_suppression_feed_guid_remap_and_
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines, clippy::similar_names)]
+#[expect(clippy::too_many_lines, clippy::similar_names)]
 async fn test_peer_sync_audio_queue_add_reorder_remove_resurrect_and_stale_rejection() {
     use roche_core::domain::AudioQueuePlacement;
 
@@ -9412,7 +9411,7 @@ async fn test_outbound_sync_and_anti_entropy_exclude_private_feeds_and_pure_item
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_peer_sync_feed_site_url_and_favicon_roundtrip_legacy_preservation_and_ssrf_stripping()
 {
     let peer_a = Db::connect("sqlite::memory:").await.unwrap();
@@ -9597,7 +9596,7 @@ async fn test_peer_sync_feed_site_url_and_favicon_roundtrip_legacy_preservation_
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_peer_sync_feed_thumbnail_crdt_convergence_and_edited_hlc_clear_protection() {
     let peer_a = Db::connect("sqlite::memory:").await.unwrap();
     let peer_b = Db::connect("sqlite::memory:").await.unwrap();
@@ -9825,7 +9824,7 @@ async fn test_peer_sync_feed_thumbnail_crdt_convergence_and_edited_hlc_clear_pro
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_peer_sync_feed_show_in_inbox_lww_and_legacy_peer_compat() {
     let peer_a = Db::connect("sqlite::memory:").await.unwrap();
     let peer_b = Db::connect("sqlite::memory:").await.unwrap();
@@ -12776,7 +12775,7 @@ async fn test_found_in_peer_sync_incremental_export_crdt_convergence_tombstone_a
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_peer_sync_feed_type_reclassification_and_created_at_convergence() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let feed_url = Url::parse("https://converge.example.com/feed.xml").unwrap();
@@ -13413,7 +13412,7 @@ async fn test_peer_sync_user_edited_feed_settings_converges_without_echo_and_pro
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_peer_sync_antennapod_fallback_guid_upgrade_and_no_resurrection() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let feed_url = Url::parse("https://fb-sync.example.com/rss.xml").unwrap();

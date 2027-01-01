@@ -94,7 +94,7 @@ pub struct BoardItemState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 pub struct BoardItemView {
     pub board_id: String,
     pub external_id: String,

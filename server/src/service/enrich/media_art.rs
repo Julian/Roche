@@ -1899,7 +1899,7 @@ fn has_positive_kind_clauses(desc_clause: &str, open_clause: &str, kind: EntryKi
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::service::enrich::wikipedia::sanitize_wikipedia_media_image_url;

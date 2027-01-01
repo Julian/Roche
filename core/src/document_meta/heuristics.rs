@@ -176,7 +176,7 @@ pub fn extract_metadata_from_plain_text(page_text: &str) -> ExtractedDocumentMet
             if text.is_empty() {
                 None
             } else {
-                #[allow(clippy::cast_precision_loss)]
+                #[expect(clippy::cast_precision_loss)]
                 Some(LayoutLine { text, font_size: 0.0, y: -(idx as f32) })
             }
         })
@@ -602,7 +602,7 @@ fn split_on_author_conjunction(raw: &str) -> Vec<&str> {
     parts
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 fn normalize_single_author_candidate(raw: &str) -> Option<String> {
     // Strip parenthesized affiliations/notes like `(MIT)` or `(corresponding author)`
     let mut stripped = String::with_capacity(raw.len());

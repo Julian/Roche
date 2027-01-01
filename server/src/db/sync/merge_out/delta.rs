@@ -607,7 +607,6 @@ impl SyncRepo<'_> {
             .collect())
     }
 
-    #[allow(clippy::too_many_lines)]
     async fn classify_private_feed_entries_in_tx(
         conn: &mut SqliteConnection,
         candidate_ids: &[String],

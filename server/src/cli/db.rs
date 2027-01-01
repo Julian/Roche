@@ -98,7 +98,7 @@ pub(super) async fn run_db_cmd(cfg: &Config, action: DbCommand) -> Result<()> {
     }
 }
 
-#[allow(clippy::cast_precision_loss)]
+#[expect(clippy::cast_precision_loss)]
 fn bytes_to_mib(bytes: i64) -> f64 {
     (bytes as f64) / 1_048_576.0
 }

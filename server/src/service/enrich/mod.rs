@@ -297,7 +297,7 @@ impl EnrichService<'_> {
     /// metadata (artwork, artist summary, book/movie/tv/game cover, or paper/article metadata)
     /// and is eligible for bounded on-demand enrichment.
     #[must_use]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     pub fn needs_ranking_enrichment(&self, entry: &CatalogEntry) -> bool {
         let enricher = &self.service.artist_enricher;
         let now = Instant::now();
@@ -703,7 +703,7 @@ impl EnrichService<'_> {
 const MAX_ARTIST_CHILD_ALBUM_FALLBACK_FETCHES: usize = 12;
 const ARTIST_CHILD_FALLBACK_BUDGET: Duration = Duration::from_secs(5);
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 pub async fn enrich_artist_detail_with_fetcher<M>(
     service: &RocheService,
     detail: &mut EntryDetailView,
@@ -1362,7 +1362,7 @@ pub(super) fn truncate_summary(raw: &str) -> String {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use std::{collections::HashMap, future::Future};
 

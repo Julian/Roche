@@ -408,7 +408,7 @@ impl FeedService<'_> {
         )))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     async fn probe_discovered_feed_candidates(
         &self,
         initial_type: FeedType,
@@ -718,7 +718,6 @@ impl FeedService<'_> {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
     async fn discover_feed_url_inner(
         &self,
         initial_type: FeedType,
@@ -795,7 +794,7 @@ impl FeedService<'_> {
         .await
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn discover_direct_or_html_feed_url(
         &self,
         initial_type: FeedType,

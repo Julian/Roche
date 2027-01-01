@@ -167,7 +167,7 @@ impl SplitMix64 {
         if bound <= 1 {
             return 0;
         }
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(clippy::cast_possible_truncation)]
         let idx = (self.next_u64() % (bound as u64)) as usize;
         idx
     }
@@ -572,7 +572,7 @@ fn build_feeds(scale: BenchScale, rng: &mut SplitMix64) -> Vec<SeedFeed> {
     feeds
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 fn build_feed_items(
     feed_item_count: usize,
     feeds: &[SeedFeed],

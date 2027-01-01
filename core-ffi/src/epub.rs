@@ -129,7 +129,6 @@ pub fn epub_prepare_inline_html_for_compose(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

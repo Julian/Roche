@@ -712,7 +712,7 @@ async fn read_simple_chapters(
     Ok(chapters_by_item)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 async fn read_feed_items(
     pool: &sqlx::SqlitePool,
     item_schema: &TableSchema,
@@ -916,7 +916,7 @@ async fn read_feeds(
     Ok(feeds)
 }
 
-#[allow(clippy::needless_pass_by_value)]
+#[expect(clippy::needless_pass_by_value)]
 fn map_read_err(err: sqlx::Error) -> ImportAntennaPodError {
     ImportAntennaPodError::InvalidBackup(format!(
         "Failed reading AntennaPod SQLite database: {err}"

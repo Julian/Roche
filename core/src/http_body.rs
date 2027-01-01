@@ -1064,7 +1064,7 @@ fn normalize_xml_prolog_encoding(prolog: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use std::io::Write as _;
 

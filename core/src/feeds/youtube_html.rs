@@ -594,7 +594,7 @@ fn extract_json_object_title_field(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::feeds::discover_feed_metadata;

@@ -3,7 +3,7 @@ mod mutations;
 mod queries;
 mod snapshot;
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::too_many_lines)]
+#[expect(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests;
 
 use sqlx::SqlitePool;

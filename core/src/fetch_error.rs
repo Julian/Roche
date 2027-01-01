@@ -219,7 +219,7 @@ pub(crate) fn sanitize_entry_metadata_fetch_error(val: &mut Value) {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

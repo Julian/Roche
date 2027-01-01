@@ -344,7 +344,7 @@ fn collect_compared_ids(orderings: &[Vec<Vec<String>>]) -> Vec<String> {
 /// load-balanced `spawn_blocking` workers, preserving exact input order and (when `semaphore` is
 /// supplied) moving owned permits directly into each blocking worker so cancellation never leaks
 /// permits or oversubscribes the pool.
-#[allow(clippy::significant_drop_tightening)]
+#[expect(clippy::significant_drop_tightening)]
 async fn run_solve_ep_batch<T, R, F>(
     items: Vec<T>,
     semaphore: Option<&Arc<Semaphore>>,
@@ -551,7 +551,7 @@ impl CatalogService<'_> {
         self.infer_scores_for_targets_with_mode(snapshot, target_ids, PersistMode::Background).await
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn infer_scores_for_targets_with_mode(
         &self,
         snapshot: &ScopeOrderingsSnapshot,
@@ -771,7 +771,7 @@ impl CatalogService<'_> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

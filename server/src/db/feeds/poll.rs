@@ -69,7 +69,7 @@ struct ExistingFeedPollMeta {
 }
 
 #[derive(sqlx::FromRow)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 struct ExistingPollItemSnapshot {
     title: String,
     inbox_state: Option<InboxState>,
@@ -83,7 +83,7 @@ struct ExistingPollItemSnapshot {
     omits_url_identity: bool,
 }
 
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 struct FeedPollMetaDiff {
     should_update_feed_title: bool,
     should_update_site_url: bool,
@@ -414,7 +414,7 @@ impl FeedRepo<'_> {
         Ok(PollBatchRecordResult { inserted, resolved_feed_type, fetch_full_content })
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn load_and_update_feed_poll_meta_in_tx<'f>(
         tx: &mut WriteTx<'_>,
         feed_id: &'f str,
@@ -827,7 +827,7 @@ impl FeedRepo<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     async fn adopt_stateless_existing_poll_item_in_tx(
         tx: &mut WriteTx<'_>,
         ctx: &PollFeedContext<'_>,
@@ -975,7 +975,7 @@ impl FeedRepo<'_> {
         .await
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn insert_new_poll_item_in_tx(
         tx: &mut WriteTx<'_>,
         ctx: &PollFeedContext<'_>,
@@ -1143,7 +1143,7 @@ impl FeedRepo<'_> {
     /// Existing entries keep their `inbox_state`, `read_at`, and exact `published_at` untouched
     /// while ensuring collection membership (`collection_entries`) and backfilling missing video
     /// duration in `entry_media`.
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     pub async fn record_youtube_backfill_batch(
         &self,
         feed_id: &str,
@@ -1425,7 +1425,7 @@ impl FeedRepo<'_> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn backfill_existing_poll_item_in_tx(
         tx: &mut WriteTx<'_>,
         existing_id: &str,

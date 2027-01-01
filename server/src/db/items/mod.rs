@@ -13,11 +13,11 @@ mod found_in;
 mod fts;
 mod mutations;
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::too_many_lines)]
+#[expect(clippy::unwrap_used, clippy::too_many_lines)]
 mod perf_parity_tests;
 mod queries;
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::too_many_lines)]
+#[expect(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests;
 
 pub use super::entries_core::{
@@ -55,7 +55,7 @@ pub enum ItemContentProjection {
     MetadataOnly,
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 pub fn push_item_select_projection(
     qb: &mut QueryBuilder<Sqlite>,
     proj: ItemContentProjection,
@@ -248,7 +248,7 @@ const fn default_item_entry_kind() -> EntryKind {
 /// Only rows matching `merged_into_id IS NULL` and [`IS_LIVE_ITEM_SQL`] are exposed as `Item`s.
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 pub struct Item {
     pub id: String,
     #[serde(default = "default_item_entry_kind")]

@@ -850,7 +850,7 @@ impl CatalogRepo<'_> {
         .await?)
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn update_entry_inner(
         &self,
         id: &str,

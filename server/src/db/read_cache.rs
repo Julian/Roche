@@ -329,7 +329,7 @@ pub struct DbReadCaches {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::too_many_lines)]
+#[expect(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
     use std::{
         sync::atomic::{AtomicUsize, Ordering},

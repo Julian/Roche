@@ -1866,7 +1866,7 @@ pub fn extract_paragraphs_plain_text(html: &str) -> String {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

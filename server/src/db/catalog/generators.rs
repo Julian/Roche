@@ -441,7 +441,7 @@ impl CatalogRepo<'_> {
         Ok(current_id)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     async fn apply_explicit_generator_entry_in_tx(
         tx: &mut SqliteConnection,
         collection_id: &str,

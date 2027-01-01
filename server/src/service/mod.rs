@@ -129,7 +129,7 @@ pub enum ArticleSnapshotError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "source", rename_all = "snake_case")]
-#[allow(clippy::large_enum_variant)]
+#[expect(clippy::large_enum_variant)]
 pub enum InProgressRow {
     Item {
         item: Item,
@@ -180,7 +180,7 @@ impl InProgressRow {
 /// Grouped workspace-wide search results across Feeds, Catalog, Lists, Want Queues, Inbox, and Diary.
 #[derive(Debug, Clone, Default, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 pub struct WorkspaceSearchResults {
     pub query: String,
     pub feeds: Vec<Feed>,
@@ -879,7 +879,7 @@ fn collection_matches_search_terms(col: &CollectionSummary, terms: &[SearchTerm]
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod task_tracker_tests {
     use std::sync::{
         Arc,

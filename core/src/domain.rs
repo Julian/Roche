@@ -57,7 +57,7 @@ pub fn compute_remaining_duration_secs(duration_secs: Option<i64>, progress: f64
     if clamped >= READER_AUTO_READ_THRESHOLD {
         return 0;
     }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    #[expect(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     let rem = ((dur as f64) * (1.0 - clamped)).round() as i64;
     rem.clamp(0, dur)
 }
@@ -213,7 +213,7 @@ impl FromStr for VolumeBoost {
 /// - field omitted (`None`)
 /// - field explicitly set to `null` (`Some(None)`)
 /// - field explicitly set to a value (`Some(Some(val))`)
-#[allow(clippy::option_option)]
+#[expect(clippy::option_option)]
 fn deserialize_double_option<'de, T, D>(
     deserializer: D,
 ) -> std::result::Result<Option<Option<T>>, D::Error>
@@ -1510,7 +1510,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
+    #[expect(clippy::unwrap_used)]
     fn test_entry_kind_all_roundtrip_and_parent_mapping() {
         assert_eq!(EntryKind::ALL.len(), 15);
         for kind in EntryKind::ALL {
@@ -1525,7 +1525,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
+    #[expect(clippy::unwrap_used)]
     fn test_consumption_status_from_str_and_display_label() {
         assert_eq!("consumed".parse::<ConsumptionStatus>().unwrap(), ConsumptionStatus::Consumed);
         assert_eq!("finished".parse::<ConsumptionStatus>().unwrap(), ConsumptionStatus::Consumed);
@@ -1540,7 +1540,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
+    #[expect(clippy::unwrap_used)]
     fn test_hex_color_parse_optional_and_tolerant_read() {
         assert_eq!(HexColor::parse("#3b82f6").unwrap().as_str(), "#3b82f6");
         assert_eq!(HexColor::parse("  #ABCDEF  ").unwrap().as_str(), "#abcdef");
@@ -1619,7 +1619,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used, clippy::too_many_lines)]
+    #[expect(clippy::unwrap_used, clippy::too_many_lines)]
     fn test_podcast_feed_settings_validation_and_patch_deserialization() {
         assert_eq!(NewEpisodesAction::default(), NewEpisodesAction::Inbox);
         assert_eq!("queue_top".parse::<NewEpisodesAction>().unwrap(), NewEpisodesAction::QueueTop);
@@ -1814,7 +1814,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
+    #[expect(clippy::unwrap_used)]
     fn test_unified_queue_want_slugs_and_aliases() {
         for kind in EntryKind::ALL {
             if kind == EntryKind::Collection {

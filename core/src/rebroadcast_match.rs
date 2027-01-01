@@ -1803,7 +1803,7 @@ fn is_rebroadcast_duration_mismatch(older_dur: Option<i64>, newer_dur: Option<i6
     };
     let shorter = o.min(n);
     let longer = o.max(n);
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss)]
     let ratio = (shorter as f64) / (longer as f64);
     if ratio >= 0.55 {
         return false;
@@ -2076,7 +2076,7 @@ struct RawScoredPair {
     duration_delta_secs: Option<i64>,
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 fn evaluate_rebroadcast_pair(ctx: &PairEvaluation<'_>) -> Option<RawScoredPair> {
     let older = ctx.older;
     let newer = ctx.newer;
@@ -2147,13 +2147,13 @@ fn evaluate_rebroadcast_pair(ctx: &PairEvaluation<'_>) -> Option<RawScoredPair> 
     // retained in the denominator so short promos cannot inflate containment to 100%).
     let shared_shingles = sorted_u64_intersection_count(&older.shingles, &newer.shingles);
     let min_shingles = older.shingles.len().min(newer.shingles.len());
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss)]
     let shingle_containment = if min_shingles >= MIN_SHARED_SHINGLES {
         (shared_shingles as f64) / (min_shingles as f64)
     } else {
         0.0
     };
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss)]
     let short_shingle_containment =
         if min_shingles >= 3 { (shared_shingles as f64) / (min_shingles as f64) } else { 0.0 };
 
@@ -2162,7 +2162,7 @@ fn evaluate_rebroadcast_pair(ctx: &PairEvaluation<'_>) -> Option<RawScoredPair> 
     let shared_notes_words =
         sorted_u64_intersection_count(&older.notes_word_hashes, &newer.notes_word_hashes);
     let min_notes_words = older.notes_word_hashes.len().min(newer.notes_word_hashes.len());
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss)]
     let notes_word_containment = if min_notes_words >= 8 {
         (shared_notes_words as f64) / (min_notes_words as f64)
     } else {
@@ -2238,7 +2238,7 @@ fn evaluate_rebroadcast_pair(ctx: &PairEvaluation<'_>) -> Option<RawScoredPair> 
     let duration_close = match (older.raw.duration_secs, newer.raw.duration_secs) {
         (Some(o), Some(n)) if o > 0 && n > 0 => {
             let diff = o.abs_diff(n);
-            #[allow(clippy::cast_precision_loss)]
+            #[expect(clippy::cast_precision_loss)]
             let ratio = (diff as f64) / (o.max(n) as f64);
             diff <= 300 || ratio <= 0.15
         }
@@ -2414,7 +2414,7 @@ fn evaluate_rebroadcast_pair(ctx: &PairEvaluation<'_>) -> Option<RawScoredPair> 
             || (chapter_overlap.shared >= 3 && chapter_overlap.min_overlap >= 0.65))
     {
         reasons.push("strong_title_overlap".to_owned());
-        #[allow(clippy::suboptimal_flops)]
+        #[expect(clippy::suboptimal_flops)]
         let base = 0.78 + 0.08 * distinctive_overlap.jaccard.max(0.50);
         (RebroadcastTier::TitleAndStructure, base)
     } else if ep_match
@@ -2521,7 +2521,7 @@ fn evaluate_rebroadcast_pair(ctx: &PairEvaluation<'_>) -> Option<RawScoredPair> 
     if let (Some(o_dur), Some(delta)) =
         (older.raw.duration_secs.filter(|&d| d > 0), duration_delta_secs)
     {
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(clippy::cast_precision_loss)]
         let growth_ratio = (delta as f64) / (o_dur as f64);
         if delta >= UPDATE_DURATION_MIN_DELTA_SECS && growth_ratio >= UPDATE_DURATION_MIN_RATIO {
             update_reasons.push(format!(
@@ -2776,7 +2776,7 @@ const fn max_shared_asset_count_for_feed(n: usize) -> usize {
 /// Detects same-feed rebroadcasted episodes (and standalone self-declared reruns) within a single
 /// feed, assembling chronological edition chains where the newest edition is canonical.
 #[must_use]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 pub fn detect_feed_rebroadcasts<S: BuildHasher>(
     entries: &[RebroadcastEntryCandidate],
     blocked_feed_url_keys: &HashSet<String, S>,
@@ -3258,7 +3258,7 @@ pub fn detect_feed_rebroadcasts<S: BuildHasher>(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

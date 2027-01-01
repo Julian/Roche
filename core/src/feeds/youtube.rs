@@ -124,7 +124,7 @@ pub(super) fn parse_youtube_feed_batch(content: &str) -> Result<ParsedFeedBatch>
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

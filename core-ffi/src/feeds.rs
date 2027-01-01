@@ -492,7 +492,7 @@ pub fn antennapod_count_queue_changes(imported_ids: Vec<String>, existing_ids: V
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use roche_core::domain::{NewEpisodesAction, VolumeBoost};
 

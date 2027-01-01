@@ -377,7 +377,6 @@ fn ep_pairwise_component_parallel(
     None
 }
 
-#[allow(clippy::needless_range_loop)]
 fn ep_pairwise_component_sequential(
     n_items: usize,
     pairs: &[(usize, usize)],
@@ -499,7 +498,7 @@ fn ep_pairwise_component_sequential(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

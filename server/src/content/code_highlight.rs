@@ -298,7 +298,7 @@ fn push_coalesced_range(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::content::html_dom::serialize_nodes;

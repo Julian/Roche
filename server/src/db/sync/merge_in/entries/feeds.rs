@@ -37,7 +37,7 @@ use crate::db::{
 };
 
 #[derive(sqlx::FromRow)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 struct ExistingFeedRow {
     collection_id: String,
     feed_url: String,
@@ -570,7 +570,7 @@ impl SyncRepo<'_> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn merge_single_feed_entry_in_tx(
         tx: &mut WriteTx<'_>,
         prep: &PreparedSyncEntry,

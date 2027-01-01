@@ -1847,7 +1847,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
     fn test_equal_hlc_entry_state_merge_is_commutative_and_clamped() {
         let t1 = ymd_hms(2026, 6, 1, 10, 0, 0);
         let t2 = ymd_hms(2026, 6, 1, 11, 0, 0);
@@ -1891,7 +1890,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
+    #[expect(clippy::unwrap_used)]
     fn test_merge_entry_metadata_json_unions_discussions_regardless_of_hlc_order() {
         let existing = serde_json::json!({
             "want_notes": "existing note",
@@ -1935,7 +1934,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
+    #[expect(clippy::unwrap_used)]
     fn test_found_in_crdt_union_idempotency_and_preservation() {
         let existing = serde_json::json!({
             "discussions": [
@@ -2024,7 +2023,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
+    #[expect(clippy::unwrap_used)]
     fn test_found_in_crdt_metadata_edge_cases() {
         let base = serde_json::json!({
             "want_notes": "keep",
@@ -2099,7 +2098,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
+    #[expect(clippy::unwrap_used)]
     fn test_found_in_crdt_cap_and_pure_inbox_record() {
         assert!(is_pure_inbox_record(EntryKind::Article, None, &["found_in"], &["url"]));
         assert!(is_pure_inbox_record(
@@ -2145,7 +2144,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
+    #[expect(clippy::unwrap_used)]
     fn test_fetch_error_crdt_lww_no_revival_and_pure_inbox_record() {
         assert!(is_pure_inbox_record(EntryKind::Article, None, &["fetch_error"], &["url"],));
         assert!(!is_pure_inbox_record(
@@ -2192,7 +2191,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
     fn test_resolve_merged_board_item_state_lww_and_commutative_equal_hlc_join() {
         let t1 = ymd_hms(2026, 6, 1, 10, 0, 0);
         let t2 = ymd_hms(2026, 6, 1, 11, 0, 0);
@@ -2267,7 +2265,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
+    #[expect(clippy::unwrap_used)]
     fn test_edited_hlc_stamp_and_commutative_max_merge() {
         let h1 = "001780315200000-0001-peer-a";
         let h2 = "001780316000000-0000-peer-b";
@@ -2289,7 +2287,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
+    #[expect(clippy::unwrap_used)]
     fn test_merge_entry_metadata_json_str_handles_valid_blank_malformed_and_non_object() {
         let merged = merge_entry_metadata_json_str(
             "   ",
@@ -2333,7 +2331,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
     fn test_equal_hlc_entry_state_submillisecond_commutativity_and_idempotency() {
         let base = ymd_hms(2026, 6, 15, 11, 50, 0);
         let t_micros_a = base + SignedDuration::from_micros(123_456);
@@ -2378,7 +2375,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
     fn test_resolve_edit_merge_authority_and_bibliographic_fields() {
         let h1 = "001780315200000-0001-peer-a";
         let h2 = "001780316000000-0000-peer-b";
@@ -2474,7 +2470,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
     fn test_resolve_merged_poll_telemetry_clamping_tie_break_url_change_and_unarchive() {
         let t1 = ymd_hms(2026, 6, 1, 10, 0, 0);
         let now = ymd_hms(2026, 6, 1, 12, 0, 0);
@@ -2629,7 +2624,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
     fn test_generator_and_collection_entry_merge_commutativity_and_clamping() {
         let t1 = ymd_hms(2026, 6, 1, 10, 0, 0);
         let t2 = ymd_hms(2026, 6, 1, 11, 0, 0);
@@ -2725,7 +2719,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
     fn test_competing_placeholders_untrimmed_album_and_edited_thumbnail_commutativity() {
         let now = ymd_hms(2026, 6, 15, 12, 0, 0);
         let url = Some("https://example.org/subnlogn.pdf");

@@ -117,7 +117,7 @@ impl BoardRepo<'_> {
         Ok(board)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     async fn reactivate_archived_board_in_tx(
         tx: &mut WriteTx<'_>,
         existing_id: &str,

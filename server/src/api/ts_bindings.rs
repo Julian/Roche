@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used)]
+#![expect(clippy::unwrap_used)]
 
 use std::{
     collections::{BTreeSet, HashSet},
@@ -117,7 +117,7 @@ fn push_decl<T: TS + 'static>(cfg: &Config, bundle: &mut GeneratedBundle) {
     let _ = writeln!(bundle.content, "export {decl}\n");
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 fn render_web_ts_bindings() -> GeneratedBundle {
     let cfg = Config::new().with_large_int("number");
     let mut bundle = GeneratedBundle {

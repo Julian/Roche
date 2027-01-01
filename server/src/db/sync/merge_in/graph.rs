@@ -280,7 +280,7 @@ impl MembershipCycleGuards {
 }
 
 impl SyncRepo<'_> {
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     pub(super) async fn merge_single_collection_entry_in_tx(
         tx: &mut SqliteConnection,
         prep: &PreparedSyncEntry,
@@ -1656,7 +1656,7 @@ impl SyncRepo<'_> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use roche_core::UtcDateTime;
     use roche_core::{
@@ -1903,7 +1903,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn legacy_want_specs_delta_memberships_comparisons_and_tombstones_canonicalize_to_queue()
     {
         use roche_core::identity::{
@@ -2155,7 +2155,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn legacy_want_rewrites_are_not_echo_skipped_and_pending_merge_canonicalizes_target() {
         use roche_core::identity::{
             WANT_TO_READ_COLLECTION_ID, collection_entry_natural_key,

@@ -420,7 +420,7 @@ fn assemble_verified_pdf_metadata(
     out
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn collect_pdf_identifier_candidates(
     explicit_hint_doi: Option<&str>,
     explicit_hint_arxiv: Option<&str>,
@@ -956,7 +956,7 @@ pub fn derive_pdf_canonical_url(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

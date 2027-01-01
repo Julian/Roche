@@ -621,7 +621,7 @@ impl BoardService<'_> {
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     async fn resolve_fetched_external_reader_view(
         &self,
         board: Board,
@@ -1155,7 +1155,7 @@ impl BoardService<'_> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use std::sync::{
         Arc,
@@ -1403,7 +1403,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn test_board_reader_edge_cases_bodyless_ask_arxiv_fallbacks_and_unfinish_no_requeue() {
         #[derive(Clone, Default)]
         struct EdgeCaseFetcher {
@@ -1715,7 +1715,7 @@ Second paragraph of the abstract.</summary>
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn test_finish_uncached_board_items_enriches_and_matches_diary_attribution() {
         #[derive(Clone, Default)]
         struct FinishEnrichFetcher {
@@ -1858,7 +1858,7 @@ Second paragraph of the abstract.</summary>
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn test_finish_uncached_video_metadata_only_and_existing_entry_cached_backfill() {
         #[derive(Clone, Default)]
         struct VideoAndExistingFetcher {

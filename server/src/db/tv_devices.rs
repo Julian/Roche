@@ -91,7 +91,7 @@ impl<'a> TvDeviceRepo<'a> {
         Ok(row)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub async fn upsert_paired(
         &self,
         id: &str,
@@ -159,7 +159,7 @@ impl<'a> TvDeviceRepo<'a> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use crate::db::Db;
 

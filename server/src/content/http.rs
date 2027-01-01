@@ -1517,7 +1517,7 @@ pub async fn read_bounded_response_bytes(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use reqwest::StatusCode;
 
@@ -3255,7 +3255,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn test_permanent_redirect_tracking_and_default_accept_feed_json() {
         use std::sync::{Arc, Mutex};
 

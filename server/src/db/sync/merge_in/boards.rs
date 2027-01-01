@@ -82,7 +82,7 @@ impl SyncRepo<'_> {
         Ok(board_id_remap)
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn merge_single_board_in_tx(
         conn: &mut SqliteConnection,
         prepared: &PreparedSyncBoard,
@@ -322,7 +322,6 @@ impl SyncRepo<'_> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
     async fn merge_board_snapshot_in_tx(
         conn: &mut SqliteConnection,
         board_id: &str,
@@ -740,7 +739,7 @@ impl SyncRepo<'_> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::too_many_lines)]
+#[expect(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
     use roche_core::boards::{BoardSourceSpec, BoardType, HackerNewsSection};
 

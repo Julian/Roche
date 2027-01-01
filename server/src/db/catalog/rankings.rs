@@ -747,7 +747,7 @@ impl CatalogRepo<'_> {
         Ok(meta)
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn load_collection_page_meta_in_tx(
         conn: &mut SqliteConnection,
         slug_or_id: &str,
@@ -878,7 +878,7 @@ impl CatalogRepo<'_> {
     /// Slugs backed by standard engaged single-kind dynamic lists are resolved in 3 batched SQL
     /// queries; any non-standard, customized, or alias slug falls back sequentially on the same
     /// `ReadTx` via [`Self::load_collection_page_meta_in_tx`].
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     pub async fn load_default_kind_list_tier_inputs(
         &self,
         slug_targets: &[(&str, &[String])],
@@ -1178,7 +1178,7 @@ impl CatalogRepo<'_> {
     /// Counts members in `slug_or_id` sorting strictly before `(target_title, target_id)` under
     /// article-ignoring alphabetical order `(<sort_key>, LOWER(e.title), e.id)` so entry rank
     /// appearances stay O(log N) without loading all rows.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub async fn count_collection_entries_alpha_before(
         &self,
         slug_or_id: &str,
@@ -1275,7 +1275,7 @@ impl CatalogRepo<'_> {
     /// compared entries, and the top `page_size` uncompared entries (ordered per `sort`) together
     /// with `collection_entries.added_at` for the canonical unified Queue
     /// (`WANT_TO_READ_COLLECTION_ID`) in a single consistent read transaction.
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     pub async fn load_unified_queue_overview_batch(
         &self,
         page_size: usize,

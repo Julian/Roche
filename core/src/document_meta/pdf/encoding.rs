@@ -110,7 +110,6 @@ pub(super) fn decode_winansi_byte(b: u8) -> char {
 }
 
 /// Converts a `hayro-syntax` parsed PDF [`HayroDateTime`] into a [`UtcDateTime`].
-#[allow(clippy::trivially_copy_pass_by_ref)]
 pub(super) fn convert_hayro_datetime(dt: &HayroDateTime) -> Option<UtcDateTime> {
     let year = i32::from(dt.year);
     if !(1900..=2100).contains(&year) {
@@ -134,7 +133,7 @@ pub(super) fn convert_hayro_datetime(dt: &HayroDateTime) -> Option<UtcDateTime> 
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

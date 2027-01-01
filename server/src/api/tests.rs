@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used)]
+#![expect(clippy::unwrap_used)]
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
@@ -79,7 +79,7 @@ async fn setup_app() -> (Router, String) {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_auth_required_and_rfc9457_problem_details_on_all_errors() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let code = create_pairing_code(db.auth(), 300).await.unwrap();
@@ -205,7 +205,7 @@ async fn test_auth_required_and_rfc9457_problem_details_on_all_errors() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_feeds_crud_refresh_and_conflict() {
     let (app, auth) = setup_app().await;
 
@@ -341,7 +341,6 @@ async fn test_feeds_crud_refresh_and_conflict() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
 async fn test_items_save_dismiss_and_tags() {
     let (app, auth) = setup_app().await;
 
@@ -858,7 +857,6 @@ async fn test_feed_type_auto_inference_when_omitted() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
 async fn test_sync_status_inbox_pagination_and_dismiss_batch() {
     let (app, auth) = setup_app().await;
 
@@ -1051,7 +1049,7 @@ async fn test_pairing_rate_limit_protects_active_code_from_rapid_burst() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn peer_sync_endpoint_replicates_feeds_items_tags_and_tombstones() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let token = create_device_token(db.auth(), "test-suite", 32).await.unwrap();
@@ -1347,7 +1345,7 @@ async fn test_large_body_routes_accept_payloads_over_2_mib() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_peer_sync_skips_lan_feeds_and_accepts_non_standard_port_items() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let token = create_device_token(db.auth(), "test-suite", 32).await.unwrap();
@@ -1565,7 +1563,7 @@ async fn test_per_ip_pairing_rate_limit_isolates_attacker_from_legitimate_ip() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_catalog_api_collection_generator_and_peer_sync_roundtrip() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let token = create_device_token(db.auth(), "test-suite", 32).await.unwrap();
@@ -1975,7 +1973,7 @@ async fn test_api_item_patch_respects_reader_auto_read_threshold() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_sync_peer_binding_diary_crud_enrich_and_workspace_search() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let app = ApiRoutes::router_with_fetcher(&db, FakeFeedFetcher);
@@ -2290,7 +2288,7 @@ async fn test_route_attached_timeout_policies() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_api_feed_type_toggle_item_audio_filters_and_progress_source() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let token = create_device_token(db.auth(), "decouple-api", 32).await.unwrap();
@@ -2657,7 +2655,7 @@ async fn test_api_patch_feed_url_updates_validates_and_rejects_conflicts() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_patch_catalog_entry_and_document_refresh_api() {
     struct TempDirGuard(std::path::PathBuf);
     impl Drop for TempDirGuard {
@@ -2801,7 +2799,7 @@ ET\n";
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_api_feeds_backfill_endpoint_youtube_and_validation() {
     #[derive(Clone)]
     struct ApiBackfillFetcher;
@@ -3070,7 +3068,7 @@ fn frame_lounge_chunk(json: &str) -> String {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_tv_devices_api_auth_csrf_and_full_lifecycle() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let bearer =
@@ -3424,7 +3422,7 @@ async fn test_tv_devices_api_offline_mode_behavior() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_sync_collection_memberships_endpoint_auth_and_digest_parity() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let token = create_device_token(db.auth(), "test-suite", 32).await.unwrap();
@@ -3583,7 +3581,7 @@ async fn test_sync_collection_memberships_endpoint_auth_and_digest_parity() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_api_podcast_feed_settings_create_patch_clear_validation_and_reader_metadata() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let token = create_device_token(db.auth(), "test-suite", 32).await.unwrap();
@@ -3942,7 +3940,7 @@ async fn test_api_patch_item_progress_source_video_auto_finish_rules() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_api_audio_queue_crud_order_validation_and_durations() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let token = create_device_token(db.auth(), "test-suite", 32).await.unwrap();
@@ -4308,7 +4306,6 @@ async fn test_api_item_audio_supports_video_podcast_episode_and_blocks_ssrf() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
 async fn test_api_podcast_playback_settings_partial_patch_preserves_other_fields() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let token = create_device_token(db.auth(), "test-suite", 32).await.unwrap();
@@ -4652,7 +4649,7 @@ async fn test_generator_finish_and_abandon_accept_empty_post_bodies() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_api_feed_show_in_inbox_create_patch_home_session_and_opml() {
     use std::sync::{
         Arc,
@@ -5159,7 +5156,7 @@ async fn test_api_feed_show_in_inbox_create_patch_home_session_and_opml() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_api_import_antennapod_dry_run_commit_and_validation() {
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
@@ -5731,7 +5728,7 @@ async fn test_compressed_problem_json_enforces_exact_route_body_limit() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_safe_batch_dismiss_dry_run_age_cutoff_restore_and_large_payload() {
     use roche_core::{
         domain::{ContentType, FeedType, ItemStatus, MAX_BATCH_DISMISS_IDS, ProgressSource},
@@ -6102,7 +6099,6 @@ async fn test_safe_batch_dismiss_dry_run_age_cutoff_restore_and_large_payload() 
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
 async fn test_api_feeds_create_podcast_auto_detect_overrides_validation_and_ssrf_wrappers() {
     #[derive(Clone)]
     struct PodcastApiFetcher;

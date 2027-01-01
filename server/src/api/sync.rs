@@ -114,7 +114,7 @@ pub(super) async fn sync_collection_memberships_repair(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::too_many_lines)]
+#[expect(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
     use axum::{
         body::{Body, to_bytes},

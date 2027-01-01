@@ -32,7 +32,7 @@ const STALE_TMP_MAX_AGE: Duration = Duration::from_secs(3600);
 
 /// Grandfather-Father-Son retention counts for managed backups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(clippy::struct_field_names)]
+#[expect(clippy::struct_field_names)]
 pub struct RetentionPolicy {
     pub keep_daily: usize,
     pub keep_weekly: usize,

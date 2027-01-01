@@ -101,7 +101,7 @@ impl TypographicFlags {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 struct AncestorContext {
     in_pre: bool,
     in_em: bool,
@@ -642,7 +642,7 @@ pub struct PreprocessedHtml {
 }
 
 #[derive(Debug, Clone, Copy)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 pub struct PreprocessDomOptions {
     pub extract_article: bool,
     pub find_first_image: bool,
@@ -666,7 +666,6 @@ impl Default for PreprocessDomOptions {
 }
 
 #[derive(Clone, Copy)]
-#[allow(clippy::struct_excessive_bools)]
 struct TransformConfig<'a> {
     css_rules: &'a HashMap<String, TypographicFlags>,
     preserve_img_class: bool,

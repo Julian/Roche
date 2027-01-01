@@ -133,7 +133,7 @@ async fn run_pdftohtml_xml(pdf_path: &Path) -> Option<String> {
 
 /// Converts Poppler `pdftohtml -xml` output into sanitized semantic HTML with `MathML` and headings.
 #[must_use]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 pub fn reflow_pdftohtml_xml(xml: &str, strip_title: Option<&str>) -> Option<String> {
     let pages = parse_pdftohtml_pages(xml);
     if pages.is_empty() {
@@ -372,7 +372,7 @@ fn reflow_layout_line_pages(
     (plain_len >= 40).then_some(cleaned)
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 fn parse_pdftohtml_pages(xml: &str) -> Vec<XmlPage> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().check_end_names = false;
@@ -525,7 +525,7 @@ fn estimate_dominant_body_size(pages: &[XmlPage]) -> f32 {
     let mut counts: HashMap<i32, usize> = HashMap::new();
     for page in pages {
         for span in &page.spans {
-            #[allow(clippy::cast_possible_truncation)]
+            #[expect(clippy::cast_possible_truncation)]
             let bucket = span.size.round() as i32;
             if (6..=40).contains(&bucket) {
                 *counts.entry(bucket).or_insert(0) += span.text.chars().count();
@@ -533,7 +533,7 @@ fn estimate_dominant_body_size(pages: &[XmlPage]) -> f32 {
         }
     }
     counts.into_iter().max_by_key(|&(_, weight)| weight).map_or(14.0, |(bucket, _)| {
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(clippy::cast_precision_loss)]
         let f = bucket as f32;
         f
     })
@@ -1209,7 +1209,7 @@ fn starts_with_tight_punct(s: &str) -> bool {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

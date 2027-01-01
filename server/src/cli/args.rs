@@ -63,7 +63,7 @@ impl Provider for CliOverrides {
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq)]
-#[allow(clippy::doc_markdown)]
+#[expect(clippy::doc_markdown)]
 pub(super) enum Command {
     /// Run the HTTP server (default)
     Serve,
@@ -607,7 +607,7 @@ impl From<CliNewEpisodesAction> for NewEpisodesAction {
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq)]
-#[allow(clippy::doc_markdown)]
+#[expect(clippy::doc_markdown)]
 pub(super) enum FeedCommand {
     /// List subscribed feeds (default when no subcommand is given)
     List {

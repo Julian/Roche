@@ -774,7 +774,7 @@ fn prepare_sync_board_item(mut item: SyncBoardItemRecord) -> Option<PreparedSync
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use std::collections::HashSet;
 
@@ -1474,7 +1474,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn test_peer_sync_unwraps_subscribeonandroid_and_pcast_and_rejects_bare_or_ssrf() {
         let wrapped_soa = "https://subscribeonandroid.com/oxfordacademic.blubrry.net/feed/podcast/";
         let unwrapped_soa = "https://oxfordacademic.blubrry.net/feed/podcast/";

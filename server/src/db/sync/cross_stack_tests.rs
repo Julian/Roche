@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used)]
+#![expect(clippy::unwrap_used)]
 
 use roche_core::UtcDateTime;
 use roche_core::{hrw::NetworkTier, identity::canonical_ordering_json};

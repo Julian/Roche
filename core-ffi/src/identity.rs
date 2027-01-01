@@ -257,7 +257,7 @@ pub fn catalog_choose_deterministic_entry_id(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

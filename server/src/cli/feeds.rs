@@ -122,7 +122,7 @@ pub(super) async fn run_feeds_action_with_service(
     run_feeds_action_checked(service, action).await
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn run_feeds_action_checked(
     service: &RocheService,
     action: FeedCommand,
@@ -697,7 +697,7 @@ async fn run_feeds_refresh(
     Ok(())
 }
 
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 struct FeedBackfillCliParams<'a> {
     target: Option<&'a str>,
     all: bool,
@@ -707,7 +707,6 @@ struct FeedBackfillCliParams<'a> {
     json: bool,
 }
 
-#[allow(clippy::too_many_lines)]
 pub(super) async fn backfill_single_feed_cli(
     service: &RocheService,
     feed: &Feed,

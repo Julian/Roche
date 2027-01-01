@@ -277,7 +277,7 @@ impl BoardRepo<'_> {
         Ok(views)
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn hydrate_item_views_in_conn(
         conn: &mut SqliteConnection,
         board_id: &str,

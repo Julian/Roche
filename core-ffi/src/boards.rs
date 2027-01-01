@@ -119,7 +119,7 @@ pub fn discussions_merge_into_metadata(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

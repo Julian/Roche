@@ -404,7 +404,7 @@ impl SyncRepo<'_> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::too_many_lines)]
+#[expect(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
     use jiff::SignedDuration;
     use roche_core::{

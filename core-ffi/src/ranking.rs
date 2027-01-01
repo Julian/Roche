@@ -1,5 +1,5 @@
 // UniFFI `#[uniffi::export]` cannot export generic `HashMap` hasher parameters across FFI.
-#![allow(clippy::implicit_hasher)]
+#![expect(clippy::implicit_hasher)]
 
 use std::collections::HashMap;
 
@@ -399,7 +399,7 @@ pub fn rank_board_drop_onto(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

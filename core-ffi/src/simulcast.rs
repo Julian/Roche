@@ -100,7 +100,7 @@ fn from_core_entry_link(snap: EntryLinkMergeSnapshot) -> FfiEntryLinkMergeSnapsh
 #[uniffi::export]
 #[must_use]
 pub const fn simulcast_max_group_size() -> u32 {
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(clippy::cast_possible_truncation)]
     {
         MAX_SIMULCAST_GROUP_SIZE as u32
     }
@@ -196,7 +196,7 @@ pub fn simulcast_discover_feed_links(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use roche_core::{domain::FeedType, simulcast_match::FeedMatchReason};
 

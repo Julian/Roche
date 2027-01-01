@@ -114,7 +114,7 @@ struct RawSyncSpecRow {
 }
 
 #[derive(sqlx::FromRow)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 struct RawSyncFeedSourceRow {
     collection_id: String,
     feed_url: String,
@@ -918,7 +918,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn load_entry_content_map_batch_media_hydration_parity() {
         let db = crate::db::Db::connect("sqlite::memory:").await.expect("in-memory db");
         let mut conn = db.pool().acquire().await.expect("acquire conn");

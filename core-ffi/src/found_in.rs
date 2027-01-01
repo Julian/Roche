@@ -26,7 +26,6 @@ pub fn found_in_is_self_reference(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

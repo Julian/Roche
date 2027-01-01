@@ -425,7 +425,7 @@ const fn step_raw_text_close_match(kind: RawTextKind, matched: u8, b: u8) -> Hea
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

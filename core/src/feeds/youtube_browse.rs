@@ -1029,7 +1029,7 @@ fn extract_lockup_metadata_rows(
     (author, published_at)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn is_candidate_lockup_author(
     row_idx: usize,
     part_idx: usize,
@@ -1272,7 +1272,7 @@ fn is_shorts_url(raw: &str) -> bool {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::too_many_lines)]
+#[expect(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
     use super::*;
     use crate::time::duration_days;

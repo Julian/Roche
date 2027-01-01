@@ -635,7 +635,7 @@ pub fn parse_itunes_artist_discography(json_str: &str, artist_name: &str) -> Vec
     parse_itunes_artist_discography_bundle_checked(json_str, artist_name).unwrap_or_default().albums
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 fn parse_itunes_artist_discography_bundle_checked(
     json_str: &str,
     artist_name: &str,

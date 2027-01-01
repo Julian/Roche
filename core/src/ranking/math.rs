@@ -94,7 +94,6 @@ impl CholeskyWorkspace {
     /// Computes the Cholesky factor `L` of `self.sys` (reading only its lower triangle), solves
     /// `self.sys * mean_out = xs` in `O(n^2)`, and computes `L^{-T}` into internal transposed
     /// storage so subsequent covariance dot products read contiguous slices.
-    #[allow(clippy::needless_range_loop)]
     pub(super) fn factor_solve_and_invert_l(&mut self, xs: &[f64], mean_out: &mut [f64]) -> bool {
         let n = self.n;
         debug_assert_eq!(self.sys.len(), n * n);
@@ -163,7 +162,6 @@ impl CholeskyWorkspace {
 
     /// Writes the diagonal entries `(sys^{-1})_{i, i}` using the `L^{-T}` computed by the most
     /// recent successful [`Self::factor_solve_and_invert_l`] call (`O(n^2)`).
-    #[allow(clippy::needless_range_loop)]
     pub(super) fn write_diag_cov(&self, diag_out: &mut [f64]) {
         let n = self.n;
         debug_assert_eq!(diag_out.len(), n);
@@ -179,7 +177,6 @@ impl CholeskyWorkspace {
 
     /// Writes the off-diagonal covariance entries `(sys^{-1})_{lo, hi}` for each unique undirected
     /// edge `(lo, hi)` (`lo < hi`) using `L^{-T}` (`O(edges.len() * n)`).
-    #[allow(clippy::needless_range_loop)]
     pub(super) fn write_edge_covs(&self, edges: &[(usize, usize)], edge_out: &mut [f64]) {
         let n = self.n;
         debug_assert_eq!(edges.len(), edge_out.len());
@@ -197,7 +194,6 @@ impl CholeskyWorkspace {
 
     /// Computes the Cholesky factor `L` of `self.sys`, solves `self.sys * mean_out = xs`, and
     /// writes the upper triangle of `self.sys^{-1}` into `cov_out`.
-    #[allow(clippy::needless_range_loop)]
     pub(super) fn factor_invert_and_solve(
         &mut self,
         cov_out: &mut [f64],

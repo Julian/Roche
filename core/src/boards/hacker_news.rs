@@ -389,7 +389,7 @@ pub fn parse_hn_item_json_with_fallback(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

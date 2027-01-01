@@ -421,7 +421,7 @@ pub fn unwrap_feed_subscription_url(raw_url: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::url_guard::{is_syncable_item_url, is_syncable_public_url, parse_public_url};

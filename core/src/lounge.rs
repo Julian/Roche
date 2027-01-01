@@ -184,7 +184,7 @@ pub fn compute_resume_start_seconds(read_progress: f64, duration_seconds: Option
     {
         return 0.0;
     }
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss)]
     let seconds = (duration as f64) * read_progress;
     if seconds.is_finite() && seconds > 0.0 && seconds <= MAX_PLAYBACK_SECONDS {
         seconds
@@ -705,7 +705,7 @@ pub fn parse_youtube_oembed_response(body: &str) -> Option<ParsedYouTubeOembed> 
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

@@ -77,7 +77,7 @@ pub(super) struct RawXmlTranscript {
 }
 
 #[derive(Debug, Default, Clone)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 pub(super) struct RawXmlEntry {
     pub(super) guid: Option<String>,
     pub(super) has_explicit_guid: bool,
@@ -123,7 +123,7 @@ impl RawXmlEntry {
 }
 
 #[derive(Debug, Default, Clone, Copy)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 pub(super) struct RawXmlPodcastSignals {
     pub(super) has_itunes_category: bool,
     pub(super) has_itunes_owner: bool,
@@ -1523,7 +1523,7 @@ impl XmlFeedParserState {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     fn commit_capture(&mut self, capture: ActiveCapture) {
         let finalized = match capture.mode {
             CaptureMode::AtomXhtmlText => match capture.target {

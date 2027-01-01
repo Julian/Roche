@@ -27,7 +27,7 @@ const RERANK_MIN_SD: f64 = 0.5;
 const SWEEP_BIAS_SD_MULT: f64 = 0.35;
 const SWEEP_UPSET_MIN_SD: f64 = 0.35;
 
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn round_to_usize(value: f64) -> usize {
     if !value.is_finite() || value <= 0.0 {
         return 0;
@@ -66,7 +66,7 @@ impl ClusterRng {
         z ^ (z >> 31)
     }
 
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss)]
     fn next_f64(&mut self) -> f64 {
         ((self.next_u64() >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
     }
@@ -1658,7 +1658,7 @@ fn select_unfocused_cluster(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::ranking::{
@@ -1749,7 +1749,7 @@ mod tests {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn simulate_focused_session_with_excluded(
         items: &[String],
         initial_orderings: &[Vec<Vec<String>>],

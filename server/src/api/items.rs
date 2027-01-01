@@ -28,7 +28,7 @@ pub(super) struct ItemLookupQuery {
 
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 pub(super) struct ItemLookupResponse {
     found: bool,
     queueable: bool,

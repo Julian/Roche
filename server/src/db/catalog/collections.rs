@@ -28,7 +28,7 @@ use crate::{
 };
 
 impl CatalogRepo<'_> {
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     pub async fn list_collections(
         &self,
         include_want: bool,
@@ -435,7 +435,6 @@ impl CatalogRepo<'_> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn attach_collection_member_with_added_at_in_tx(
         tx: &mut WriteTx<'_>,
         col_id: &str,
@@ -1293,7 +1292,6 @@ impl CatalogRepo<'_> {
         Ok(usize::try_from(cnt).unwrap_or(0))
     }
 
-    #[allow(clippy::type_complexity)]
     async fn load_compared_entry_memberships_in_tx(
         conn: &mut SqliteConnection,
         entry_ids: &[String],

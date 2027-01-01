@@ -567,7 +567,7 @@ pub(crate) fn is_clip_duration_mismatch(d1: Option<i64>, d2: Option<i64>) -> boo
     {
         let shorter = first_dur.min(second_dur);
         let longer = first_dur.max(second_dur);
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(clippy::cast_precision_loss)]
         let ratio = (shorter as f64) / (longer as f64);
         return ratio < 0.55 && (shorter < 600 || longer.saturating_sub(shorter) > 1_200);
     }
@@ -898,7 +898,7 @@ fn classify_feed_pair(
 
     let identity_corroborated = feeds_have_identity_corroboration_prepared(first, second);
     if (cross_count_usize >= 2 && identity_corroborated) || cross_count_usize >= 5 {
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(clippy::cast_precision_loss)]
         let bonus = (cross_count_usize.saturating_sub(2) as f64 * 0.02).min(0.08);
         return Some(FeedPairClassification::AutoLink(DiscoveredFeedLink {
             feed_a_id: min_id,
@@ -1387,9 +1387,9 @@ pub(crate) fn compute_content_token_overlap(first: &[String], second: &[String])
     let shared = set_first.intersection(&set_second).count();
     let union = set_first.len() + set_second.len() - shared;
     let min_len = set_first.len().min(set_second.len());
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss)]
     let jaccard = (shared as f64) / (union as f64);
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss)]
     let min_overlap = (shared as f64) / (min_len as f64);
     TokenOverlap { shared, jaccard, min_overlap }
 }
@@ -2239,7 +2239,6 @@ impl<'a> PreparedEntry<'a> {
     }
 }
 
-#[allow(clippy::too_many_lines)]
 fn score_prepared_entry_pair(
     first: &PreparedEntry<'_>,
     second: &PreparedEntry<'_>,
@@ -2471,7 +2470,7 @@ pub fn match_linked_feed_entries<S: BuildHasher>(
 }
 
 #[cfg(test)]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 mod tests {
     use super::*;
 

@@ -113,7 +113,7 @@ fn from_core_cue(snap: RebroadcastCueMergeSnapshot) -> FfiRebroadcastCueMergeSna
 #[uniffi::export]
 #[must_use]
 pub const fn rebroadcast_max_chain_size() -> u32 {
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(clippy::cast_possible_truncation)]
     {
         MAX_REBROADCAST_CHAIN_SIZE as u32
     }
@@ -207,7 +207,6 @@ pub fn rebroadcast_compare_chronology(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

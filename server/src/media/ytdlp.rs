@@ -404,7 +404,7 @@ impl YtDlpWorker {
             |_| YtDlpInfoJson::default(),
             |info_bytes| serde_json::from_slice::<YtDlpInfoJson>(&info_bytes).unwrap_or_default(),
         );
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(clippy::cast_possible_truncation)]
         let duration =
             info.duration.filter(|d| d.is_finite() && *d >= 0.0).map(|d| d.round() as i64);
         let metadata = VideoMetadata {
@@ -514,7 +514,7 @@ impl YtDlpWorker {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::{

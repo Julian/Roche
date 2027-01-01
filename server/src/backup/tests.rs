@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used)]
+#![expect(clippy::unwrap_used)]
 
 use jiff::SignedDuration;
 use roche_core::{
@@ -229,7 +229,6 @@ async fn seed_roundtrip_items(db: &Db) -> (String, String, String) {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
 async fn test_live_wal_backup_verify_and_restore_roundtrip() {
     let root = std::env::temp_dir().join(format!("roche-backup-test-{}", uuid::Uuid::new_v4()));
     let db_path = root.join("roche.db");

@@ -78,7 +78,7 @@ struct ExistingFeedRow {
 }
 
 #[derive(sqlx::FromRow)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 struct ExistingEpisodeSnapshot {
     kind: EntryKind,
     url: Option<String>,
@@ -106,7 +106,7 @@ struct UnfinishSuppression {
     has_live_non_consumed_auto_log: bool,
 }
 
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 struct FeedUpdatePlan {
     promote_rss: bool,
     align_podcast_kind: bool,
@@ -904,7 +904,7 @@ async fn upsert_episode_in_tx(
     insert_new_episode_in_tx(tx, env, prep, media_index, was_created_new, report).await
 }
 
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+#[expect(clippy::too_many_lines, clippy::too_many_arguments)]
 async fn update_existing_episode_in_tx(
     tx: &mut WriteTx<'_>,
     env: &EpisodeUpsertEnv<'_>,
@@ -1189,7 +1189,7 @@ async fn update_existing_episode_in_tx(
     Ok(())
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn insert_new_episode_in_tx(
     tx: &mut WriteTx<'_>,
     env: &EpisodeUpsertEnv<'_>,
@@ -1434,7 +1434,7 @@ async fn resolve_new_feed_id_in_conn(
 ///
 /// When `dry_run` is `true`, executes the exact import SQL path and rolls the transaction back
 /// cleanly without committing or advancing `sync_clock`.
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 pub async fn apply_antennapod_import(
     db: &Db,
     prepared: &PreparedAntennaPodImport,

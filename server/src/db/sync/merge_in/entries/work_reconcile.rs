@@ -40,7 +40,7 @@ struct ReconcileIdentContext<'a> {
 }
 
 impl SyncRepo<'_> {
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     pub(super) async fn merge_entry_content_in_tx(
         tx: &mut SqliteConnection,
         target_id: &str,

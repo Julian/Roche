@@ -245,7 +245,7 @@ pub fn extract_feed_document_subscription_target(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

@@ -21,7 +21,7 @@ pub(super) async fn boards_previews_post(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use axum::{
         body::{Body, to_bytes},

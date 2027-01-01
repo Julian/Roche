@@ -1680,7 +1680,7 @@ fn make_el(tag: &str, attrs: Vec<(String, String)>, children: Vec<DomNode>) -> D
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use url::Url;
 

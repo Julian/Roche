@@ -186,7 +186,7 @@ pub(super) async fn boards_item_seen(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use axum::{
         body::{Body, to_bytes},
@@ -268,7 +268,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn test_boards_rest_api_full_lifecycle_reader_dismiss_and_promote() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
         let token = create_device_token(db.auth(), "boards-api-test", 32).await.unwrap();
@@ -765,7 +765,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn boards_tier1_and_tier2_thumbnails_flow_across_items_reader_dismiss_and_promote() {
         #[derive(Clone)]
         struct ThumbnailFlowFetcher;

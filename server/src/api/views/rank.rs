@@ -109,7 +109,7 @@ pub(in crate::api) struct RankSessionApiQuery {
 
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 pub(in crate::api) struct RankSessionPayload {
     collection: CollectionSummary,
     want: bool,
@@ -301,7 +301,7 @@ fn collect_focused_skip_tokens(
     tokens
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 pub(in crate::api) async fn rank_session_get(
     State(service): State<Arc<RocheService>>,
     headers: HeaderMap,
@@ -737,7 +737,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn rank_session_get_avoids_skipped_pairs_across_skips_and_submits() {
         let db = Db::connect("sqlite::memory:").await.expect("connect sqlite");
         let token =
@@ -963,7 +963,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn rank_session_get_adapts_max_rounds_by_k_and_honors_min_rounds_and_skip() {
         let db = Db::connect("sqlite::memory:").await.expect("connect sqlite");
         let token =
@@ -1149,7 +1149,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn rank_session_get_exposes_compared_rank_skip_notice_random_focus_and_merge_canon() {
         let db = Db::connect("sqlite::memory:").await.expect("connect sqlite");
         let token =
@@ -1408,7 +1408,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn rank_session_kind_filtered_priority_legacy_aliases_starred_and_mixed_kind_guards() {
         let db = Db::connect("sqlite::memory:").await.expect("connect sqlite");
         let token = create_device_token(db.auth(), "rank-unified-test", 32).await.expect("token");

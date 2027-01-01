@@ -331,7 +331,7 @@ impl<'a> AudioQueueRepo<'a> {
     ) -> std::result::Result<(), sqlx::Error> {
         let mut promoted_ids: Vec<String> = Vec::new();
         for (idx, eid) in ordered_ids.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
+            #[expect(clippy::cast_precision_loss)]
             let new_pos = (idx + 1) as f64;
             if inserted_ids.contains(eid.as_str()) {
                 let nat_key = collection_entry_natural_key(UP_NEXT_COLLECTION_ID, eid);
@@ -636,7 +636,7 @@ impl<'a> AudioQueueRepo<'a> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::too_many_lines)]
+#[expect(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
     use roche_core::domain::{
         ArchiveBatchOptions, ArchiveBatchScope, AudioQueuePlacement, FeedType, ItemStatus,

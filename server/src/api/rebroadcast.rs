@@ -121,7 +121,7 @@ pub(super) async fn entry_rebroadcast_candidates_get(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::too_many_lines)]
+#[expect(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
     use axum::{
         body::{Body, to_bytes},
@@ -814,7 +814,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn rebroadcast_review_regressions_up_next_progress_reader_and_filtering() {
         use crate::db::{AutoRebroadcastCueInput, AutoRebroadcastEdgeInput};
         use crate::domain::{ArchiveBatchOptions, ArchiveBatchScope, ItemStatus};
@@ -1218,7 +1218,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn rebroadcast_round2_batch_dismiss_updated_and_rejected_reverse_manual_rescan() {
         use crate::db::AutoRebroadcastEdgeInput;
         use crate::domain::{ArchiveBatchOptions, ArchiveBatchScope};

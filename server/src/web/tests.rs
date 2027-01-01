@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::too_many_lines)]
+#![expect(clippy::unwrap_used, clippy::too_many_lines)]
 
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -2325,7 +2325,7 @@ async fn test_in_progress_api_boundaries_log_validation_and_up_next_isolation() 
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_queues_sort_modes_added_at_and_home_wtr_order() {
     use roche_core::UtcDateTime;
 
@@ -2822,7 +2822,7 @@ async fn test_reader_payload_surfaces_bot_challenge_fetch_error_and_clears_on_re
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_unified_home_and_queues_mixed_kinds_sidecars_and_empty_queue() {
     let (db, app) = setup_web_app(Config::default()).await;
     let (cookie, _csrf) = login_browser(&db, &app).await;

@@ -743,7 +743,7 @@ fn push_unique(vec: &mut Vec<String>, item: String) {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

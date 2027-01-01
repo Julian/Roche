@@ -151,7 +151,7 @@ fn render_per_feed_summary(out: &mut String, report: &RebroadcastScanReport) {
     }
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 fn render_human_report(report: &RebroadcastScanReport, limit: Option<usize>) -> String {
     let mut out = String::new();
     let auto_dismiss_count = report
@@ -336,7 +336,7 @@ fn render_human_report(report: &RebroadcastScanReport, limit: Option<usize>) -> 
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use roche_core::rebroadcast_match::RebroadcastTier;
 

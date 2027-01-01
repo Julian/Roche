@@ -1771,7 +1771,7 @@ impl FeedIngester {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn poll_returning_inserted_with_cache<F: FeedFetcher>(
         repo: &FeedRepo<'_>,
         feed: &Feed,
@@ -2215,7 +2215,7 @@ impl FeedIngester {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use std::pin::Pin;
 
@@ -2637,7 +2637,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines, clippy::items_after_statements)]
+    #[expect(clippy::too_many_lines, clippy::items_after_statements)]
     async fn test_conditional_cache_handles_304_not_modified_and_identical_body_short_circuit() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2934,7 +2934,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn test_youtube_poll_shorts_filtering_description_formatting_duration_and_no_auto_download()
      {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3180,7 +3180,7 @@ Second paragraph.</media:description>
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn test_feed_fetch_full_content_replaces_summary_and_preserves_longer_feed_body() {
         struct FullArticleMockFetcher {
             xml: String,
@@ -3402,7 +3402,7 @@ Second paragraph with a &lt; b.</summary>
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines, clippy::items_after_statements)]
+    #[expect(clippy::too_many_lines)]
     async fn test_feed_poll_discovers_xml_html_origin_favicons_handles_proxy_304_and_cooldown() {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -3683,7 +3683,7 @@ Second paragraph with a &lt; b.</summary>
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines, clippy::items_after_statements)]
+    #[expect(clippy::too_many_lines)]
     async fn test_poll_cooldown_edited_hlc_site_url_key_and_reserved_favicon_ico_slot() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -4130,7 +4130,7 @@ See https://example.com/docs</media:description>
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn test_poll_persists_itunes_new_feed_url_and_permanent_redirects_safely() {
         struct MigrationMockFetcher {
             responses: Mutex<HashMap<String, ConditionalTextResponse>>,

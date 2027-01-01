@@ -333,7 +333,7 @@ pub async fn update_encoded_entry_content_if_empty_in_tx(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

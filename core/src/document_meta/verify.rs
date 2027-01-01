@@ -114,7 +114,7 @@ fn score_crossref_candidate(
         return None;
     }
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let f1_milli = (f1 * 1000.0).round() as u32;
     let not_preprint = u8::from(!candidate.is_preprint());
     let exact_flag = u8::from(exact_full);

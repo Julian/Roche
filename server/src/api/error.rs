@@ -214,7 +214,6 @@ impl ApiError {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
     fn app_error_to_problem_details(err: &AppError) -> (StatusCode, ProblemDetails) {
         match err {
             AppError::BadRequest(d) => {
@@ -649,7 +648,7 @@ where
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use axum::{
         http::{StatusCode, header},

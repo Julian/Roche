@@ -175,7 +175,7 @@ pub fn parse_podcast_json_chapters(raw_json: &str) -> Vec<PodcastChapter> {
             if !secs.is_finite() || !(0.0..=MAX_CHAPTER_START_SECS).contains(&secs) {
                 return None;
             }
-            #[allow(clippy::cast_possible_truncation)]
+            #[expect(clippy::cast_possible_truncation)]
             let start_ms = ((secs * 1_000.0).round() as i64).max(0);
             let title = obj.get("title").and_then(Value::as_str)?.to_owned();
             Some(PodcastChapter {
@@ -727,7 +727,7 @@ pub fn sanitize_entry_metadata_podcast_json_str(raw_json: &str) -> Option<String
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

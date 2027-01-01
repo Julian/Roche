@@ -557,7 +557,7 @@ impl<'a> SimulcastRepo<'a> {
     ///   edge between the two components is `'rejected'`, and never overrides `'rejected'` edges.
     /// - For `Manual` origin, closes the full combined clique so 1-hop SQL predicates remain exact
     ///   and symmetric across every member.
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     pub async fn link_entries(
         &self,
         a: &str,
@@ -1020,7 +1020,7 @@ impl<'a> SimulcastRepo<'a> {
     ///
     /// Caps query length at [`MAX_SEARCH_QUERY_CHARS`] (256) and uses a two-phase `LIMIT` CTE
     /// backed by `entries_fts` before hydrating feed and media metadata.
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     pub async fn search_link_candidates(
         &self,
         entry_id: &str,
@@ -2137,7 +2137,7 @@ impl<'a> SimulcastRepo<'a> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::too_many_lines)]
+#[expect(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
     use roche_core::domain::{
         ArchiveBatchOptions, ArchiveBatchScope, AudioQueuePlacement, ContentType, EntryKind,

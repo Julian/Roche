@@ -79,7 +79,7 @@ pub fn doc_extract_pdf_metadata(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

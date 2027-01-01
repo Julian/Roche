@@ -1,11 +1,11 @@
-#![allow(clippy::unwrap_used)]
+#![expect(clippy::unwrap_used)]
 
 use url::Url;
 
 use super::*;
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_verify_and_heal_fts_index_recovers_after_external_vacuum() {
     let temp_dir =
         std::env::temp_dir().join(format!("roche-fts-vacuum-test-{}", uuid::Uuid::new_v4()));
@@ -141,7 +141,7 @@ async fn test_verify_and_heal_fts_index_recovers_after_external_vacuum() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_v009_to_v010_populated_schema_migration_is_lossless() {
     let temp_dir =
         std::env::temp_dir().join(format!("roche-v010-mig-test-{}", uuid::Uuid::new_v4()));
@@ -408,7 +408,7 @@ async fn test_scrub_board_submitter_creators_on_promote() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_v012_strict_tables_enforced_and_migration_preserves_fks_and_fts() {
     let temp_dir =
         std::env::temp_dir().join(format!("roche-v012-strict-test-{}", uuid::Uuid::new_v4()));
@@ -925,7 +925,7 @@ async fn test_zstd_content_compression_fts_html_stripping_and_compact() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines, clippy::similar_names)]
+#[expect(clippy::too_many_lines, clippy::similar_names)]
 async fn test_podcast_shared_url_dai_rotation_and_collision_repair() {
     let temp_dir = tempfile::tempdir().unwrap();
     let db_path = temp_dir.path().join("podcast-repair.db");
@@ -1079,7 +1079,7 @@ async fn test_podcast_shared_url_dai_rotation_and_collision_repair() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_sync_preserves_omitted_url_identity_and_propagates_dai_and_repair() {
     use roche_core::identity::{
         SCHEME_FEED_GUID, deterministic_feed_guid_item_id, feed_guid_identifier_value,
@@ -1390,7 +1390,7 @@ async fn test_whitespace_padded_html_backfill_and_read_only_cli_inspection() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_shared_url_item_tombstone_does_not_suppress_peer_sync_episodes() {
     use roche_core::identity::{
         SCHEME_FEED_GUID, deterministic_feed_guid_item_id, feed_guid_identifier_value,
@@ -1519,7 +1519,7 @@ async fn test_shared_url_item_tombstone_does_not_suppress_peer_sync_episodes() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_migration_046_and_startup_maintenance_unifies_queue_rekeys_comparisons_and_preserves_fresh_clock()
  {
     use roche_core::{
@@ -1852,7 +1852,7 @@ async fn test_migration_046_and_startup_maintenance_unifies_queue_rekeys_compari
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_migration_046_dominating_tombstone_and_duplicate_comparison_collision() {
     use roche_core::{
         UtcDateTime,

@@ -1367,7 +1367,7 @@ fn derive_batch_collection_slug_and_id(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::too_many_lines)]
+#[expect(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
 
     use roche_core::{

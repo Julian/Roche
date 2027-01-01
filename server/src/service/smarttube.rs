@@ -1162,7 +1162,7 @@ fn bind_state_to_tv_playback(parsed: &ParsedLoungeBindState) -> Option<TvPlaybac
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::too_many_lines)]
+#[expect(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
     use std::collections::VecDeque;
 

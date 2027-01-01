@@ -306,7 +306,7 @@ impl<'de> Deserialize<'de> for TolerantDuration {
                 if !v.is_finite() || v <= 0.0 || v > MAX_ATTACHMENT_DURATION_SECS_F64 {
                     return Ok(None);
                 }
-                #[allow(clippy::cast_possible_truncation)]
+                #[expect(clippy::cast_possible_truncation)]
                 let rounded = v.round() as i64;
                 Ok((1..=MAX_ATTACHMENT_DURATION_SECS).contains(&rounded).then_some(rounded))
             }
@@ -1163,7 +1163,7 @@ pub(super) fn parse_json_feed_batch(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

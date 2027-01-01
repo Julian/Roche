@@ -2450,7 +2450,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
+    #[expect(clippy::unwrap_used)]
     fn batch_dismiss_protection_sql_matches_core_constants() {
         let up_next_quoted = format!("'{UP_NEXT_COLLECTION_ID}'");
         assert!(IS_PROTECTED_FROM_BATCH_DISMISS_SQL_E.contains(&up_next_quoted));

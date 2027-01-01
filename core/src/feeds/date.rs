@@ -547,7 +547,6 @@ fn parse_year_token(raw: &str) -> Option<i32> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

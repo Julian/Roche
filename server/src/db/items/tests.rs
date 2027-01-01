@@ -1166,7 +1166,7 @@ async fn test_item_hydrates_feed_site_url_and_feed_thumbnail_url() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn test_feed_show_in_inbox_filtering_counts_batch_dismiss_and_multi_feed() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let service = crate::service::RocheService::new(

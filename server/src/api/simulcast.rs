@@ -132,7 +132,7 @@ pub(super) struct SimulcastScanRequest {
 
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[allow(clippy::struct_field_names)]
+#[expect(clippy::struct_field_names)]
 pub(super) struct FeedLinkMutationRequest {
     feed_a_id: String,
     feed_b_id: String,
@@ -327,7 +327,7 @@ pub(super) async fn feed_links_delete(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::too_many_lines)]
+#[expect(clippy::unwrap_used, clippy::too_many_lines)]
 mod tests {
     use axum::{
         Router,

@@ -29,7 +29,7 @@ use super::{NewItem, TagNames};
 use crate::db::DbResult as Result;
 
 #[derive(sqlx::FromRow)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 struct ExistingItemStateRow {
     kind: EntryKind,
     content_type: ContentType,
@@ -297,7 +297,6 @@ pub struct UndoInlineQueueOutcome {
     pub deleted_entry: bool,
 }
 
-#[allow(clippy::struct_excessive_bools)]
 struct DocumentEnrichmentOptions<'a> {
     thumbnail_url: Option<&'a str>,
     content_html: Option<&'a str>,
@@ -839,7 +838,7 @@ impl ItemRepo<'_> {
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub async fn update_with_source_and_epub_position(
         &self,
         id: &str,
@@ -1238,7 +1237,7 @@ impl ItemRepo<'_> {
         Ok(true)
     }
 
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[expect(clippy::too_many_arguments, clippy::too_many_lines)]
     async fn update_in_tx(
         tx: &mut WriteTx<'_>,
         id: &str,
@@ -1735,7 +1734,7 @@ impl ItemRepo<'_> {
         Ok(res.rows_affected() > 0)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub async fn apply_background_enrichment(
         &self,
         id: &str,
