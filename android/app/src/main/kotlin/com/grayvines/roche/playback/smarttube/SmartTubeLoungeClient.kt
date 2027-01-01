@@ -6,7 +6,6 @@ import com.grayvines.roche.data.remote.HttpTransport
 import com.grayvines.roche.data.remote.PinnedPublicHttpTransport
 import java.io.IOException
 import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
@@ -506,5 +505,4 @@ internal fun ensureSuccessStatus(response: HttpResponse, prefix: String) {
 internal fun encodeFormBody(params: Map<String, String>): String =
     params.entries.joinToString("&") { (key, value) -> "${urlEncode(key)}=${urlEncode(value)}" }
 
-private fun urlEncode(value: String): String =
-    URLEncoder.encode(value, StandardCharsets.UTF_8.name())
+private fun urlEncode(value: String): String = URLEncoder.encode(value, Charsets.UTF_8)

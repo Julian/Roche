@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.runCatchingIgnoring
+import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.playback.smarttube.SmartTubeVideoRequest
 import com.grayvines.roche.playback.smarttube.shouldCastVideoToSmartTube
 import com.grayvines.roche.reader.ArticleBlock
@@ -526,7 +527,7 @@ internal fun RenderCodeBlock(code: String) {
             isCopied = isCopied,
             onCopy = {
                 coroutineScope.launch {
-                    runCatching {
+                    runSuspendCatching {
                         clipboard.setClipEntry(
                             ClipEntry(ClipData.newPlainText("Code snippet", code))
                         )

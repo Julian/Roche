@@ -29,7 +29,7 @@ import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.security.MessageDigest
-import java.util.Base64
+import kotlin.io.encoding.Base64
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -285,7 +285,7 @@ private suspend fun captureContentDigest(
     digest.update(htmlBytes)
     digest.update(0)
     digest.update(textBytes)
-    val digestB64 = Base64.getEncoder().encodeToString(digest.digest())
+    val digestB64 = Base64.encode(digest.digest())
     return "${htmlBytes.size}:${textBytes.size}:$digestB64"
 }
 

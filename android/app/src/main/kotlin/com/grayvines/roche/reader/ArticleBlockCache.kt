@@ -113,5 +113,5 @@ internal fun articleDocumentCacheKey(
     digest.update(articleTitle.orEmpty().toByteArray(Charsets.UTF_8))
     digest.update(0)
     digest.update(cleanHtml.toByteArray(Charsets.UTF_8))
-    return digest.digest().joinToString("") { "%02x".format(it) }
+    return digest.digest().toHexString()
 }

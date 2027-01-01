@@ -4,16 +4,15 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import com.grayvines.roche.core.runCatchingIgnoring
-import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import java.security.Security
 import java.security.UnrecoverableKeyException
-import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlin.io.encoding.Base64
 
 internal const val ENCRYPTED_TOKEN_PREFIX = "enc:v1:"
 internal const val ANDROID_KEYSTORE_PROVIDER = "AndroidKeyStore"
@@ -25,6 +24,7 @@ internal const val GCM_IV_LENGTH_BYTES = 12
 internal const val GCM_TAG_LENGTH_BITS = 128
 internal const val GCM_TAG_LENGTH_BYTES = GCM_TAG_LENGTH_BITS / Byte.SIZE_BITS
 internal const val CIPHERTEXT_PART_COUNT = 2
+private val URL_BASE64 = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT)
 
 internal interface TokenCipher {
     fun encrypt(plaintext: String): String
@@ -45,10 +45,9 @@ internal class AesGcmSecretKeyTokenCipher(private val keyProvider: () -> SecretK
         check(iv != null && iv.size == GCM_IV_LENGTH_BYTES) {
             "Expected $GCM_IV_LENGTH_BYTES-byte AES-GCM IV"
         }
-        val ciphertext = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
-        val encoder = Base64.getUrlEncoder().withoutPadding()
-        val encodedIv = encoder.encodeToString(iv)
-        val encodedCiphertext = encoder.encodeToString(ciphertext)
+        val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        val encodedIv = URL_BASE64.encode(iv)
+        val encodedCiphertext = URL_BASE64.encode(ciphertext)
         return "$ENCRYPTED_TOKEN_PREFIX$encodedIv:$encodedCiphertext"
     }
 
@@ -61,17 +60,15 @@ internal class AesGcmSecretKeyTokenCipher(private val keyProvider: () -> SecretK
     private fun decryptPayload(payload: String): String {
         val parts = payload.split(':')
         if (parts.size != CIPHERTEXT_PART_COUNT) return ""
-        val decoder = Base64.getUrlDecoder()
-        val iv = decoder.decode(parts[0])
-        val ciphertext = decoder.decode(parts[1])
-        val encoder = Base64.getUrlEncoder().withoutPadding()
+        val iv = URL_BASE64.decode(parts[0])
+        val ciphertext = URL_BASE64.decode(parts[1])
         val isCanonicalBase64 =
-            encoder.encodeToString(iv) == parts[0] && encoder.encodeToString(ciphertext) == parts[1]
+            URL_BASE64.encode(iv) == parts[0] && URL_BASE64.encode(ciphertext) == parts[1]
         if (!isCanonicalBase64) return ""
         if (iv.size != GCM_IV_LENGTH_BYTES || ciphertext.size <= GCM_TAG_LENGTH_BYTES) return ""
         val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, keyProvider(), GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
-        return String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8)
+        return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
     }
 }
 

@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import com.grayvines.roche.core.runCatchingIgnoring
-import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
@@ -286,10 +285,9 @@ internal class CastMdnsStatusMonitor(
         if (!isSessionActive(token)) return
         val attrs = info.attributes ?: return
         val idBytes = attrs["id"] ?: return
-        val normalizedId = normalizeCastDeviceId(String(idBytes, StandardCharsets.UTF_8)) ?: return
+        val normalizedId = normalizeCastDeviceId(idBytes.decodeToString()) ?: return
         val rsBytes = attrs["rs"]
-        val rsValue =
-            rsBytes?.let { sanitizeMdnsStatusLabel(String(it, StandardCharsets.UTF_8)) } ?: ""
+        val rsValue = rsBytes?.let { sanitizeMdnsStatusLabel(it.decodeToString()) } ?: ""
         val changed =
             synchronized(lifecycleLock) {
                 if (activeSessionToken != token || activeDiscoveryListener == null) {

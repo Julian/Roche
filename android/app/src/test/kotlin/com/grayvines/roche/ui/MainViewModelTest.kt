@@ -1662,7 +1662,7 @@ class MainViewModelTest {
                 database.dao().upsertItems(listOf(ep1, ep2))
 
                 val factory =
-                    MainViewModel.Factory(
+                    MainViewModel.factory(
                         repository = repository,
                         settings = settings,
                         sharedPlayerController = sharedController,

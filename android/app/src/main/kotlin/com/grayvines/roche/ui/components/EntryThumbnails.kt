@@ -217,8 +217,7 @@ private fun resolveFaviconBrandStyle(
 ): FaviconBrandStyle {
     val cleanDomain = domain.lowercase()
     val monogram = extractDomainMonogram(cleanDomain.ifBlank { title })
-    val defaultPaletteIndex =
-        Math.floorMod(cleanDomain.ifBlank { title }.hashCode(), FAVICON_SWATCHES.size)
+    val defaultPaletteIndex = cleanDomain.ifBlank { title }.hashCode().mod(FAVICON_SWATCHES.size)
     val (defaultBg, defaultFg) = FAVICON_SWATCHES[defaultPaletteIndex]
     return when {
         feedType == FeedType.ARXIV || "arxiv" in cleanDomain ->

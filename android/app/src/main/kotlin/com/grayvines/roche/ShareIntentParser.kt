@@ -13,7 +13,6 @@ import com.grayvines.roche.data.feeds.isSubscribablePodcastDirectoryUrl
 import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.FeedType
 import java.net.URI
-import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
 
@@ -284,7 +283,7 @@ private fun buildPdfStreamPayload(
             pdfStreamUri = streamUri,
         )
     }
-    val streamKey = UUID.nameUUIDFromBytes(streamUri.toByteArray(StandardCharsets.UTF_8)).toString()
+    val streamKey = UUID.nameUUIDFromBytes(streamUri.toByteArray(Charsets.UTF_8)).toString()
     val slug =
         (rawLabel ?: "document")
             .lowercase(Locale.ROOT)

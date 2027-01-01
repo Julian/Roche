@@ -106,10 +106,11 @@ internal fun DockedMiniPlayerSlot(
         }
     val slice by activeSliceFlow.collectAsStateWithLifecycle(initialValue = initialSlice)
     val livePlayerState by playerStateFlow.collectAsStateWithLifecycle()
+    val activeEntry = slice.entry
     val liveSnapshot =
-        if (isInteractive && slice.entry != null) {
+        if (isInteractive && activeEntry != null) {
             RetainedMiniPlayerSnapshot(
-                entry = slice.entry!!,
+                entry = activeEntry,
                 playerState = livePlayerState,
                 castDeviceName = castDeviceName,
                 isDownloading = slice.isDownloading,

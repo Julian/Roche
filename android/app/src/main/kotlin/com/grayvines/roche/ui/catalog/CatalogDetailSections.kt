@@ -205,7 +205,7 @@ internal fun CatalogIdentifiersRow(
             IdentifierChip(
                 label = "DOI: $value ↗",
                 onClick = {
-                    val encoded = URLEncoder.encode(value, "UTF-8")
+                    val encoded = URLEncoder.encode(value, Charsets.UTF_8)
                     onOpenExternalUrl("https://doi.org/$encoded")
                 },
             )
@@ -214,7 +214,7 @@ internal fun CatalogIdentifiersRow(
             IdentifierChip(
                 label = "arXiv: $value ↗",
                 onClick = {
-                    val encoded = URLEncoder.encode(value, "UTF-8")
+                    val encoded = URLEncoder.encode(value, Charsets.UTF_8)
                     onOpenExternalUrl("https://arxiv.org/abs/$encoded")
                 },
             )

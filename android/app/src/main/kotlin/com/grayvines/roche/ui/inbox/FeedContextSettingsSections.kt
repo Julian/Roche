@@ -33,6 +33,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.extractYoutubePlaylistId
+import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.FeedType
@@ -295,7 +296,7 @@ private fun rememberFeedUrlCopyState(feedId: String): Pair<Boolean, (String) -> 
     val onCopy: (String) -> Unit = { toCopy ->
         if (toCopy.isNotEmpty()) {
             coroutineScope.launch {
-                runCatching {
+                runSuspendCatching {
                     clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Feed URL", toCopy)))
                 }
                     .onSuccess { copiedTick++ }

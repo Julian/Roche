@@ -1,7 +1,6 @@
 package com.grayvines.roche.core
 
 import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
 import java.util.Locale
 import uniffi.roche_core_ffi.urlCanonicalizeMatchKey
 import uniffi.roche_core_ffi.urlCanonicalizeMatchKeysBatch
@@ -56,8 +55,7 @@ internal fun hasPdfMagicHeader(
     return urlHasPdfMagicHeader(bytes.copyOfRange(0, prefixLen), clampedOffset.toUInt())
 }
 
-internal fun encodeQueryValue(raw: String): String =
-    URLEncoder.encode(raw, StandardCharsets.UTF_8.name())
+internal fun encodeQueryValue(raw: String): String = URLEncoder.encode(raw, Charsets.UTF_8)
 
 internal fun extractQueryParam(rawQuery: String?, key: String): String? = rawQuery?.let {
     urlExtractQueryParam(it, key)

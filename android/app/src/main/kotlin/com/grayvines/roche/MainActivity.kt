@@ -68,7 +68,7 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels {
         val graph = (application as RocheApp).graph
-        MainViewModel.Factory(
+        MainViewModel.factory(
             repository = graph.repository,
             settings = graph.settings,
             sharedPlayerController = graph.playerController,

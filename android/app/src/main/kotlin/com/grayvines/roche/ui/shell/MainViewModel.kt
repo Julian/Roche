@@ -5,7 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
-import androidx.lifecycle.viewmodel.CreationExtras
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.savedstate.serialization.encodeToSavedState
 import com.grayvines.roche.data.ReaderItemContent
 import com.grayvines.roche.data.RocheRepository
@@ -732,38 +733,29 @@ internal constructor(
         return acquired
     }
 
-    class Factory(
-        private val repository: RocheRepository,
-        private val settings: SettingsRepository,
-        private val sharedPlayerController: PodcastPlayerController? = null,
-        private val sharedPlaybackOrchestrator: PodcastPlaybackOrchestrator? = null,
-        private val sharedCastSessionManager: CastSessionManager? = null,
-        private val sharedSmartTubeController: SmartTubeController? = null,
-    ) : ViewModelProvider.Factory {
-        override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            create(modelClass, CreationExtras.Empty)
-
-        @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(
-            modelClass: Class<T>,
-            extras: CreationExtras,
-        ): T {
-            val savedStateHandle = runCatching { extras.createSavedStateHandle() }.getOrNull()
-            return MainViewModel(
-                repository = repository,
-                settingsRepository = settings,
-                sharedPlayerController = sharedPlayerController,
-                savedStateHandle = savedStateHandle,
-                sharedPlaybackOrchestrator = sharedPlaybackOrchestrator,
-                sharedCastSessionManager = sharedCastSessionManager,
-                sharedSmartTubeController = sharedSmartTubeController,
-            )
-                as T
-        }
-    }
-
     internal companion object {
         internal const val SAVED_NAV_STATE_KEY = "roche_saved_navigation_state"
+
+        internal fun factory(
+            repository: RocheRepository,
+            settings: SettingsRepository,
+            sharedPlayerController: PodcastPlayerController? = null,
+            sharedPlaybackOrchestrator: PodcastPlaybackOrchestrator? = null,
+            sharedCastSessionManager: CastSessionManager? = null,
+            sharedSmartTubeController: SmartTubeController? = null,
+        ): ViewModelProvider.Factory = viewModelFactory {
+            initializer {
+                MainViewModel(
+                    repository = repository,
+                    settingsRepository = settings,
+                    sharedPlayerController = sharedPlayerController,
+                    savedStateHandle = runCatching { createSavedStateHandle() }.getOrNull(),
+                    sharedPlaybackOrchestrator = sharedPlaybackOrchestrator,
+                    sharedCastSessionManager = sharedCastSessionManager,
+                    sharedSmartTubeController = sharedSmartTubeController,
+                )
+            }
+        }
     }
 }
 

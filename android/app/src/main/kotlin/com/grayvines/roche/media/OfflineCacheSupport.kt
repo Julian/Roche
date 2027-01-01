@@ -543,7 +543,7 @@ internal fun diskCacheKey(mediaOrUrl: String): String =
     if (isHttpOrHttpsUrl(mediaOrUrl)) {
         val digest =
             MessageDigest.getInstance("SHA-256").digest(mediaOrUrl.toByteArray(Charsets.UTF_8))
-        "url_" + digest.joinToString("") { "%02x".format(it) }
+        "url_" + digest.toHexString()
     } else {
         mediaOrUrl
     }

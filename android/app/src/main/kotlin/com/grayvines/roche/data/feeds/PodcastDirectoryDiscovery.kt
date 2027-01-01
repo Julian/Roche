@@ -9,7 +9,6 @@ import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.model.FeedType
 import java.net.URI
 import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
 import java.util.Locale
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -326,7 +325,7 @@ private suspend fun lookupApplePodcastById(
     publicWebFetcher: PublicWebFetcher,
     appleId: String,
 ): ItunesLookupOutcome {
-    val encodedId = URLEncoder.encode(appleId, StandardCharsets.UTF_8.name())
+    val encodedId = URLEncoder.encode(appleId, Charsets.UTF_8)
     val lookupUrl = "$ITUNES_LOOKUP_BASE_URL?id=$encodedId&entity=podcast"
     val rawJson =
         withTimeoutOrNull(ITUNES_LOOKUP_TIMEOUT_MS) {

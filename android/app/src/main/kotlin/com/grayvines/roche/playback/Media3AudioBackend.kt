@@ -719,10 +719,9 @@ internal constructor(
         artworkLoadJob?.cancel()
         loadingArtworkUrl = cleanUrl
         artworkLoadJob = artworkScope.launch {
-            val bytes = runCatching {
+            val bytes = runSuspendCatching {
                 loader(entryId, cleanUrl)?.let(::compressArtworkBytes)
             }
-                .onFailure { if (it is CancellationException) throw it }
                 .getOrNull()
             withContext(mainDispatcher) {
                 if (bytes != null && bytes.isNotEmpty()) {

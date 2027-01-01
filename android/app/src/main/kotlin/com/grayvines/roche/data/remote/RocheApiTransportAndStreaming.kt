@@ -8,7 +8,6 @@ import java.io.File
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.channels.FileChannel
-import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
 import kotlinx.coroutines.Dispatchers
@@ -278,7 +277,7 @@ internal suspend fun streamTransportResponseToFile(
 }
 
 internal fun encodePathSegment(raw: String): String =
-    URLEncoder.encode(raw, StandardCharsets.UTF_8.name()).replace("+", "%20")
+    URLEncoder.encode(raw, Charsets.UTF_8).replace("+", "%20")
 
 internal fun authHeaders(token: String): Map<String, String> =
     if (token.isBlank()) {
