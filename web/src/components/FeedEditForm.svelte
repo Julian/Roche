@@ -1,5 +1,10 @@
 <script module lang="ts">
   export { createFeedEditDraft, type FeedEditDraft } from '../lib/utils/unsavedChanges';
+
+  export interface FeedFormFeedback {
+    kind: 'error' | 'status';
+    message: string;
+  }
 </script>
 
 <script lang="ts">
@@ -18,10 +23,15 @@
     title: string;
     idPrefix: string;
     busy: boolean;
+    saving?: boolean;
+    refreshing?: boolean;
     backfilling: boolean;
     backfillCursor?: FeedBackfillCursor | null;
     showQuickActions?: boolean;
+    showOpenStream?: boolean;
     statsLabel?: string | null;
+    actionFeedback?: FeedFormFeedback | null;
+    saveError?: string | null;
     onSubmit: (e: SubmitEvent) => void;
     onCopyUrl: (url: string) => void;
     onRefresh?: () => void;
@@ -36,10 +46,15 @@
     title,
     idPrefix,
     busy,
+    saving = false,
+    refreshing = false,
     backfilling,
     backfillCursor = null,
     showQuickActions = false,
+    showOpenStream = true,
     statsLabel = '',
+    actionFeedback = null,
+    saveError = null,
     onSubmit,
     onCopyUrl,
     onRefresh,
@@ -48,10 +63,47 @@
     onBackfill,
   }: Props = $props();
 
+  let saveErrorEl = $state<HTMLDivElement | null>(null);
+  let actionFeedbackEl = $state<HTMLDivElement | null>(null);
   let streamHref = $derived(feedInboxHref(feed));
   let hasExistingTitle = $derived(Boolean(feed.title?.trim()));
   let externalLink = $derived(describeFeedExternalLink(feed));
   let latestAge = $derived(feed.latest_entry_at ? formatRelativeAge(feed.latest_entry_at) : '');
+
+  function scrollNoticeIntoView(el: HTMLDivElement | null): void {
+    if (!el || typeof el.scrollIntoView !== 'function') return;
+    el.scrollIntoView({ block: 'nearest' });
+  }
+
+  $effect(() => {
+    if (saveError) {
+      scrollNoticeIntoView(saveErrorEl);
+    }
+  });
+
+  $effect(() => {
+    if (actionFeedback) {
+      scrollNoticeIntoView(actionFeedbackEl);
+    }
+  });
+
+  // Ensure native HTML5 constraint validation never silently fails on an input inside a
+  // collapsed `<details>` (such as Podcast Episode Filters).
+  function revealInvalidDetails(formEl: HTMLFormElement): () => void {
+    const onInvalid = (e: Event) => {
+      const target = e.target;
+      if (!(target instanceof HTMLElement)) return;
+      let parent = target.parentElement;
+      while (parent && parent !== formEl) {
+        if (parent instanceof HTMLDetailsElement && !parent.open) {
+          parent.open = true;
+        }
+        parent = parent.parentElement;
+      }
+    };
+    formEl.addEventListener('invalid', onInvalid, true);
+    return () => formEl.removeEventListener('invalid', onInvalid, true);
+  }
 </script>
 
 {#if showQuickActions}
@@ -80,7 +132,9 @@
     {/if}
 
     <div class="feed-modal-actions">
-      <a class="btn btn-small btn-ghost" href={streamHref}>Open Stream →</a>
+      {#if showOpenStream}
+        <a class="btn btn-small btn-ghost" href={streamHref}>Open Stream →</a>
+      {/if}
       {#if externalLink}
         <a
           class="btn btn-small btn-ghost"
@@ -96,15 +150,16 @@
       <button
         type="button"
         class="btn btn-small btn-ghost"
-        disabled={busy || !feed.is_active}
+        disabled={busy || refreshing || backfilling || !feed.is_active}
+        aria-busy={refreshing}
         onclick={() => onRefresh?.()}
       >
-        Refresh
+        {refreshing ? 'Refreshing…' : 'Refresh'}
       </button>
       <button
         type="button"
         class="btn btn-small btn-ghost"
-        disabled={busy}
+        disabled={busy || refreshing}
         onclick={() => onToggleActive?.()}
       >
         {feed.is_active ? 'Pause' : 'Resume'}
@@ -113,16 +168,34 @@
         type="button"
         class="btn btn-small btn-ghost btn-danger-quiet"
         aria-label={`Delete ${title}`}
-        disabled={busy}
+        disabled={busy || refreshing}
         onclick={() => onDelete?.()}
       >
         Delete
       </button>
     </div>
+
+    {#if actionFeedback}
+      {#key actionFeedback.kind}
+        <div
+          bind:this={actionFeedbackEl}
+          class="notice feed-modal-feedback"
+          class:notice-error={actionFeedback.kind === 'error'}
+          role={actionFeedback.kind === 'error' ? 'alert' : 'status'}
+        >
+          {actionFeedback.message}
+        </div>
+      {/key}
+    {/if}
   </div>
 {/if}
 
-<form class="rail-form" class:mt-sm={!showQuickActions} onsubmit={onSubmit}>
+<form
+  class="rail-form"
+  class:mt-sm={!showQuickActions}
+  onsubmit={onSubmit}
+  {@attach revealInvalidDetails}
+>
   <div class="field">
     <label for={`${idPrefix}-url`}>Feed URL</label>
     <div class="flex-row">
@@ -203,14 +276,20 @@
     spaced
   />
 
+  {#if saveError}
+    <div bind:this={saveErrorEl} class="notice notice-error feed-form-error" role="alert">
+      {saveError}
+    </div>
+  {/if}
+
   <div class="flex-row flex-center">
     <button
       type="submit"
       class="btn btn-small btn-primary"
-      disabled={busy || backfilling}
-      aria-busy={busy}
+      disabled={busy || refreshing || backfilling}
+      aria-busy={saving}
     >
-      Save Changes
+      {saving ? 'Saving…' : 'Save Changes'}
     </button>
     {#if feed.feed_type === 'youtube'}
       {#if backfillCursor?.loadedOnce && !backfillCursor.hasMore}
@@ -219,7 +298,7 @@
         <button
           type="button"
           class="btn btn-small btn-ghost"
-          disabled={busy || backfilling}
+          disabled={busy || refreshing || backfilling}
           aria-busy={backfilling}
           onclick={() => onBackfill?.()}
         >
@@ -262,11 +341,21 @@
     color: var(--ink-faint);
   }
 
-  .feed-modal-error {
+  .feed-modal-error,
+  .feed-modal-feedback,
+  .feed-form-error {
     margin: 0 0 0.65rem;
     padding: 0.45rem 0.7rem;
     font-size: 0.82rem;
     overflow-wrap: anywhere;
+  }
+
+  .feed-modal-feedback {
+    margin: 0.6rem 0 0;
+  }
+
+  .feed-form-error {
+    margin: 0 0 0.35rem;
   }
 
   .feed-modal-actions {

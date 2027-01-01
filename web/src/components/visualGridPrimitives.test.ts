@@ -693,6 +693,33 @@ describe('Refactored visual-grid components preserve DOM contracts in Grid & Gal
     });
     expect(modalPausedFinished.body).toContain('badge-dismissed');
     expect(modalPausedFinished.body).not.toContain('badge-finished');
+
+    // FeedEditForm supports in-place Feed Detail modal (omitting Open Stream) and inline save/action notices
+    const modalFeedback = render(FeedEditForm, {
+      props: {
+        feed: finishedPod,
+        draft: createFeedEditDraft(finishedPod),
+        title: 'Revolutions',
+        idPrefix: 'modal-in-place',
+        busy: false,
+        saving: true,
+        refreshing: true,
+        backfilling: false,
+        showQuickActions: true,
+        showOpenStream: false,
+        actionFeedback: { kind: 'status', message: "Refreshing 'Revolutions'…" },
+        saveError:
+          "Another feed ('Revolutions', paused) already uses 'https://example.com/feed.xml'",
+        onSubmit: () => {},
+        onCopyUrl: () => {},
+      },
+    });
+    expect(modalFeedback.body).not.toContain('Open Stream');
+    expect(modalFeedback.body).toContain('Refreshing…');
+    expect(modalFeedback.body).toContain('Saving…');
+    expect(modalFeedback.body).toContain('role="status"');
+    expect(modalFeedback.body).toContain('role="alert"');
+    expect(modalFeedback.body).toContain('Another feed');
   });
 
   it('RowActionMenu, ItemRow, StreamCard, BoardStoryRow & BoardsVisualGrid render consistent ⋯ menus across variants', () => {

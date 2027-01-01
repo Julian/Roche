@@ -595,6 +595,74 @@ struct FeedUrlUpdateState<'a> {
     url_changed: bool,
 }
 
+const MAX_CONFLICT_TITLE_CHARS: usize = 120;
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct ConflictingFeedOwner {
+    feed_url: String,
+    feed_title: Option<String>,
+    entry_title: Option<String>,
+    is_active: bool,
+}
+
+impl ConflictingFeedOwner {
+    fn normalize_candidate_title(raw: &str) -> String {
+        let stripped = roche_core::math::strip_inline_math_delimiters(raw);
+        stripped
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn truncate_display_title(title: String) -> String {
+        if title.chars().count() > MAX_CONFLICT_TITLE_CHARS {
+            let prefix: String = title.chars().take(MAX_CONFLICT_TITLE_CHARS).collect();
+            format!("{}…", prefix.trim_end())
+        } else {
+            title
+        }
+    }
+
+    fn clean_display_title(&self, new_url_str: &str) -> Option<String> {
+        let candidates: Vec<String> = [self.feed_title.as_deref(), self.entry_title.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(Self::normalize_candidate_title)
+            .filter(|t| {
+                !t.is_empty()
+                    && !is_url_placeholder_feed_title(t, &self.feed_url)
+                    && !is_url_placeholder_feed_title(t, new_url_str)
+            })
+            .collect();
+        // Prefer a real non-placeholder title over generic/hostname placeholders (e.g. if
+        // `feed_title` is `"Share link"` while `entries.title` holds the real title), then
+        // truncate only the winning title so >120-char URLs are filtered before truncation.
+        candidates
+            .iter()
+            .find(|t| {
+                !is_placeholder_feed_title(Some(t), &self.feed_url)
+                    && !is_placeholder_feed_title(Some(t), new_url_str)
+            })
+            .cloned()
+            .or_else(|| candidates.into_iter().next())
+            .map(Self::truncate_display_title)
+    }
+
+    fn format_conflict_message(&self, new_url_str: &str) -> String {
+        match (self.clean_display_title(new_url_str), self.is_active) {
+            (Some(title), true) => format!("Another feed ('{title}') already uses '{new_url_str}'"),
+            (Some(title), false) => {
+                format!("Another feed ('{title}', paused) already uses '{new_url_str}'")
+            }
+            (None, false) => format!("Another paused feed already uses '{new_url_str}'"),
+            (None, true) => format!("Another feed already uses '{new_url_str}'"),
+        }
+    }
+}
+
 const MAX_MIGRATION_GUARD_ENTRIES: u64 = 2_048;
 const MIGRATION_GUARD_TTL: Duration = Duration::from_hours(24);
 const MAX_TRACKED_MIGRATED_URLS_PER_FEED: usize = 8;
@@ -1574,12 +1642,12 @@ impl<'a> FeedRepo<'a> {
         Ok(true)
     }
 
-    pub(crate) async fn has_conflicting_feed_url_owner_in_tx(
+    async fn find_conflicting_feed_id_in_tx(
         conn: &mut SqliteConnection,
         exclude_feed_id: &str,
         new_url_str: &str,
         new_nat_key: &str,
-    ) -> std::result::Result<bool, sqlx::Error> {
+    ) -> std::result::Result<Option<String>, sqlx::Error> {
         let indexed_conflict: Option<String> = sqlx::query_scalar(
             "SELECT fs.collection_id FROM feed_sources fs
              WHERE fs.collection_id != ?
@@ -1589,6 +1657,7 @@ impl<'a> FeedRepo<'a> {
                      AND ei.scheme = 'feed_url'
                      AND ei.value = ?
                ))
+             ORDER BY fs.is_active DESC, fs.collection_id ASC
              LIMIT 1",
         )
         .bind(exclude_feed_id)
@@ -1597,14 +1666,62 @@ impl<'a> FeedRepo<'a> {
         .fetch_optional(&mut *conn)
         .await?;
         if indexed_conflict.is_some() {
-            return Ok(true);
+            return Ok(indexed_conflict);
         }
-        let other_urls: Vec<String> =
-            sqlx::query_scalar("SELECT feed_url FROM feed_sources WHERE collection_id != ?")
-                .bind(exclude_feed_id)
-                .fetch_all(&mut *conn)
-                .await?;
-        Ok(other_urls.iter().any(|other| feed_natural_key(other) == new_nat_key))
+        let others: Vec<(String, String)> = sqlx::query_as(
+            "SELECT collection_id, feed_url
+             FROM feed_sources
+             WHERE collection_id != ?
+             ORDER BY is_active DESC, collection_id ASC",
+        )
+        .bind(exclude_feed_id)
+        .fetch_all(&mut *conn)
+        .await?;
+        Ok(others
+            .into_iter()
+            .find(|(_, other_url)| feed_natural_key(other_url) == new_nat_key)
+            .map(|(id, _)| id))
+    }
+
+    async fn find_conflicting_feed_url_owner_in_tx(
+        conn: &mut SqliteConnection,
+        exclude_feed_id: &str,
+        new_url_str: &str,
+        new_nat_key: &str,
+    ) -> std::result::Result<Option<ConflictingFeedOwner>, sqlx::Error> {
+        let Some(conflict_id) = Self::find_conflicting_feed_id_in_tx(
+            &mut *conn,
+            exclude_feed_id,
+            new_url_str,
+            new_nat_key,
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+        sqlx::query_as(
+            "SELECT fs.feed_url,
+                    fs.feed_title,
+                    e.title AS entry_title,
+                    fs.is_active
+             FROM feed_sources fs
+             LEFT JOIN entries e ON e.id = fs.collection_id
+             WHERE fs.collection_id = ?",
+        )
+        .bind(conflict_id)
+        .fetch_optional(&mut *conn)
+        .await
+    }
+
+    pub(crate) async fn has_conflicting_feed_url_owner_in_tx(
+        conn: &mut SqliteConnection,
+        exclude_feed_id: &str,
+        new_url_str: &str,
+        new_nat_key: &str,
+    ) -> std::result::Result<bool, sqlx::Error> {
+        Ok(Self::find_conflicting_feed_id_in_tx(conn, exclude_feed_id, new_url_str, new_nat_key)
+            .await?
+            .is_some())
     }
 
     /// Persists an automatic poll-time permanent URL migration (from `<itunes:new-feed-url>` or
@@ -1612,6 +1729,26 @@ impl<'a> FeedRepo<'a> {
     /// artwork, and site metadata while protecting against natural-key collisions and redirect
     /// ping-pong loops.
     pub async fn migrate_feed_url(&self, id: &str, new_url: &Url) -> Result<bool> {
+        self.migrate_feed_url_inner(id, None, new_url).await
+    }
+
+    /// Like [`Self::migrate_feed_url`], but aborts without modifying the feed if `feed_url` no
+    /// longer matches `expected_current_url` (e.g. when a user edited the URL mid-poll).
+    pub async fn migrate_feed_url_from_expected(
+        &self,
+        id: &str,
+        expected_current_url: &str,
+        new_url: &Url,
+    ) -> Result<bool> {
+        self.migrate_feed_url_inner(id, Some(expected_current_url), new_url).await
+    }
+
+    async fn migrate_feed_url_inner(
+        &self,
+        id: &str,
+        expected_current_url: Option<&str>,
+        new_url: &Url,
+    ) -> Result<bool> {
         let new_url_str = new_url.as_str();
         let new_nat_key = feed_natural_key(new_url_str);
         if self.migration_guard.would_loop(id, &new_nat_key) {
@@ -1638,15 +1775,19 @@ impl<'a> FeedRepo<'a> {
         let Some((existing_feed_url, existing_entry_title)) = existing else {
             return Ok(false);
         };
+        if expected_current_url.is_some_and(|expected| existing_feed_url != expected) {
+            return Ok(false);
+        }
         let old_nat_key = feed_natural_key(&existing_feed_url);
         if old_nat_key == new_nat_key {
             return Ok(false);
         }
 
-        if Self::has_conflicting_feed_url_owner_in_tx(tx.conn(), id, new_url_str, &new_nat_key)
-            .await?
+        if let Some(conflict) =
+            Self::find_conflicting_feed_url_owner_in_tx(tx.conn(), id, new_url_str, &new_nat_key)
+                .await?
         {
-            return Err(DbError::Conflict(format!("Another feed already uses '{new_url_str}'")));
+            return Err(DbError::Conflict(conflict.format_conflict_message(new_url_str)));
         }
 
         SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::Feed, &new_nat_key).await?;
@@ -1704,10 +1845,11 @@ impl<'a> FeedRepo<'a> {
         now: UtcDateTime,
     ) -> Result<()> {
         let new_nat_key = feed_natural_key(new_url_str);
-        if Self::has_conflicting_feed_url_owner_in_tx(tx.conn(), id, new_url_str, &new_nat_key)
-            .await?
+        if let Some(conflict) =
+            Self::find_conflicting_feed_url_owner_in_tx(tx.conn(), id, new_url_str, &new_nat_key)
+                .await?
         {
-            return Err(DbError::Conflict(format!("Another feed already uses '{new_url_str}'")));
+            return Err(DbError::Conflict(conflict.format_conflict_message(new_url_str)));
         }
 
         SyncRepo::clear_tombstone(tx.conn(), ActivityEntityType::Feed, &new_nat_key).await?;
@@ -2088,6 +2230,34 @@ impl<'a> FeedRepo<'a> {
         thumbnail_url: &str,
         overwrite_existing: bool,
     ) -> Result<bool> {
+        self.set_thumbnail_url_inner(feed_id, None, thumbnail_url, overwrite_existing).await
+    }
+
+    /// Like [`Self::set_thumbnail_url`], but no-ops if `feed_sources.feed_url` no longer matches
+    /// `expected_feed_url` (preventing a slow poll's icon discovery from writing onto an updated URL).
+    pub async fn set_thumbnail_url_for_url(
+        &self,
+        feed_id: &str,
+        expected_feed_url: &str,
+        thumbnail_url: &str,
+        overwrite_existing: bool,
+    ) -> Result<bool> {
+        self.set_thumbnail_url_inner(
+            feed_id,
+            Some(expected_feed_url),
+            thumbnail_url,
+            overwrite_existing,
+        )
+        .await
+    }
+
+    async fn set_thumbnail_url_inner(
+        &self,
+        feed_id: &str,
+        expected_feed_url: Option<&str>,
+        thumbnail_url: &str,
+        overwrite_existing: bool,
+    ) -> Result<bool> {
         let clean_thumb = thumbnail_url.trim();
         if clean_thumb.is_empty() {
             return Err(DbError::InvalidInput("Thumbnail URL cannot be empty".to_owned()));
@@ -2098,8 +2268,8 @@ impl<'a> FeedRepo<'a> {
             )?;
 
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
-        let existing: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-            "SELECT e.thumbnail_url, json_extract(e.metadata_json, '$.edited_hlc')
+        let existing: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT fs.feed_url, e.thumbnail_url, json_extract(e.metadata_json, '$.edited_hlc')
              FROM feed_sources fs
              JOIN entries e ON e.id = fs.collection_id
              WHERE fs.collection_id = ?
@@ -2108,9 +2278,12 @@ impl<'a> FeedRepo<'a> {
         .bind(feed_id)
         .fetch_optional(tx.conn())
         .await?;
-        let Some((current_thumb, edited_hlc)) = existing else {
+        let Some((existing_feed_url, current_thumb, edited_hlc)) = existing else {
             return Ok(false);
         };
+        if expected_feed_url.is_some_and(|expected| existing_feed_url != expected) {
+            return Ok(false);
+        }
 
         let current_clean = current_thumb.as_deref().map(str::trim).filter(|s| !s.is_empty());
         if (!overwrite_existing && (current_clean.is_some() || edited_hlc.is_some()))

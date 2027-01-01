@@ -886,7 +886,9 @@ impl FeedIngester {
                             "An unexpected database error occurred".to_owned()
                         }
                     };
-                    let _ = feed_repo.mark_error(&feed.id, &stored_err).await;
+                    let _ = feed_repo
+                        .mark_error_for_url(&feed.id, feed.url.as_str(), &stored_err)
+                        .await;
                 }
                 Err(err)
             }
@@ -1551,7 +1553,10 @@ impl FeedIngester {
         let discovered =
             discover_feed_icon_for_poll(fetcher, feed.feed_type, &feed.url, resolved_site).await;
         if let Some(icon_url) = discovered {
-            match repo.set_thumbnail_url(&feed.id, &icon_url, false).await {
+            match repo
+                .set_thumbnail_url_for_url(&feed.id, feed.url.as_str(), &icon_url, false)
+                .await
+            {
                 Ok(true) => {
                     if let Some(c) = cooldown {
                         c.clear(&feed.id, feed.url.as_str(), resolved_site);
@@ -1737,7 +1742,7 @@ impl FeedIngester {
             permanent_redirect_url
                 .and_then(|u| Self::validate_migration_target_url(feed, u.as_str()))
         })?;
-        match repo.migrate_feed_url(&feed.id, &target_url).await {
+        match repo.migrate_feed_url_from_expected(&feed.id, feed.url.as_str(), &target_url).await {
             Ok(true) => {
                 if let Some(cache) = conditional_cache {
                     cache.invalidate(&feed.id);
@@ -1789,7 +1794,16 @@ impl FeedIngester {
                             "Upstream server returned HTTP 304 Not Modified to an unconditional request"
                         )));
                     };
-                    repo.record_unchanged_poll(&feed.id).await?;
+                    if !repo.record_unchanged_poll_for_url(&feed.id, feed.url.as_str()).await? {
+                        return Ok(PollOutcome {
+                            feed_id: feed.id.clone(),
+                            inserted: Vec::new(),
+                            feed_title: prev.feed_title,
+                            parsed_entries: 0,
+                            unchanged: true,
+                            fetch_full_content: false,
+                        });
+                    }
                     Self::maybe_discover_and_store_feed_icon(
                         repo,
                         feed,
@@ -1827,7 +1841,16 @@ impl FeedIngester {
             (conditional_cache, cached.as_ref(), body_sha256)
             && hash == prev.body_sha256
         {
-            repo.record_unchanged_poll(&feed.id).await?;
+            if !repo.record_unchanged_poll_for_url(&feed.id, feed.url.as_str()).await? {
+                return Ok(PollOutcome {
+                    feed_id: feed.id.clone(),
+                    inserted: Vec::new(),
+                    feed_title: prev.feed_title.clone(),
+                    parsed_entries: 0,
+                    unchanged: true,
+                    fetch_full_content: false,
+                });
+            }
             let migrated_url = Self::maybe_persist_feed_migration(
                 repo,
                 feed,
@@ -1892,12 +1915,28 @@ impl FeedIngester {
         let parsed_entries = parsed.batch.items.len();
         let feed_title = parsed.batch.title.clone().filter(|t| !t.trim().is_empty());
         let record_result = repo
-            .record_poll_batch_with_podcast_auto_upgrade(
+            .record_poll_batch_for_url(
                 &feed.id,
+                feed.url.as_str(),
                 &parsed.batch,
-                parsed.auto_upgrade_to_podcast.then_some(feed.url.as_str()),
+                parsed.auto_upgrade_to_podcast,
             )
             .await?;
+        if record_result.skipped_stale {
+            tracing::debug!(
+                feed_id = %feed.id,
+                stale_url = %feed.url,
+                "Discarded stale feed poll result because feed URL changed or feed was removed mid-poll"
+            );
+            return Ok(PollOutcome {
+                feed_id: feed.id.clone(),
+                inserted: Vec::new(),
+                feed_title,
+                parsed_entries: 0,
+                unchanged: true,
+                fetch_full_content: false,
+            });
+        }
         let effective_feed_type = record_result.resolved_feed_type.unwrap_or(feed.feed_type);
         let effective_fetch_full_content =
             effective_feed_type == FeedType::Rss && record_result.fetch_full_content;

@@ -3,7 +3,15 @@
   import { apiErrorMessage, buildQuery } from '../lib/api/client';
   import { endpoints, type InboxQueryParams } from '../lib/api/endpoints';
   import { fetchFeedsList } from '../lib/api/feedsLoader';
-  import type { ContentType, Feed, FeedType, HomePayload, Item, Tag } from '../lib/api/types';
+  import type {
+    ContentType,
+    Feed,
+    FeedBackfillResponse,
+    FeedType,
+    HomePayload,
+    Item,
+    Tag,
+  } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
@@ -47,6 +55,8 @@
   } from '../lib/utils/viewMode';
   import { createScopedViewMode } from '../lib/utils/viewModeController.svelte';
   import FeedFavicon from '../components/FeedFavicon.svelte';
+  import { createFeedEditDraft, type FeedEditDraft } from '../components/FeedEditForm.svelte';
+  import FeedSettingsModal from '../components/FeedSettingsModal.svelte';
   import HomeBackfillFooter from '../components/HomeBackfillFooter.svelte';
   import HomeMobileFilters from '../components/HomeMobileFilters.svelte';
   import HomeRail from '../components/HomeRail.svelte';
@@ -114,6 +124,9 @@
   let feedRefreshBusy = $state(false);
   let refreshingFeedId = $state<string | null>(null);
   let feedResumeBusy = $state(false);
+  let editingFeedId = $state<string | null>(null);
+  let editingFeedDraft = $state<FeedEditDraft | null>(null);
+  let feedSettingsTriggerEl = $state<HTMLElement | null>(null);
   let backfillAnnouncement = $state('');
   const ytBackfill = sharedYouTubeBackfill;
   const kbdActionBusy = new Set<string>();
@@ -131,6 +144,9 @@
   let currentFilterKey = $derived(`${statusParam}|${kindParam}|${feedParam}|${tagParam}|${qParam}`);
 
   let activeFeed = $derived(feeds.find((f) => f.id === feedParam) ?? null);
+  let editingFeed = $derived(
+    editingFeedId ? (feeds.find((f) => f.id === editingFeedId) ?? null) : null,
+  );
   let isActiveFeedRefreshing = $derived(
     Boolean(
       activeFeed &&
@@ -611,11 +627,37 @@
 
   watchDataRevision(reloadInPlace, { onRefreshComplete: true });
 
+  function openFeedSettingsModal(feed: Feed, triggerEl: HTMLElement | null): void {
+    feedSettingsTriggerEl = triggerEl;
+    editingFeedDraft = createFeedEditDraft(feed);
+    editingFeedId = feed.id;
+  }
+
+  function closeFeedSettingsModal(): void {
+    editingFeedId = null;
+    editingFeedDraft = null;
+    setTimeout(() => {
+      if (!editingFeedId) {
+        feedSettingsTriggerEl = null;
+      }
+    }, 0);
+  }
+
+  $effect(() => {
+    const currentFeedParam = feedParam;
+    const hasOpenTarget = Boolean(editingFeed);
+    untrack(() => {
+      if (editingFeedId && (currentFeedParam !== editingFeedId || !hasOpenTarget)) {
+        closeFeedSettingsModal();
+      }
+    });
+  });
+
   function onKeyDown(e: KeyboardEvent): void {
     handleListKeyDown(e, {
       items: visibleStreamItems,
       selectedIdx,
-      modalOpen: modals.anyOpen,
+      modalOpen: modals.anyOpen || Boolean(editingFeed && editingFeedDraft),
       setSelectedIdx: (idx) => {
         selectedIdx = idx;
       },
@@ -664,7 +706,7 @@
     void loadHomeWidgets();
     void loadFeedsAndTags({ force: false });
     const unsubViewShortcut = viewMode.registerShortcut({
-      isModalOpen: () => modals.anyOpen,
+      isModalOpen: () => modals.anyOpen || Boolean(editingFeed && editingFeedDraft),
     });
     return () => {
       unsubViewShortcut();
@@ -674,6 +716,58 @@
   function handleSearchSubmit(e: SubmitEvent): void {
     e.preventDefault();
     router.navigate(buildHomeHref({ q: searchDraft.trim() || null }));
+  }
+
+  async function handleModalFeedUpdated(updated: Feed): Promise<void> {
+    if (streamFetch.destroyed) {
+      refresh.invalidateData();
+      return;
+    }
+    feeds = feeds.map((f) => (f.id === updated.id ? updated : f));
+    await Promise.all([
+      loadFeedsAndTags(),
+      loadHomeWidgets(),
+      loadStream({ preserveSelection: true, preserveLoadedWindow: true }),
+    ]);
+  }
+
+  async function handleModalFeedRefreshFailed(): Promise<void> {
+    if (streamFetch.destroyed) {
+      refresh.invalidateData();
+      return;
+    }
+    await loadFeedsAndTags();
+  }
+
+  async function handleModalFeedDeleted(deletedFeed: Feed): Promise<void> {
+    if (streamFetch.destroyed) {
+      refresh.invalidateData();
+      return;
+    }
+    feeds = feeds.filter((f) => f.id !== deletedFeed.id);
+    router.navigate(buildHomeHref({ feed: null }), { replace: true });
+    await Promise.all([loadFeedsAndTags(), loadHomeWidgets()]);
+  }
+
+  async function handleModalFeedBackfillSuccess(
+    feed: Feed,
+    response: FeedBackfillResponse,
+    addedToFeed: number,
+  ): Promise<void> {
+    if (addedToFeed <= 0) return;
+    if (streamFetch.destroyed) {
+      const unreadDelta = computeBackfillUnreadDelta(feed, response.inserted);
+      if (unreadDelta > 0) {
+        refresh.adjustUnread(unreadDelta);
+      }
+      refresh.invalidateData();
+      return;
+    }
+    await Promise.all([
+      loadStream({ preserveSelection: true, preserveLoadedWindow: true }),
+      loadHomeWidgets(),
+      loadFeedsAndTags(),
+    ]);
   }
 
   async function handleToggleActiveFeedShowInInbox(feed: Feed): Promise<void> {
@@ -1172,12 +1266,15 @@
             <Icons name="refresh" size={13} />
             <span>{isActiveFeedRefreshing ? 'Refreshing…' : 'Refresh Feed'}</span>
           </button>
-          <a
+          <button
+            type="button"
             class="btn btn-small btn-ghost"
-            href={`/feeds?edit=${encodeURIComponent(currentFeed.id)}`}
+            aria-haspopup="dialog"
+            disabled={feedInboxBusy || feedResumeBusy}
+            onclick={(e) => openFeedSettingsModal(currentFeed, e.currentTarget)}
           >
             Feed Settings
-          </a>
+          </button>
           <button
             type="button"
             class="btn btn-small btn-ghost"
@@ -1474,6 +1571,27 @@
     />
   {/if}
 </div>
+
+<FeedSettingsModal
+  feed={editingFeed}
+  draft={editingFeedDraft}
+  title={editingFeed ? displayFeedLabel(editingFeed) : 'Edit Feed'}
+  showOpenStream={false}
+  returnFocusEl={feedSettingsTriggerEl}
+  fallbackFocusEl={streamHeadingEl}
+  onDraftChange={(next) => {
+    editingFeedDraft = next;
+  }}
+  onClose={() => closeFeedSettingsModal()}
+  onSaved={(updated) => handleModalFeedUpdated(updated)}
+  onRefreshed={(refreshed) => handleModalFeedUpdated(refreshed)}
+  onRefreshFailed={() => handleModalFeedRefreshFailed()}
+  onToggledActive={(updated) => handleModalFeedUpdated(updated)}
+  onDeleted={(deletedFeed) => handleModalFeedDeleted(deletedFeed)}
+  onBackfillSuccess={(feed, response, addedToFeed) =>
+    handleModalFeedBackfillSuccess(feed, response, addedToFeed)
+  }
+/>
 
 <style>
   .home-stream-title-group {

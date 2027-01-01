@@ -46,6 +46,7 @@ pub struct PollBatchRecordResult {
     pub inserted: Vec<(String, PollItemCandidate)>,
     pub resolved_feed_type: Option<FeedType>,
     pub fetch_full_content: bool,
+    pub skipped_stale: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -270,6 +271,14 @@ impl FeedRepo<'_> {
         self.record_unchanged_poll_by_peer(feed_id, SERVER_PEER_ID).await
     }
 
+    pub async fn record_unchanged_poll_for_url(
+        &self,
+        feed_id: &str,
+        expected_feed_url: &str,
+    ) -> Result<bool> {
+        self.record_unchanged_poll_by_peer_for_url(feed_id, expected_feed_url, SERVER_PEER_ID).await
+    }
+
     pub async fn record_unchanged_poll_by_peer(&self, feed_id: &str, peer_id: &str) -> Result<()> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
@@ -291,13 +300,41 @@ impl FeedRepo<'_> {
         Ok(())
     }
 
+    async fn record_unchanged_poll_by_peer_for_url(
+        &self,
+        feed_id: &str,
+        expected_feed_url: &str,
+        peer_id: &str,
+    ) -> Result<bool> {
+        let now = now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        let res = sqlx::query(
+            "UPDATE feed_sources
+             SET last_polled_at = ?,
+                 last_polled_by = ?,
+                 last_error = NULL,
+                 last_error_by = NULL,
+                 consecutive_failures = 0
+             WHERE collection_id = ?
+               AND feed_url = ?",
+        )
+        .bind(now)
+        .bind(peer_id)
+        .bind(feed_id)
+        .bind(expected_feed_url)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(res.rows_affected() > 0)
+    }
+
     pub async fn record_poll_batch(
         &self,
         feed_id: &str,
         batch: &PollBatch,
     ) -> Result<Vec<(String, PollItemCandidate)>> {
         Ok(self
-            .record_poll_batch_by_peer_with_options(feed_id, batch, SERVER_PEER_ID, None)
+            .record_poll_batch_by_peer_with_options(feed_id, batch, SERVER_PEER_ID, None, None)
             .await?
             .inserted)
     }
@@ -312,7 +349,28 @@ impl FeedRepo<'_> {
             feed_id,
             batch,
             SERVER_PEER_ID,
+            None,
             auto_upgrade_expected_url,
+        )
+        .await
+    }
+
+    /// Records a poll batch only if `feed_sources.feed_url` still matches `expected_feed_url`.
+    /// When the user edited the URL or deleted the feed mid-poll, returns `skipped_stale = true`
+    /// without mutating the feed or inserting stale items.
+    pub async fn record_poll_batch_for_url(
+        &self,
+        feed_id: &str,
+        expected_feed_url: &str,
+        batch: &PollBatch,
+        auto_upgrade_to_podcast: bool,
+    ) -> Result<PollBatchRecordResult> {
+        self.record_poll_batch_by_peer_with_options(
+            feed_id,
+            batch,
+            SERVER_PEER_ID,
+            Some(expected_feed_url),
+            auto_upgrade_to_podcast.then_some(expected_feed_url),
         )
         .await
     }
@@ -324,7 +382,7 @@ impl FeedRepo<'_> {
         peer_id: &str,
     ) -> Result<Vec<(String, PollItemCandidate)>> {
         Ok(self
-            .record_poll_batch_by_peer_with_options(feed_id, batch, peer_id, None)
+            .record_poll_batch_by_peer_with_options(feed_id, batch, peer_id, None, None)
             .await?
             .inserted)
     }
@@ -334,20 +392,30 @@ impl FeedRepo<'_> {
         feed_id: &str,
         batch: &PollBatch,
         peer_id: &str,
+        expected_feed_url: Option<&str>,
         auto_upgrade_expected_url: Option<&str>,
     ) -> Result<PollBatchRecordResult> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
 
-        let ctx = Self::load_and_update_feed_poll_meta_in_tx(
+        let Some(ctx) = Self::load_and_update_feed_poll_meta_in_tx(
             &mut tx,
             feed_id,
             batch,
             peer_id,
             now,
+            expected_feed_url,
             auto_upgrade_expected_url,
         )
-        .await?;
+        .await?
+        else {
+            return Ok(PollBatchRecordResult {
+                inserted: Vec::new(),
+                resolved_feed_type: None,
+                fetch_full_content: false,
+                skipped_stale: true,
+            });
+        };
 
         let has_item_tombstones = if batch.items.is_empty() {
             false
@@ -411,7 +479,12 @@ impl FeedRepo<'_> {
         let resolved_feed_type = ctx.parent_feed_type;
         let fetch_full_content = ctx.fetch_full_content;
         tx.commit().await?;
-        Ok(PollBatchRecordResult { inserted, resolved_feed_type, fetch_full_content })
+        Ok(PollBatchRecordResult {
+            inserted,
+            resolved_feed_type,
+            fetch_full_content,
+            skipped_stale: false,
+        })
     }
 
     #[expect(clippy::too_many_lines)]
@@ -421,8 +494,9 @@ impl FeedRepo<'_> {
         batch: &PollBatch,
         peer_id: &str,
         now: UtcDateTime,
+        expected_feed_url: Option<&str>,
         auto_upgrade_expected_url: Option<&str>,
-    ) -> std::result::Result<PollFeedContext<'f>, sqlx::Error> {
+    ) -> std::result::Result<Option<PollFeedContext<'f>>, sqlx::Error> {
         let new_title = batch.title.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let new_desc = batch.description.as_deref().filter(|s| !s.is_empty());
         let new_lang = batch.language.as_deref().filter(|s| !s.is_empty());
@@ -453,6 +527,12 @@ impl FeedRepo<'_> {
         .bind(feed_id)
         .fetch_optional(tx.conn())
         .await?;
+
+        if let Some(expected_url) = expected_feed_url
+            && existing_meta.as_ref().is_none_or(|meta| meta.feed_url != expected_url)
+        {
+            return Ok(None);
+        }
 
         if let Some(expected_url) = auto_upgrade_expected_url
             && let Some(ref mut meta) = existing_meta
@@ -552,7 +632,7 @@ impl FeedRepo<'_> {
             ..PodcastFeedSettings::default()
         });
 
-        Ok(PollFeedContext {
+        Ok(Some(PollFeedContext {
             feed_id,
             feed_url,
             site_url,
@@ -561,7 +641,7 @@ impl FeedRepo<'_> {
             is_first_poll,
             new_episodes_action,
             podcast_filter_settings,
-        })
+        }))
     }
 
     async fn has_any_item_tombstones_in_tx(
@@ -1718,6 +1798,15 @@ impl FeedRepo<'_> {
         self.mark_error_by_peer(id, error, SERVER_PEER_ID).await
     }
 
+    pub async fn mark_error_for_url(
+        &self,
+        id: &str,
+        expected_feed_url: &str,
+        error: &str,
+    ) -> Result<bool> {
+        self.mark_error_by_peer_for_url(id, expected_feed_url, error, SERVER_PEER_ID).await
+    }
+
     pub async fn mark_error_by_peer(&self, id: &str, error: &str, peer_id: &str) -> Result<()> {
         let now = now_utc();
         let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
@@ -1738,5 +1827,35 @@ impl FeedRepo<'_> {
         .await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    async fn mark_error_by_peer_for_url(
+        &self,
+        id: &str,
+        expected_feed_url: &str,
+        error: &str,
+        peer_id: &str,
+    ) -> Result<bool> {
+        let now = now_utc();
+        let mut tx = crate::db::begin_write(self.pool, self.write_lock).await?;
+        let res = sqlx::query(
+            "UPDATE feed_sources
+             SET last_error = ?,
+                 last_error_by = ?,
+                 last_polled_at = ?,
+                 consecutive_failures = MIN(consecutive_failures + 1, ?)
+             WHERE collection_id = ?
+               AND feed_url = ?",
+        )
+        .bind(error)
+        .bind(peer_id)
+        .bind(now)
+        .bind(MAX_CONSECUTIVE_FAILURES)
+        .bind(id)
+        .bind(expected_feed_url)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(res.rows_affected() > 0)
     }
 }

@@ -3323,3 +3323,152 @@ async fn test_finished_podcast_stats_lifecycle_and_feeds_cache_invalidation() {
     );
     assert!(!is_finished(&after_dismiss));
 }
+
+#[tokio::test]
+async fn test_conflict_messages_cover_all_owner_variants_and_sanitize_titles() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let src_url = Url::parse("https://source.example.com/feed.xml").unwrap();
+    let src = db.feeds().create(FeedType::Podcast, &src_url, Some("Source"), None).await.unwrap();
+
+    // 1. Active named feed (with control chars & inline math stripped)
+    let active_url = Url::parse("https://active-named.example.com/feed.xml").unwrap();
+    db.feeds()
+        .create(FeedType::Podcast, &active_url, Some("Active\n\t $E=mc^2$  Show"), None)
+        .await
+        .unwrap();
+    let err = db.feeds().migrate_feed_url(&src.id, &active_url).await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!("Conflict: Another feed ('Active E=mc^2 Show') already uses '{active_url}'")
+    );
+
+    // 2. Paused untitled (URL-placeholder) feed
+    let paused_untitled_url = Url::parse("https://paused-untitled.example.com/feed.xml").unwrap();
+    let paused_untitled =
+        db.feeds().create(FeedType::Podcast, &paused_untitled_url, None, None).await.unwrap();
+    assert!(db.feeds().archive(&paused_untitled.id).await.unwrap());
+    let err = db.feeds().migrate_feed_url(&src.id, &paused_untitled_url).await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!("Conflict: Another paused feed already uses '{paused_untitled_url}'")
+    );
+
+    // 3. Active untitled feed
+    let active_untitled_url = Url::parse("https://active-untitled.example.com/feed.xml").unwrap();
+    db.feeds().create(FeedType::Podcast, &active_untitled_url, None, None).await.unwrap();
+    let err = db.feeds().migrate_feed_url(&src.id, &active_untitled_url).await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!("Conflict: Another feed already uses '{active_untitled_url}'")
+    );
+
+    // 4. Placeholder `feed_title` ("Share link") falls back to real `entries.title` and truncates >120 chars
+    let fallback_url = Url::parse("https://fallback-title.example.com/feed.xml").unwrap();
+    let long_title = format!("Long Show {}", "x".repeat(130));
+    let fallback_feed =
+        db.feeds().create(FeedType::Podcast, &fallback_url, Some(&long_title), None).await.unwrap();
+    sqlx::query("UPDATE feed_sources SET feed_title = 'Share link' WHERE collection_id = ?")
+        .bind(&fallback_feed.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let err = db.feeds().migrate_feed_url(&src.id, &fallback_url).await.unwrap_err();
+    let expected_prefix: String = long_title.chars().take(120).collect();
+    assert_eq!(
+        err.to_string(),
+        format!("Conflict: Another feed ('{expected_prefix}…') already uses '{fallback_url}'")
+    );
+
+    // 5. Untitled feed with >120-char URL must NOT quote the truncated URL as a title
+    let long_untitled_url = Url::parse(&format!(
+        "https://long-untitled.example.com/podcasts/{}/feed.xml",
+        "segment-".repeat(18)
+    ))
+    .unwrap();
+    assert!(long_untitled_url.as_str().len() > 120);
+    db.feeds().create(FeedType::Podcast, &long_untitled_url, None, None).await.unwrap();
+    let err = db.feeds().migrate_feed_url(&src.id, &long_untitled_url).await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!("Conflict: Another feed already uses '{long_untitled_url}'")
+    );
+}
+
+#[tokio::test]
+async fn test_stale_url_poll_writes_do_not_clobber_updated_feed_url() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let old_url = Url::parse("https://stale-old.example.com/feed.xml").unwrap();
+    let new_url = Url::parse("https://fresh-new.example.com/feed.xml").unwrap();
+    let redirect_url = Url::parse("https://redirect-old.example.com/feed.xml").unwrap();
+
+    let feed =
+        db.feeds().create(FeedType::Podcast, &old_url, Some("Stale Guard"), None).await.unwrap();
+    assert!(
+        db.feeds()
+            .update_with_options(
+                &feed.id,
+                UpdateFeedParams { url: Some(&new_url), ..UpdateFeedParams::default() },
+            )
+            .await
+            .unwrap()
+    );
+
+    // Stale error write for old_url must not clobber new_url
+    assert!(!db.feeds().mark_error_for_url(&feed.id, old_url.as_str(), "HTTP 500").await.unwrap());
+    // Stale unchanged-poll write for old_url must no-op
+    assert!(!db.feeds().record_unchanged_poll_for_url(&feed.id, old_url.as_str()).await.unwrap());
+    // Stale batch write for old_url must be discarded without inserting items
+    let stale_batch = PollBatch {
+        title: Some("Old Broken Title".to_owned()),
+        items: vec![PollItemCandidate {
+            title: "Stale Episode".to_owned(),
+            url: Url::parse("https://stale-old.example.com/ep1").unwrap(),
+            guid: Some("stale-ep-1".to_owned()),
+            creators: Vec::new(),
+            published_at: None,
+            summary: String::new(),
+            content_html: None,
+            thumbnail_url: None,
+            audio_url: Some("https://stale-old.example.com/ep1.mp3".to_owned()),
+            video_url: None,
+            duration: Some(600),
+            podcast_meta: None,
+            content_type: ContentType::Audio,
+            has_shared_url: false,
+        }],
+        ..PollBatch::default()
+    };
+    let batch_res = db
+        .feeds()
+        .record_poll_batch_for_url(&feed.id, old_url.as_str(), &stale_batch, false)
+        .await
+        .unwrap();
+    assert!(batch_res.skipped_stale);
+    assert!(batch_res.inserted.is_empty());
+    // Stale redirect migration and favicon write from old_url must not mutate new_url
+    assert!(
+        !db.feeds()
+            .migrate_feed_url_from_expected(&feed.id, old_url.as_str(), &redirect_url)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !db.feeds()
+            .set_thumbnail_url_for_url(
+                &feed.id,
+                old_url.as_str(),
+                "https://stale-old.example.com/favicon.png",
+                false,
+            )
+            .await
+            .unwrap()
+    );
+
+    let persisted = db.feeds().get(&feed.id).await.unwrap().unwrap();
+    assert_eq!(persisted.url, new_url);
+    assert!(persisted.thumbnail_url.is_none());
+    assert!(persisted.last_error.is_none());
+    assert_eq!(persisted.consecutive_failures, 0);
+    assert!(persisted.last_polled.is_none());
+    assert_eq!(persisted.entry_count, 0);
+}

@@ -21,6 +21,7 @@ export interface BackfillRunOptions {
     response: FeedBackfillResponse,
     addedToFeed: number,
   ) => void | BackfillSuccessResult | Promise<void | BackfillSuccessResult>;
+  onError?: (message: string) => void;
 }
 
 /**
@@ -153,9 +154,12 @@ export class YouTubeBackfillController {
           includeShorts: options.includeShorts ?? prev?.includeShorts ?? null,
         },
       };
-      toast.show(apiErrorMessage(err, 'Unable to load older videos.'), {
-        isError: true,
-      });
+      const message = apiErrorMessage(err, 'Unable to load older videos.');
+      if (options.onError) {
+        options.onError(message);
+      } else {
+        toast.show(message, { isError: true });
+      }
       return null;
     } finally {
       if (this.#activeRuns.get(feedId) === runToken) {

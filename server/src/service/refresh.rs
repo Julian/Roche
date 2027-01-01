@@ -123,6 +123,83 @@ impl<'a> SourceRefreshRunner<'a> {
         });
     }
 
+    /// Spawns a tracked background refresh for a single source, coalescing a single follow-up run
+    /// if a poll for `lock_key` is already in flight.
+    ///
+    /// Used after config edits (such as changing a feed URL or enabling `YouTube` Shorts) so an
+    /// in-flight poll of the old configuration never causes the refresh of the new configuration
+    /// to be silently dropped.
+    pub fn spawn_background_single_or_queue_followup<
+        S,
+        T,
+        Load,
+        LoadFut,
+        Poll,
+        PollFut,
+        Post,
+        PostFut,
+    >(
+        &self,
+        lock_key: &str,
+        load_latest: Load,
+        poll: Poll,
+        post_poll: Post,
+    ) where
+        S: Send + 'static,
+        T: Send + 'static,
+        Load: FnOnce(RocheService) -> LoadFut + Send + 'static,
+        LoadFut: Future<Output = Option<S>> + Send,
+        Poll: FnOnce(RocheService, S) -> PollFut + Send + 'static,
+        PollFut: Future<Output = Option<T>> + Send,
+        Post: FnOnce(RocheService, T) -> PostFut + Send + 'static,
+        PostFut: Future<Output = ()> + Send,
+    {
+        let (immediate_guard, followup_guard) =
+            if let Some(guard) = self.service.feed_poll_locks.try_acquire(lock_key) {
+                (Some(guard), None)
+            } else {
+                let followup_key = format!("followup:{lock_key}");
+                let Some(guard) = self.service.feed_poll_locks.try_acquire(&followup_key) else {
+                    return;
+                };
+                (None, Some(guard))
+            };
+        let refresh_guard = ActiveRefreshGuard::acquire(&self.service.active_refreshes);
+        let poll_sem = Arc::clone(&self.service.poll_semaphore);
+        let post_poll_sem = Arc::clone(&self.service.post_poll_semaphore);
+        let service_bg = self.service.clone();
+        let owned_lock_key = lock_key.to_owned();
+        self.service.spawn_background(async move {
+            let _refresh_guard = refresh_guard;
+            let poll_guard = if let Some(guard) = immediate_guard {
+                guard
+            } else {
+                service_bg.feed_poll_locks.acquire(&owned_lock_key).await
+            };
+            // Release the follow-up reservation before reloading so another config edit arriving
+            // after `load_latest` can queue its own follow-up cleanly.
+            drop(followup_guard);
+            let Some(source) = load_latest(service_bg.clone()).await else {
+                drop(poll_guard);
+                return;
+            };
+            let outcome = {
+                let Ok(_permit) = poll_sem.acquire_owned().await else {
+                    drop(poll_guard);
+                    return;
+                };
+                poll(service_bg.clone(), source).await
+            };
+            drop(poll_guard);
+            if let Some(val) = outcome {
+                let Ok(_post_permit) = post_poll_sem.acquire_owned().await else {
+                    return;
+                };
+                post_poll(service_bg, val).await;
+            }
+        });
+    }
+
     /// Spawns a tracked background fan-out over `sources`, acquiring a bootstrap
     /// `ActiveRefreshGuard` synchronously before returning so `is_refreshing()` is immediately
     /// `true` whenever `sources` is non-empty.

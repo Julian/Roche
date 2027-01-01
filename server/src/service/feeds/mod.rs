@@ -375,7 +375,7 @@ impl FeedService<'_> {
                     .as_ref()
                     .is_some_and(|prev| !prev.fetch_full_content && updated.fetch_full_content);
             if should_refresh {
-                let _ = self.refresh_in_background(&updated.id).await;
+                self.refresh_after_update_in_background(&updated.id);
             }
             if enabled_full_content {
                 self.spawn_backfill_full_content_for_feed(&updated.id);
@@ -526,6 +526,18 @@ impl FeedService<'_> {
         }
         let ctx = self.service.media_ingest_context();
         FeedIngester::backfill_full_articles_concurrently(&ctx, &targets).await;
+    }
+
+    /// Spawns a tracked background refresh after a URL or polling-affecting setting change,
+    /// coalescing a follow-up refresh if an older poll for this feed is currently in flight.
+    pub fn refresh_after_update_in_background(&self, id: &str) {
+        let feed_id = id.to_owned();
+        SourceRefreshRunner::new(self.service).spawn_background_single_or_queue_followup(
+            id,
+            move |svc| async move { svc.feeds().get(&feed_id).await.ok().filter(|f| f.is_active) },
+            Self::poll_feed_background,
+            Self::ingest_feed_outcome,
+        );
     }
 
     /// Spawns a tracked, deduplicated background refresh for a single feed.

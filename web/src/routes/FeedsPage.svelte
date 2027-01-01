@@ -6,9 +6,9 @@
   import type {
     AntennaPodImportReport,
     Feed,
+    FeedBackfillResponse,
     FeedType,
     OpmlImportResponse,
-    UpdateFeedRequest,
   } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
@@ -50,12 +50,16 @@
   } from '../lib/utils/video';
   import {
     buildCreateFeedRequest,
-    clampFeedPollInterval,
     computePostSubscribeFilterReset,
     resolveAutoSubscribeType,
     type FeedStatusFilter,
     type SubscribeFeedTypeOption,
   } from '../lib/utils/feedSubscribe';
+  import {
+    buildFeedUpdatePayload,
+    formatFeedUpdateSuccessMessage,
+    isFeedUrlDraftDirty,
+  } from '../lib/utils/feedEditPayload';
   import { formatOpmlImportMessage, opmlHasOutlineFeedUrls } from '../lib/utils/opmlImport';
   import {
     computeBackfillUnreadDelta,
@@ -65,7 +69,6 @@
   import { isFeedEditDraftDirty, registerUnsavedSurface } from '../lib/utils/unsavedChanges';
   import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import {
-    buildPodcastUpdatePayload,
     createDefaultPodcastSettingsDraft,
     getPodcastFeedBadges,
     type PodcastSettingsDraft,
@@ -79,9 +82,9 @@
   } from '../components/FeedEditForm.svelte';
   import FeedLinksPanel from '../components/FeedLinksPanel.svelte';
   import FeedListAvatar from '../components/FeedListAvatar.svelte';
+  import FeedSettingsModal from '../components/FeedSettingsModal.svelte';
   import FeedsVisualGrid from '../components/FeedsVisualGrid.svelte';
   import FeedTypeSettingsFields from '../components/FeedTypeSettingsFields.svelte';
-  import ModalDialog from '../components/ModalDialog.svelte';
   import ViewModeControls from '../components/ViewModeControls.svelte';
 
   const feedsFetch = createRouteFetch({
@@ -134,11 +137,13 @@
 
   // Per-feed inline/modal edit drafts
   let editDrafts = $state<Record<string, FeedEditDraft>>({});
+  let inlineSaveErrors = $state<Record<string, string | null>>({});
   let openEditIds = $state<Set<string>>(new Set());
   let editingFeedId = $state<string | null>(null);
   let editModalTriggerEl = $state<HTMLElement | null>(null);
   let feedsHeadingEl = $state<HTMLHeadingElement | null>(null);
   let busyIds = $state<Set<string>>(new Set());
+  let savingInlineIds = $state<Set<string>>(new Set());
   const ytBackfill = sharedYouTubeBackfill;
 
   // Per-kind view mode state
@@ -158,9 +163,6 @@
       : null,
   );
   let editingDraft = $derived(editingFeed ? (editDrafts[editingFeed.id] ?? null) : null);
-  let editingFeedDirty = $derived(
-    editingFeed && editingDraft ? isFeedEditDraftDirty(editingFeed, editingDraft) : false,
-  );
   let hasAnyDirtyInlineFeedDraft = $derived(
     feeds.some((f) => {
       if (f.id === editingFeedId) return false;
@@ -278,6 +280,9 @@
       if (current) {
         editDrafts = { ...editDrafts, [closedId]: createFeedEditDraft(current) };
       }
+      if (inlineSaveErrors[closedId]) {
+        inlineSaveErrors = { ...inlineSaveErrors, [closedId]: null };
+      }
       if (openEditIds.has(closedId)) {
         const nextOpen = new Set(openEditIds);
         nextOpen.delete(closedId);
@@ -364,6 +369,12 @@
     });
   });
 
+  $effect(() => {
+    if (feedsLoaded && editingFeedId && !editingFeed) {
+      untrack(() => closeFeedEditModal({ resetDraft: false }));
+    }
+  });
+
   function reloadInPlace(): void {
     void loadFeeds({ preserveOpenDrafts: true });
   }
@@ -374,7 +385,7 @@
     router.setTitle('Feeds');
     void loadFeeds({ force: false });
     const unsubViewShortcut = viewMode.registerShortcut({
-      isModalOpen: () => modals.anyOpen || editingFeedId !== null,
+      isModalOpen: () => modals.anyOpen || Boolean(editingFeed && editingDraft),
     });
     return () => {
       unsubViewShortcut();
@@ -462,45 +473,16 @@
     }
   }
 
-  async function handleSaveFeed(
-    e: SubmitEvent,
-    feed: Feed,
-    opts?: { closeModalOnSuccess?: boolean },
-  ): Promise<void> {
+  async function handleSaveFeed(e: SubmitEvent, feed: Feed): Promise<void> {
     e.preventDefault();
     if (busyIds.has(feed.id)) return;
     const draft = editDrafts[feed.id];
     if (!draft) return;
     busyIds = new Set([...busyIds, feed.id]);
+    savingInlineIds = new Set([...savingInlineIds, feed.id]);
+    inlineSaveErrors = { ...inlineSaveErrors, [feed.id]: null };
     try {
-      const normalizedUrl = normalizeUrlInput(draft.url);
-      const urlChanged = normalizedUrl !== feed.url;
-      const trimmedTitle = draft.title.trim();
-      const existingTitle = (feed.title ?? '').trim();
-      const titleChanged = trimmedTitle !== existingTitle;
-      const clampedPoll = clampFeedPollInterval(draft.poll_interval);
-      const baselinePoll = clampFeedPollInterval(feed.poll_interval) ?? feed.poll_interval;
-      const pollChangedOrLegacy =
-        clampedPoll !== undefined &&
-        (clampedPoll !== baselinePoll || feed.poll_interval !== baselinePoll);
-      const showInInboxChanged = Boolean(draft.show_in_inbox) !== Boolean(feed.show_in_inbox);
-      const isYouTube = feed.feed_type === 'youtube' || draft.feed_type === 'youtube';
-      const isRss = draft.feed_type === 'rss';
-      const isPodcast = draft.feed_type === 'podcast';
-      const payload: UpdateFeedRequest = {
-        url: urlChanged ? normalizedUrl : undefined,
-        title: titleChanged ? trimmedTitle : undefined,
-        poll_interval: pollChangedOrLegacy ? clampedPoll : undefined,
-        feed_type: draft.feed_type,
-        include_shorts: isYouTube ? draft.include_shorts : undefined,
-        fetch_full_content: isRss
-          ? draft.fetch_full_content
-          : feed.fetch_full_content
-            ? false
-            : undefined,
-        show_in_inbox: showInInboxChanged ? draft.show_in_inbox : undefined,
-        ...(isPodcast ? buildPodcastUpdatePayload(draft.podcast) : {}),
-      };
+      const payload = buildFeedUpdatePayload(feed, draft);
       const updated = await endpoints.feeds.update(feed.id, payload, { background: true });
       feedPrefs.syncSingleFeed(updated);
       player.syncSkipEndingSetting(updated.id, updated.skip_ending_secs ?? 0);
@@ -511,34 +493,49 @@
       ) {
         ytBackfill.clearFeed(feed.id);
       }
-      const enabledFullContent = !feed.fetch_full_content && Boolean(updated.fetch_full_content);
+      feeds = feeds.map((f) => (f.id === updated.id ? updated : f));
+      editDrafts = { ...editDrafts, [updated.id]: createFeedEditDraft(updated) };
       const shouldRefresh = shouldRefreshAfterFeedUpdate(feed, updated);
       const showInInboxUpdated = Boolean(feed.show_in_inbox) !== Boolean(updated.show_in_inbox);
-      toast.show(
-        shouldRefresh
-          ? feed.url !== updated.url
-            ? 'Updated feed URL (refreshing in background)'
-            : enabledFullContent
-              ? 'Updated feed settings (fetching full articles in background)'
-              : 'Updated feed settings (refreshing in background)'
-          : 'Updated feed',
-      );
+      toast.show(formatFeedUpdateSuccessMessage(feed, updated));
       if (showInInboxUpdated) {
         await refresh.syncUnread();
       }
       if (shouldRefresh) refresh.startPolling();
       await loadFeeds({ preserveOpenDrafts: true, forceRefreshDraftId: feed.id });
-      if (opts?.closeModalOnSuccess && editingFeedId === feed.id) {
-        closeFeedEditModal({ resetDraft: false });
-      }
     } catch (err) {
-      toast.show(apiErrorMessage(err, 'Unable to update feed.'), {
-        isError: true,
-      });
+      const msg = apiErrorMessage(err, 'Unable to update feed.');
+      if (!feedsFetch.destroyed && openEditIds.has(feed.id)) {
+        inlineSaveErrors = { ...inlineSaveErrors, [feed.id]: msg };
+      } else {
+        toast.show(msg, { isError: true });
+      }
     } finally {
       const next = new Set(busyIds);
       next.delete(feed.id);
       busyIds = next;
+      const nextSaving = new Set(savingInlineIds);
+      nextSaving.delete(feed.id);
+      savingInlineIds = nextSaving;
+    }
+  }
+
+  async function applyBackfillSuccess(
+    feed: Feed,
+    response: FeedBackfillResponse,
+    addedToFeed: number,
+  ): Promise<void> {
+    const currentFeed = feeds.find((f) => f.id === feed.id) ?? feed;
+    const unreadDelta = computeBackfillUnreadDelta(currentFeed, response.inserted);
+    if (unreadDelta > 0) {
+      refresh.adjustUnread(unreadDelta);
+    }
+    if (addedToFeed > 0) {
+      if (feedsFetch.destroyed) {
+        refresh.invalidateData();
+      } else {
+        await loadFeeds({ preserveOpenDrafts: true });
+      }
     }
   }
 
@@ -555,24 +552,23 @@
       maxPages,
       feedUrl: feed.url,
       includeShorts: Boolean(feed.include_shorts),
-      onSuccess: async (response, addedToFeed) => {
-        const currentFeed = feeds.find((f) => f.id === feed.id) ?? feed;
-        const unreadDelta = computeBackfillUnreadDelta(currentFeed, response.inserted);
-        if (unreadDelta > 0) {
-          refresh.adjustUnread(unreadDelta);
-        }
-        if (addedToFeed > 0) {
-          if (feedsFetch.destroyed) {
-            refresh.invalidateData();
-          } else {
-            await loadFeeds({ preserveOpenDrafts: true });
-          }
-        }
-      },
+      onSuccess: (response, addedToFeed) => applyBackfillSuccess(feed, response, addedToFeed),
     });
   }
 
   async function handleRefreshFeed(feed: Feed): Promise<void> {
+    const draft = editDrafts[feed.id];
+    if (draft && isFeedUrlDraftDirty(feed, draft)) {
+      const msg = 'Save changes first to refresh the updated URL.';
+      inlineSaveErrors = { ...inlineSaveErrors, [feed.id]: msg };
+      if (!openEditIds.has(feed.id)) {
+        toast.show(msg, { isError: true });
+      }
+      return;
+    }
+    if (inlineSaveErrors[feed.id]) {
+      inlineSaveErrors = { ...inlineSaveErrors, [feed.id]: null };
+    }
     busyIds = new Set([...busyIds, feed.id]);
     try {
       await endpoints.feeds.refresh(feed.id, { background: true });
@@ -619,6 +615,29 @@
     }
   }
 
+  function removeDeletedFeedState(feedId: string): void {
+    feeds = feeds.filter((f) => f.id !== feedId);
+    if (recentlySubscribedFeedId === feedId) {
+      recentlySubscribedFeedId = null;
+    }
+    if (editingFeedId === feedId) {
+      closeFeedEditModal({ resetDraft: false });
+    }
+    if (openEditIds.has(feedId)) {
+      const nextOpen = new Set(openEditIds);
+      nextOpen.delete(feedId);
+      openEditIds = nextOpen;
+    }
+    if (feedId in editDrafts) {
+      const { [feedId]: _removed, ...restDrafts } = editDrafts;
+      editDrafts = restDrafts;
+    }
+    if (feedId in inlineSaveErrors) {
+      const { [feedId]: _removedErr, ...restErrors } = inlineSaveErrors;
+      inlineSaveErrors = restErrors;
+    }
+  }
+
   async function handleDeleteFeed(feed: Feed): Promise<void> {
     if (busyIds.has(feed.id)) return;
     const label = displayFeedLabel(feed);
@@ -632,22 +651,7 @@
     busyIds = new Set([...busyIds, feed.id]);
     try {
       await endpoints.feeds.delete(feed.id);
-      feeds = feeds.filter((f) => f.id !== feed.id);
-      if (recentlySubscribedFeedId === feed.id) {
-        recentlySubscribedFeedId = null;
-      }
-      if (editingFeedId === feed.id) {
-        closeFeedEditModal({ resetDraft: false });
-      }
-      if (openEditIds.has(feed.id)) {
-        const nextOpen = new Set(openEditIds);
-        nextOpen.delete(feed.id);
-        openEditIds = nextOpen;
-      }
-      if (feed.id in editDrafts) {
-        const { [feed.id]: _removed, ...restDrafts } = editDrafts;
-        editDrafts = restDrafts;
-      }
+      removeDeletedFeedState(feed.id);
       ytBackfill.clearFeed(feed.id);
       toast.show(`Deleted '${label}'`);
     } catch (err) {
@@ -1088,8 +1092,10 @@
                   {title}
                   idPrefix={`feed-${feed.id}`}
                   {busy}
+                  saving={savingInlineIds.has(feed.id)}
                   {backfilling}
                   {backfillCursor}
+                  saveError={inlineSaveErrors[feed.id] ?? null}
                   onSubmit={(e) => void handleSaveFeed(e, feed)}
                   onCopyUrl={(url) => void copyText(url)}
                   onBackfill={() => void handleBackfillFeed(feed)}
@@ -1310,49 +1316,62 @@
   </aside>
 </div>
 
-<ModalDialog
-  open={Boolean(editingFeed && editingDraft)}
-  id="roche-feed-edit-dialog"
-  titleId="roche-feed-edit-title"
+<FeedSettingsModal
+  feed={editingFeed}
+  draft={editingDraft}
   title={editingFeed ? displayFeedLabel(editingFeed) : 'Edit Feed'}
-  closeLabel="Close feed settings"
-  dirty={editingFeedDirty}
-  busy={Boolean(editingFeed && busyIds.has(editingFeed.id))}
   returnFocusEl={editModalTriggerEl}
   fallbackFocusEl={feedsHeadingEl}
-  onClose={() => closeFeedEditModal()}
->
-  {#if editingFeed && editingDraft}
-    {@const modalFeed = editingFeed}
-    {@const modalDraft = editingDraft}
-    {@const modalTitle = displayFeedLabel(modalFeed)}
-    <FeedEditForm
-      feed={modalFeed}
-      bind:draft={
-        () => modalDraft,
-        (next) => {
-          editDrafts[modalFeed.id] = next;
-        }
-      }
-      title={modalTitle}
-      idPrefix={`modal-feed-${modalFeed.id}`}
-      busy={busyIds.has(modalFeed.id)}
-      backfilling={ytBackfill.isBusy(modalFeed.id)}
-      backfillCursor={ytBackfill.cursorFor(modalFeed.id, {
-        url: modalFeed.url,
-        includeShorts: Boolean(modalFeed.include_shorts),
-      })}
-      showQuickActions={true}
-      statsLabel={formatFeedStatsLabel(modalFeed)}
-      onSubmit={(e) => void handleSaveFeed(e, modalFeed, { closeModalOnSuccess: true })}
-      onCopyUrl={(url) => void copyText(url)}
-      onRefresh={() => void handleRefreshFeed(modalFeed)}
-      onToggleActive={() => void handleToggleActive(modalFeed)}
-      onDelete={() => void handleDeleteFeed(modalFeed)}
-      onBackfill={() => void handleBackfillFeed(modalFeed)}
-    />
-  {/if}
-</ModalDialog>
+  onDraftChange={(next) => {
+    if (editingFeed) {
+      editDrafts[editingFeed.id] = next;
+    }
+  }}
+  onClose={(opts) => closeFeedEditModal(opts)}
+  onSaved={async (updated) => {
+    if (feedsFetch.destroyed) {
+      refresh.invalidateData();
+      return;
+    }
+    feeds = feeds.map((f) => (f.id === updated.id ? updated : f));
+    editDrafts = { ...editDrafts, [updated.id]: createFeedEditDraft(updated) };
+    inlineSaveErrors = { ...inlineSaveErrors, [updated.id]: null };
+    await loadFeeds({ preserveOpenDrafts: true, forceRefreshDraftId: updated.id });
+  }}
+  onRefreshed={async (refreshed) => {
+    if (feedsFetch.destroyed) {
+      refresh.invalidateData();
+      return;
+    }
+    feeds = feeds.map((f) => (f.id === refreshed.id ? refreshed : f));
+    await loadFeeds({ preserveOpenDrafts: true });
+  }}
+  onRefreshFailed={async () => {
+    if (feedsFetch.destroyed) {
+      refresh.invalidateData();
+      return;
+    }
+    await loadFeeds({ preserveOpenDrafts: true });
+  }}
+  onToggledActive={async (updated) => {
+    if (feedsFetch.destroyed) {
+      refresh.invalidateData();
+      return;
+    }
+    feeds = feeds.map((f) => (f.id === updated.id ? updated : f));
+    await loadFeeds({ preserveOpenDrafts: true });
+  }}
+  onDeleted={(deletedFeed) => {
+    if (feedsFetch.destroyed) {
+      refresh.invalidateData();
+      return;
+    }
+    removeDeletedFeedState(deletedFeed.id);
+  }}
+  onBackfillSuccess={(feed, response, addedToFeed) =>
+    applyBackfillSuccess(feed, response, addedToFeed)
+  }
+/>
 
 <style>
   .feeds-toolbar {

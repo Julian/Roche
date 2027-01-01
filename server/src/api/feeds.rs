@@ -706,4 +706,395 @@ mod tests {
             .unwrap();
         assert_eq!(too_large_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
+
+    #[derive(Clone)]
+    struct RecordingPodcastFetcher {
+        responses: std::sync::Arc<HashMap<String, String>>,
+        recorded_urls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl FeedFetcher for RecordingPodcastFetcher {
+        #[expect(clippy::unwrap_used)]
+        fn fetch_feed(
+            &self,
+            url: &Url,
+        ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+            self.recorded_urls.lock().unwrap().push(url.as_str().to_owned());
+            let res = self
+                .responses
+                .get(url.as_str())
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("HTTP 404 for {url}"));
+            std::future::ready(res)
+        }
+    }
+
+    fn sample_distance_podcast_xml() -> &'static str {
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <channel>
+            <title>The Distance</title>
+            <item>
+              <title>Episode 1</title>
+              <link>https://thedistance.basecamp.com/episodes/1</link>
+              <guid isPermaLink="false">ep-1</guid>
+              <enclosure url="https://cdn.thedistance.example.com/ep1.mp3" length="4000000" type="audio/mpeg"/>
+              <itunes:duration>22:10</itunes:duration>
+            </item>
+          </channel>
+        </rss>"#
+    }
+
+    fn podcast_web_patch_body(url: &str, with_custom_settings: bool) -> String {
+        if with_custom_settings {
+            serde_json::json!({
+                "url": url,
+                "title": "The Distance",
+                "poll_interval": 30,
+                "feed_type": "podcast",
+                "show_in_inbox": true,
+                "auto_download_episodes": true,
+                "custom_playback_speed": 1.5,
+                "skip_intro_secs": 15,
+                "skip_ending_secs": 10,
+                "skip_silence": true,
+                "volume_boost": "medium_boost",
+                "new_episodes_action": "queue_bottom",
+                "include_filter": "episode",
+                "exclude_filter": "trailer",
+                "min_duration_secs": 300
+            })
+            .to_string()
+        } else {
+            serde_json::json!({
+                "url": url,
+                "feed_type": "podcast",
+                "auto_download_episodes": false,
+                "custom_playback_speed": null,
+                "skip_intro_secs": 0,
+                "skip_ending_secs": 0,
+                "skip_silence": null,
+                "volume_boost": null,
+                "new_episodes_action": "inbox",
+                "include_filter": "",
+                "exclude_filter": "",
+                "min_duration_secs": null
+            })
+            .to_string()
+        }
+    }
+
+    async fn wait_for_background_refreshes(service: &RocheService) {
+        for _ in 0..120 {
+            if !service.is_refreshing() && service.background_task_count() == 0 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }
+
+    #[tokio::test]
+    #[expect(clippy::unwrap_used)]
+    async fn patch_podcast_feed_url_with_full_web_payload_updates_url_refreshes_and_reports_named_conflicts()
+     {
+        use std::sync::{Arc, Mutex};
+
+        let old_url = "https://old.thedistance.example.com/feed.xml";
+        let new_url = "https://thedistance.basecamp.com/podcast-feed.xml";
+        let conflict_url = "https://existing.example.com/podcast-feed.xml";
+
+        let recorded_urls = Arc::new(Mutex::new(Vec::new()));
+        let fetcher = RecordingPodcastFetcher {
+            responses: Arc::new(HashMap::from([(
+                new_url.to_owned(),
+                sample_distance_podcast_xml().to_owned(),
+            )])),
+            recorded_urls: Arc::clone(&recorded_urls),
+        };
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let token = create_device_token(db.auth(), "podcast-url-edit-test", 32).await.unwrap();
+        let auth = format!("Bearer {token}");
+        let service = RocheService::new(db.clone(), fetcher, crate::config::Config::default());
+        let app = ApiRoutes::router_with_service(service.clone());
+
+        let feed = db
+            .feeds()
+            .create(FeedType::Podcast, &Url::parse(old_url).unwrap(), Some("The Distance"), None)
+            .await
+            .unwrap();
+        db.feeds().mark_error(&feed.id, "HTTP 404 Not Found").await.unwrap();
+        let other = db
+            .feeds()
+            .create(
+                FeedType::Podcast,
+                &Url::parse(conflict_url).unwrap(),
+                Some("Duplicate Distance"),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(db.feeds().archive(&other.id).await.unwrap());
+
+        let patch_uri = format!("/api/v1/feeds/{}?background=true", feed.id);
+
+        // 1. Conflict against another paused feed returns 409 RFC 9457 Problem Details naming it
+        let conflict_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(&patch_uri)
+                    .header(header::AUTHORIZATION, &auth)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(podcast_web_patch_body(conflict_url, false)))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(conflict_resp.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            conflict_resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("application/problem+json")
+        );
+        let conflict_json: Value =
+            serde_json::from_slice(&to_bytes(conflict_resp.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(conflict_json["type"].as_str(), Some("urn:roche:problem:conflict"));
+        let expected_conflict =
+            format!("Another feed ('Duplicate Distance', paused) already uses '{conflict_url}'");
+        assert_eq!(conflict_json["detail"].as_str(), Some(expected_conflict.as_str()));
+        let untouched = db.feeds().get(&feed.id).await.unwrap().unwrap();
+        assert_eq!(untouched.url.as_str(), old_url);
+        assert_eq!(untouched.last_error.as_deref(), Some("HTTP 404 Not Found"));
+
+        // 2. Full web PATCH payload with non-null podcast settings succeeds, clears error, and polls new URL
+        let ok_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(&patch_uri)
+                    .header(header::AUTHORIZATION, &auth)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(podcast_web_patch_body(new_url, true)))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        let updated: Value =
+            serde_json::from_slice(&to_bytes(ok_resp.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(updated["url"], new_url);
+        assert!(updated["last_error"].is_null());
+        assert_eq!(updated["consecutive_failures"], 0);
+        assert_eq!(updated["custom_playback_speed"], 1.5);
+        assert_eq!(updated["min_duration_secs"], 300);
+
+        wait_for_background_refreshes(&service).await;
+        assert!(!service.is_refreshing());
+        assert_eq!(service.background_task_count(), 0);
+        let urls = recorded_urls.lock().unwrap().clone();
+        assert!(urls.iter().any(|u| u == new_url));
+        assert!(!urls.iter().any(|u| u == old_url));
+
+        let final_feed = db.feeds().get(&feed.id).await.unwrap().unwrap();
+        assert_eq!(final_feed.url.as_str(), new_url);
+        assert!(final_feed.last_error.is_none());
+        assert_eq!(final_feed.entry_count, 1);
+    }
+
+    #[tokio::test]
+    #[expect(clippy::unwrap_used)]
+    async fn patch_url_while_old_poll_in_flight_discards_stale_error_and_queues_new_url_refresh() {
+        use std::sync::{Arc, Mutex};
+        use tokio::sync::Notify;
+
+        #[derive(Clone)]
+        struct GatedFetcher {
+            old_url: String,
+            new_url: String,
+            new_xml: String,
+            old_started: Arc<Notify>,
+            release_old: Arc<Notify>,
+            recorded_urls: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl FeedFetcher for GatedFetcher {
+            #[expect(clippy::unwrap_used)]
+            fn fetch_feed(
+                &self,
+                url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+                let target = url.as_str().to_owned();
+                self.recorded_urls.lock().unwrap().push(target.clone());
+                let old_url = self.old_url.clone();
+                let new_url = self.new_url.clone();
+                let new_xml = self.new_xml.clone();
+                let old_started = Arc::clone(&self.old_started);
+                let release_old = Arc::clone(&self.release_old);
+                async move {
+                    if target == old_url {
+                        old_started.notify_one();
+                        release_old.notified().await;
+                        Err(anyhow::anyhow!("HTTP 503 Service Unavailable"))
+                    } else if target == new_url {
+                        Ok(new_xml)
+                    } else {
+                        Err(anyhow::anyhow!("Unexpected URL {target}"))
+                    }
+                }
+            }
+        }
+
+        let old_url = "https://slow-old.example.com/feed.xml";
+        let new_url = "https://thedistance.basecamp.com/podcast-feed.xml";
+        let old_started = Arc::new(Notify::new());
+        let release_old = Arc::new(Notify::new());
+        let recorded_urls = Arc::new(Mutex::new(Vec::new()));
+        let fetcher = GatedFetcher {
+            old_url: old_url.to_owned(),
+            new_url: new_url.to_owned(),
+            new_xml: sample_distance_podcast_xml().to_owned(),
+            old_started: Arc::clone(&old_started),
+            release_old: Arc::clone(&release_old),
+            recorded_urls: Arc::clone(&recorded_urls),
+        };
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let token = create_device_token(db.auth(), "race-test", 32).await.unwrap();
+        let auth = format!("Bearer {token}");
+        let service = RocheService::new(db.clone(), fetcher, crate::config::Config::default());
+        let app = ApiRoutes::router_with_service(service.clone());
+
+        let feed = db
+            .feeds()
+            .create(FeedType::Podcast, &Url::parse(old_url).unwrap(), Some("The Distance"), None)
+            .await
+            .unwrap();
+
+        // Start a background refresh of old_url and wait until it holds feed_poll_locks.
+        service.feeds().refresh_in_background(&feed.id).await.unwrap();
+        old_started.notified().await;
+
+        // While old_url's poll is in flight, update URL to new_url with background=true.
+        let patch_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/v1/feeds/{}?background=true", feed.id))
+                    .header(header::AUTHORIZATION, &auth)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(podcast_web_patch_body(new_url, false)))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(patch_resp.status(), StatusCode::OK);
+
+        // Now let old_url fail; its stale error must be ignored and queued new_url must poll.
+        release_old.notify_one();
+        wait_for_background_refreshes(&service).await;
+
+        let urls = recorded_urls.lock().unwrap().clone();
+        assert_eq!(urls, vec![old_url.to_owned(), new_url.to_owned()]);
+        let final_feed = db.feeds().get(&feed.id).await.unwrap().unwrap();
+        assert_eq!(final_feed.url.as_str(), new_url);
+        assert!(final_feed.last_error.is_none());
+        assert_eq!(final_feed.consecutive_failures, 0);
+        assert_eq!(final_feed.entry_count, 1);
+    }
+
+    #[tokio::test]
+    #[expect(clippy::unwrap_used)]
+    async fn foreground_refresh_returns_502_problem_details_on_failure_and_clears_error_on_recovery()
+     {
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone)]
+        struct MutableFetcher {
+            responses: Arc<Mutex<HashMap<String, String>>>,
+        }
+
+        impl FeedFetcher for MutableFetcher {
+            #[expect(clippy::unwrap_used)]
+            fn fetch_feed(
+                &self,
+                url: &Url,
+            ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send {
+                let res = self
+                    .responses
+                    .lock()
+                    .unwrap()
+                    .get(url.as_str())
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("HTTP 503 Service Unavailable"));
+                std::future::ready(res)
+            }
+        }
+
+        let feed_url = "https://thedistance.basecamp.com/podcast-feed.xml";
+        let responses = Arc::new(Mutex::new(HashMap::<String, String>::new()));
+
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let token = create_device_token(db.auth(), "fg-refresh-test", 32).await.unwrap();
+        let auth = format!("Bearer {token}");
+        let service = RocheService::new(
+            db.clone(),
+            MutableFetcher { responses: Arc::clone(&responses) },
+            crate::config::Config::default(),
+        );
+        let app = ApiRoutes::router_with_service(service);
+        let feed = db
+            .feeds()
+            .create(FeedType::Podcast, &Url::parse(feed_url).unwrap(), Some("The Distance"), None)
+            .await
+            .unwrap();
+        let refresh_uri = format!("/api/v1/feeds/{}/refresh", feed.id);
+
+        // 1. Failing foreground refresh returns 502 Problem Details and records last_error
+        let fail_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(&refresh_uri)
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fail_resp.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            fail_resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("application/problem+json")
+        );
+        let fail_json: Value =
+            serde_json::from_slice(&to_bytes(fail_resp.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert!(fail_json["detail"].as_str().unwrap_or_default().contains("503"));
+        assert!(db.feeds().get(&feed.id).await.unwrap().unwrap().last_error.is_some());
+
+        // 2. Subsequent succeeding foreground refresh returns 200 and clears last_error
+        responses
+            .lock()
+            .unwrap()
+            .insert(feed_url.to_owned(), sample_distance_podcast_xml().to_owned());
+        let ok_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(&refresh_uri)
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        let ok_json: Value =
+            serde_json::from_slice(&to_bytes(ok_resp.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert!(ok_json["last_error"].is_null());
+        assert_eq!(ok_json["entry_count"], 1);
+    }
 }
