@@ -290,9 +290,9 @@ jobs:
           NEED_RUST: ${{ needs.changes.outputs.rust_lint }}
         run: |
           if [ "$NEED_RUST" = "true" ]; then
-            prek run --all-files --skip web-check
+            prek run --all-files --skip web-check --skip web-a11y-check
           else
-            prek run --all-files --skip web-check --skip fmt --skip clippy --skip cargo-deny --skip cargo-machete
+            prek run --all-files --skip web-check --skip web-a11y-check --skip fmt --skip clippy --skip cargo-deny --skip cargo-machete
           fi
       - name: Prune workspace artifacts before saving Rust cache
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.changes.outputs.rust_lint == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
@@ -577,6 +577,9 @@ jobs:
             test "$attempt" -lt 3 || exit 1
             sleep 5
           done
+      - name: Type-check and lint web-a11y
+        if: matrix.shard == 1
+        run: pnpm --dir web-a11y check
       - name: Run Playwright WCAG AA accessibility checks
         env:
           ROCHE_SERVER_BIN: ${{ github.workspace }}/target/a11y-bin/roche-server
