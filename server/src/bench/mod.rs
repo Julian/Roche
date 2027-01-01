@@ -215,7 +215,7 @@ fn make_scratch_file_writable(path: &Path) -> Result<()> {
         }
         #[cfg(not(unix))]
         {
-            #[allow(clippy::permissions_set_readonly_false)]
+            #[expect(clippy::permissions_set_readonly_false)]
             perms.set_readonly(false);
         }
         fs::set_permissions(path, perms)
@@ -258,7 +258,7 @@ fn copy_sqlite_to_scratch(source_db: &Path) -> Result<(TempDirGuard, PathBuf)> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use std::{
         collections::HashSet,

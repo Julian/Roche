@@ -36,14 +36,14 @@ use crate::{
 mod poll;
 mod search;
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests;
 
 /// Read-only feed subscription projection over the unified `entries` + `collection_specs`
 /// (`mode = 'feed'`, `collection_role = 'feed'`) + `feed_sources` tables.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[allow(clippy::struct_field_names, clippy::struct_excessive_bools)]
+#[expect(clippy::struct_field_names, clippy::struct_excessive_bools)]
 pub struct Feed {
     pub id: String,
     pub feed_type: FeedType,
@@ -237,7 +237,7 @@ pub(super) const FEED_SELECT_ACTIVE_POLL_SQL: &str = feed_select_sql!(
 );
 
 #[derive(sqlx::FromRow)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 pub(super) struct RawFeedRow {
     id: String,
     feed_type: FeedType,
@@ -466,7 +466,7 @@ async fn reclassify_rss_audio_rows_in_tx(
     Ok(mutated_ids)
 }
 
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 pub struct NewFeedRow<'a> {
     pub id: &'a str,
     pub feed_url: &'a str,
@@ -731,7 +731,7 @@ impl<'a> FeedRepo<'a> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn reactivate_archived_feed_in_tx(
         tx: &mut WriteTx<'_>,
         params: &ReactivateFeedParams<'_>,
@@ -892,7 +892,7 @@ impl<'a> FeedRepo<'a> {
         Ok(Some(existing_id))
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     pub async fn create_with_params(
         &self,
         feed_type: FeedType,
@@ -1069,7 +1069,7 @@ impl<'a> FeedRepo<'a> {
         })
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     pub(crate) async fn insert_feed_in_tx(
         tx: &mut WriteTx<'_>,
         row: &NewFeedRow<'_>,
@@ -1225,7 +1225,7 @@ impl<'a> FeedRepo<'a> {
         Ok((imported, auto_detect_podcast_ids))
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     async fn import_single_outline_in_tx(
         tx: &mut WriteTx<'_>,
         outline: OpmlOutline,
@@ -1433,7 +1433,7 @@ impl<'a> FeedRepo<'a> {
         Ok(rows.into_iter().map(|(_, _, _, detail)| detail).collect())
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     pub async fn update_with_options(
         &self,
         id: &str,

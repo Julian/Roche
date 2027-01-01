@@ -589,9 +589,9 @@ fn execute_sync_case(
                 if let Some(scores) = solve_ep_component(comp) {
                     solved_items += scores.len();
                     for score in scores {
-                        #[allow(clippy::cast_possible_truncation)]
+                        #[expect(clippy::cast_possible_truncation)]
                         let mean_q = (score.mean * 1_000_000.0).round() as i64;
-                        #[allow(clippy::cast_possible_truncation)]
+                        #[expect(clippy::cast_possible_truncation)]
                         let var_q = (score.variance * 1_000_000.0).round() as i64;
                         h.update_i64(mean_q);
                         h.update_i64(var_q);
@@ -672,7 +672,7 @@ fn execute_sync_case(
     }
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 async fn execute_db_case(
     db: Option<&Db>,
     handles: Option<&FixtureHandles>,
@@ -950,7 +950,7 @@ impl Fnv1a64 {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used)]
 mod tests {
     use super::{CaseRunOutcome, Fnv1a64, hash_html_canonical, outcome_to_run_out};
 

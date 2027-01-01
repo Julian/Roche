@@ -796,7 +796,7 @@ fn build_global_inbox_archived_page_qb(
     qb
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 fn build_list_filtered_page_qb(
     prefix: &str,
     filter: &ItemFilter,
