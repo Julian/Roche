@@ -79,7 +79,7 @@
     if (!data) return [];
     return data.collections
       .filter((c) => !isDynamicCollection(c, dynamicIds))
-      .sort(
+      .toSorted(
         (a, b) =>
           b.comparison_count - a.comparison_count ||
           b.member_count - a.member_count ||
@@ -91,7 +91,7 @@
     if (!data) return [];
     return data.collections
       .filter((c) => isDynamicCollection(c, dynamicIds) && c.member_count > 0)
-      .sort(
+      .toSorted(
         (a, b) =>
           b.comparison_count - a.comparison_count ||
           b.member_count - a.member_count ||
@@ -103,7 +103,7 @@
     if (!data) return [];
     return data.collections
       .filter((c) => isDynamicCollection(c, dynamicIds) && c.member_count === 0)
-      .sort((a, b) => compareTitlesIgnoringArticles(a.title, b.title));
+      .toSorted((a, b) => compareTitlesIgnoringArticles(a.title, b.title));
   });
 
   let totalActiveLists = $derived(

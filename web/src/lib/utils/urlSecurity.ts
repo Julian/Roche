@@ -48,6 +48,9 @@ export function normalizeUrlInput(raw: string): string {
   return `https://${trimmed}`;
 }
 
+// oxlint-disable-next-line no-control-regex -- intentionally rejects ASCII control characters
+const ASCII_CONTROL_RE = /[\x00-\x1f\x7f]/;
+
 /**
  * Defense-in-depth HTTP(S) href validator for browser links/media: blocks non-HTTP(S) schemes
  * (`javascript:`, `data:`, `vbscript:`, etc.), ASCII control chars, embedded credentials, and
@@ -56,7 +59,7 @@ export function normalizeUrlInput(raw: string): string {
 export function safeHttpHref(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
-  if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) return null;
+  if (!trimmed || ASCII_CONTROL_RE.test(trimmed)) return null;
   try {
     const u = new URL(trimmed);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
@@ -78,7 +81,7 @@ const LOCAL_MEDIA_PATH_RE = /^\/api\/v1\/media\/([A-Za-z0-9._~%-]+)$/;
 export function safeLocalMediaPath(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
-  if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) return null;
+  if (!trimmed || ASCII_CONTROL_RE.test(trimmed)) return null;
   const match = LOCAL_MEDIA_PATH_RE.exec(trimmed);
   if (!match) return null;
   const encodedId = match[1]!;
@@ -88,7 +91,14 @@ export function safeLocalMediaPath(raw: string | null | undefined): string | nul
   } catch {
     return null;
   }
-  if (!decoded || decoded === '.' || decoded === '..' || /[\x00-\x1f\x7f/\\]/.test(decoded)) {
+  if (
+    !decoded ||
+    decoded === '.' ||
+    decoded === '..' ||
+    ASCII_CONTROL_RE.test(decoded) ||
+    decoded.includes('/') ||
+    decoded.includes('\\')
+  ) {
     return null;
   }
   return trimmed;
@@ -291,7 +301,7 @@ export function safeUsableArtworkUrl(rawUrl: string | null | undefined): string 
   if (localMedia) return localMedia;
   if (!rawUrl) return null;
   const trimmed = rawUrl.trim();
-  if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) return null;
+  if (!trimmed || ASCII_CONTROL_RE.test(trimmed)) return null;
   let parsed: URL;
   try {
     parsed = new URL(trimmed);

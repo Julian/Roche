@@ -109,7 +109,7 @@ function makeFakeEventTarget(children: Array<FakeAnchor | FakeButton> = []) {
         stopImmediatePropagation: vi.fn(),
         ...event,
       };
-      for (const cb of [...(listeners.get(type) ?? [])]) {
+      for (const cb of Array.from(listeners.get(type) ?? [])) {
         cb(ev as unknown as Event);
       }
       return ev;

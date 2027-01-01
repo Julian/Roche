@@ -164,6 +164,7 @@ function stripHttpSchemeCi(raw: string): string | null {
 }
 
 function hasControlOrBackslashOrSpace(raw: string): boolean {
+  // oxlint-disable-next-line no-control-regex -- intentionally rejects ASCII control characters
   return /[\x00-\x1f\x7f\\\s]/.test(raw);
 }
 

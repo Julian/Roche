@@ -317,7 +317,7 @@ export function filterLinkableCounterpartFeeds<
   const labelOf = displayLabel ?? ((f: T) => feedLabel(f));
   return feeds
     .filter((f) => f.id !== selectedFeedId && !linkedToSelected.has(f.id))
-    .sort((a, b) => {
+    .toSorted((a, b) => {
       const aCrossType = a.feed_type !== selected.feed_type ? 0 : 1;
       const bCrossType = b.feed_type !== selected.feed_type ? 0 : 1;
       if (aCrossType !== bCrossType) return aCrossType - bCrossType;

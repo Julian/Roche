@@ -132,6 +132,7 @@ export function safeLocalReturnTo(candidate: string | null | undefined, fallback
     trimmed.startsWith('/') &&
     !trimmed.startsWith('//') &&
     !trimmed.includes('\\') &&
+    // oxlint-disable-next-line no-control-regex -- intentionally rejects ASCII control characters
     !/[\x00-\x1f\x7f]/.test(trimmed)
   ) {
     const path = trimmed.split(/[?#]/, 1)[0] ?? '/';

@@ -5,6 +5,7 @@ export const MAX_SEARCH_QUERY_CHARS = 256;
 // Mirrors all 5 Unicode combining diacritical mark blocks stripped in Rust
 // `core/src/identity_norm.rs` and Android `SearchQueryUtils.kt`.
 const COMBINING_DIACRITICS_RE =
+  // oxlint-disable-next-line no-misleading-character-class -- explicit combining mark code-point ranges
   /[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]/g;
 const LATIN_SPECIAL_MAP: Readonly<Record<string, string>> = {
   ß: 'ss',

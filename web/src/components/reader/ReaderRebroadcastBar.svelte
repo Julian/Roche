@@ -48,7 +48,7 @@
   let hasChain = $derived(Boolean(rebroadcast && editions.length >= 2));
   let currentEdition = $derived(editions.find((ed) => ed.is_current) ?? null);
   let originalEditionId = $derived(editions[0]?.entry_id ?? null);
-  let newestFirstEditions = $derived([...editions].reverse());
+  let newestFirstEditions = $derived(editions.toReversed());
   let newerUnconsumed = $derived(rebroadcast?.newer_unconsumed_edition ?? null);
 
   let currentDateLabel = $derived(

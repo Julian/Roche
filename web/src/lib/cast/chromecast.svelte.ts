@@ -534,12 +534,12 @@ class ChromecastStore {
       );
       if (existingScript) {
         injectedScript = existingScript;
-        existingScript.onerror = () => finish(false);
+        existingScript.addEventListener('error', () => finish(false), { once: true });
       } else {
         const script = document.createElement('script');
         script.src = CAST_SDK_URL;
         script.async = true;
-        script.onerror = () => finish(false);
+        script.addEventListener('error', () => finish(false), { once: true });
         injectedScript = script;
         document.head.appendChild(script);
       }

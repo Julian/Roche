@@ -769,8 +769,9 @@ export class ReaderController {
       if (!(await this.#reloadOrInvalidate(currentId))) {
         return;
       }
-      toast.show('Split entry from linked sources', {
-        ...(prevSiblingIds.length > 0
+      toast.show(
+        'Split entry from linked sources',
+        prevSiblingIds.length > 0
           ? {
               onUndo: () =>
                 this.#runLinkUndo(currentId, {
@@ -784,8 +785,8 @@ export class ReaderController {
                   errorFallback: 'Unable to restore linked sources.',
                 }),
             }
-          : {}),
-      });
+          : {},
+      );
     } catch (err) {
       if (!this.#readerFetch.destroyed) {
         toast.show(apiErrorMessage(err, 'Unable to split entry.'), {
@@ -894,8 +895,9 @@ export class ReaderController {
         return;
       }
       const activeAfterReloadId = this.data?.detail.id ?? requestedId;
-      toast.show('Marked as not a rebroadcast', {
-        ...(restorePairs.length > 0
+      toast.show(
+        'Marked as not a rebroadcast',
+        restorePairs.length > 0
           ? {
               onUndo: () =>
                 this.#runLinkUndo(activeAfterReloadId, {
@@ -915,8 +917,8 @@ export class ReaderController {
                   errorFallback: 'Unable to restore rebroadcast link.',
                 }),
             }
-          : {}),
-      });
+          : {},
+      );
     } catch (err) {
       if (!this.#readerFetch.destroyed) {
         toast.show(apiErrorMessage(err, 'Unable to unlink rebroadcast.'), {

@@ -84,6 +84,7 @@ function installFakeCastEnvironment(): FakeCastHarness {
     playerState: 'IDLE',
   };
 
+  // oxlint-disable-next-line typescript/no-extraneous-class -- fake `new RemotePlayer()` constructor
   class FakeRemotePlayer {
     constructor() {
       return remotePlayer;
@@ -123,6 +124,7 @@ function installFakeCastEnvironment(): FakeCastHarness {
               this.contentType = contentType;
             }
           },
+          // oxlint-disable-next-line typescript/no-extraneous-class -- fake `new GenericMediaMetadata()` constructor
           GenericMediaMetadata: class {},
           LoadRequest: class {
             media: unknown;
@@ -216,7 +218,8 @@ describe('ChromecastStore & AudioPlayerStore integration', () => {
     const scripts: Array<{
       src: string;
       async: boolean;
-      onerror?: () => void;
+      errorListeners: Array<() => void>;
+      addEventListener: (type: string, listener: () => void) => void;
       remove: ReturnType<typeof vi.fn>;
     }> = [];
 
@@ -235,10 +238,16 @@ describe('ChromecastStore & AudioPlayerStore integration', () => {
         scripts.find((s) => sel.includes(s.src) && s.remove.mock.calls.length === 0) ?? null,
       ),
       createElement: vi.fn(() => {
+        const errorListeners: Array<() => void> = [];
         const el = {
           src: '',
           async: false,
-          onerror: undefined as (() => void) | undefined,
+          errorListeners,
+          addEventListener: (type: string, listener: () => void) => {
+            if (type === 'error') {
+              errorListeners.push(listener);
+            }
+          },
           remove: vi.fn(),
         };
         return el;
@@ -254,7 +263,9 @@ describe('ChromecastStore & AudioPlayerStore integration', () => {
     const first = chromecast.requestCast();
     expect(scripts).toHaveLength(1);
     expect(scripts[0]!.src).toBe(CAST_SDK_URL);
-    scripts[0]!.onerror?.();
+    for (const listener of scripts[0]!.errorListeners) {
+      listener();
+    }
     await expect(first).resolves.toBe(false);
     expect(scripts[0]!.remove).toHaveBeenCalledTimes(1);
 

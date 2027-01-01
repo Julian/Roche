@@ -211,7 +211,7 @@
   let sortedActiveFeeds = $derived.by(() =>
     feeds
       .filter((f) => f.is_active)
-      .sort(
+      .toSorted(
         (a, b) =>
           b.unread_count - a.unread_count ||
           compareTitlesIgnoringArticles(displayFeedLabel(a), displayFeedLabel(b)),

@@ -175,7 +175,7 @@
     }
     return Array.from(counts.entries())
       .map(([kind, count]) => ({ kind, label: entryKindLabel(kind), count }))
-      .sort((a, b) => b.count - a.count || compareTitlesIgnoringArticles(a.label, b.label));
+      .toSorted((a, b) => b.count - a.count || compareTitlesIgnoringArticles(a.label, b.label));
   });
 
   let hasActiveFilters = $derived(

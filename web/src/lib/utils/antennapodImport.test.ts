@@ -282,7 +282,7 @@ describe('endpoints.feeds.importAntennaPod', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[1]![0]).toBe('/api/v1/import/antennapod?dry_run=false&background=true');
     expect(fetchMock.mock.calls[1]![1]?.body).toBe(buf);
-    expect((fetchMock.mock.calls[1]![1]?.headers as Headers).get('X-Roche-Csrf')).toBe('fresh-csrf');
+    expect((fetchMock.mock.calls[1]![1]?.headers as Headers | undefined)?.get('X-Roche-Csrf')).toBe('fresh-csrf');
 
     // Now test 400 Problem Details
     globalThis.fetch = vi.fn<typeof fetch>(async () =>

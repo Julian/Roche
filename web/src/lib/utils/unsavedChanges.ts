@@ -379,7 +379,7 @@ export async function confirmDiscardBeforeNavigate(): Promise<boolean> {
     });
     if (!confirmed) return false;
     await tick();
-    for (const surface of [...unsavedSurfaces.values()]) {
+    for (const surface of Array.from(unsavedSurfaces.values())) {
       if (surface.isDirty()) {
         surface.onDiscard?.();
       }

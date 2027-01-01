@@ -33,9 +33,10 @@ export function resolveServerBinary(): string {
   ];
   const existing = candidates
     .filter((c) => fs.existsSync(c))
-    .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
-  if (existing.length > 0) {
-    return existing[0];
+    .toSorted((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+  const newest = existing[0];
+  if (newest) {
+    return newest;
   }
   throw new Error(
     `Could not find roche-server binary. Build it first with \`cargo build -p roche-server\` or set ROCHE_SERVER_BIN. Checked: ${candidates.join(', ')}`

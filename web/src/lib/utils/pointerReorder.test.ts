@@ -124,7 +124,7 @@ describe('startPointerReorder lifecycle', () => {
     });
 
     const emit = (type: string, event: Record<string, unknown>) => {
-      for (const entry of [...(listeners.get(type) ?? [])]) {
+      for (const entry of Array.from(listeners.get(type) ?? [])) {
         entry.fn(event);
       }
     };

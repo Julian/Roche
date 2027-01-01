@@ -85,7 +85,7 @@ export function computeDiscogTypeCounts(
     const rt = item.release_type || 'album';
     counts.set(rt, (counts.get(rt) ?? 0) + 1);
   }
-  return [...counts.entries()].sort(
+  return [...counts.entries()].toSorted(
     (a, b) => releaseTypeSortRank(a[0]) - releaseTypeSortRank(b[0]),
   );
 }

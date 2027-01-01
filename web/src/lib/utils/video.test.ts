@@ -812,20 +812,26 @@ describe('video and YouTube utilities', () => {
         }
       }
       closest(selector: string): FakeElement | null {
-        let cur: FakeElement | null = this;
-        if (selector === 'figure.video-embed a[href]') {
-          while (cur) {
-            if (cur instanceof FakeAnchor && cur.closest('figure.video-embed')) return cur;
-            cur = cur.parentElement;
+        const findAncestor = (
+          start: FakeElement | null,
+          matches: (el: FakeElement) => boolean,
+        ): FakeElement | null => {
+          for (let cur = start; cur; cur = cur.parentElement) {
+            if (matches(cur)) return cur;
           }
           return null;
+        };
+        if (selector === 'figure.video-embed a[href]') {
+          return findAncestor(
+            this,
+            (el) => el instanceof FakeAnchor && Boolean(el.closest('figure.video-embed')),
+          );
         }
         if (selector === 'figure.video-embed') {
-          while (cur) {
-            if (cur.tag === 'figure' && cur.className === 'video-embed') return cur;
-            cur = cur.parentElement;
-          }
-          return null;
+          return findAncestor(
+            this,
+            (el) => el.tag === 'figure' && el.className === 'video-embed',
+          );
         }
         return null;
       }

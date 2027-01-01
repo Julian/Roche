@@ -38,7 +38,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       fs.rmSync(seedDir, { recursive: true, force: true });
     }
 
-    const templateEntries = fs.readdirSync(templateDir).sort();
+    const templateEntries = fs.readdirSync(templateDir).toSorted();
     if (templateEntries.length !== 1 || templateEntries[0] !== 'roche.db') {
       throw new Error(
         `Expected seed template dir to contain only roche.db, found: [${templateEntries.join(', ')}]`

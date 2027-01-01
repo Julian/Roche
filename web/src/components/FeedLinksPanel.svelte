@@ -157,7 +157,7 @@
   let feedsSignature = $derived(
     feeds
       .map((f) => `${f.id}:${f.feed_type}:${f.title ?? ''}`)
-      .sort()
+      .toSorted()
       .join('|'),
   );
   let lastLoadedSignature = '';
