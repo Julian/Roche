@@ -73,9 +73,7 @@ describe('video and YouTube utilities', () => {
       false,
     );
     expect(
-      isYouTubeVideoUrl(
-        'https://www.youtube.com/playlist?list=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab',
-      ),
+      isYouTubeVideoUrl('https://www.youtube.com/playlist?list=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab'),
     ).toBe(false);
   });
 
@@ -627,16 +625,14 @@ describe('video and YouTube utilities', () => {
     expect(extractYouTubeVideoId('youtu.be/aircAruvnKk/')).toBe('aircAruvnKk');
 
     // Path-based video URLs: shorts, live, embed, v (case-insensitive prefix)
-    expect(extractYouTubeVideoId('https://www.youtube.com/shorts/aircAruvnKk')).toBe(
-      'aircAruvnKk',
-    );
+    expect(extractYouTubeVideoId('https://www.youtube.com/shorts/aircAruvnKk')).toBe('aircAruvnKk');
     expect(extractYouTubeVideoId('https://www.youtube.com/shorts/aircAruvnKk?feature=share')).toBe(
       'aircAruvnKk',
     );
     expect(extractYouTubeVideoId('https://www.youtube.com/live/A1b2C3_d4-E')).toBe('A1b2C3_d4-E');
-    expect(
-      extractYouTubeVideoId('https://www.youtube-nocookie.com/embed/aircAruvnKk?rel=0'),
-    ).toBe('aircAruvnKk');
+    expect(extractYouTubeVideoId('https://www.youtube-nocookie.com/embed/aircAruvnKk?rel=0')).toBe(
+      'aircAruvnKk',
+    );
     expect(extractYouTubeVideoId('https://www.youtube.com/v/aircAruvnKk')).toBe('aircAruvnKk');
     expect(extractYouTubeVideoId('https://www.youtube.com/EMBED/aircAruvnKk')).toBe('aircAruvnKk');
 
@@ -751,9 +747,13 @@ describe('video and YouTube utilities', () => {
     ).toBe('https://cdn.example.com/fallback.mp4');
 
     expect(resolveDirectVideoUrl({ video_url: 'javascript:alert(1)' })).toBeNull();
-    expect(resolveDirectVideoUrl({ video_url: 'data:text/html,<script>alert(1)</script>' })).toBeNull();
+    expect(
+      resolveDirectVideoUrl({ video_url: 'data:text/html,<script>alert(1)</script>' }),
+    ).toBeNull();
     expect(resolveDirectVideoUrl({ video_url: 'https://roche.local/video.mp4' })).toBeNull();
-    expect(resolveDirectVideoUrl({ video_url: 'https://user:pass@cdn.example.com/ep.mp4' })).toBeNull();
+    expect(
+      resolveDirectVideoUrl({ video_url: 'https://user:pass@cdn.example.com/ep.mp4' }),
+    ).toBeNull();
     expect(resolveDirectVideoUrl(null)).toBeNull();
   });
 
@@ -828,16 +828,15 @@ describe('video and YouTube utilities', () => {
           );
         }
         if (selector === 'figure.video-embed') {
-          return findAncestor(
-            this,
-            (el) => el.tag === 'figure' && el.className === 'video-embed',
-          );
+          return findAncestor(this, (el) => el.tag === 'figure' && el.className === 'video-embed');
         }
         return null;
       }
       querySelector(selector: string): FakeElement | null {
         if (selector === 'img') {
-          return this.children.flatMap((c) => [c, ...c.children]).find((c) => c.tag === 'img') ?? null;
+          return (
+            this.children.flatMap((c) => [c, ...c.children]).find((c) => c.tag === 'img') ?? null
+          );
         }
         if (selector === 'figcaption') {
           return this.children.find((c) => c.tag === 'figcaption') ?? null;

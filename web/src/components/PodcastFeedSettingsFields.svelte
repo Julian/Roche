@@ -56,11 +56,7 @@
 
   <div class="field">
     <label for={`${idPrefix}-speed`}>Playback Speed Override</label>
-    <div
-      class="speed-preset-strip"
-      role="group"
-      aria-label="Playback speed presets"
-    >
+    <div class="speed-preset-strip" role="group" aria-label="Playback speed presets">
       <button
         type="button"
         class="pill speed-pill"
@@ -102,11 +98,7 @@
   </div>
 
   <div class="field field-check podcast-check-field">
-    <input
-      id={`${idPrefix}-auto-dl`}
-      type="checkbox"
-      bind:checked={draft.auto_download_episodes}
-    />
+    <input id={`${idPrefix}-auto-dl`} type="checkbox" bind:checked={draft.auto_download_episodes} />
     <label for={`${idPrefix}-auto-dl`}>
       Auto-download new episodes <span class="podcast-inline-note">(on mobile devices)</span>
     </label>
@@ -136,7 +128,8 @@
 
   <div class="field">
     <label for={`${idPrefix}-volume-boost`}>
-      Volume Boost <span class="podcast-inline-note">(boost amplification applies on mobile devices)</span>
+      Volume Boost
+      <span class="podcast-inline-note">(boost amplification applies on mobile devices)</span>
     </label>
     <select id={`${idPrefix}-volume-boost`} bind:value={draft.volume_boost}>
       {#each VOLUME_BOOST_OPTIONS as opt (opt.value)}
@@ -184,9 +177,7 @@
   </div>
 
   <details class="podcast-filters-details" bind:open={filtersOpen}>
-    <summary>
-      Episode Filters{#if activeFilterCount > 0} ({activeFilterCount}){/if}
-    </summary>
+    <summary>Episode Filters{#if activeFilterCount > 0}({activeFilterCount}){/if}</summary>
     <div class="podcast-filters-body">
       <div class="form-grid podcast-filters-grid">
         <div class="field">
@@ -215,7 +206,8 @@
       </div>
 
       <p id={`${idPrefix}-keywords-hint`} class="podcast-field-hint podcast-keywords-hint">
-        Case-insensitive title match (any keyword). Separate with commas or spaces with "quotes". Exclude overrides include; applies to new episodes.
+        Case-insensitive title match (any keyword). Separate with commas or spaces with "quotes".
+        Exclude overrides include; applies to new episodes.
       </p>
 
       <div class="field">

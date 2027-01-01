@@ -16,10 +16,7 @@
     trackSpotifyUrl,
     type UnifiedDiscogItem,
   } from '../../lib/utils/entryDetail';
-  import {
-    releaseTypeLabel,
-    releaseTypePluralLabel,
-  } from '../../lib/utils/format';
+  import { releaseTypeLabel, releaseTypePluralLabel } from '../../lib/utils/format';
   import {
     aspectForEntryKind,
     countRowKinds,
@@ -100,10 +97,7 @@
   });
 
   $effect(() => {
-    if (
-      discogTypeFilter !== 'all' &&
-      !discogTypeCounts.some(([rt]) => rt === discogTypeFilter)
-    ) {
+    if (discogTypeFilter !== 'all' && !discogTypeCounts.some(([rt]) => rt === discogTypeFilter)) {
       discogTypeFilter = 'all';
     }
   });
@@ -143,9 +137,9 @@
       />
       <div class="disco-body">
         <div class="disco-title">
-          <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}<TvCastMark
-              deviceName={p.tvLink.deviceName}
-            />{/if}
+          <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}
+            <TvCastMark deviceName={p.tvLink.deviceName} />
+          {/if}
         </div>
         <div class="disco-sub byline-tabular">
           {formatReleaseMeta(releaseType, child.release_year, child.kind)}
@@ -153,7 +147,7 @@
         <div class="disco-footer">
           {#if tier}
             <span class="tier-pill tier-pill-compact tier-{tier}">
-              <span class="sr-only">Tier </span>{tier}
+              <span class="sr-only">Tier</span>{tier}
             </span>
           {:else}
             <span class="disco-status">In library</span>
@@ -163,13 +157,7 @@
     </a>
     {#if p.tvLink.canCast}
       <div class="disco-card-aux">
-        <a
-          class="meta-details-link"
-          href={p.href}
-          aria-label={`Details for ${p.title}`}
-        >
-          Details
-        </a>
+        <a class="meta-details-link" href={p.href} aria-label={`Details for ${p.title}`}>Details</a>
       </div>
     {/if}
   </li>
@@ -195,7 +183,9 @@
         {#each albumTracks as track, idx (`${idx}-${track.disc}-${track.number}-${track.title}`)}
           {@const prevDisc = idx > 0 ? albumTracks[idx - 1]?.disc : null}
           {#if hasMultiDisc && track.disc !== prevDisc}
-            <tr class="disc-row"><td colspan="3">Disc {track.disc}</td></tr>
+            <tr class="disc-row">
+              <td colspan="3">Disc {track.disc}</td>
+            </tr>
           {/if}
           {@const spUrl = trackSpotifyUrl(track.spotify_uri)}
           {@const cleanTrackTitle = track.title}
@@ -206,7 +196,7 @@
                 <a href={buildEntryReturnHref(track.entry_id, returnPathname)}>{cleanTrackTitle}</a>
               {:else if spUrl}
                 <a href={spUrl} target="_blank" rel="noopener noreferrer">
-                  {cleanTrackTitle}<span class="sr-only"> (opens in new tab)</span>
+                  {cleanTrackTitle}<span class="sr-only">(opens in new tab)</span>
                 </a>
               {:else}
                 {cleanTrackTitle}
@@ -234,11 +224,17 @@
 
     {#if unifiedDiscography.length === 0}
       <p class="empty disco-empty">
-        No releases found for {data.title_plain} yet.{#if data.can_refresh} Try refreshing metadata to fetch their discography.{/if}
+        No releases found for {data.title_plain} yet.{#if data.can_refresh}
+          Try refreshing metadata to fetch their discography.
+        {/if}
       </p>
     {:else}
       {#if discogTypeCounts.length > 1}
-        <div class="pill-bar discog-filter-bar" role="group" aria-label="Filter discography by release type">
+        <div
+          class="pill-bar discog-filter-bar"
+          role="group"
+          aria-label="Filter discography by release type"
+        >
           <button
             type="button"
             class="pill"
@@ -359,7 +355,9 @@
 <style>
   .byline-tabular {
     font-variant-numeric: lining-nums tabular-nums;
-    font-feature-settings: 'lnum' 1, 'tnum' 1;
+    font-feature-settings:
+      'lnum' 1,
+      'tnum' 1;
   }
 
   .disco-empty {
@@ -431,7 +429,9 @@
     font-size: 0.72rem;
     opacity: 0.75;
     font-variant-numeric: lining-nums tabular-nums;
-    font-feature-settings: 'lnum' 1, 'tnum' 1;
+    font-feature-settings:
+      'lnum' 1,
+      'tnum' 1;
   }
 
   ul.discography-grid {
@@ -486,7 +486,10 @@
     border-style: dashed;
     border-color: var(--rule);
     opacity: 0.88;
-    transition: opacity 150ms ease, border-color 140ms ease, box-shadow 140ms ease;
+    transition:
+      opacity 150ms ease,
+      border-color 140ms ease,
+      box-shadow 140ms ease;
   }
 
   .disco-add-card:not(:disabled):hover :global(.disco-external-frame),

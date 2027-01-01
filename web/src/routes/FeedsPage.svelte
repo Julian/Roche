@@ -63,10 +63,7 @@
     getPodcastFeedBadges,
     type PodcastSettingsDraft,
   } from '../lib/utils/podcastSettings';
-  import {
-    defaultFeedsViewConfig,
-    feedsViewScopeKey,
-  } from '../lib/utils/viewMode';
+  import { defaultFeedsViewConfig, feedsViewScopeKey } from '../lib/utils/viewMode';
   import { createScopedViewMode } from '../lib/utils/viewModeController.svelte';
   import AntennaPodImportCard from '../components/AntennaPodImportCard.svelte';
   import FeedEditForm, {
@@ -769,12 +766,14 @@
 
     <div class="feeds-toolbar">
       <div class="pill-bar mt-0 mb-0" role="group" aria-label="Feed status filter">
-        {#each [
-          { key: 'all', label: `All (${feeds.length})` },
-          { key: 'active', label: `Active (${activeCount})` },
-          { key: 'errors', label: `Errors (${errorCount})` },
-          { key: 'paused', label: `Paused (${pausedCount})` },
-        ] as opt (opt.key)}
+        {#each
+          [
+            { key: 'all', label: `All (${feeds.length})` },
+            { key: 'active', label: `Active (${activeCount})` },
+            { key: 'errors', label: `Errors (${errorCount})` },
+            { key: 'paused', label: `Paused (${pausedCount})` },
+          ] as opt (opt.key)
+        }
           <button
             type="button"
             class="pill"
@@ -864,9 +863,7 @@
           </span>
         </div>
         <div class="feed-subscribed-banner-actions">
-          <a class="btn btn-small btn-primary" href={feedInboxHref(subscribedFeed)}>
-            Open Feed →
-          </a>
+          <a class="btn btn-small btn-primary" href={feedInboxHref(subscribedFeed)}>Open Feed →</a>
           <button
             type="button"
             class="btn btn-small btn-ghost"
@@ -930,10 +927,7 @@
               />
               <div class="feed-card-body">
                 <div class="feed-title-line">
-                  <a
-                    class="feed-title"
-                    href={feedInboxHref(feed)}
-                  >
+                  <a class="feed-title" href={feedInboxHref(feed)}>
                     {title}
                   </a>
                   {#if feed.feed_type !== 'rss'}
@@ -964,7 +958,11 @@
                       target="_blank"
                       rel="noopener noreferrer"
                     >
-                      {externalLink.shortLabel} <span aria-hidden="true">↗</span><span class="sr-only"> — {title} (opens in new tab)</span>
+                      {externalLink.shortLabel} <span aria-hidden="true">↗</span><span
+                        class="sr-only"
+                      >
+                        — {title} (opens in new tab)
+                      </span>
                     </a>
                   {:else}
                     <span>{extractDisplayHost(feed.url) ?? feed.url}</span>
@@ -1021,7 +1019,9 @@
                 ontoggle={(e) => handleEditDetailsToggle(feed.id, e.currentTarget.open)}
               >
                 <summary>
-                  Details &amp; Edit{#if isDraftDirty} <span class="feed-draft-unsaved">· unsaved</span>{/if}
+                  Details &amp; Edit{#if isDraftDirty}
+                    <span class="feed-draft-unsaved">· unsaved</span>
+                  {/if}
                 </summary>
                 <FeedEditForm
                   {feed}
@@ -1077,7 +1077,8 @@
             oninput={handleSubUrlInput}
           />
           <p id="sub-url-hint" class="field-hint">
-            RSS/Atom URL, podcast feed (or Apple Podcasts, Overcast, Pocket Casts link), or YouTube @handle, channel, playlist, or video link.
+            RSS/Atom URL, podcast feed (or Apple Podcasts, Overcast, Pocket Casts link), or YouTube
+            @handle, channel, playlist, or video link.
           </p>
         </div>
         <div class="field">
@@ -1110,9 +1111,19 @@
         />
         <div class="field">
           <label for="sub-title">Title (optional)</label>
-          <input id="sub-title" type="text" placeholder="Auto-detected if blank" bind:value={subTitle} />
+          <input
+            id="sub-title"
+            type="text"
+            placeholder="Auto-detected if blank"
+            bind:value={subTitle}
+          />
         </div>
-        <button type="submit" class="btn btn-primary btn-small" disabled={subBusy} aria-busy={subBusy}>
+        <button
+          type="submit"
+          class="btn btn-primary btn-small"
+          disabled={subBusy}
+          aria-busy={subBusy}
+        >
           {subBusy ? 'Subscribing…' : 'Subscribe'}
         </button>
       </form>

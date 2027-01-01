@@ -15,14 +15,16 @@
 </script>
 
 {#each creators as creator, idx (creator + idx)}
-  {#if idx > 0}, {/if}
+  {#if idx > 0},{/if}
   {@const artistId = artistLinks[creator.trim().toLowerCase()]}
   {#if artistId}
     <a
       href={artistHref(artistId)}
       target={openNewTab ? '_blank' : undefined}
       rel={openNewTab ? 'noopener' : undefined}
-    >{creator}</a>
+    >
+      {creator}
+    </a>
   {:else}
     {creator}
   {/if}

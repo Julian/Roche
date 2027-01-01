@@ -165,9 +165,13 @@ export const endpoints = {
       });
     },
     loginTailscale(): Promise<WebLoginResponse> {
-      return api.post<WebLoginResponse>('/api/v1/auth/login/tailscale', {}, {
-        skipUnauthorizedHandler: true,
-      });
+      return api.post<WebLoginResponse>(
+        '/api/v1/auth/login/tailscale',
+        {},
+        {
+          skipUnauthorizedHandler: true,
+        },
+      );
     },
     logout(): Promise<void> {
       return api.post<void>('/api/v1/auth/logout', undefined, {
@@ -228,24 +232,15 @@ export const endpoints = {
     attachFoundIn(id: string, body: AttachFoundInRequest): Promise<AttachFoundInResponse> {
       return api.post<AttachFoundInResponse>(`/api/v1/items/${enc(id)}/found-in`, body);
     },
-    undoQueue(
-      id: string,
-      body: UndoInlineQueueRequest,
-    ): Promise<UndoInlineQueueResponse> {
+    undoQueue(id: string, body: UndoInlineQueueRequest): Promise<UndoInlineQueueResponse> {
       return api.post<UndoInlineQueueResponse>(`/api/v1/items/${enc(id)}/undo-queue`, body);
     },
     update(id: string, body: UpdateItemRequest, opts?: MutateOpts): Promise<ItemDetail> {
       return patchJson<ItemDetail>(`/api/v1/items/${enc(id)}`, body, opts);
     },
-    reader(
-      id: string,
-      opts?: ItemReaderQuery,
-      signal?: AbortSignal,
-    ): Promise<ItemReaderPayload> {
+    reader(id: string, opts?: ItemReaderQuery, signal?: AbortSignal): Promise<ItemReaderPayload> {
       const qs =
-        opts?.view || opts?.edition
-          ? buildQuery({ view: opts.view, edition: opts.edition })
-          : '';
+        opts?.view || opts?.edition ? buildQuery({ view: opts.view, edition: opts.edition }) : '';
       return getJson<ItemReaderPayload>(`/api/v1/items/${enc(id)}/reader${qs}`, signal);
     },
     audioUrl(id: string): string {
@@ -596,10 +591,7 @@ export const endpoints = {
     removeListEntry(slugOrId: string, entryId: string): Promise<void> {
       return api.delete<void>(`/api/v1/catalog/lists/${enc(slugOrId)}/entries/${enc(entryId)}`);
     },
-    updateGenerator(
-      slug: string,
-      body: GeneratorUpdateRequest,
-    ): Promise<CollectionGeneratorState> {
+    updateGenerator(slug: string, body: GeneratorUpdateRequest): Promise<CollectionGeneratorState> {
       return api.patch<CollectionGeneratorState>(
         `/api/v1/catalog/lists/${enc(slug)}/generator`,
         body,
@@ -646,10 +638,7 @@ export const endpoints = {
     refreshEntryMetadata(id: string): Promise<EntryDetailView> {
       return api.post<EntryDetailView>(`/api/v1/catalog/entries/${enc(id)}/refresh-metadata`);
     },
-    toggleEntryQueue(
-      id: string,
-      body?: EntryQueueToggleRequest,
-    ): Promise<EntryQueueToggleOutcome> {
+    toggleEntryQueue(id: string, body?: EntryQueueToggleRequest): Promise<EntryQueueToggleOutcome> {
       return postJson<EntryQueueToggleOutcome>(
         `/api/v1/catalog/entries/${enc(id)}/queue-toggle`,
         body,
@@ -663,10 +652,7 @@ export const endpoints = {
       return api.post<CatalogEntry>(`/api/v1/catalog/entries/${enc(id)}/merge`, body);
     },
     diaryPage(params?: DiaryPageQuery, signal?: AbortSignal): Promise<DiaryPagePayload> {
-      return getJson<DiaryPagePayload>(
-        `/api/v1/catalog/diary/page${queryString(params)}`,
-        signal,
-      );
+      return getJson<DiaryPagePayload>(`/api/v1/catalog/diary/page${queryString(params)}`, signal);
     },
     updateDiaryLog(id: string, body: UpdateDiaryLogRequest): Promise<ConsumptionLogView> {
       return api.patch<ConsumptionLogView>(`/api/v1/catalog/diary/${enc(id)}`, body);
@@ -713,10 +699,7 @@ export const endpoints = {
   },
 
   dearrow: {
-    branding(
-      body: DeArrowBrandingRequest,
-      signal?: AbortSignal,
-    ): Promise<DeArrowBrandingResponse> {
+    branding(body: DeArrowBrandingRequest, signal?: AbortSignal): Promise<DeArrowBrandingResponse> {
       return api.post<DeArrowBrandingResponse>('/api/v1/dearrow/branding', body, { signal });
     },
   },

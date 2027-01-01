@@ -116,10 +116,7 @@ class AuthStore {
     }
   }
 
-  async loginWithPairingCode(
-    pairingCode: string,
-    deviceName?: string,
-  ): Promise<void> {
+  async loginWithPairingCode(pairingCode: string, deviceName?: string): Promise<void> {
     const res = await endpoints.auth.login({
       pairing_code: pairingCode,
       device_name: deviceName?.trim() || undefined,

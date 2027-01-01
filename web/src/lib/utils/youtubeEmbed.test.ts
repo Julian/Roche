@@ -171,11 +171,15 @@ describe('youtubeEmbed URL builder and message parser', () => {
     // Rejects non-strings, arrays, oversized payloads, wrong channel, non-integer states, error <= 0
     expect(parseYouTubeEmbedMessage({ event: 'onReady' })).toBeNull();
     expect(parseYouTubeEmbedMessage('[]')).toBeNull();
-    expect(parseYouTubeEmbedMessage(JSON.stringify({ event: 'infoDelivery', info: [] }))).toBeNull();
+    expect(
+      parseYouTubeEmbedMessage(JSON.stringify({ event: 'infoDelivery', info: [] })),
+    ).toBeNull();
     expect(
       parseYouTubeEmbedMessage(JSON.stringify({ event: 'onReady', channel: 'other' })),
     ).toBeNull();
-    expect(parseYouTubeEmbedMessage(JSON.stringify({ event: 'onStateChange', info: 1.5 }))).toBeNull();
+    expect(
+      parseYouTubeEmbedMessage(JSON.stringify({ event: 'onStateChange', info: 1.5 })),
+    ).toBeNull();
     expect(parseYouTubeEmbedMessage(JSON.stringify({ event: 'onError', info: 0 }))).toBeNull();
     expect(parseYouTubeEmbedMessage(JSON.stringify({ event: 'onError', info: -2 }))).toBeNull();
     expect(parseYouTubeEmbedMessage(`{${'a'.repeat(300_000)}}`)).toBeNull();
@@ -347,7 +351,12 @@ describe('YouTubeEmbedBridge', () => {
       source: fakeContentWindow,
       data: JSON.stringify({
         event: 'infoDelivery',
-        info: { currentTime: 120, duration: 600, playerState: YOUTUBE_PLAYER_STATE.PLAYING, error: 101 },
+        info: {
+          currentTime: 120,
+          duration: 600,
+          playerState: YOUTUBE_PLAYER_STATE.PLAYING,
+          error: 101,
+        },
       }),
     });
     expect(onTimeUpdate).toHaveBeenLastCalledWith(120, 600);

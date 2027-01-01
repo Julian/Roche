@@ -89,7 +89,11 @@ describe('entryDetail utilities', () => {
       external_discography_title_plain: ['C O(n)'],
     } as unknown as EntryDetailRichPayload;
     const sortedTagged = buildUnifiedDiscography(taggedPayload, [taggedB, taggedA]);
-    expect(sortedTagged.map((i) => i.title)).toEqual(['<i>Aardvark</i>', 'Boreal', '<i>C</i> $O(n)$']);
+    expect(sortedTagged.map((i) => i.title)).toEqual([
+      '<i>Aardvark</i>',
+      'Boreal',
+      '<i>C</i> $O(n)$',
+    ]);
     expect(sortedTagged.map((i) => i.displayTitle)).toEqual(['Aardvark', 'Boreal', 'C O(n)']);
   });
 

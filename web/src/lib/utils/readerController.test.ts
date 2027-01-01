@@ -186,7 +186,11 @@ describe('ReaderController', () => {
     const readerSpy = vi.spyOn(endpoints.items, 'reader');
 
     const ctrl = new ReaderController({ afterUpdate: async () => {} });
-    ctrl.data = makePayload({ pdf_media_id: 'pdf-1', pdf_mode: 'extracted', pdf_unextracted: false });
+    ctrl.data = makePayload({
+      pdf_media_id: 'pdf-1',
+      pdf_mode: 'extracted',
+      pdf_unextracted: false,
+    });
     ctrl.pdfMode = 'extracted';
     ctrl.pdfIframeLoaded = false;
 
@@ -207,7 +211,11 @@ describe('ReaderController', () => {
     ctrl.pdfMode = 'pdf';
 
     await ctrl.switchPdfMode('extracted');
-    expect(readerSpy).toHaveBeenCalledWith('item-1', { view: 'extracted' }, expect.any(AbortSignal));
+    expect(readerSpy).toHaveBeenCalledWith(
+      'item-1',
+      { view: 'extracted' },
+      expect.any(AbortSignal),
+    );
     expect(ctrl.pdfMode).toBe('extracted');
   });
 
@@ -241,15 +249,13 @@ describe('ReaderController', () => {
     expect(ctrl.autoFinishTriggered).toBe(true);
     expect(sendProgress).toHaveBeenCalledWith('item-1', 1, 'reader', true);
 
-    const fetchFullSpy = vi
-      .spyOn(endpoints.items, 'fetchFullContent')
-      .mockResolvedValueOnce(
-        makePayload({
-          content_html: '<p>Full long article</p>',
-          triage_state: 'new',
-          is_consumed: false,
-        }),
-      );
+    const fetchFullSpy = vi.spyOn(endpoints.items, 'fetchFullContent').mockResolvedValueOnce(
+      makePayload({
+        content_html: '<p>Full long article</p>',
+        triage_state: 'new',
+        is_consumed: false,
+      }),
+    );
     vi.spyOn(router, 'setTitle').mockImplementation(() => {});
 
     // Full article fetch must await in-flight progress beacon before posting
@@ -305,7 +311,11 @@ describe('ReaderController', () => {
       makePayload({
         content_html: null,
         summary_html: null,
-        fetch_error: { kind: 'bot_challenge', message: 'Cloudflare challenge', provider: 'Cloudflare' },
+        fetch_error: {
+          kind: 'bot_challenge',
+          message: 'Cloudflare challenge',
+          provider: 'Cloudflare',
+        },
         metadata: { description: 'Updated meta' },
       }),
     );
@@ -989,7 +999,12 @@ describe('ReaderController', () => {
     const ctrl = new ReaderController({ afterUpdate: async () => {} });
     const makeEdition = (
       entry_id: string,
-      opts: { is_current?: boolean; is_latest?: boolean; has_updates?: boolean; is_consumed?: boolean } = {},
+      opts: {
+        is_current?: boolean;
+        is_latest?: boolean;
+        has_updates?: boolean;
+        is_consumed?: boolean;
+      } = {},
     ) => ({
       entry_id,
       title: `Episode ${entry_id}`,
@@ -1084,9 +1099,11 @@ describe('ReaderController', () => {
     // 3. Chain-merge Undo detaches merged editions and re-links pre-existing target chain [b1, b2].
     linkSpy.mockReset();
     unlinkPairSpy.mockReset().mockResolvedValue({ entry_id: 'v1', rebroadcast: null });
-    readerSpy.mockReset().mockResolvedValue(
-      makePayload({ detail: makeDetail({ id: 'v1', entry_kind: 'podcast_episode' }) }),
-    );
+    readerSpy
+      .mockReset()
+      .mockResolvedValue(
+        makePayload({ detail: makeDetail({ id: 'v1', entry_kind: 'podcast_episode' }) }),
+      );
     ctrl.data = makePayload({
       detail: makeDetail({ id: 'v1', entry_kind: 'podcast_episode' }),
       rebroadcast: null,

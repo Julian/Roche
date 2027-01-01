@@ -148,8 +148,13 @@
           rel={meta.opensExternally ? 'noopener noreferrer' : undefined}
           onclick={handleVideoPrimaryClick}
         >
-          <MathTitle html={dearrowState.titleHtml} text={meta.plainTitle} />{#if meta.canCastTv}<TvCastMark
-            />{:else if meta.opensExternally}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
+          <MathTitle html={dearrowState.titleHtml} text={meta.plainTitle} />{#if meta.canCastTv}
+            <TvCastMark />
+          {:else if meta.opensExternally}
+            <span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only">
+              (opens in new tab)
+            </span>
+          {/if}
         </a>
         {#if finishedRankTarget}
           <span class="badge badge-finished">{meta.isVideo ? '✓ Watched' : '✓ Finished'}</span>

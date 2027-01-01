@@ -164,12 +164,8 @@ describe('AudioQueueStore', () => {
 
     // Successful removal + Undo restores ep-2 at index 1
     deleteSpy.mockResolvedValueOnce(makeQueueResponse([ep1, ep3]));
-    const postSpy = vi
-      .spyOn(api, 'post')
-      .mockResolvedValueOnce(makeQueueResponse([ep1, ep3, ep2]));
-    const putSpy = vi
-      .spyOn(api, 'put')
-      .mockResolvedValueOnce(makeQueueResponse([ep1, ep2, ep3]));
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValueOnce(makeQueueResponse([ep1, ep3, ep2]));
+    const putSpy = vi.spyOn(api, 'put').mockResolvedValueOnce(makeQueueResponse([ep1, ep2, ep3]));
 
     await expect(audioQueue.remove('ep-2')).resolves.toBe(true);
     expect(audioQueue.items.map((i) => i.id)).toEqual(['ep-1', 'ep-3']);
@@ -238,9 +234,7 @@ describe('AudioQueueStore', () => {
       .spyOn(api, 'post')
       .mockResolvedValueOnce(makeQueueResponse([ep1]))
       .mockResolvedValueOnce(makeQueueResponse([ep1, ep2]));
-    const putSpy = vi
-      .spyOn(api, 'put')
-      .mockResolvedValueOnce(makeQueueResponse([ep1, ep2]));
+    const putSpy = vi.spyOn(api, 'put').mockResolvedValueOnce(makeQueueResponse([ep1, ep2]));
 
     const clearToast = toast.items.at(-1);
     expect(clearToast?.message).toBe('Cleared Up Next');
@@ -266,9 +260,7 @@ describe('AudioQueueStore', () => {
       .mockResolvedValueOnce(makeQueueResponse([ep1]))
       .mockRejectedValueOnce(new ApiError({ status: 400, message: 'Item finished' }))
       .mockResolvedValueOnce(makeQueueResponse([ep1, ep3]));
-    const putSpy = vi
-      .spyOn(api, 'put')
-      .mockResolvedValueOnce(makeQueueResponse([ep1, ep3]));
+    const putSpy = vi.spyOn(api, 'put').mockResolvedValueOnce(makeQueueResponse([ep1, ep3]));
 
     const clearToast = toast.items.at(-1);
     await toast.triggerUndo(clearToast!.id);
@@ -292,12 +284,8 @@ describe('AudioQueueStore', () => {
           rejectFirstDelete = reject;
         }),
     );
-    const putSpy = vi
-      .spyOn(api, 'put')
-      .mockResolvedValueOnce(makeQueueResponse([ep3, ep2]));
-    const reloadSpy = vi
-      .spyOn(api, 'get')
-      .mockResolvedValueOnce(makeQueueResponse([ep3, ep2]));
+    const putSpy = vi.spyOn(api, 'put').mockResolvedValueOnce(makeQueueResponse([ep3, ep2]));
+    const reloadSpy = vi.spyOn(api, 'get').mockResolvedValueOnce(makeQueueResponse([ep3, ep2]));
 
     // Start mutation #1 (remove ep-1) which stays in-flight
     const removePromise = audioQueue.remove('ep-1');
@@ -387,9 +375,9 @@ describe('AudioQueueStore', () => {
         video_url: null,
       }),
     ).toBe(false);
-    expect(isPlayableAudioItem({ content_type: 'video', video_url: 'https://cdn.example/v.mp4' })).toBe(
-      false,
-    );
+    expect(
+      isPlayableAudioItem({ content_type: 'video', video_url: 'https://cdn.example/v.mp4' }),
+    ).toBe(false);
     expect(isPlayableAudioItem(null)).toBe(false);
   });
 });

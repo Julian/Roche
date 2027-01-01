@@ -16,11 +16,7 @@
     toggleBoardStoryStar,
     unfinishBoardStory,
   } from '../lib/utils/boardActions';
-  import {
-    clampExcerpt,
-    formatRelativeAge,
-    safeHttpHref,
-  } from '../lib/utils/format';
+  import { clampExcerpt, formatRelativeAge, safeHttpHref } from '../lib/utils/format';
   import { mergeAppendItems } from '../lib/utils/infiniteScroll';
   import { createInfinitePager } from '../lib/utils/infinitePager.svelte';
   import { handleListKeyDown } from '../lib/utils/listNav';
@@ -236,9 +232,7 @@
               : pageRes.items.filter((i) => !i.is_dismissed);
           storyTitlePlain = pageRes.title_plain ?? {};
           storyFavicons = pageRes.favicon_candidates ?? {};
-          liveIds = pageRes.is_live_page
-            ? new Set(items.map((i) => i.external_id))
-            : new Set();
+          liveIds = pageRes.is_live_page ? new Set(items.map((i) => i.external_id)) : new Set();
           hasMoreBuffered = pageRes.has_more_buffered;
           hasMoreLive = pageRes.has_more_live;
           nextLiveOffset = pageRes.next_live_offset;
@@ -282,7 +276,9 @@
       },
       scrollIntoView: (story) => {
         document
-          .querySelector(`#roche-board-list li[data-external-id="${CSS.escape(story.external_id)}"]`)
+          .querySelector(
+            `#roche-board-list li[data-external-id="${CSS.escape(story.external_id)}"]`,
+          )
           ?.scrollIntoView({ block: 'nearest' });
       },
       onOpen: (story) => {
@@ -368,10 +364,7 @@
     }
   }
 
-  async function handleBoardUpdated(
-    updated: Board,
-    opts?: { reload?: boolean },
-  ): Promise<void> {
+  async function handleBoardUpdated(updated: Board, opts?: { reload?: boolean }): Promise<void> {
     selectedBoard = updated;
     boards = boards.map((b) => (b.id === updated.id ? updated : b));
     if (opts?.reload) {
@@ -436,7 +429,10 @@
         if (rep && !items.some((i) => i.external_id === rep.external_id)) {
           backfilledExtId = rep.external_id;
           if (res.replacement_title_plain) {
-            storyTitlePlain = { ...storyTitlePlain, [rep.external_id]: res.replacement_title_plain };
+            storyTitlePlain = {
+              ...storyTitlePlain,
+              [rep.external_id]: res.replacement_title_plain,
+            };
           }
           if (res.replacement_favicon_candidates) {
             storyFavicons = {
@@ -668,7 +664,11 @@
             void refresh.syncUnread();
           }
           if (boardsFetch.destroyed || selectedBoard?.id !== bId) return;
-          if (leftDismissedView || (wasDismissedView && hasFeedLink) || pager.isStale(expectedEpoch)) {
+          if (
+            leftDismissedView ||
+            (wasDismissedView && hasFeedLink) ||
+            pager.isStale(expectedEpoch)
+          ) {
             void loadBoardsAndItems();
           } else {
             updateStory(bId, extId, expectedEpoch, {
@@ -784,7 +784,12 @@
 
         // Fall through buffered -> live if buffered page was empty
         let fellThroughToLive = false;
-        if (!isDismissedView && useBuffered && pageRes.items.length === 0 && pageRes.has_more_live) {
+        if (
+          !isDismissedView &&
+          useBuffered &&
+          pageRes.items.length === 0 &&
+          pageRes.has_more_live
+        ) {
           fellThroughToLive = true;
           pageRes = await endpoints.boards.items(
             bId,
@@ -903,7 +908,9 @@
               }}
             >
               {#each boards as b (b.id)}
-                <option value={b.id}>{displayBoardTitle(b)} ({Math.max(0, b.visible_count)})</option>
+                <option value={b.id}>
+                  {displayBoardTitle(b)} ({Math.max(0, b.visible_count)})
+                </option>
               {/each}
             </select>
           {/if}
@@ -951,7 +958,12 @@
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                {displayBoardTitle(selectedBoard)}<span class="stream-heading-ext-mark" aria-hidden="true">↗</span><span class="sr-only"> (open original board in new tab)</span>
+                {displayBoardTitle(selectedBoard)}<span
+                  class="stream-heading-ext-mark"
+                  aria-hidden="true"
+                >
+                  ↗
+                </span><span class="sr-only">(open original board in new tab)</span>
               </a>
             {:else}
               {displayBoardTitle(selectedBoard)}
@@ -1011,10 +1023,86 @@
       </div>
 
       <div class:is-reloading={loading && boards.length > 0} aria-busy={loading}>
-      {#if visibleItems.length === 0}
-        {#if !loading && !searchQuery.trim() && hasMoreStories}
+        {#if visibleItems.length === 0}
+          {#if !loading && !searchQuery.trim() && hasMoreStories}
+            <LoadMoreFooter
+              variant="empty"
+              hasMore={hasMoreStories}
+              {loading}
+              loadingMore={pager.loadingMore}
+              failed={pager.failed}
+              canAutoLoad={canAutoLoadMore}
+              reobserveKey={pager.consecutiveZeroFresh}
+              rootMargin="320px 0px"
+              footerClass="board-empty-load-more"
+              idleLabel={hasMoreBuffered ? 'Load More Stories' : 'Load More Live'}
+              loadingLabel="Loading more stories…"
+              emptyClearedText="All shown stories are cleared."
+              emptyErrorText="Unable to load more stories."
+              onAutoLoad={() => void handleLoadMore()}
+              onManualLoad={() => void handleLoadMore({ manual: true })}
+            />
+          {:else if viewMode === 'dismissed'}
+            <p id="roche-board-dismissed-empty" class="empty">
+              No dismissed stories on this board.
+            </p>
+          {:else}
+            <p class="empty">
+              {searchQuery.trim()
+                ? 'No stories match that filter.'
+                : 'No stories yet. Try Refresh above.'}
+            </p>
+          {/if}
+        {:else if layoutView.mode === 'list'}
+          <ol id="roche-board-list" class="board-list">
+            {#each visibleItems as story, idx (story.external_id)}
+              <BoardStoryRow
+                {story}
+                plainTitle={storyTitlePlain[story.external_id] ?? story.title}
+                faviconCandidates={storyFavicons[story.external_id] ?? []}
+                readerHref={storyReaderHref(story, selectedBoard.id)}
+                {viewMode}
+                isLive={liveIds.has(story.external_id)}
+                isSelected={idx === selectedIdx}
+                busy={busyStoryIds.has(story.external_id)}
+                onOpenStory={(s, opts) => markStorySeen(s, s.board_id, Boolean(opts?.wasCast))}
+                onStar={handleStar}
+                onQueue={handleQueue}
+                onFinish={handleFinish}
+                onUnfinish={handleUnfinish}
+                onDismiss={handleDismiss}
+                onRestore={handleRestore}
+              />
+            {/each}
+          </ol>
+        {:else}
+          <BoardsVisualGrid
+            items={visibleItems}
+            boardId={selectedBoard.id}
+            scopeKey={layoutView.scopeKey}
+            showLabels={layoutView.showLabels}
+            columns={layoutView.effectiveCustomColumns}
+            tileDensity={layoutView.tileDensity}
+            onGridLayout={layoutView.recordGridLayout}
+            {storyTitlePlain}
+            {storyFavicons}
+            {storyReaderHref}
+            filterView={viewMode}
+            {liveIds}
+            {selectedIdx}
+            {busyStoryIds}
+            onOpenStory={(s, opts) => markStorySeen(s, s.board_id, Boolean(opts?.wasCast))}
+            onStar={handleStar}
+            onQueue={handleQueue}
+            onFinish={handleFinish}
+            onUnfinish={handleUnfinish}
+            onDismiss={handleDismiss}
+            onRestore={handleRestore}
+          />
+        {/if}
+
+        {#if visibleItems.length > 0 && !loading && (viewMode === 'active' || hasMoreBuffered)}
           <LoadMoreFooter
-            variant="empty"
             hasMore={hasMoreStories}
             {loading}
             loadingMore={pager.loadingMore}
@@ -1022,94 +1110,18 @@
             canAutoLoad={canAutoLoadMore}
             reobserveKey={pager.consecutiveZeroFresh}
             rootMargin="320px 0px"
-            footerClass="board-empty-load-more"
+            footerClass="board-load-more"
+            buttonClass="js-board-load-more"
             idleLabel={hasMoreBuffered ? 'Load More Stories' : 'Load More Live'}
-            loadingLabel="Loading more stories…"
-            emptyClearedText="All shown stories are cleared."
-            emptyErrorText="Unable to load more stories."
+            loadingLabel="Loading…"
+            retryLabel="Retry Loading More"
+            endNote={viewMode === 'active' ? 'End of board' : null}
+            endNoteClass="board-end-note"
             onAutoLoad={() => void handleLoadMore()}
             onManualLoad={() => void handleLoadMore({ manual: true })}
           />
-        {:else if viewMode === 'dismissed'}
-          <p id="roche-board-dismissed-empty" class="empty">
-            No dismissed stories on this board.
-          </p>
-        {:else}
-          <p class="empty">
-            {searchQuery.trim()
-              ? 'No stories match that filter.'
-              : 'No stories yet. Try Refresh above.'}
-          </p>
         {/if}
-      {:else if layoutView.mode === 'list'}
-        <ol id="roche-board-list" class="board-list">
-          {#each visibleItems as story, idx (story.external_id)}
-            <BoardStoryRow
-              {story}
-              plainTitle={storyTitlePlain[story.external_id] ?? story.title}
-              faviconCandidates={storyFavicons[story.external_id] ?? []}
-              readerHref={storyReaderHref(story, selectedBoard.id)}
-              {viewMode}
-              isLive={liveIds.has(story.external_id)}
-              isSelected={idx === selectedIdx}
-              busy={busyStoryIds.has(story.external_id)}
-              onOpenStory={(s, opts) => markStorySeen(s, s.board_id, Boolean(opts?.wasCast))}
-              onStar={handleStar}
-              onQueue={handleQueue}
-              onFinish={handleFinish}
-              onUnfinish={handleUnfinish}
-              onDismiss={handleDismiss}
-              onRestore={handleRestore}
-            />
-          {/each}
-        </ol>
-      {:else}
-        <BoardsVisualGrid
-          items={visibleItems}
-          boardId={selectedBoard.id}
-          scopeKey={layoutView.scopeKey}
-          showLabels={layoutView.showLabels}
-          columns={layoutView.effectiveCustomColumns}
-          tileDensity={layoutView.tileDensity}
-          onGridLayout={layoutView.recordGridLayout}
-          {storyTitlePlain}
-          {storyFavicons}
-          {storyReaderHref}
-          filterView={viewMode}
-          {liveIds}
-          {selectedIdx}
-          {busyStoryIds}
-          onOpenStory={(s, opts) => markStorySeen(s, s.board_id, Boolean(opts?.wasCast))}
-          onStar={handleStar}
-          onQueue={handleQueue}
-          onFinish={handleFinish}
-          onUnfinish={handleUnfinish}
-          onDismiss={handleDismiss}
-          onRestore={handleRestore}
-        />
-      {/if}
-
-      {#if visibleItems.length > 0 && !loading && (viewMode === 'active' || hasMoreBuffered)}
-        <LoadMoreFooter
-          hasMore={hasMoreStories}
-          {loading}
-          loadingMore={pager.loadingMore}
-          failed={pager.failed}
-          canAutoLoad={canAutoLoadMore}
-          reobserveKey={pager.consecutiveZeroFresh}
-          rootMargin="320px 0px"
-          footerClass="board-load-more"
-          buttonClass="js-board-load-more"
-          idleLabel={hasMoreBuffered ? 'Load More Stories' : 'Load More Live'}
-          loadingLabel="Loading…"
-          retryLabel="Retry Loading More"
-          endNote={viewMode === 'active' ? 'End of board' : null}
-          endNoteClass="board-end-note"
-          onAutoLoad={() => void handleLoadMore()}
-          onManualLoad={() => void handleLoadMore({ manual: true })}
-        />
-      {/if}
-      <p class="sr-only" role="status" aria-live="polite">{pager.statusAnnouncement}</p>
+        <p class="sr-only" role="status" aria-live="polite">{pager.statusAnnouncement}</p>
       </div>
     </section>
   </div>

@@ -14,19 +14,11 @@
     onSelectChapter: (chapter: PodcastChapter, index: number, triggerEl: HTMLElement) => void;
   }
 
-  let {
-    itemId,
-    chapters,
-    activeIndex = -1,
-    isPlaying = false,
-    onSelectChapter,
-  }: Props = $props();
+  let { itemId, chapters, activeIndex = -1, isPlaying = false, onSelectChapter }: Props = $props();
 
   let expanded = $state(false);
 
-  let resetKey = $derived(
-    itemId ?? chapters.map((c) => `${c.start_ms}:${c.title}`).join('|'),
-  );
+  let resetKey = $derived(itemId ?? chapters.map((c) => `${c.start_ms}:${c.title}`).join('|'));
 
   $effect(() => {
     void resetKey;
@@ -180,7 +172,9 @@
     border-bottom: 1px solid var(--rule-soft);
     border-left: 2px solid transparent;
     padding-left: 0.2rem;
-    transition: background 120ms ease, border-color 120ms ease;
+    transition:
+      background 120ms ease,
+      border-color 120ms ease;
   }
 
   .chapter-row.has-thumb {

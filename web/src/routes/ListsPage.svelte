@@ -8,11 +8,7 @@
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { resolveCatalogEntryPresentation } from '../lib/utils/catalogEntryPresentation';
-  import {
-    ALL_SEARCHABLE_KINDS,
-    entryKindLabel,
-    isDynamicCollection,
-  } from '../lib/utils/format';
+  import { ALL_SEARCHABLE_KINDS, entryKindLabel, isDynamicCollection } from '../lib/utils/format';
   import { compareTitlesIgnoringArticles } from '../lib/utils/sort';
   import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
   import { createDiscardGuard, registerUnsavedSurface } from '../lib/utils/unsavedChanges';
@@ -120,9 +116,7 @@
   );
   let totalRanked = $derived(
     (data?.collections ?? []).filter(
-      (c) =>
-        c.comparison_count > 0 &&
-        (c.slug ?? c.id).trim().toLowerCase() !== 'starred',
+      (c) => c.comparison_count > 0 && (c.slug ?? c.id).trim().toLowerCase() !== 'starred',
     ).length,
   );
 
@@ -280,9 +274,7 @@
     {#if data?.search_entries}
       <section class="catalog-search-block" aria-label="Catalog search results">
         <div class="section-head mt-0">
-          <h3>
-            Catalog Matches ({data.search_entries.length}{data.search_truncated ? '+' : ''})
-          </h3>
+          <h3>Catalog Matches ({data.search_entries.length}{data.search_truncated ? '+' : ''})</h3>
           <a class="section-action" href="/lists">Clear search</a>
         </div>
         {#if data.search_entries.length === 0}
@@ -307,19 +299,19 @@
                 />
                 <div class="catalog-search-body">
                   <a class="entry-link" href={p.href} onclick={p.tvLink.onclick}>
-                    <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}<TvCastMark
-                        deviceName={p.tvLink.deviceName}
-                      />{/if}
+                    <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}
+                      <TvCastMark deviceName={p.tvLink.deviceName} />
+                    {/if}
                   </a>
                   <span class="badge">{entryKindLabel(entry.kind)}</span>
                   {#if entry.creators.length > 0 || entry.release_year || p.tvLink.canCast}
                     <div class="entry-sub">
                       <CreatorLinks creators={entry.creators} artistLinks={data.artist_links} />
                       {#if entry.release_year}
-                        {#if entry.creators.length > 0} · {/if}{entry.release_year}
+                        {#if entry.creators.length > 0}·{/if}{entry.release_year}
                       {/if}
                       {#if p.tvLink.canCast}
-                        {#if entry.creators.length > 0 || entry.release_year} · {/if}<a
+                        {#if entry.creators.length > 0 || entry.release_year}·{/if}<a
                           class="meta-details-link"
                           href={p.href}
                           aria-label={`Details for ${p.title}`}
@@ -476,9 +468,18 @@
     <section class="rail-block rail-card">
       <h3 class="mt-0">Library</h3>
       <dl class="stats-dl">
-        <div><dt>Active lists</dt><dd>{totalActiveLists}</dd></div>
-        <div><dt>Catalog works</dt><dd>{totalEntries}</dd></div>
-        <div><dt>Ranked lists</dt><dd>{totalRanked}</dd></div>
+        <div>
+          <dt>Active lists</dt>
+          <dd>{totalActiveLists}</dd>
+        </div>
+        <div>
+          <dt>Catalog works</dt>
+          <dd>{totalEntries}</dd>
+        </div>
+        <div>
+          <dt>Ranked lists</dt>
+          <dd>{totalRanked}</dd>
+        </div>
       </dl>
     </section>
   </aside>

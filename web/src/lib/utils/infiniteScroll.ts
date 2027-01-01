@@ -139,9 +139,7 @@ export interface ObserveIntersectionParams {
  * is true, disconnecting immediately upon intersection and re-observing whenever reactive params
  * (`enabled`, `rootMargin`, or `reobserveKey`) change.
  */
-export function observeIntersection(
-  params: ObserveIntersectionParams,
-): Attachment<HTMLElement> {
+export function observeIntersection(params: ObserveIntersectionParams): Attachment<HTMLElement> {
   const { enabled, rootMargin = '320px 0px', reobserveKey, onIntersect } = params;
   void reobserveKey;
   return (node) => {

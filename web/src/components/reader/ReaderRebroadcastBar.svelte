@@ -55,9 +55,7 @@
     currentEdition?.published_at ? formatShortDate(currentEdition.published_at) : null,
   );
   let originalDateLabel = $derived(
-    rebroadcast?.original_published_at
-      ? formatShortDate(rebroadcast.original_published_at)
-      : null,
+    rebroadcast?.original_published_at ? formatShortDate(rebroadcast.original_published_at) : null,
   );
   let newerDateLabel = $derived(
     newerUnconsumed?.published_at ? formatShortDate(newerUnconsumed.published_at) : null,
@@ -112,7 +110,11 @@
           {currentEdition?.has_updates ? 'Updated edition' : 'Latest edition'}
         </span>
         <span class="reader-rebroadcast-copy">
-          Showing latest edition{#if currentDateLabel} ({currentDateLabel}){/if}{#if originalDateLabel} · Originally aired {originalDateLabel}{/if}
+          Showing latest edition{#if currentDateLabel}({currentDateLabel}){/if}{#if
+            originalDateLabel
+          }
+            · Originally aired {originalDateLabel}
+          {/if}
         </span>
       {:else if !currentEdition?.is_latest && newerUnconsumed}
         <span
@@ -131,7 +133,12 @@
         </span>
       {:else if !currentEdition?.is_latest}
         <span class="reader-rebroadcast-copy">
-          Viewing {currentEdition?.entry_id === originalEditionId ? 'original' : 'earlier'} edition{#if currentDateLabel} ({currentDateLabel}){/if}
+          Viewing
+          {currentEdition?.entry_id === originalEditionId ? 'original' : 'earlier'} edition{#if
+            currentDateLabel
+          }
+            ({currentDateLabel})
+          {/if}
         </span>
       {:else}
         <span
@@ -151,7 +158,12 @@
       {/if}
       {#if rebroadcast.notes_fallback_entry_id}
         <span class="reader-rebroadcast-notes-fallback">
-          · Showing fuller show notes from {#if notesFallbackDateLabel}the {notesFallbackDateLabel} edition{:else}another edition{/if}
+          · Showing fuller show notes from
+          {#if notesFallbackDateLabel}
+            the {notesFallbackDateLabel} edition
+          {:else}
+            another edition
+          {/if}
         </span>
       {/if}
     </div>
@@ -206,67 +218,71 @@
                 pendingRestoreFocus = true;
               }}
             >
-          <div class="rebroadcast-panel-head">
-            <span>Editions ({editions.length})</span>
-          </div>
+              <div class="rebroadcast-panel-head">
+                <span>Editions ({editions.length})</span>
+              </div>
 
-          <ul class="rebroadcast-editions-list">
-            {#each newestFirstEditions as ed (ed.entry_id)}
-              {@const metaText = formatRebroadcastEditionMeta(ed)}
-              {@const isOriginal = ed.entry_id === originalEditionId}
-              <li class="rebroadcast-edition-row" class:is-current={ed.is_current}>
-                {#if ed.is_current}
-                  <div class="rebroadcast-edition-main">
-                    <div class="rebroadcast-edition-title">{ed.title}</div>
-                    <div class="rebroadcast-edition-meta">
-                      {#if metaText}<span>{metaText}</span>{/if}
-                      <span class="badge">Viewing</span>
-                      {#if ed.is_latest}<span class="badge">Latest</span>{/if}
-                      {#if isOriginal}<span class="badge">Original</span>{/if}
-                      {#if ed.has_updates}<span class="badge badge-rebroadcast-updated">Updated</span>{/if}
-                      {#if ed.is_consumed}<span class="badge">Finished</span>{/if}
-                    </div>
-                  </div>
-                {:else}
-                  <a
-                    class="rebroadcast-edition-link"
-                    href={editionHref(ed)}
-                    onclick={() => closePopover(false)}
+              <ul class="rebroadcast-editions-list">
+                {#each newestFirstEditions as ed (ed.entry_id)}
+                  {@const metaText = formatRebroadcastEditionMeta(ed)}
+                  {@const isOriginal = ed.entry_id === originalEditionId}
+                  <li class="rebroadcast-edition-row" class:is-current={ed.is_current}>
+                    {#if ed.is_current}
+                      <div class="rebroadcast-edition-main">
+                        <div class="rebroadcast-edition-title">{ed.title}</div>
+                        <div class="rebroadcast-edition-meta">
+                          {#if metaText}<span>{metaText}</span>{/if}
+                          <span class="badge">Viewing</span>
+                          {#if ed.is_latest}<span class="badge">Latest</span>{/if}
+                          {#if isOriginal}<span class="badge">Original</span>{/if}
+                          {#if ed.has_updates}
+                            <span class="badge badge-rebroadcast-updated">Updated</span>
+                          {/if}
+                          {#if ed.is_consumed}<span class="badge">Finished</span>{/if}
+                        </div>
+                      </div>
+                    {:else}
+                      <a
+                        class="rebroadcast-edition-link"
+                        href={editionHref(ed)}
+                        onclick={() => closePopover(false)}
+                      >
+                        <span class="rebroadcast-edition-title">{ed.title}</span>
+                        <span class="rebroadcast-edition-meta">
+                          {#if metaText}<span>{metaText}</span>{/if}
+                          {#if ed.is_latest}<span class="badge">Latest</span>{/if}
+                          {#if isOriginal}<span class="badge">Original</span>{/if}
+                          {#if ed.has_updates}
+                            <span class="badge badge-rebroadcast-updated">Updated</span>
+                          {/if}
+                          {#if ed.is_consumed}<span class="badge">Finished</span>{/if}
+                        </span>
+                      </a>
+                    {/if}
+                  </li>
+                {/each}
+              </ul>
+
+              <div class="rebroadcast-panel-foot">
+                {#if canLinkEdition}
+                  <button
+                    type="button"
+                    class="btn btn-small btn-ghost"
+                    disabled={busy}
+                    onclick={handleOpenLink}
                   >
-                    <span class="rebroadcast-edition-title">{ed.title}</span>
-                    <span class="rebroadcast-edition-meta">
-                      {#if metaText}<span>{metaText}</span>{/if}
-                      {#if ed.is_latest}<span class="badge">Latest</span>{/if}
-                      {#if isOriginal}<span class="badge">Original</span>{/if}
-                      {#if ed.has_updates}<span class="badge badge-rebroadcast-updated">Updated</span>{/if}
-                      {#if ed.is_consumed}<span class="badge">Finished</span>{/if}
-                    </span>
-                  </a>
+                    Link edition…
+                  </button>
                 {/if}
-              </li>
-            {/each}
-          </ul>
-
-          <div class="rebroadcast-panel-foot">
-            {#if canLinkEdition}
-              <button
-                type="button"
-                class="btn btn-small btn-ghost"
-                disabled={busy}
-                onclick={handleOpenLink}
-              >
-                Link edition…
-              </button>
-            {/if}
-            <button
-              type="button"
-              class="btn btn-small btn-ghost btn-danger-quiet"
-              disabled={busy}
-              onclick={() => void handleUnlinkCurrent()}
-            >
-              Not a rebroadcast
-            </button>
-          </div>
+                <button
+                  type="button"
+                  class="btn btn-small btn-ghost btn-danger-quiet"
+                  disabled={busy}
+                  onclick={() => void handleUnlinkCurrent()}
+                >
+                  Not a rebroadcast
+                </button>
+              </div>
             </Popover.Content>
           </Popover.Portal>
         </Popover.Root>

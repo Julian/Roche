@@ -409,13 +409,43 @@ describe('simulcast formatting helpers', () => {
 
   it('filters linkable counterpart feeds sorting cross-type before same-type and excluding active links', () => {
     const feeds = [
-      { id: 'pod-1', feed_type: 'podcast' as const, title: 'The Mindscape Podcast', url: 'https://pod1.example' },
-      { id: 'pod-2', feed_type: 'podcast' as const, title: 'Another Podcast (Patreon)', url: 'https://pod2.example' },
-      { id: 'pod-3', feed_type: 'podcast' as const, title: 'Bonus Feed', url: 'https://pod3.example' },
-      { id: 'yt-1', feed_type: 'youtube' as const, title: 'Zeta Channel', url: 'https://yt1.example' },
-      { id: 'yt-2', feed_type: 'youtube' as const, title: 'The Alpha Channel', url: 'https://yt2.example' },
+      {
+        id: 'pod-1',
+        feed_type: 'podcast' as const,
+        title: 'The Mindscape Podcast',
+        url: 'https://pod1.example',
+      },
+      {
+        id: 'pod-2',
+        feed_type: 'podcast' as const,
+        title: 'Another Podcast (Patreon)',
+        url: 'https://pod2.example',
+      },
+      {
+        id: 'pod-3',
+        feed_type: 'podcast' as const,
+        title: 'Bonus Feed',
+        url: 'https://pod3.example',
+      },
+      {
+        id: 'yt-1',
+        feed_type: 'youtube' as const,
+        title: 'Zeta Channel',
+        url: 'https://yt1.example',
+      },
+      {
+        id: 'yt-2',
+        feed_type: 'youtube' as const,
+        title: 'The Alpha Channel',
+        url: 'https://yt2.example',
+      },
       { id: 'rss-1', feed_type: 'rss' as const, title: 'Beta Blog', url: 'https://rss1.example' },
-      { id: 'rss-2', feed_type: 'rss' as const, title: 'Rejected Blog', url: 'https://rss2.example' },
+      {
+        id: 'rss-2',
+        feed_type: 'rss' as const,
+        title: 'Rejected Blog',
+        url: 'https://rss2.example',
+      },
     ];
     const existingLinks: Array<Pick<FeedLinkView, 'feed_a_id' | 'feed_b_id' | 'status'>> = [
       { feed_a_id: 'pod-1', feed_b_id: 'yt-1', status: 'linked' },

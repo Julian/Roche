@@ -103,15 +103,11 @@
     {#if historyHref || (isFinished && compareHref) || railLinksExtra}
       <div class="reader-rail-links">
         {#if historyHref}
-          <a class="reader-rail-link" href={historyHref}>
-            History &amp; Lists →
-          </a>
+          <a class="reader-rail-link" href={historyHref}>History &amp; Lists →</a>
         {/if}
         {@render railLinksExtra?.()}
         {#if isFinished && compareHref}
-          <a class="reader-rail-link" href={compareHref}>
-            Compare →
-          </a>
+          <a class="reader-rail-link" href={compareHref}>Compare →</a>
         {/if}
       </div>
     {/if}

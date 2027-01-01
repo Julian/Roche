@@ -2,10 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import { apiErrorMessage, buildQuery } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
-  import type {
-    ConsumptionLogView,
-    DiaryPagePayload,
-  } from '../lib/api/types';
+  import type { ConsumptionLogView, DiaryPagePayload } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { confirmDialog } from '../lib/stores/confirm.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
@@ -62,7 +59,9 @@
   });
   let kindParam = $derived(router.route.query.get('kind') ?? '');
   let normalizedKindParam = $derived(kindParam.trim().toLowerCase());
-  let pageParam = $derived(Math.max(1, Number.parseInt(router.route.query.get('page') ?? '1', 10) || 1));
+  let pageParam = $derived(
+    Math.max(1, Number.parseInt(router.route.query.get('page') ?? '1', 10) || 1),
+  );
 
   let pageKindCounts = $derived(data ? countRowKinds(data.entries) : []);
   let diaryDominantKind = $derived.by(() => {
@@ -121,9 +120,7 @@
     return groups;
   });
 
-  let maxCadence = $derived(
-    Math.max(1, ...(data?.cadence_months ?? []).map(([, cnt]) => cnt)),
-  );
+  let maxCadence = $derived(Math.max(1, ...(data?.cadence_months ?? []).map(([, cnt]) => cnt)));
 
   function buildDiaryHref(overrides: {
     year?: string | null;
@@ -242,12 +239,14 @@
 
     <div class="diary-toolbar">
       <nav class="pill-bar diary-toolbar-pills mt-0 mb-0" aria-label="Filter by status">
-        {#each [
-          { key: 'consumed', label: 'Finished' },
-          { key: 'started', label: 'Started' },
-          { key: 'abandoned', label: 'Skipped' },
-          { key: 'all', label: 'All' },
-        ] as st (st.key)}
+        {#each
+          [
+            { key: 'consumed', label: 'Finished' },
+            { key: 'started', label: 'Started' },
+            { key: 'abandoned', label: 'Skipped' },
+            { key: 'all', label: 'All' },
+          ] as st (st.key)
+        }
           <a
             class="pill"
             class:is-active={statusParam === st.key}
@@ -316,160 +315,162 @@
       <p class="empty">Loading diary…</p>
     {:else if data}
       <div class:is-reloading={loading} aria-busy={loading}>
-      <Pagination
-        page={data.page_num}
-        totalPages={data.total_pages}
-        ariaLabel="Diary pagination (top)"
-        hrefForPage={(p) => buildDiaryHref({ page: p })}
-      />
-
-      {#if data.total_all_years === 0 && !hasActiveFilters}
-        <p class="empty">
-          No diary entries yet. Log a book, movie, album, or finished item using Quick Log.
-        </p>
-      {:else if monthGroups.length === 0}
-        <div class="empty-filter">
-          {#if localFilter.trim() && data.total_pages > 1}
-            <p class="empty mt-0 mb-sm">
-              No diary logs on page {data.page_num} of {data.total_pages} match “{localFilter.trim()}”.
-            </p>
-          {:else}
-            <p class="empty mt-0 mb-sm">No diary logs match the current filters.</p>
-          {/if}
-          <div class="flex-row flex-center">
-            {#if localFilter.trim() && data.total_pages > 1}
-              <a
-                class="btn btn-small btn-primary"
-                href={`/search?q=${encodeURIComponent(localFilter.trim())}`}
-              >
-                Search all diary logs
-              </a>
-            {/if}
-            {#if hasActiveFilters}
-              <button type="button" class="btn btn-small btn-ghost" onclick={clearFilters}>
-                Clear filters
-              </button>
-            {/if}
-          </div>
-        </div>
-      {:else if viewMode.mode === 'list'}
-        {#each monthGroups as group, idx (`${idx}-${group.label}`)}
-          <h3>{group.label}</h3>
-          <ul class="diary-list">
-            {#each group.entries as log (log.id)}
-              {@const tier = data.diary_tiers[log.entry.id]}
-              {@const p = resolveCatalogEntryPresentation(log.entry, {
-                subscribedFeedIds,
-                readerItemIds: readerIds,
-                returnTo: router.fullPath,
-                titlePlain: data.title_plain,
-                titleHtml: data.title_html,
-                entryFeedTitles: data.entry_feed_titles,
-                exactEdition: true,
-              })}
-              <li class="diary-entry-row">
-                <span class="diary-date">{formatMonthDay(log.ts)}</span>
-
-                <RowThumbnail
-                  src={p.thumbnailUrl}
-                  fallbackSrc={p.fallbackThumbnailUrl}
-                  title={p.title}
-                  href={p.href}
-                  onclick={p.tvLink.onclick}
-                  class="diary-thumb-slot"
-                />
-
-                <div class="diary-body">
-                  <div class="diary-title-line">
-                    <a
-                      class="diary-title"
-                      href={p.href}
-                      onclick={p.tvLink.onclick}
-                    >
-                      <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}<TvCastMark
-                          deviceName={p.tvLink.deviceName}
-                        />{/if}
-                    </a>
-                    {#if log.status !== 'consumed'}
-                      <span class="badge {statusBadgeClass(log.status)}">{consumptionStatusLabel(log.status)}</span>
-                    {:else if tier}
-                      <span class="tier-pill tier-{tier}">{tier}</span>
-                    {/if}
-                  </div>
-                  <div class="diary-meta">
-                    {#if log.entry.creators.length > 0}
-                      <CreatorLinks creators={log.entry.creators} artistLinks={data.artist_links} />
-                      ·
-                    {/if}
-                    {#if p.feedTitle}
-                      <span>{p.feedTitle}</span>
-                      ·
-                    {/if}
-                    <span>{entryKindLabel(log.entry.kind)}</span>
-                    {#if p.tvLink.canCast}
-                      · <a
-                        class="meta-details-link diary-details-link"
-                        href={p.href}
-                        aria-label={`Details for ${p.title}`}
-                      >
-                        Details
-                      </a>
-                    {/if}
-                  </div>
-                  {#if log.notes}
-                    <p class="diary-notes">{log.notes}</p>
-                  {/if}
-                  <DiaryLogEditForm
-                    logId={log.id}
-                    status={log.status}
-                    ts={log.ts}
-                    notes={log.notes}
-                    idPrefix="de"
-                    grid
-                    disabled={busy}
-                    onSaved={() => loadDiary()}
-                  />
-                </div>
-
-                <button
-                  type="button"
-                  class="btn btn-small btn-ghost btn-danger-quiet diary-delete-btn"
-                  aria-label={`Delete diary log for ${p.title}`}
-                  onclick={() => void handleDeleteLog(log.id, p.title)}
-                >
-                  ×
-                </button>
-              </li>
-            {/each}
-          </ul>
-        {/each}
-      {:else}
-        <DiaryVisualGrid
-          {monthGroups}
-          scopeKey={viewMode.scopeKey}
-          showLabels={viewMode.showLabels}
-          columns={viewMode.effectiveCustomColumns}
-          tileDensity={viewMode.tileDensity}
-          onGridLayout={viewMode.recordGridLayout}
-          aspect={diaryAspect}
-          circularArtist={diaryDominantKind === 'artist'}
-          diaryTiers={data.diary_tiers}
-          artistLinks={data.artist_links}
-          readerItemIds={readerIds}
-          {subscribedFeedIds}
-          titleHtml={data.title_html}
-          titlePlain={data.title_plain}
-          entryFeedTitles={data.entry_feed_titles}
-          returnTo={router.fullPath}
+        <Pagination
+          page={data.page_num}
+          totalPages={data.total_pages}
+          ariaLabel="Diary pagination (top)"
+          hrefForPage={(p) => buildDiaryHref({ page: p })}
         />
-      {/if}
 
-      <Pagination
-        page={data.page_num}
-        totalPages={data.total_pages}
-        ariaLabel="Diary pagination (bottom)"
-        hrefForPage={(p) => buildDiaryHref({ page: p })}
-      />
+        {#if data.total_all_years === 0 && !hasActiveFilters}
+          <p class="empty">
+            No diary entries yet. Log a book, movie, album, or finished item using Quick Log.
+          </p>
+        {:else if monthGroups.length === 0}
+          <div class="empty-filter">
+            {#if localFilter.trim() && data.total_pages > 1}
+              <p class="empty mt-0 mb-sm">
+                No diary logs on page {data.page_num} of {data.total_pages} match “{localFilter.trim()}”.
+              </p>
+            {:else}
+              <p class="empty mt-0 mb-sm">No diary logs match the current filters.</p>
+            {/if}
+            <div class="flex-row flex-center">
+              {#if localFilter.trim() && data.total_pages > 1}
+                <a
+                  class="btn btn-small btn-primary"
+                  href={`/search?q=${encodeURIComponent(localFilter.trim())}`}
+                >
+                  Search all diary logs
+                </a>
+              {/if}
+              {#if hasActiveFilters}
+                <button type="button" class="btn btn-small btn-ghost" onclick={clearFilters}>
+                  Clear filters
+                </button>
+              {/if}
+            </div>
+          </div>
+        {:else if viewMode.mode === 'list'}
+          {#each monthGroups as group, idx (`${idx}-${group.label}`)}
+            <h3>{group.label}</h3>
+            <ul class="diary-list">
+              {#each group.entries as log (log.id)}
+                {@const tier = data.diary_tiers[log.entry.id]}
+                {@const p = resolveCatalogEntryPresentation(log.entry, {
+                  subscribedFeedIds,
+                  readerItemIds: readerIds,
+                  returnTo: router.fullPath,
+                  titlePlain: data.title_plain,
+                  titleHtml: data.title_html,
+                  entryFeedTitles: data.entry_feed_titles,
+                  exactEdition: true,
+                })}
+                <li class="diary-entry-row">
+                  <span class="diary-date">{formatMonthDay(log.ts)}</span>
+
+                  <RowThumbnail
+                    src={p.thumbnailUrl}
+                    fallbackSrc={p.fallbackThumbnailUrl}
+                    title={p.title}
+                    href={p.href}
+                    onclick={p.tvLink.onclick}
+                    class="diary-thumb-slot"
+                  />
+
+                  <div class="diary-body">
+                    <div class="diary-title-line">
+                      <a class="diary-title" href={p.href} onclick={p.tvLink.onclick}>
+                        <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}
+                          <TvCastMark deviceName={p.tvLink.deviceName} />
+                        {/if}
+                      </a>
+                      {#if log.status !== 'consumed'}
+                        <span class="badge {statusBadgeClass(log.status)}">
+                          {consumptionStatusLabel(log.status)}
+                        </span>
+                      {:else if tier}
+                        <span class="tier-pill tier-{tier}">{tier}</span>
+                      {/if}
+                    </div>
+                    <div class="diary-meta">
+                      {#if log.entry.creators.length > 0}
+                        <CreatorLinks
+                          creators={log.entry.creators}
+                          artistLinks={data.artist_links}
+                        />
+                        ·
+                      {/if}
+                      {#if p.feedTitle}
+                        <span>{p.feedTitle}</span>
+                        ·
+                      {/if}
+                      <span>{entryKindLabel(log.entry.kind)}</span>
+                      {#if p.tvLink.canCast}
+                        ·
+                        <a
+                          class="meta-details-link diary-details-link"
+                          href={p.href}
+                          aria-label={`Details for ${p.title}`}
+                        >
+                          Details
+                        </a>
+                      {/if}
+                    </div>
+                    {#if log.notes}
+                      <p class="diary-notes">{log.notes}</p>
+                    {/if}
+                    <DiaryLogEditForm
+                      logId={log.id}
+                      status={log.status}
+                      ts={log.ts}
+                      notes={log.notes}
+                      idPrefix="de"
+                      grid
+                      disabled={busy}
+                      onSaved={() => loadDiary()}
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    class="btn btn-small btn-ghost btn-danger-quiet diary-delete-btn"
+                    aria-label={`Delete diary log for ${p.title}`}
+                    onclick={() => void handleDeleteLog(log.id, p.title)}
+                  >
+                    ×
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {/each}
+        {:else}
+          <DiaryVisualGrid
+            {monthGroups}
+            scopeKey={viewMode.scopeKey}
+            showLabels={viewMode.showLabels}
+            columns={viewMode.effectiveCustomColumns}
+            tileDensity={viewMode.tileDensity}
+            onGridLayout={viewMode.recordGridLayout}
+            aspect={diaryAspect}
+            circularArtist={diaryDominantKind === 'artist'}
+            diaryTiers={data.diary_tiers}
+            artistLinks={data.artist_links}
+            readerItemIds={readerIds}
+            {subscribedFeedIds}
+            titleHtml={data.title_html}
+            titlePlain={data.title_plain}
+            entryFeedTitles={data.entry_feed_titles}
+            returnTo={router.fullPath}
+          />
+        {/if}
+
+        <Pagination
+          page={data.page_num}
+          totalPages={data.total_pages}
+          ariaLabel="Diary pagination (bottom)"
+          hrefForPage={(p) => buildDiaryHref({ page: p })}
+        />
       </div>
     {/if}
   </section>

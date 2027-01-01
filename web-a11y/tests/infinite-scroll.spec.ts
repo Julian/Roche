@@ -114,7 +114,12 @@ describeRocheA11y('Roche Web Accessibility — Infinite Scroll & Pagination', (c
     expect(scrollFeed).toBeTruthy();
 
     // 1. Legacy ?page=2 is canonicalized away; page 1 renders 40 items + visible load-more sentinel.
-    await gotoAndAssertOk(page, baseUrl, `/?feed=${encodeURIComponent(scrollFeed!.id)}&page=2`, '/');
+    await gotoAndAssertOk(
+      page,
+      baseUrl,
+      `/?feed=${encodeURIComponent(scrollFeed!.id)}&page=2`,
+      '/',
+    );
     await expect(page).not.toHaveURL(/[?&]page=/);
     const streamRows = page.locator('.home-stream-list .inbox-row');
     await expect(streamRows).toHaveCount(40);
@@ -125,7 +130,10 @@ describeRocheA11y('Roche Web Accessibility — Infinite Scroll & Pagination', (c
     // 2. Dismiss item #1 before scrolling so offset drift is exercised.
     await Promise.all([
       page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().includes('/api/v1/items/') && r.url().endsWith('/dismiss')
+        (r) =>
+          r.request().method() === 'POST' &&
+          r.url().includes('/api/v1/items/') &&
+          r.url().endsWith('/dismiss'),
       ),
       streamRows.first().locator('button[data-item-action="dismiss"]').click(),
     ]);
@@ -152,10 +160,10 @@ describeRocheA11y('Roche Web Accessibility — Infinite Scroll & Pagination', (c
     await retryBtn.click();
     await expect(streamRows).toHaveCount(44);
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'Auto-Scroll Dispatch #41' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'Auto-Scroll Dispatch #41' }),
     ).toBeVisible();
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'Auto-Scroll Dispatch #45' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'Auto-Scroll Dispatch #45' }),
     ).toBeVisible();
     await expect(page.locator('.inbox-load-more-footer')).toHaveCount(0);
 
@@ -177,7 +185,7 @@ describeRocheA11y('Roche Web Accessibility — Infinite Scroll & Pagination', (c
       page,
       baseUrl,
       `/boards/${encodeURIComponent(scrollBoard!.id)}`,
-      `/boards/${encodeURIComponent(scrollBoard!.id)}`
+      `/boards/${encodeURIComponent(scrollBoard!.id)}`,
     );
     const boardRows = page.locator('#roche-board-list .board-row');
     await expect(boardRows).toHaveCount(30);
@@ -187,10 +195,10 @@ describeRocheA11y('Roche Web Accessibility — Infinite Scroll & Pagination', (c
     await page.locator('.board-load-more').scrollIntoViewIfNeeded();
     await expect(boardRows).toHaveCount(60);
     await expect(
-      page.locator('#roche-board-list .board-row[data-external-id="50031"]')
+      page.locator('#roche-board-list .board-row[data-external-id="50031"]'),
     ).toBeVisible();
     await expect(
-      page.locator('#roche-board-list .board-row[data-external-id="50060"]')
+      page.locator('#roche-board-list .board-row[data-external-id="50060"]'),
     ).toHaveCount(1);
     await flushCssTransitions(page);
     await assertAccessible(page, '/boards (after auto-scroll append)');

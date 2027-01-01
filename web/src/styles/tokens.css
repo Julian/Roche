@@ -51,11 +51,11 @@
   --fav-tone-4-fg: light-dark(#6e4a22, #d8b37b);
   --fav-tone-4-bd: light-dark(#d6c8a8, #4d422e);
 
-  --serif: Charter, "Bitstream Charter", "Iowan Old Style", "Sitka Text",
-    Cambria, Georgia, serif;
-  --display: "Iowan Old Style", "Sitka Display", "Palatino Linotype",
-    Palatino, "Book Antiqua", Georgia, serif;
-  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --serif: Charter, 'Bitstream Charter', 'Iowan Old Style', 'Sitka Text', Cambria, Georgia, serif;
+  --display:
+    'Iowan Old Style', 'Sitka Display', 'Palatino Linotype', Palatino, 'Book Antiqua', Georgia,
+    serif;
+  --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
   /* Fluid page shell & bounded reading measure tokens (prose strictly <= 960px) */
   --page-gutter: clamp(1.25rem, 2.5vw, 2.75rem);
@@ -68,10 +68,10 @@
   --reader-header-measure: 56rem;
 }
 
-:root[data-theme="light"] {
+:root[data-theme='light'] {
   color-scheme: light;
 }
 
-:root[data-theme="dark"] {
+:root[data-theme='dark'] {
   color-scheme: dark;
 }

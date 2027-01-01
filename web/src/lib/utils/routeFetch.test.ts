@@ -93,7 +93,9 @@ describe('RouteFetch', () => {
   it('extracts ApiError messages, applies fallbackError, and supports toast-only onError suppression', async () => {
     const fetcher = new RouteFetch({ fallbackError: 'Default failure.' });
 
-    await fetcher.run(() => Promise.reject(new ApiError({ status: 404, message: 'Item not found' })));
+    await fetcher.run(() =>
+      Promise.reject(new ApiError({ status: 404, message: 'Item not found' })),
+    );
     expect(fetcher.error).toBe('Item not found');
     expect(fetcher.loading).toBe(false);
 

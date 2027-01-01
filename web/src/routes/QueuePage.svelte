@@ -2,11 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import { apiErrorMessage } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
-  import {
-    WANT_TO_READ_SLUG,
-    type EntryKind,
-    type QueuesPayload,
-  } from '../lib/api/types';
+  import { WANT_TO_READ_SLUG, type EntryKind, type QueuesPayload } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { dearrow } from '../lib/stores/dearrow.svelte';
@@ -86,20 +82,14 @@
   let filterQuery = $state(initialQuery.get('q') ?? '');
   let selectedKind = $state<string>(initialKindState.kind);
 
-  let parsedSelectedKind = $derived(
-    selectedKind !== 'all' ? parseEntryKind(selectedKind) : null,
-  );
+  let parsedSelectedKind = $derived(selectedKind !== 'all' ? parseEntryKind(selectedKind) : null);
   let baseRows = $derived(data?.queue.rows ?? []);
   let baseKindCounts = $derived(countRowKinds(baseRows));
   let baseRowsForKind = $derived(
-    parsedSelectedKind
-      ? baseRows.filter((r) => r.entry.kind === parsedSelectedKind)
-      : baseRows,
+    parsedSelectedKind ? baseRows.filter((r) => r.entry.kind === parsedSelectedKind) : baseRows,
   );
   let baseCoverage = $derived(computeArtworkCoverage(baseRowsForKind));
-  let homogeneousKind = $derived(
-    baseKindCounts.length === 1 ? baseKindCounts[0]![0] : null,
-  );
+  let homogeneousKind = $derived(baseKindCounts.length === 1 ? baseKindCounts[0]![0] : null);
   let effectiveDominantKind = $derived(parsedSelectedKind ?? homogeneousKind);
   let queueAspect = $derived(
     parsedSelectedKind
@@ -178,9 +168,7 @@
       .toSorted((a, b) => b.count - a.count || compareTitlesIgnoringArticles(a.label, b.label));
   });
 
-  let hasActiveFilters = $derived(
-    filterQuery.trim().length > 0 || selectedKind !== 'all',
-  );
+  let hasActiveFilters = $derived(filterQuery.trim().length > 0 || selectedKind !== 'all');
 
   let visibleInProgress = $derived.by(() => {
     if (!data) return [];
@@ -219,9 +207,7 @@
       : '/rank/queue?want=true',
   );
   let prioritizeLabel = $derived(
-    parsedSelectedKind
-      ? `Prioritize ${entryKindListTitle(parsedSelectedKind)} →`
-      : 'Prioritize →',
+    parsedSelectedKind ? `Prioritize ${entryKindListTitle(parsedSelectedKind)} →` : 'Prioritize →',
   );
 
   let matchingUniqueCount = $derived.by(() => {
@@ -258,9 +244,7 @@
   let hasAnyContent = $derived(audioQueue.count > 0 || hasWantContent);
   let showPriorityRank = $derived(sort === 'priority' && loadedSort === 'priority');
   let showKindSelect = $derived(availableKinds.length > 1 || selectedKind !== 'all');
-  let showQueuedSectionHeading = $derived(
-    visibleInProgress.length > 0 || audioQueue.count > 0,
-  );
+  let showQueuedSectionHeading = $derived(visibleInProgress.length > 0 || audioQueue.count > 0);
 
   $effect(() => {
     if (!dearrow.enabled || !filterQuery.trim() || !data) return;
@@ -505,10 +489,7 @@
             />
           {/if}
           {#if canPrioritize}
-            <a
-              class="btn btn-primary btn-small queue-prioritize-link"
-              href={prioritizeHref}
-            >
+            <a class="btn btn-primary btn-small queue-prioritize-link" href={prioritizeHref}>
               {prioritizeLabel}
             </a>
           {/if}
@@ -518,10 +499,7 @@
 
     {#if audioQueue.count > 0 || Boolean(audioQueue.error)}
       <section class="queue-section" aria-label="Audio Up Next">
-        <AudioQueueList
-          heading="Audio Up Next"
-          fallbackFocusEl={queueHeadingEl}
-        />
+        <AudioQueueList heading="Audio Up Next" fallbackFocusEl={queueHeadingEl} />
       </section>
     {/if}
 
@@ -531,7 +509,8 @@
       <p class="empty">Loading queue…</p>
     {:else if data && !hasAnyContent && !audioQueue.error}
       <p class="empty">
-        Your queue is empty. Save a URL, add a book, movie, or album on the right, or use Play Next / Add to Up Next from any podcast episode’s ⋯ menu.
+        Your queue is empty. Save a URL, add a book, movie, or album on the right, or use Play Next
+        / Add to Up Next from any podcast episode’s ⋯ menu.
       </p>
     {:else if data && hasWantContent}
       <div class="queue-controls-bar">
@@ -628,7 +607,9 @@
               </div>
 
               <ul class="inbox-list">
-                {#each visibleInProgress as row (row.source === 'item' ? row.item.id : row.entry.id)}
+                {#each
+                  visibleInProgress as row (row.source === 'item' ? row.item.id : row.entry.id)
+                }
                   {#if row.source === 'item'}
                     <ItemRow
                       item={row.item}
@@ -812,9 +793,9 @@
           ]}
           defaultRankAfter={false}
           hideRankWhenDisabled
-          wantRankKind={parsedSelectedKind && queuedCountForSelectedKind >= 1
-            ? parsedSelectedKind
-            : null}
+          wantRankKind={
+            parsedSelectedKind && queuedCountForSelectedKind >= 1 ? parsedSelectedKind : null
+          }
           titlePlaceholder="e.g. Stalker"
           creatorsPlaceholder="Andrei Tarkovsky"
           yearPlaceholder="1979"

@@ -1,10 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { endpoints } from '../api/endpoints';
 import { MAX_BOARD_PREVIEW_BATCH_URLS } from '../api/types';
-import {
-  boardPreviews,
-  normalizeEligibleBoardPreviewUrl,
-} from './boardPreviews.svelte';
+import { boardPreviews, normalizeEligibleBoardPreviewUrl } from './boardPreviews.svelte';
 
 describe('boardPreviews store', () => {
   beforeEach(() => {
@@ -50,7 +47,9 @@ describe('boardPreviews store', () => {
     );
     expect(normalizeEligibleBoardPreviewUrl('https://localhost../private')).toBeNull();
     const base = 'https://blog.example.com/';
-    expect(normalizeEligibleBoardPreviewUrl(`${base}${'a'.repeat(2048 - base.length)}`)).not.toBeNull();
+    expect(
+      normalizeEligibleBoardPreviewUrl(`${base}${'a'.repeat(2048 - base.length)}`),
+    ).not.toBeNull();
     expect(normalizeEligibleBoardPreviewUrl(`${base}${'a'.repeat(2049 - base.length)}`)).toBeNull();
 
     await vi.advanceTimersByTimeAsync(100);
@@ -177,7 +176,10 @@ describe('boardPreviews store', () => {
 
   it('skips fetches when unauthenticated and aborts/resets cache on logout', async () => {
     let capturedSignal: AbortSignal | undefined;
-    let resolvePending!: (val: { previews: Record<string, string | null>; failed_urls: string[] }) => void;
+    let resolvePending!: (val: {
+      previews: Record<string, string | null>;
+      failed_urls: string[];
+    }) => void;
     const spy = vi.spyOn(endpoints.boards, 'previews').mockImplementation((_urls, signal) => {
       capturedSignal = signal;
       return new Promise((resolve) => {

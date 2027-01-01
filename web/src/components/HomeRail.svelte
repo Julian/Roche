@@ -1,11 +1,7 @@
 <script lang="ts">
   import type { HomePayload } from '../lib/api/types';
   import { resolveCatalogEntryPresentation } from '../lib/utils/catalogEntryPresentation';
-  import {
-    consumptionStatusLabel,
-    formatMonthDay,
-    statusBadgeClass,
-  } from '../lib/utils/format';
+  import { consumptionStatusLabel, formatMonthDay, statusBadgeClass } from '../lib/utils/format';
   import { externalOnlyVideoHref } from '../lib/utils/video';
   import CreatorLinks from './CreatorLinks.svelte';
   import DrawSleeve from './DrawSleeve.svelte';
@@ -41,7 +37,9 @@
   {#each data.active_generators as gen (gen.collection_id)}
     <DrawSleeve
       generator={gen}
-      externalLinks={gen.current_entry ? (data.generator_external_links[gen.current_entry.id] ?? []) : []}
+      externalLinks={
+        gen.current_entry ? (data.generator_external_links[gen.current_entry.id] ?? []) : []
+      }
       tags={gen.current_entry ? (data.generator_tags[gen.current_entry.id] ?? []) : []}
       artistLinks={data.artist_links}
       readerItemIds={readerIds}
@@ -56,9 +54,7 @@
   <section class="rail-block rail-card" aria-label="Queue">
     <div class="section-head section-head-link mt-0">
       <h3>
-        <a class="section-head-anchor" href="/queue">
-          Queue ({data.queue_total})
-        </a>
+        <a class="section-head-anchor" href="/queue">Queue ({data.queue_total})</a>
       </h3>
       <span class="section-action">All →</span>
     </div>
@@ -76,9 +72,7 @@
       {#if data.queue_total > 0 && data.in_progress.length > 0}
         <p class="empty">All queued items are currently in progress.</p>
       {:else if data.queue_total > 0}
-        <p class="empty">
-          More items are in your <a href="/queue">Queue →</a>
-        </p>
+        <p class="empty">More items are in your <a href="/queue">Queue →</a></p>
       {:else}
         <p class="empty">Your queue is empty.</p>
       {/if}
@@ -99,9 +93,9 @@
             durationSeconds={data.entry_durations[qItem.entry.id] ?? null}
             {returnTo}
             onCompleted={(id) =>
-              onQueueItemCompleted ? onQueueItemCompleted(id) : onWidgetsChanged?.()}
-            onRemoved={(id) =>
-              onQueueItemRemoved ? onQueueItemRemoved(id) : onWidgetsChanged?.()}
+              onQueueItemCompleted ? onQueueItemCompleted(id) : onWidgetsChanged?.()
+            }
+            onRemoved={(id) => (onQueueItemRemoved ? onQueueItemRemoved(id) : onWidgetsChanged?.())}
             onRestored={() => (onQueueItemRestored ?? onWidgetsChanged)?.()}
           />
         {/each}
@@ -156,15 +150,16 @@
                   rel={extHref ? 'noopener noreferrer' : undefined}
                   onclick={p.tvLink.onclick}
                 >
-                  <MathTitle html={p.titleHtml} text={p.title} />{#if canCastTv}<TvCastMark
-                      deviceName={p.tvLink.deviceName}
-                    />{:else}<span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
+                  <MathTitle html={p.titleHtml} text={p.title} />{#if canCastTv}
+                    <TvCastMark deviceName={p.tvLink.deviceName} />
+                  {:else}
+                    <span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only">
+                      (opens in new tab)
+                    </span>
+                  {/if}
                 </a>
               {:else}
-                <a
-                  class="home-diary-title"
-                  href={primaryHref}
-                >
+                <a class="home-diary-title" href={primaryHref}>
                   <MathTitle html={p.titleHtml} text={p.title} />
                 </a>
               {/if}
@@ -188,7 +183,9 @@
             </div>
             <div class="home-diary-badge">
               {#if log.status !== 'consumed'}
-                <span class="badge {statusBadgeClass(log.status)}">{consumptionStatusLabel(log.status)}</span>
+                <span class="badge {statusBadgeClass(log.status)}">
+                  {consumptionStatusLabel(log.status)}
+                </span>
               {:else if tier}
                 <span class="tier-pill tier-{tier}">{tier}</span>
               {/if}

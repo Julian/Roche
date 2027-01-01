@@ -77,9 +77,7 @@ export function parseEntryKind(raw: string | null | undefined): EntryKind | null
  * Extracts the single `EntryKind` from a dynamic collection `rule_json`
  * (e.g. `{"kind":"album"}` with no non-empty `kinds` array).
  */
-export function parseSingleKindFromRuleJson(
-  ruleJson: string | null | undefined,
-): EntryKind | null {
+export function parseSingleKindFromRuleJson(ruleJson: string | null | undefined): EntryKind | null {
   const trimmed = ruleJson?.trim();
   if (!trimmed) return null;
   let parsed: unknown;
@@ -215,9 +213,7 @@ export function countRowKinds(
  * Returns true when a feed has genuine cover/avatar artwork suitable for a full tile
  * (never upscaling RSS/arXiv favicons or icon assets).
  */
-export function hasFeedCoverArt(
-  feed: Pick<Feed, 'feed_type' | 'thumbnail_url'>,
-): boolean {
+export function hasFeedCoverArt(feed: Pick<Feed, 'feed_type' | 'thumbnail_url'>): boolean {
   if (feed.feed_type === 'rss' || feed.feed_type === 'arxiv') return false;
   return isUsableArtworkUrl(feed.thumbnail_url);
 }

@@ -31,8 +31,15 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       seedFixtures(serverBin, seedDir);
       runServerCli(
         serverBin,
-        ['--data-dir', seedDir, 'backup', '--no-compress', '-o', path.join(templateDir, 'roche.db')],
-        seedDir
+        [
+          '--data-dir',
+          seedDir,
+          'backup',
+          '--no-compress',
+          '-o',
+          path.join(templateDir, 'roche.db'),
+        ],
+        seedDir,
       );
     } finally {
       fs.rmSync(seedDir, { recursive: true, force: true });
@@ -41,7 +48,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     const templateEntries = fs.readdirSync(templateDir).toSorted();
     if (templateEntries.length !== 1 || templateEntries[0] !== 'roche.db') {
       throw new Error(
-        `Expected seed template dir to contain only roche.db, found: [${templateEntries.join(', ')}]`
+        `Expected seed template dir to contain only roche.db, found: [${templateEntries.join(', ')}]`,
       );
     }
 

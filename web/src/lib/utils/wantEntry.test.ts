@@ -1,10 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../api/client';
-import {
-  WANT_TO_READ_COLLECTION_ID,
-  WANT_TO_READ_SLUG,
-  type CatalogEntry,
-} from '../api/types';
+import { WANT_TO_READ_COLLECTION_ID, WANT_TO_READ_SLUG, type CatalogEntry } from '../api/types';
 import { audioQueue } from '../stores/audioQueue.svelte';
 import { toast } from '../stores/toast.svelte';
 import {
@@ -364,26 +360,17 @@ describe('Home Queue mutation helpers', () => {
 
     // Filtered to Books on /queue?kind=book (even when form defaultKind="movie"): emits &kind=book
     expect(
-      buildQuickLogRankHref(
-        { rank_slug: 'queue', rank_want: true, entry: bookEntry },
-        'book',
-      ),
+      buildQuickLogRankHref({ rank_slug: 'queue', rank_want: true, entry: bookEntry }, 'book'),
     ).toBe('/rank/queue?want=true&kind=book&focus=book-42');
 
     // Filtered to Movies on /queue?kind=movie while submitting a Book: omits &kind=
     expect(
-      buildQuickLogRankHref(
-        { rank_slug: 'queue', rank_want: true, entry: bookEntry },
-        'movie',
-      ),
+      buildQuickLogRankHref({ rank_slug: 'queue', rank_want: true, entry: bookEntry }, 'movie'),
     ).toBe('/rank/queue?want=true&focus=book-42');
 
     // Non-want ranking ignores wantRankKind
     expect(
-      buildQuickLogRankHref(
-        { rank_slug: 'books', rank_want: false, entry: bookEntry },
-        'book',
-      ),
+      buildQuickLogRankHref({ rank_slug: 'books', rank_want: false, entry: bookEntry }, 'book'),
     ).toBe('/rank/books?focus=book-42');
 
     expect(

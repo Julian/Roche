@@ -138,7 +138,9 @@
   {#if errorMsg}
     <div class="notice notice-error" role="alert">{errorMsg}</div>
   {:else if !qParam}
-    <p class="empty">Enter a query above to search your feeds, catalog, lists, queue, inbox, and diary.</p>
+    <p class="empty">
+      Enter a query above to search your feeds, catalog, lists, queue, inbox, and diary.
+    </p>
   {:else if loading && (!data || (loadedQuery !== qParam && totalHits === 0))}
     <p class="empty">Searching…</p>
   {:else if data && loadedQuery === qParam && totalHits === 0}
@@ -146,435 +148,424 @@
   {:else if data}
     {@const r = data.results}
     <div class:is-reloading={loading} aria-busy={loading}>
-    <nav class="pill-bar" aria-label="Jump to result group">
-      {#if r.feeds.length > 0}
-        <a
-          class="pill"
-          href="#search-feeds"
-          onclick={(e) => handleJumpToSection(e, 'search-feeds', 'search-feeds-heading')}
-        >
-          Feeds ({r.feeds.length}{r.feeds_has_more ? '+' : ''})
-        </a>
-      {/if}
-      {#if r.catalog_entries.length > 0}
-        <a
-          class="pill"
-          href="#search-catalog"
-          onclick={(e) => handleJumpToSection(e, 'search-catalog', 'search-catalog-heading')}
-        >
-          Catalog ({r.catalog_entries.length}{r.catalog_entries_has_more ? '+' : ''})
-        </a>
-      {/if}
-      {#if r.collections.length > 0}
-        <a
-          class="pill"
-          href="#search-lists"
-          onclick={(e) => handleJumpToSection(e, 'search-lists', 'search-lists-heading')}
-        >
-          Lists ({r.collections.length}{r.collections_has_more ? '+' : ''})
-        </a>
-      {/if}
-      {#if r.want_entries.length > 0}
-        <a
-          class="pill"
-          href="#search-queue"
-          onclick={(e) => handleJumpToSection(e, 'search-queue', 'search-queue-heading')}
-        >
-          Queue ({r.want_entries.length}{r.want_entries_has_more ? '+' : ''})
-        </a>
-      {/if}
-      {#if r.inbox_items.length > 0}
-        <a
-          class="pill"
-          href="#search-inbox"
-          onclick={(e) => handleJumpToSection(e, 'search-inbox', 'search-inbox-heading')}
-        >
-          Inbox ({r.inbox_items.length}{r.inbox_items_has_more ? '+' : ''})
-        </a>
-      {/if}
-      {#if r.diary_logs.length > 0}
-        <a
-          class="pill"
-          href="#search-diary"
-          onclick={(e) => handleJumpToSection(e, 'search-diary', 'search-diary-heading')}
-        >
-          Diary ({r.diary_logs.length}{r.diary_logs_has_more ? '+' : ''})
-        </a>
-      {/if}
-    </nav>
+      <nav class="pill-bar" aria-label="Jump to result group">
+        {#if r.feeds.length > 0}
+          <a
+            class="pill"
+            href="#search-feeds"
+            onclick={(e) => handleJumpToSection(e, 'search-feeds', 'search-feeds-heading')}
+          >
+            Feeds ({r.feeds.length}{r.feeds_has_more ? '+' : ''})
+          </a>
+        {/if}
+        {#if r.catalog_entries.length > 0}
+          <a
+            class="pill"
+            href="#search-catalog"
+            onclick={(e) => handleJumpToSection(e, 'search-catalog', 'search-catalog-heading')}
+          >
+            Catalog ({r.catalog_entries.length}{r.catalog_entries_has_more ? '+' : ''})
+          </a>
+        {/if}
+        {#if r.collections.length > 0}
+          <a
+            class="pill"
+            href="#search-lists"
+            onclick={(e) => handleJumpToSection(e, 'search-lists', 'search-lists-heading')}
+          >
+            Lists ({r.collections.length}{r.collections_has_more ? '+' : ''})
+          </a>
+        {/if}
+        {#if r.want_entries.length > 0}
+          <a
+            class="pill"
+            href="#search-queue"
+            onclick={(e) => handleJumpToSection(e, 'search-queue', 'search-queue-heading')}
+          >
+            Queue ({r.want_entries.length}{r.want_entries_has_more ? '+' : ''})
+          </a>
+        {/if}
+        {#if r.inbox_items.length > 0}
+          <a
+            class="pill"
+            href="#search-inbox"
+            onclick={(e) => handleJumpToSection(e, 'search-inbox', 'search-inbox-heading')}
+          >
+            Inbox ({r.inbox_items.length}{r.inbox_items_has_more ? '+' : ''})
+          </a>
+        {/if}
+        {#if r.diary_logs.length > 0}
+          <a
+            class="pill"
+            href="#search-diary"
+            onclick={(e) => handleJumpToSection(e, 'search-diary', 'search-diary-heading')}
+          >
+            Diary ({r.diary_logs.length}{r.diary_logs_has_more ? '+' : ''})
+          </a>
+        {/if}
+      </nav>
 
-    {#if r.feeds.length > 0}
-      <section id="search-feeds" aria-labelledby="search-feeds-heading">
-        <h3 id="search-feeds-heading" tabindex="-1">
-          Feeds ({r.feeds.length}{r.feeds_has_more ? '+' : ''})
-        </h3>
-        <ul class="search-results-list">
-          {#each r.feeds as feed (feed.id)}
-            {@const label = feedLabel(feed, data.title_plain[feed.id])}
-            {@const feedHref = feedInboxHref(feed)}
-            {@const metaLine = formatSearchFeedMeta(feed)}
-            {@const excerpt = clampExcerpt(feed.description, 160)}
-            <li class="search-result-row search-feed-row" class:is-paused={!feed.is_active}>
-              <a
-                class="search-feed-avatar"
-                href={feedHref}
-                tabindex="-1"
-                aria-hidden="true"
-              >
-                <FeedListAvatar
-                  title={label}
-                  feedType={feed.feed_type}
-                  thumbnailUrl={feed.thumbnail_url}
-                  faviconCandidates={data.favicon_candidates[feed.id] ?? []}
-                  size="lg"
-                />
-              </a>
-              <div class="search-result-body">
-                <div class="result-title-line">
-                  <a class="result-title" href={feedHref}>
-                    <MathTitle html={data.title_html[feed.id]} text={label} />
-                  </a>
-                  <span class="badge">{feedTypeLabel(feed.feed_type)}</span>
-                  {#if !feed.is_active}
-                    <span class="badge badge-dismissed">Paused</span>
+      {#if r.feeds.length > 0}
+        <section id="search-feeds" aria-labelledby="search-feeds-heading">
+          <h3 id="search-feeds-heading" tabindex="-1">
+            Feeds ({r.feeds.length}{r.feeds_has_more ? '+' : ''})
+          </h3>
+          <ul class="search-results-list">
+            {#each r.feeds as feed (feed.id)}
+              {@const label = feedLabel(feed, data.title_plain[feed.id])}
+              {@const feedHref = feedInboxHref(feed)}
+              {@const metaLine = formatSearchFeedMeta(feed)}
+              {@const excerpt = clampExcerpt(feed.description, 160)}
+              <li class="search-result-row search-feed-row" class:is-paused={!feed.is_active}>
+                <a class="search-feed-avatar" href={feedHref} tabindex="-1" aria-hidden="true">
+                  <FeedListAvatar
+                    title={label}
+                    feedType={feed.feed_type}
+                    thumbnailUrl={feed.thumbnail_url}
+                    faviconCandidates={data.favicon_candidates[feed.id] ?? []}
+                    size="lg"
+                  />
+                </a>
+                <div class="search-result-body">
+                  <div class="result-title-line">
+                    <a class="result-title" href={feedHref}>
+                      <MathTitle html={data.title_html[feed.id]} text={label} />
+                    </a>
+                    <span class="badge">{feedTypeLabel(feed.feed_type)}</span>
+                    {#if !feed.is_active}
+                      <span class="badge badge-dismissed">Paused</span>
+                    {/if}
+                  </div>
+                  {#if metaLine}
+                    <div class="result-meta">{metaLine}</div>
+                  {/if}
+                  {#if excerpt}
+                    <p class="result-excerpt">{excerpt}</p>
                   {/if}
                 </div>
-                {#if metaLine}
-                  <div class="result-meta">{metaLine}</div>
-                {/if}
-                {#if excerpt}
-                  <p class="result-excerpt">{excerpt}</p>
-                {/if}
-              </div>
-            </li>
-          {/each}
-        </ul>
-        {#if r.feeds_has_more}
-          <p class="search-section-more">
-            <a href={`/feeds?q=${encodeURIComponent(qParam)}`}>View all matching feeds →</a>
-          </p>
-        {/if}
-      </section>
-    {/if}
+              </li>
+            {/each}
+          </ul>
+          {#if r.feeds_has_more}
+            <p class="search-section-more">
+              <a href={`/feeds?q=${encodeURIComponent(qParam)}`}>View all matching feeds →</a>
+            </p>
+          {/if}
+        </section>
+      {/if}
 
-    {#if r.catalog_entries.length > 0}
-      <section id="search-catalog" aria-labelledby="search-catalog-heading">
-        <h3 id="search-catalog-heading" tabindex="-1">
-          Catalog ({r.catalog_entries.length}{r.catalog_entries_has_more ? '+' : ''})
-        </h3>
-        <ul class="search-results-list">
-          {#each r.catalog_entries as entry (entry.id)}
-            {@const p = resolveCatalogEntryPresentation(entry, {
-              subscribedFeedIds,
-              readerItemIds: readerIds,
-              returnTo: router.fullPath,
-              titlePlain: data.title_plain,
-              titleHtml: data.title_html,
-              entryFeedTitles: data.entry_feed_titles,
-            })}
-            <li class="search-result-row">
-              <RowThumbnail
-                src={p.thumbnailUrl}
-                fallbackSrc={p.fallbackThumbnailUrl}
-                title={p.title}
-                href={p.href}
-                onclick={p.tvLink.onclick}
-              />
-              <div class="search-result-body">
-                <a
-                  class="result-title"
+      {#if r.catalog_entries.length > 0}
+        <section id="search-catalog" aria-labelledby="search-catalog-heading">
+          <h3 id="search-catalog-heading" tabindex="-1">
+            Catalog ({r.catalog_entries.length}{r.catalog_entries_has_more ? '+' : ''})
+          </h3>
+          <ul class="search-results-list">
+            {#each r.catalog_entries as entry (entry.id)}
+              {@const p = resolveCatalogEntryPresentation(entry, {
+                subscribedFeedIds,
+                readerItemIds: readerIds,
+                returnTo: router.fullPath,
+                titlePlain: data.title_plain,
+                titleHtml: data.title_html,
+                entryFeedTitles: data.entry_feed_titles,
+              })}
+              <li class="search-result-row">
+                <RowThumbnail
+                  src={p.thumbnailUrl}
+                  fallbackSrc={p.fallbackThumbnailUrl}
+                  title={p.title}
                   href={p.href}
                   onclick={p.tvLink.onclick}
-                >
-                  <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}<TvCastMark
-                      deviceName={p.tvLink.deviceName}
-                    />{/if}
+                />
+                <div class="search-result-body">
+                  <a class="result-title" href={p.href} onclick={p.tvLink.onclick}>
+                    <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}
+                      <TvCastMark deviceName={p.tvLink.deviceName} />
+                    {/if}
+                  </a>
+                  <span class="badge">{entryKindLabel(entry.kind)}</span>
+                  {#if
+                    entry.creators.length > 0 ||
+                    p.feedTitle ||
+                    entry.release_year ||
+                    p.tvLink.canCast
+                  }
+                    <div class="result-meta">
+                      <CreatorLinks creators={entry.creators} artistLinks={data.artist_links} />
+                      {#if p.feedTitle}
+                        {#if entry.creators.length > 0}·{/if}{p.feedTitle}
+                      {/if}
+                      {#if entry.release_year}
+                        {#if entry.creators.length > 0 || p.feedTitle}·{/if}{entry.release_year}
+                      {/if}
+                      {#if p.tvLink.canCast}
+                        {#if entry.creators.length > 0 || p.feedTitle || entry.release_year}·{/if}<a
+                          class="meta-details-link result-details-link"
+                          href={p.href}
+                          aria-label={`Details for ${p.title}`}
+                        >
+                          Details
+                        </a>
+                      {/if}
+                    </div>
+                  {/if}
+                </div>
+              </li>
+            {/each}
+          </ul>
+          {#if r.catalog_entries_has_more}
+            <p class="search-section-more">
+              <a href={`/lists?q=${encodeURIComponent(qParam)}`}>Search full catalog →</a>
+            </p>
+          {/if}
+        </section>
+      {/if}
+
+      {#if r.collections.length > 0}
+        <section id="search-lists" aria-labelledby="search-lists-heading">
+          <h3 id="search-lists-heading" tabindex="-1">
+            Lists ({r.collections.length}{r.collections_has_more ? '+' : ''})
+          </h3>
+          <ul class="search-results-list">
+            {#each r.collections as col (col.id)}
+              {@const colThumbs = data.collection_previews[col.id] ?? []}
+              <li class="search-result-list-row">
+                <a class="result-title" href={`/lists/${encodeURIComponent(col.slug ?? col.id)}`}>
+                  {col.title}
                 </a>
-                <span class="badge">{entryKindLabel(entry.kind)}</span>
-                {#if entry.creators.length > 0 || p.feedTitle || entry.release_year || p.tvLink.canCast}
-                  <div class="result-meta">
-                    <CreatorLinks creators={entry.creators} artistLinks={data.artist_links} />
-                    {#if p.feedTitle}
-                      {#if entry.creators.length > 0} · {/if}{p.feedTitle}
-                    {/if}
-                    {#if entry.release_year}
-                      {#if entry.creators.length > 0 || p.feedTitle} · {/if}{entry.release_year}
-                    {/if}
-                    {#if p.tvLink.canCast}
-                      {#if entry.creators.length > 0 || p.feedTitle || entry.release_year} · {/if}<a
-                        class="meta-details-link result-details-link"
-                        href={p.href}
-                        aria-label={`Details for ${p.title}`}
-                      >
-                        Details
-                      </a>
-                    {/if}
-                  </div>
+                <span class="list-count-badge">{col.member_count}</span>
+                {#if col.summary}
+                  <div class="result-meta">{col.summary}</div>
                 {/if}
-              </div>
-            </li>
-          {/each}
-        </ul>
-        {#if r.catalog_entries_has_more}
-          <p class="search-section-more">
-            <a href={`/lists?q=${encodeURIComponent(qParam)}`}>Search full catalog →</a>
-          </p>
-        {/if}
-      </section>
-    {/if}
+                <ListPreviewStrip thumbs={colThumbs} size="sm" />
+              </li>
+            {/each}
+          </ul>
+          {#if r.collections_has_more}
+            <p class="search-section-more">
+              Showing top {r.collections.length} lists · <a href="/lists">Browse all lists →</a>
+            </p>
+          {/if}
+        </section>
+      {/if}
 
-    {#if r.collections.length > 0}
-      <section id="search-lists" aria-labelledby="search-lists-heading">
-        <h3 id="search-lists-heading" tabindex="-1">
-          Lists ({r.collections.length}{r.collections_has_more ? '+' : ''})
-        </h3>
-        <ul class="search-results-list">
-          {#each r.collections as col (col.id)}
-            {@const colThumbs = data.collection_previews[col.id] ?? []}
-            <li class="search-result-list-row">
-              <a
-                class="result-title"
-                href={`/lists/${encodeURIComponent(col.slug ?? col.id)}`}
-              >
-                {col.title}
-              </a>
-              <span class="list-count-badge">{col.member_count}</span>
-              {#if col.summary}
-                <div class="result-meta">{col.summary}</div>
-              {/if}
-              <ListPreviewStrip thumbs={colThumbs} size="sm" />
-            </li>
-          {/each}
-        </ul>
-        {#if r.collections_has_more}
-          <p class="search-section-more">
-            Showing top {r.collections.length} lists · <a href="/lists">Browse all lists →</a>
-          </p>
-        {/if}
-      </section>
-    {/if}
-
-    {#if r.want_entries.length > 0}
-      <section id="search-queue" aria-labelledby="search-queue-heading">
-        <h3 id="search-queue-heading" tabindex="-1">
-          Queue ({r.want_entries.length}{r.want_entries_has_more ? '+' : ''})
-        </h3>
-        <ul class="search-results-list">
-          {#each r.want_entries as item (`${item.queue_id}-${item.entry.id}`)}
-            {@const p = resolveCatalogEntryPresentation(item.entry, {
-              subscribedFeedIds,
-              readerItemIds: readerIds,
-              returnTo: router.fullPath,
-              titlePlain: data.title_plain,
-              titleHtml: data.title_html,
-              entryFeedTitles: data.entry_feed_titles,
-            })}
-            <li class="search-result-row">
-              <RowThumbnail
-                src={p.thumbnailUrl}
-                fallbackSrc={p.fallbackThumbnailUrl}
-                title={p.title}
-                href={p.href}
-                onclick={p.tvLink.onclick}
-              />
-              <div class="search-result-body">
-                <a
-                  class="result-title"
+      {#if r.want_entries.length > 0}
+        <section id="search-queue" aria-labelledby="search-queue-heading">
+          <h3 id="search-queue-heading" tabindex="-1">
+            Queue ({r.want_entries.length}{r.want_entries_has_more ? '+' : ''})
+          </h3>
+          <ul class="search-results-list">
+            {#each r.want_entries as item (`${item.queue_id}-${item.entry.id}`)}
+              {@const p = resolveCatalogEntryPresentation(item.entry, {
+                subscribedFeedIds,
+                readerItemIds: readerIds,
+                returnTo: router.fullPath,
+                titlePlain: data.title_plain,
+                titleHtml: data.title_html,
+                entryFeedTitles: data.entry_feed_titles,
+              })}
+              <li class="search-result-row">
+                <RowThumbnail
+                  src={p.thumbnailUrl}
+                  fallbackSrc={p.fallbackThumbnailUrl}
+                  title={p.title}
                   href={p.href}
                   onclick={p.tvLink.onclick}
-                >
-                  <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}<TvCastMark
-                      deviceName={p.tvLink.deviceName}
-                    />{/if}
-                </a>
-                <span class="badge">{entryKindLabel(item.entry.kind)}</span>
-                {#if item.entry.creators.length > 0 || p.feedTitle || p.tvLink.canCast}
-                  <div class="result-meta">
-                    <CreatorLinks creators={item.entry.creators} artistLinks={data.artist_links} />
-                    {#if p.feedTitle}
-                      {#if item.entry.creators.length > 0} · {/if}{p.feedTitle}
+                />
+                <div class="search-result-body">
+                  <a class="result-title" href={p.href} onclick={p.tvLink.onclick}>
+                    <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}
+                      <TvCastMark deviceName={p.tvLink.deviceName} />
                     {/if}
-                    {#if p.tvLink.canCast}
-                      {#if item.entry.creators.length > 0 || p.feedTitle} · {/if}<a
-                        class="meta-details-link result-details-link"
-                        href={p.href}
-                        aria-label={`Details for ${p.title}`}
-                      >
-                        Details
-                      </a>
-                    {/if}
-                  </div>
-                {/if}
-              </div>
-            </li>
-          {/each}
-        </ul>
-        {#if r.want_entries_has_more}
-          <p class="search-section-more">
-            <a href={`/queue?q=${encodeURIComponent(qParam)}`}>View all queue matches →</a>
-          </p>
-        {/if}
-      </section>
-    {/if}
+                  </a>
+                  <span class="badge">{entryKindLabel(item.entry.kind)}</span>
+                  {#if item.entry.creators.length > 0 || p.feedTitle || p.tvLink.canCast}
+                    <div class="result-meta">
+                      <CreatorLinks
+                        creators={item.entry.creators}
+                        artistLinks={data.artist_links}
+                      />
+                      {#if p.feedTitle}
+                        {#if item.entry.creators.length > 0}·{/if}{p.feedTitle}
+                      {/if}
+                      {#if p.tvLink.canCast}
+                        {#if item.entry.creators.length > 0 || p.feedTitle}·{/if}<a
+                          class="meta-details-link result-details-link"
+                          href={p.href}
+                          aria-label={`Details for ${p.title}`}
+                        >
+                          Details
+                        </a>
+                      {/if}
+                    </div>
+                  {/if}
+                </div>
+              </li>
+            {/each}
+          </ul>
+          {#if r.want_entries_has_more}
+            <p class="search-section-more">
+              <a href={`/queue?q=${encodeURIComponent(qParam)}`}>View all queue matches →</a>
+            </p>
+          {/if}
+        </section>
+      {/if}
 
-    {#if r.inbox_items.length > 0}
-      <section id="search-inbox" aria-labelledby="search-inbox-heading">
-        <h3 id="search-inbox-heading" tabindex="-1">
-          Inbox ({r.inbox_items.length}{r.inbox_items_has_more ? '+' : ''})
-        </h3>
-        <ul class="search-results-list">
-          {#each r.inbox_items as item (item.id)}
-            {@const feedTitleText = item.feed_title?.trim() ?? ''}
-            {@const sourceLabel = feedTitleText || 'Saved'}
-            {@const readerHref = `/reader/${encodeURIComponent(item.id)}?return_to=${encodeURIComponent(router.fullPath)}`}
-            {@const baseThumb = resolvePreferredItemThumbnail(item, {
-              includePodcastFeedFallback: true,
-            })}
-            {@const da = dearrow.resolve({
-              url: item.url,
-              originalTitle: data.title_plain[item.id] ?? item.title,
-              originalThumbnailUrl: baseThumb,
-              titleHtml: data.title_html[item.id],
-            })}
-            {@const fallbackThumb =
-              da.fallbackThumbnailUrl ??
-              resolveSecondaryItemThumbnailFallback(item, da.thumbnailUrl, {
+      {#if r.inbox_items.length > 0}
+        <section id="search-inbox" aria-labelledby="search-inbox-heading">
+          <h3 id="search-inbox-heading" tabindex="-1">
+            Inbox ({r.inbox_items.length}{r.inbox_items_has_more ? '+' : ''})
+          </h3>
+          <ul class="search-results-list">
+            {#each r.inbox_items as item (item.id)}
+              {@const feedTitleText = item.feed_title?.trim() ?? ''}
+              {@const sourceLabel = feedTitleText || 'Saved'}
+              {@const readerHref = `/reader/${encodeURIComponent(item.id)}?return_to=${encodeURIComponent(router.fullPath)}`}
+              {@const baseThumb = resolvePreferredItemThumbnail(item, {
                 includePodcastFeedFallback: true,
               })}
-            {@const tvLink = smartTube.resolveLink({
-              url: item.url,
-              kind: item.entry_kind,
-              itemId: item.id,
-              title: data.title_plain[item.id] ?? item.title,
-              channel: feedTitleText || (item.author?.trim() || null),
-              readProgress: item.read_progress,
-              duration: item.duration,
-              preferServerResume: true,
-            })}
-            <li class="search-result-row">
-              <RowThumbnail
-                src={da.thumbnailUrl}
-                fallbackSrc={fallbackThumb}
-                title={da.title}
-                href={readerHref}
-                onclick={tvLink.onclick}
-              />
-              <div class="search-result-body">
-                <a
-                  class="result-title"
+              {@const da = dearrow.resolve({
+                url: item.url,
+                originalTitle: data.title_plain[item.id] ?? item.title,
+                originalThumbnailUrl: baseThumb,
+                titleHtml: data.title_html[item.id],
+              })}
+              {@const fallbackThumb =
+                da.fallbackThumbnailUrl ??
+                resolveSecondaryItemThumbnailFallback(item, da.thumbnailUrl, {
+                  includePodcastFeedFallback: true,
+                })}
+              {@const tvLink = smartTube.resolveLink({
+                url: item.url,
+                kind: item.entry_kind,
+                itemId: item.id,
+                title: data.title_plain[item.id] ?? item.title,
+                channel: feedTitleText || item.author?.trim() || null,
+                readProgress: item.read_progress,
+                duration: item.duration,
+                preferServerResume: true,
+              })}
+              <li class="search-result-row">
+                <RowThumbnail
+                  src={da.thumbnailUrl}
+                  fallbackSrc={fallbackThumb}
+                  title={da.title}
                   href={readerHref}
                   onclick={tvLink.onclick}
-                >
-                  <MathTitle html={da.titleHtml} text={da.title} />{#if tvLink.canCast}<TvCastMark
-                      deviceName={tvLink.deviceName}
-                    />{/if}
-                </a>
-                {#if item.is_finished}
-                  <span class="badge badge-finished">✓ Finished</span>
-                {:else if item.status === 'archived'}
-                  <span class="badge badge-dismissed">Dismissed</span>
-                {/if}
-                <div class="result-meta result-meta-feed">
-                  <span class="result-feed-source">
-                    <FeedFavicon
-                      title={sourceLabel}
-                      candidates={data.favicon_candidates[item.id] ?? []}
-                      size="sm"
-                    />
-                    <span>{sourceLabel}</span>
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>{formatShortDate(item.published_at ?? item.created_at)}</span>
-                  {#if tvLink.canCast}
-                    <span aria-hidden="true">·</span>
-                    <a
-                      class="meta-details-link result-details-link"
-                      href={readerHref}
-                      aria-label={`Details for ${da.title}`}
-                    >
-                      Details
-                    </a>
+                />
+                <div class="search-result-body">
+                  <a class="result-title" href={readerHref} onclick={tvLink.onclick}>
+                    <MathTitle html={da.titleHtml} text={da.title} />{#if tvLink.canCast}
+                      <TvCastMark deviceName={tvLink.deviceName} />
+                    {/if}
+                  </a>
+                  {#if item.is_finished}
+                    <span class="badge badge-finished">✓ Finished</span>
+                  {:else if item.status === 'archived'}
+                    <span class="badge badge-dismissed">Dismissed</span>
                   {/if}
+                  <div class="result-meta result-meta-feed">
+                    <span class="result-feed-source">
+                      <FeedFavicon
+                        title={sourceLabel}
+                        candidates={data.favicon_candidates[item.id] ?? []}
+                        size="sm"
+                      />
+                      <span>{sourceLabel}</span>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{formatShortDate(item.published_at ?? item.created_at)}</span>
+                    {#if tvLink.canCast}
+                      <span aria-hidden="true">·</span>
+                      <a
+                        class="meta-details-link result-details-link"
+                        href={readerHref}
+                        aria-label={`Details for ${da.title}`}
+                      >
+                        Details
+                      </a>
+                    {/if}
+                  </div>
                 </div>
-              </div>
-            </li>
-          {/each}
-        </ul>
-        {#if r.inbox_items_has_more}
-          <p class="search-section-more">
-            <a href={`/?status=all&q=${encodeURIComponent(qParam)}`}>View all inbox matches →</a>
-          </p>
-        {/if}
-      </section>
-    {/if}
+              </li>
+            {/each}
+          </ul>
+          {#if r.inbox_items_has_more}
+            <p class="search-section-more">
+              <a href={`/?status=all&q=${encodeURIComponent(qParam)}`}>View all inbox matches →</a>
+            </p>
+          {/if}
+        </section>
+      {/if}
 
-    {#if r.diary_logs.length > 0}
-      <section id="search-diary" aria-labelledby="search-diary-heading">
-        <h3 id="search-diary-heading" tabindex="-1">
-          Diary ({r.diary_logs.length}{r.diary_logs_has_more ? '+' : ''})
-        </h3>
-        <ul class="search-results-list">
-          {#each r.diary_logs as log (log.id)}
-            {@const p = resolveCatalogEntryPresentation(log.entry, {
-              subscribedFeedIds,
-              readerItemIds: readerIds,
-              returnTo: router.fullPath,
-              exactEdition: true,
-              titlePlain: data.title_plain,
-              titleHtml: data.title_html,
-              entryFeedTitles: data.entry_feed_titles,
-            })}
-            <li class="search-result-row">
-              <RowThumbnail
-                src={p.thumbnailUrl}
-                fallbackSrc={p.fallbackThumbnailUrl}
-                title={p.title}
-                href={p.href}
-                onclick={p.tvLink.onclick}
-              />
-              <div class="search-result-body">
-                <a
-                  class="result-title"
+      {#if r.diary_logs.length > 0}
+        <section id="search-diary" aria-labelledby="search-diary-heading">
+          <h3 id="search-diary-heading" tabindex="-1">
+            Diary ({r.diary_logs.length}{r.diary_logs_has_more ? '+' : ''})
+          </h3>
+          <ul class="search-results-list">
+            {#each r.diary_logs as log (log.id)}
+              {@const p = resolveCatalogEntryPresentation(log.entry, {
+                subscribedFeedIds,
+                readerItemIds: readerIds,
+                returnTo: router.fullPath,
+                exactEdition: true,
+                titlePlain: data.title_plain,
+                titleHtml: data.title_html,
+                entryFeedTitles: data.entry_feed_titles,
+              })}
+              <li class="search-result-row">
+                <RowThumbnail
+                  src={p.thumbnailUrl}
+                  fallbackSrc={p.fallbackThumbnailUrl}
+                  title={p.title}
                   href={p.href}
                   onclick={p.tvLink.onclick}
-                >
-                  <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}<TvCastMark
-                      deviceName={p.tvLink.deviceName}
-                    />{/if}
-                </a>
-                <span class="badge {statusBadgeClass(log.status)}">{consumptionStatusLabel(log.status)}</span>
-                <div class="result-meta">
-                  {formatShortDate(log.ts)}
-                  {#if log.entry.creators.length > 0}
-                    · <CreatorLinks creators={log.entry.creators} artistLinks={data.artist_links} />
-                  {/if}
-                  {#if p.feedTitle}
-                    · {p.feedTitle}
-                  {/if}
-                  {#if log.notes}
-                    — {log.notes}
-                  {/if}
-                  {#if p.tvLink.canCast}
-                    · <a
-                      class="meta-details-link result-details-link"
-                      href={p.href}
-                      aria-label={`Details for ${p.title}`}
-                    >
-                      Details
-                    </a>
-                  {/if}
+                />
+                <div class="search-result-body">
+                  <a class="result-title" href={p.href} onclick={p.tvLink.onclick}>
+                    <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}
+                      <TvCastMark deviceName={p.tvLink.deviceName} />
+                    {/if}
+                  </a>
+                  <span class="badge {statusBadgeClass(log.status)}">
+                    {consumptionStatusLabel(log.status)}
+                  </span>
+                  <div class="result-meta">
+                    {formatShortDate(log.ts)}
+                    {#if log.entry.creators.length > 0}
+                      ·
+                      <CreatorLinks creators={log.entry.creators} artistLinks={data.artist_links} />
+                    {/if}
+                    {#if p.feedTitle}
+                      · {p.feedTitle}
+                    {/if}
+                    {#if log.notes}
+                      — {log.notes}
+                    {/if}
+                    {#if p.tvLink.canCast}
+                      ·
+                      <a
+                        class="meta-details-link result-details-link"
+                        href={p.href}
+                        aria-label={`Details for ${p.title}`}
+                      >
+                        Details
+                      </a>
+                    {/if}
+                  </div>
                 </div>
-              </div>
-            </li>
-          {/each}
-        </ul>
-        {#if r.diary_logs_has_more}
-          <p class="search-section-more">
-            Showing top {r.diary_logs.length} diary logs · <a href="/diary?status=all">Open diary →</a>
-          </p>
-        {/if}
-      </section>
-    {/if}
+              </li>
+            {/each}
+          </ul>
+          {#if r.diary_logs_has_more}
+            <p class="search-section-more">
+              Showing top {r.diary_logs.length} diary logs ·
+              <a href="/diary?status=all">Open diary →</a>
+            </p>
+          {/if}
+        </section>
+      {/if}
     </div>
   {/if}
 </section>

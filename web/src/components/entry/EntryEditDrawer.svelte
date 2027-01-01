@@ -105,7 +105,13 @@
     // If metadata refreshed in place while the drawer is still untouched, sync silently
     // so clean drawers don't flip dirty or overwrite freshly fetched fields on save.
     const currentlyDirty = untrack(() => dirty);
-    if (!currentlyDirty && isEntryEditDraftDirty(untrack(() => initialDraft), incoming)) {
+    if (
+      !currentlyDirty &&
+      isEntryEditDraftDirty(
+        untrack(() => initialDraft),
+        incoming,
+      )
+    ) {
       untrack(() => applyDraftSnapshot(incoming));
     }
   });
@@ -262,16 +268,8 @@
       <textarea id="edit-summary" bind:value={editSummary}></textarea>
     </div>
     <div class="flex-row">
-      <button type="submit" class="btn btn-primary btn-small" disabled={busy}>
-        Save Changes
-      </button>
-      <button
-        type="button"
-        class="btn btn-small btn-ghost"
-        onclick={onCancel}
-      >
-        Cancel
-      </button>
+      <button type="submit" class="btn btn-primary btn-small" disabled={busy}>Save Changes</button>
+      <button type="button" class="btn btn-small btn-ghost" onclick={onCancel}>Cancel</button>
     </div>
   </form>
 </section>

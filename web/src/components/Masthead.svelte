@@ -24,7 +24,9 @@
   let searchValue = $state('');
   let navEl = $state<HTMLElement | null>(null);
   let searchInputEl = $state<HTMLInputElement | null>(null);
-  let hideGlobalSearchKbd = $derived(router.route.name === 'rank' || pageSearch.hasActivePageSearch);
+  let hideGlobalSearchKbd = $derived(
+    router.route.name === 'rank' || pageSearch.hasActivePageSearch,
+  );
   let castActive = $derived(smartTube.isConnected || chromecast.isConnected);
   let castLabel = $derived.by(() => {
     const tvName = smartTube.activeDevice?.name ?? null;
@@ -160,9 +162,11 @@
         id="roche-dearrow-toggle"
         class="util-btn util-toggle-btn"
         class:is-toggle-active={dearrow.enabled}
-        title={dearrow.enabled
-          ? 'DeArrow for YouTube: On — click to disable crowdsourced titles & thumbnails'
-          : 'DeArrow for YouTube: Off — click to replace clickbait titles & thumbnails'}
+        title={
+          dearrow.enabled
+            ? 'DeArrow for YouTube: On — click to disable crowdsourced titles & thumbnails'
+            : 'DeArrow for YouTube: Off — click to replace clickbait titles & thumbnails'
+        }
         aria-label="DeArrow for YouTube"
         aria-pressed={dearrow.enabled}
         onclick={toggleDeArrow}
@@ -262,7 +266,10 @@
     border: 1px solid var(--rule);
     border-radius: 2px;
     color: var(--ink);
-    transition: width 150ms ease, border-color 120ms ease, background 120ms ease;
+    transition:
+      width 150ms ease,
+      border-color 120ms ease,
+      background 120ms ease;
   }
 
   .masthead-search input.masthead-search-input:focus {
@@ -288,7 +295,10 @@
     text-transform: uppercase;
     color: var(--ink-soft);
     cursor: pointer;
-    transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+    transition:
+      background 120ms ease,
+      border-color 120ms ease,
+      color 120ms ease;
   }
 
   .util-btn.masthead-search-toggle {
@@ -360,7 +370,11 @@
     font-size: 0.8rem;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    font-feature-settings: "kern" 1, "liga" 1, "lnum" 1, "tnum" 1;
+    font-feature-settings:
+      'kern' 1,
+      'liga' 1,
+      'lnum' 1,
+      'tnum' 1;
     font-variant-numeric: lining-nums tabular-nums;
     color: var(--ink-soft);
     display: flex;

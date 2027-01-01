@@ -15,10 +15,10 @@
   let tvLabel = $derived((deviceName ?? smartTube.activeDevice?.name)?.trim() || 'TV');
 </script>
 
-{#if variant === 'scrim'}<span class="scrim-tv-mark" aria-hidden="true"
-    ><Icons name="tv" size={13} /></span
-  >{:else}<span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span>{#if !decorative}<span
-      class="sr-only"
-    >
-      (casts to {tvLabel})</span
-    >{/if}{/if}
+{#if variant === 'scrim'}
+  <span class="scrim-tv-mark" aria-hidden="true"><Icons name="tv" size={13} /></span>
+{:else}
+  <span class="tv-cast-mark" aria-hidden="true"><Icons name="tv" /></span>{#if !decorative}
+    <span class="sr-only">(casts to {tvLabel})</span>
+  {/if}
+{/if}

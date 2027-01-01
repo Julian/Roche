@@ -14,25 +14,12 @@
   import { smartTube } from '../lib/cast/smarttube.svelte';
   import { toast } from '../lib/stores/toast.svelte';
   import { buildFeedAffinityMap } from '../lib/utils/feedAffinity';
-  import {
-    feedLabel,
-    formatDayGroupHeading,
-    safeHttpHref,
-  } from '../lib/utils/format';
+  import { feedLabel, formatDayGroupHeading, safeHttpHref } from '../lib/utils/format';
   import { compareTitlesIgnoringArticles } from '../lib/utils/sort';
-  import {
-    computeReloadWindowPerPage,
-    mergeAppendItems,
-  } from '../lib/utils/infiniteScroll';
+  import { computeReloadWindowPerPage, mergeAppendItems } from '../lib/utils/infiniteScroll';
   import { createInfinitePager } from '../lib/utils/infinitePager.svelte';
-  import {
-    computeBackfillUnreadDelta,
-    computeUnreadRemovalEffect,
-  } from '../lib/utils/inboxUnread';
-  import {
-    canOfferBatchDismiss,
-    isBatchDismissEligibleItem,
-  } from '../lib/utils/batchDismiss';
+  import { computeBackfillUnreadDelta, computeUnreadRemovalEffect } from '../lib/utils/inboxUnread';
+  import { canOfferBatchDismiss, isBatchDismissEligibleItem } from '../lib/utils/batchDismiss';
   import { HomeBatchDismissController } from '../lib/utils/homeBatchDismiss.svelte';
   import {
     dismissItem,
@@ -141,15 +128,13 @@
   let feedParam = $derived(router.route.query.get('feed') ?? '');
   let tagParam = $derived(router.route.query.get('tag') ?? '');
   let qParam = $derived(router.route.query.get('q') ?? '');
-  let currentFilterKey = $derived(
-    `${statusParam}|${kindParam}|${feedParam}|${tagParam}|${qParam}`,
-  );
+  let currentFilterKey = $derived(`${statusParam}|${kindParam}|${feedParam}|${tagParam}|${qParam}`);
 
   let activeFeed = $derived(feeds.find((f) => f.id === feedParam) ?? null);
   let isActiveFeedRefreshing = $derived(
     Boolean(
       activeFeed &&
-        (feedRefreshBusy || (refreshingFeedId === activeFeed.id && refresh.isRefreshing)),
+      (feedRefreshBusy || (refreshingFeedId === activeFeed.id && refresh.isRefreshing)),
     ),
   );
   let feedActionBusy = $derived(feedInboxBusy || isActiveFeedRefreshing || feedResumeBusy);
@@ -218,14 +203,10 @@
       ),
   );
 
-  let sortedTags = $derived(
-    tags.toSorted((a, b) => compareTitlesIgnoringArticles(a.name, b.name)),
-  );
+  let sortedTags = $derived(tags.toSorted((a, b) => compareTitlesIgnoringArticles(a.name, b.name)));
 
   let hasNarrowingFilters = $derived(Boolean(kindParam || tagParam || qParam));
-  let isDefaultView = $derived(
-    statusParam === 'new' && !feedParam && !hasNarrowingFilters,
-  );
+  let isDefaultView = $derived(statusParam === 'new' && !feedParam && !hasNarrowingFilters);
 
   let readerIds = $derived(new Set(homeData?.reader_item_ids ?? []));
   let subscribedFeedIds = $derived(new Set(homeData?.subscribed_feed_ids ?? []));
@@ -301,9 +282,7 @@
       : `${visibleStreamItems.length}${hasMore ? '+' : ''}`,
   );
 
-  let canAutoLoadMore = $derived(
-    pager.canAutoLoad({ hasMore, loading: streamLoading }),
-  );
+  let canAutoLoadMore = $derived(pager.canAutoLoad({ hasMore, loading: streamLoading }));
 
   let canAutoBackfill = $derived(
     shouldAutoBackfillYouTube({
@@ -349,27 +328,23 @@
   }
 
   async function loadHomeWidgets(): Promise<void> {
-    await widgetsFetch.run(
-      (signal) => endpoints.home.get(signal),
-      {
-        onSuccess: (payload) => {
-          homeData = payload;
-          totalUnread = payload.unread_total;
-          refresh.setUnread(payload.unread_total);
-        },
-        onFinally: () => {
-          widgetsLoaded = true;
-        },
+    await widgetsFetch.run((signal) => endpoints.home.get(signal), {
+      onSuccess: (payload) => {
+        homeData = payload;
+        totalUnread = payload.unread_total;
+        refresh.setUnread(payload.unread_total);
       },
-    );
+      onFinally: () => {
+        widgetsLoaded = true;
+      },
+    });
   }
 
   async function loadFeedsAndTags(opts: { force?: boolean } = {}): Promise<void> {
     const force = opts.force ?? true;
     const prefsSnap = feedPrefs.captureSyncSnapshot();
     await feedsTagsFetch.run(
-      (signal) =>
-        Promise.all([fetchFeedsList({ signal, force }), endpoints.tags.list(signal)]),
+      (signal) => Promise.all([fetchFeedsList({ signal, force }), endpoints.tags.list(signal)]),
       {
         onSuccess: ([feedsData, tagsData]) => {
           feeds = feedsData.feeds;
@@ -426,11 +401,13 @@
     };
   }
 
-  async function loadStream(options: {
-    preserveSelection?: boolean;
-    preserveLoadedWindow?: boolean;
-    clearOnError?: boolean;
-  } = {}): Promise<void> {
+  async function loadStream(
+    options: {
+      preserveSelection?: boolean;
+      preserveLoadedWindow?: boolean;
+      clearOnError?: boolean;
+    } = {},
+  ): Promise<void> {
     const {
       preserveSelection = false,
       preserveLoadedWindow = false,
@@ -841,7 +818,12 @@
             Number.isFinite(batchOldestMs) && (!Number.isFinite(tailMs) || batchOldestMs <= tailMs);
           let usedTailAppend = false;
           const refreshStreamAfterBackfill = async (): Promise<void> => {
-            if (canAppendAtTail && !streamLoading && !pager.loadingMore && items.length >= PER_PAGE) {
+            if (
+              canAppendAtTail &&
+              !streamLoading &&
+              !pager.loadingMore &&
+              items.length >= PER_PAGE
+            ) {
               const appendResult = await loadMoreStream({ manual: true });
               if (appendResult.completed && appendResult.freshCount > 0) {
                 usedTailAppend = true;
@@ -852,11 +834,7 @@
             // one page loaded, or when backfilled entries sort ahead of the current tail.
             await loadStream({ preserveSelection: true, preserveLoadedWindow: true });
           };
-          await Promise.all([
-            refreshStreamAfterBackfill(),
-            loadHomeWidgets(),
-            loadFeedsAndTags(),
-          ]);
+          await Promise.all([refreshStreamAfterBackfill(), loadHomeWidgets(), loadFeedsAndTags()]);
           if (streamFetch.destroyed || currentFilterKey !== filterKeyAtStart) return undefined;
           const visibleAdded = Math.max(0, visibleStreamItems.length - visibleBefore);
           if (options.silent && visibleAdded > 0 && !usedTailAppend) {
@@ -864,7 +842,12 @@
           }
           if (visibleAdded === 0 && !hasMore) {
             ytBackfill.markAutoPaused(feed.id);
-            if (!options.silent && response.inserted === 0 && (response.linked ?? 0) > 0 && statusParam === 'new') {
+            if (
+              !options.silent &&
+              response.inserted === 0 &&
+              (response.linked ?? 0) > 0 &&
+              statusParam === 'new'
+            ) {
               return {
                 toastMessage: formatBackfillToast(response, {
                   visibleAdded: 0,
@@ -887,9 +870,7 @@
     });
   }
 
-  function applyUnreadRemovalEffect(
-    item: Parameters<typeof computeUnreadRemovalEffect>[0],
-  ): void {
+  function applyUnreadRemovalEffect(item: Parameters<typeof computeUnreadRemovalEffect>[0]): void {
     const removalEffect = computeUnreadRemovalEffect(item);
     if (removalEffect.decrementGlobal) {
       totalUnread = Math.max(0, totalUnread - 1);
@@ -930,16 +911,11 @@
   }
 
   function handleStreamQueueChanged(id: string, inQueue: boolean): void {
-    items = items.map((item) =>
-      item.id === id ? { ...item, in_want_to_read: inQueue } : item,
-    );
+    items = items.map((item) => (item.id === id ? { ...item, in_want_to_read: inQueue } : item));
     void loadHomeWidgets();
   }
 
-  function handleStreamItemRemoved(
-    id: string,
-    action?: StreamTriageAction,
-  ): void {
+  function handleStreamItemRemoved(id: string, action?: StreamTriageAction): void {
     const removed = items.find((i) => i.id === id);
     const wasInProgress = Boolean(
       homeData?.in_progress.some((r) => r.source === 'item' && r.item.id === id),
@@ -1003,9 +979,7 @@
   function handleQueueItemCompleted(id: string): Promise<void> {
     const matchedStreamItem = items.find((i) => i.id === id);
     const isReaderItem = Boolean(matchedStreamItem || readerIds.has(id));
-    const hasFeedSource = Boolean(
-      matchedStreamItem?.feed_id || homeData?.entry_feed_titles?.[id],
-    );
+    const hasFeedSource = Boolean(matchedStreamItem?.feed_id || homeData?.entry_feed_titles?.[id]);
     if (homeData) {
       homeData = {
         ...homeData,
@@ -1034,9 +1008,7 @@
         queue_total: Math.max(0, homeData.queue_total - 1),
       };
     }
-    items = items.map((item) =>
-      item.id === id ? { ...item, in_want_to_read: false } : item,
-    );
+    items = items.map((item) => (item.id === id ? { ...item, in_want_to_read: false } : item));
     return loadHomeWidgets();
   }
 </script>
@@ -1093,7 +1065,9 @@
               titlePlain={homeData.title_plain[row.item.id]}
               faviconCandidates={homeData.favicon_candidates[row.item.id] ?? []}
               foundInLinks={homeData.found_in_by_entry_id?.[row.item.id] ?? []}
-              feedThumbnailUrl={row.item.feed_id ? (feedThumbnailById[row.item.feed_id] ?? null) : null}
+              feedThumbnailUrl={
+                row.item.feed_id ? (feedThumbnailById[row.item.feed_id] ?? null) : null
+              }
               feedType={row.item.feed_id ? (feedTypeById[row.item.feed_id] ?? null) : null}
               {tagIdByLowerName}
               returnTo={router.fullPath}
@@ -1137,7 +1111,11 @@
               target="_blank"
               rel="noopener noreferrer"
             >
-              {viewTitle}<span class="stream-heading-ext-mark" aria-hidden="true">↗</span><span class="sr-only"> ({activeFeedExternalLink.srAction} in new tab)</span>
+              {viewTitle}<span class="stream-heading-ext-mark" aria-hidden="true">↗</span><span
+                class="sr-only"
+              >
+                ({activeFeedExternalLink.srAction} in new tab)
+              </span>
             </a>
           {:else}
             {viewTitle}
@@ -1219,7 +1197,8 @@
             resetKey={currentFilterKey}
             busy={batchDismiss.busy}
             onDismissShown={(triggerEl) =>
-              void batchDismiss.run({ kind: 'shown', itemIds: [...shownNewIds] }, triggerEl)}
+              void batchDismiss.run({ kind: 'shown', itemIds: [...shownNewIds] }, triggerEl)
+            }
             onDismissOlderThan={(days, triggerEl) =>
               void batchDismiss.run(
                 feedParam
@@ -1231,7 +1210,8 @@
                     }
                   : { kind: 'inbox', olderThanDays: days },
                 triggerEl,
-              )}
+              )
+            }
             onDismissAll={(triggerEl) =>
               void batchDismiss.run(
                 feedParam
@@ -1243,7 +1223,8 @@
                     }
                   : { kind: 'inbox', olderThanDays: null },
                 triggerEl,
-              )}
+              )
+            }
           />
         {/if}
       </div>
@@ -1253,29 +1234,36 @@
       <div class="pill-bar active-filters" aria-label="Active filters">
         {#if activeFeed}
           <a class="pill is-active" href={buildHomeHref({ feed: null })}>
-            Feed: {displayFeedLabel(activeFeed)} <span aria-hidden="true">×</span><span class="sr-only"> (remove filter)</span>
+            Feed: {displayFeedLabel(activeFeed)} <span aria-hidden="true">×</span><span
+              class="sr-only"
+            >
+              (remove filter)
+            </span>
           </a>
         {/if}
         {#if kindParam}
           {@const kindLabel = formatOptionLabel(kindParam)}
           <a class="pill is-active" href={buildHomeHref({ kind: null })}>
-            Format: {kindLabel} <span aria-hidden="true">×</span><span class="sr-only"> (remove filter)</span>
+            Format: {kindLabel} <span aria-hidden="true">×</span><span class="sr-only">
+              (remove filter)
+            </span>
           </a>
         {/if}
         {#if activeTag}
           <a class="pill is-active" href={buildHomeHref({ tag: null })}>
-            Tag: #{activeTag.name} <span aria-hidden="true">×</span><span class="sr-only"> (remove filter)</span>
+            Tag: #{activeTag.name} <span aria-hidden="true">×</span><span class="sr-only">
+              (remove filter)
+            </span>
           </a>
         {/if}
         {#if qParam}
           <a class="pill is-active" href={buildHomeHref({ q: null })}>
-            Query: “{qParam}” <span aria-hidden="true">×</span><span class="sr-only"> (remove filter)</span>
+            Query: “{qParam}” <span aria-hidden="true">×</span><span class="sr-only">
+              (remove filter)
+            </span>
           </a>
         {/if}
-        <a
-          class="link-btn"
-          href={buildHomeHref({ kind: null, feed: null, tag: null, q: null })}
-        >
+        <a class="link-btn" href={buildHomeHref({ kind: null, feed: null, tag: null, q: null })}>
           Clear filters
         </a>
       </div>
@@ -1388,7 +1376,10 @@
                 titlePlain={streamTitlePlain[item.id]}
                 faviconCandidates={streamFaviconCandidates[item.id] ?? []}
                 feedThumbnailUrl={item.feed_id ? (feedThumbnailById[item.feed_id] ?? null) : null}
-                feedType={activeFeed?.feed_type ?? (item.feed_id ? (feedTypeById[item.feed_id] ?? null) : null)}
+                feedType={
+                  activeFeed?.feed_type ??
+                  (item.feed_id ? (feedTypeById[item.feed_id] ?? null) : null)
+                }
                 feedAffinity={item.feed_id ? (feedAffinityById[item.feed_id] ?? null) : null}
                 returnTo={router.fullPath}
                 selected={visibleStreamItems[selectedIdx]?.id === item.id}
@@ -1450,7 +1441,14 @@
       <p class="sr-only" role="status" aria-live="polite">{backfillAnnouncement}</p>
     </div>
 
-    {#if activeFeed?.feed_type === 'youtube' && !waitingInitialPaint && !hasMore && !hasNarrowingFilters && (statusParam === 'new' || statusParam === 'all') && (!streamLoading || activeBackfillBusy)}
+    {#if
+      activeFeed?.feed_type === 'youtube' &&
+      !waitingInitialPaint &&
+      !hasMore &&
+      !hasNarrowingFilters &&
+      (statusParam === 'new' || statusParam === 'all') &&
+      (!streamLoading || activeBackfillBusy)
+    }
       {@const youtubeFeed = activeFeed}
       <HomeBackfillFooter
         feedId={youtubeFeed.id}

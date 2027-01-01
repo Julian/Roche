@@ -213,8 +213,7 @@ function toLookupFromSave(
   prev: ItemLookupResponse | null,
 ): ItemLookupResponse {
   const existingFoundIn = saved.metadata?.found_in ?? prev?.found_in ?? [];
-  const nextFoundIn =
-    existingFoundIn.length > 0 ? existingFoundIn : origin ? [origin] : [];
+  const nextFoundIn = existingFoundIn.length > 0 ? existingFoundIn : origin ? [origin] : [];
   return {
     found: true,
     queueable: true,
@@ -946,10 +945,7 @@ export class ReaderLinksController {
   async castCurrentLinkToTv(): Promise<boolean> {
     const videoId = this.youtubeVideoId;
     if (!videoId || !smartTube.activeDevice) return false;
-    const title =
-      this.lookup?.title?.trim() ||
-      this.activeAnchorText.trim() ||
-      'YouTube Video';
+    const title = this.lookup?.title?.trim() || this.activeAnchorText.trim() || 'YouTube Video';
     const itemId = this.lookup?.found ? (this.lookup.entry_id ?? null) : null;
     const channel = this.lookup?.found ? (this.lookup.feed_title ?? null) : null;
     this.#options.onBeforeCast?.();

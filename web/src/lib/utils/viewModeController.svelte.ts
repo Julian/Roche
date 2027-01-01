@@ -108,9 +108,7 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
 
     #rootFontSizePx(): number {
       if (typeof window === 'undefined' || typeof document === 'undefined') return 17;
-      const parsed = Number.parseFloat(
-        window.getComputedStyle(document.documentElement).fontSize,
-      );
+      const parsed = Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize);
       return Number.isFinite(parsed) && parsed > 0 ? parsed : 17;
     }
 
@@ -128,11 +126,7 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
       return `${scopeKey}:${showLabels ? 1 : 0}:${aspect}`;
     }
 
-    #autoColumns(
-      scopeKey: string | null,
-      config: ViewModeConfig,
-      aspect: ArtworkAspect,
-    ): number {
+    #autoColumns(scopeKey: string | null, config: ViewModeConfig, aspect: ArtworkAspect): number {
       if (scopeKey && config.columns === null) {
         const observed =
           this.#observedAutoColumns[this.#autoColumnsKey(scopeKey, config.showLabels, aspect)];
@@ -171,11 +165,7 @@ export function createScopedViewMode(opts: ScopedViewModeOptions = {}) {
       );
     }
 
-    #tileDensity(
-      scopeKey: string | null,
-      columns: number,
-      showLabels: boolean,
-    ): WebTileDensity {
+    #tileDensity(scopeKey: string | null, columns: number, showLabels: boolean): WebTileDensity {
       const width = this.#containerWidthFor(scopeKey) ?? this.#viewportWidth();
       return resolveWebTileDensity(width, columns, showLabels);
     }

@@ -3,10 +3,7 @@ import { api, ApiError } from '../api/client';
 import type { SyncStatus } from '../api/types';
 import { refresh } from './refresh.svelte';
 
-function makeSyncStatus(
-  unreadCount: number,
-  overrides: Partial<SyncStatus> = {},
-): SyncStatus {
+function makeSyncStatus(unreadCount: number, overrides: Partial<SyncStatus> = {}): SyncStatus {
   return {
     status: 'ok',
     unread_items_count: unreadCount,

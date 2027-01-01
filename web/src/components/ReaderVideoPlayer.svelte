@@ -98,7 +98,8 @@
       onSeeked: (t) => {
         currentTime = t;
       },
-      canUndo: () => Boolean(videoEl && !destroyed && itemId === snapItemId && resetKey === snapResetKey),
+      canUndo: () =>
+        Boolean(videoEl && !destroyed && itemId === snapItemId && resetKey === snapResetKey),
       getSkipEndingSecs: () => (isVideoPodcast ? skipEndingSecs : 0),
     });
   }
@@ -284,7 +285,7 @@
         target="_blank"
         rel="noopener noreferrer"
       >
-        Open video stream ↗<span class="sr-only"> (opens in new tab)</span>
+        Open video stream ↗<span class="sr-only">(opens in new tab)</span>
       </a>
     </div>
   {:else}

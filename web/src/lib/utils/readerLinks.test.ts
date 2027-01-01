@@ -192,19 +192,24 @@ function makeLookup(overrides: Partial<ItemLookupResponse> = {}): ItemLookupResp
   };
 }
 
-function setupHarness(opts: {
-  origin?: ReaderLinksOrigin;
-  lookupImpl?: ReaderLinksApi['lookup'];
-  saveImpl?: ReaderLinksApi['save'];
-  attachImpl?: ReaderLinksApi['attachFoundIn'];
-  undoQueueImpl?: NonNullable<ReaderLinksApi['undoQueue']>;
-  addToQueueImpl?: NonNullable<ReaderLinksApi['addToQueue']>;
-  removeFromQueueImpl?: NonNullable<ReaderLinksApi['removeFromQueue']>;
-  copyText?: (text: string) => Promise<void>;
-  getActiveElement?: () => Element | null;
-  getNextFocusableAfter?: (anchor: HTMLElement, popoverEl: HTMLElement | null) => HTMLElement | null;
-  onBeforeCast?: () => void;
-} = {}) {
+function setupHarness(
+  opts: {
+    origin?: ReaderLinksOrigin;
+    lookupImpl?: ReaderLinksApi['lookup'];
+    saveImpl?: ReaderLinksApi['save'];
+    attachImpl?: ReaderLinksApi['attachFoundIn'];
+    undoQueueImpl?: NonNullable<ReaderLinksApi['undoQueue']>;
+    addToQueueImpl?: NonNullable<ReaderLinksApi['addToQueue']>;
+    removeFromQueueImpl?: NonNullable<ReaderLinksApi['removeFromQueue']>;
+    copyText?: (text: string) => Promise<void>;
+    getActiveElement?: () => Element | null;
+    getNextFocusableAfter?: (
+      anchor: HTMLElement,
+      popoverEl: HTMLElement | null,
+    ) => HTMLElement | null;
+    onBeforeCast?: () => void;
+  } = {},
+) {
   const defaultOrigin: FoundInSource = {
     entry_id: 'article-cur',
     title: 'Current Article',
@@ -700,7 +705,9 @@ describe('ReaderLinksController', () => {
       metaKey: false,
       shiftKey: false,
     });
-    await vi.waitFor(() => expect(h.notifyToast).toHaveBeenCalledWith('Already in Queue', undefined));
+    await vi.waitFor(() =>
+      expect(h.notifyToast).toHaveBeenCalledWith('Already in Queue', undefined),
+    );
     expect(h.attachFoundIn).toHaveBeenCalledTimes(2);
 
     // 5. Uncached non-queueable URL -> prevents default, does not call save, shows error toast
@@ -852,7 +859,10 @@ describe('ReaderLinksController', () => {
     prose3.dispatch('focusin', { target: anchor3 });
     await vi.waitFor(() => expect(h3.ctrl.lookupLoading).toBe(false));
     expect(await h3.ctrl.queueCurrentLink()).toBe(true);
-    expect(h3.addToQueue).toHaveBeenCalledWith('existing-77', expect.objectContaining({ url: existingNoOriginUrl }));
+    expect(h3.addToQueue).toHaveBeenCalledWith(
+      'existing-77',
+      expect.objectContaining({ url: existingNoOriginUrl }),
+    );
     expect(h3.save).not.toHaveBeenCalled();
     expect(h3.ctrl.lookup?.in_queue).toBe(true);
     unbind3?.();
@@ -938,7 +948,10 @@ describe('ReaderLinksController', () => {
 
     // Remove from Queue flips state & cache to in_queue: false and offers Undo
     expect(await h.ctrl.removeCurrentLinkFromQueue()).toBe(true);
-    expect(h.removeFromQueue).toHaveBeenCalledWith('rem-1', expect.objectContaining({ url: queuedUrl }));
+    expect(h.removeFromQueue).toHaveBeenCalledWith(
+      'rem-1',
+      expect.objectContaining({ url: queuedUrl }),
+    );
     expect(h.ctrl.lookup?.in_queue).toBe(false);
     expect(h.ctrl.peekCache(queuedUrl)?.in_queue).toBe(false);
     expect(h.onMutated).toHaveBeenCalledTimes(1);
@@ -1228,9 +1241,7 @@ describe('ReaderLinksController', () => {
     h.ctrl.handlePopoverFocusOut({ relatedTarget: null } as unknown as FocusEvent);
     expect(h.ctrl.activeMode).toBe('popover');
 
-    resolveSave(
-      makeSaveResponse({ id: 'saved-stay-open', url: 'https://example.org/stay-open' }),
-    );
+    resolveSave(makeSaveResponse({ id: 'saved-stay-open', url: 'https://example.org/stay-open' }));
     await savePromise;
     expect(h.ctrl.activeMode).toBe('popover');
     expect(h.ctrl.libraryState).toBe('in_queue');

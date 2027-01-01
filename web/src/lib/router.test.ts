@@ -83,7 +83,9 @@ describe('router matching & activeNavForRoute', () => {
   it('highlights queue nav for /rank/queue with or without ?want=true and lists nav for ranked lists', () => {
     expect(activeNavForRoute(resolveRoute('/rank/queue', ''))).toBe('queue');
     expect(activeNavForRoute(resolveRoute('/rank/QUEUE', ''))).toBe('queue');
-    expect(activeNavForRoute(resolveRoute(`/rank/${WANT_TO_READ_COLLECTION_ID}`, ''))).toBe('queue');
+    expect(activeNavForRoute(resolveRoute(`/rank/${WANT_TO_READ_COLLECTION_ID}`, ''))).toBe(
+      'queue',
+    );
     expect(activeNavForRoute(resolveRoute('/rank/queue', '?want=true&kind=movie'))).toBe('queue');
     expect(activeNavForRoute(resolveRoute('/rank/want:read', ''))).toBe('queue');
     expect(activeNavForRoute(resolveRoute('/rank/WANT:READ', ''))).toBe('queue');
@@ -312,9 +314,7 @@ describe('restoreScrollPosition', () => {
     let layoutDisconnected = false;
     const scrollTo = vi.fn<(top: number) => void>();
     const observeUserInterrupt = vi.fn(() => () => {});
-    const setTimeoutFn = vi.fn(
-      () => 1 as unknown as ReturnType<typeof setTimeout>,
-    );
+    const setTimeoutFn = vi.fn(() => 1 as unknown as ReturnType<typeof setTimeout>);
     const frames: Array<() => void> = [];
 
     restoreScrollPosition(900, {

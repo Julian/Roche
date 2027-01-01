@@ -481,7 +481,9 @@ class AudioPlayerStore {
       void audioQueue.moveToEnd(currentId, { silent: true });
     }
     this.playItem(nextItem);
-    toast.show(`Up next: ${clampExcerpt(audioQueue.titlePlain[nextItem.id] ?? nextItem.title, 56)}`);
+    toast.show(
+      `Up next: ${clampExcerpt(audioQueue.titlePlain[nextItem.id] ?? nextItem.title, 56)}`,
+    );
     return true;
   }
 
@@ -660,7 +662,9 @@ class AudioPlayerStore {
     if (action.kind === 'seek') {
       this.#audioEl.currentTime = action.targetSec;
       this.track.currentTime = action.targetSec;
-      if (isInsideSkipEndingZone(action.targetSec, this.#audioEl.duration, this.activeSkipEndingSecs)) {
+      if (
+        isInsideSkipEndingZone(action.targetSec, this.#audioEl.duration, this.activeSkipEndingSecs)
+      ) {
         this.#seek.bypassSkipEnding();
       }
     } else if (action.kind === 'intro') {

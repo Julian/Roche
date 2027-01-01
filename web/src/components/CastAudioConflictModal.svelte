@@ -13,9 +13,7 @@
   );
 
   let statusLabel = $derived(
-    remote?.playerState === 'PAUSED' || remote?.isPaused
-      ? 'Paused on device'
-      : 'Playing on device',
+    remote?.playerState === 'PAUSED' || remote?.isPaused ? 'Paused on device' : 'Playing on device',
   );
 
   let busy = $state(false);
@@ -94,15 +92,8 @@
 
     <div class="conflict-actions">
       <div class="conflict-actions-safe">
-        <button
-          type="button"
-          class="btn btn-primary"
-          disabled={busy}
-          onclick={handlePlayLocally}
-        >
-          {conflict.reason === 'play'
-            ? 'Play in browser'
-            : 'Disconnect & keep playing locally'}
+        <button type="button" class="btn btn-primary" disabled={busy} onclick={handlePlayLocally}>
+          {conflict.reason === 'play' ? 'Play in browser' : 'Disconnect & keep playing locally'}
         </button>
         <button
           type="button"

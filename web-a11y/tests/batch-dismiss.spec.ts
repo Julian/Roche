@@ -186,20 +186,20 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
 
     await gotoAndAssertOk(page, baseUrl, '/', '/');
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'Old Eligible Essay A' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'Old Eligible Essay A' }),
     ).toBeVisible();
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'Recent Eligible Essay C' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'Recent Eligible Essay C' }),
     ).toBeVisible();
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'Queued Podcast Episode' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'Queued Podcast Episode' }),
     ).toBeVisible();
 
     // 1. No bare inline "Dismiss All New" button in toolbar; overflow menu replaces it
     await expect(
       page.locator('.inbox-toolbar-actions > button', {
         hasText: /Dismiss (All|Feed|Shown) New/i,
-      })
+      }),
     ).toHaveCount(0);
 
     const overflowTrigger = page.locator('button[aria-label="More inbox actions"]');
@@ -228,7 +228,7 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
     // 3. Dry-run with 0 matches ("older than 30 days") shows informative toast & skips modal
     const [dry30Resp] = await Promise.all([
       page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch')
+        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch'),
       ),
       overflowPanel.locator('button', { hasText: 'Dismiss older than 30 days…' }).click(),
     ]);
@@ -241,7 +241,7 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
     const confirmDialog = page.locator('#roche-confirm-dialog');
     await expect(confirmDialog).not.toBeVisible();
     await expect(page.locator('#roche-toast-region')).toContainText(
-      'No new items older than 30 days'
+      'No new items older than 30 days',
     );
     await page.locator('#roche-toast-region .roche-toast-close').first().click();
 
@@ -250,7 +250,7 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
     await expect(overflowPanel).toBeVisible();
     const [dry7Resp] = await Promise.all([
       page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch')
+        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch'),
       ),
       overflowPanel.locator('button', { hasText: 'Dismiss older than 7 days…' }).click(),
     ]);
@@ -283,7 +283,7 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
     await expect(confirmDialog).not.toBeVisible();
     await expect(overflowTrigger).toBeFocused();
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'Old Eligible Essay A' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'Old Eligible Essay A' }),
     ).toBeVisible();
 
     // 5. Verify confirm modal contrast in dark mode, then confirm pinned commit & verify protection
@@ -293,7 +293,7 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
       await assertAccessible(page, '/ (inbox overflow menu open dark)');
       await Promise.all([
         page.waitForResponse(
-          (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch')
+          (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch'),
         ),
         overflowPanel.locator('button', { hasText: 'Dismiss older than 7 days…' }).click(),
       ]);
@@ -303,7 +303,7 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
 
       const [commit7Resp] = await Promise.all([
         page.waitForResponse(
-          (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch')
+          (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch'),
         ),
         confirmBtn.click(),
       ]);
@@ -321,18 +321,20 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
 
       // Eligible old essays are dismissed; recent, in-progress, and Up Next episode stay intact
       await expect(
-        page.locator('.home-stream-list .inbox-row', { hasText: 'Old Eligible Essay A' })
+        page.locator('.home-stream-list .inbox-row', { hasText: 'Old Eligible Essay A' }),
       ).toHaveCount(0);
       await expect(
-        page.locator('.home-stream-list .inbox-row', { hasText: 'Old Eligible Essay B' })
+        page.locator('.home-stream-list .inbox-row', { hasText: 'Old Eligible Essay B' }),
       ).toHaveCount(0);
       await expect(
-        page.locator('.home-stream-list .inbox-row', { hasText: 'Recent Eligible Essay C' })
+        page.locator('.home-stream-list .inbox-row', { hasText: 'Recent Eligible Essay C' }),
       ).toBeVisible();
       await expect(
-        page.locator('.home-stream-list .inbox-row', { hasText: 'Queued Podcast Episode' })
+        page.locator('.home-stream-list .inbox-row', { hasText: 'Queued Podcast Episode' }),
       ).toBeVisible();
-      await expect(page.locator('.inbox-row', { hasText: 'Old In-Progress Monograph' })).toBeVisible();
+      await expect(
+        page.locator('.inbox-row', { hasText: 'Old In-Progress Monograph' }),
+      ).toBeVisible();
 
       const toastRegion = page.locator('#roche-toast-region');
       const undoBtn = toastRegion.locator('.roche-toast-undo').last();
@@ -343,17 +345,17 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
       // 6. Clicking Undo calls restore-batch and restores both dismissed essays back into Inbox
       const [restoreResp] = await Promise.all([
         page.waitForResponse(
-          (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/restore-batch')
+          (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/restore-batch'),
         ),
         undoBtn.click(),
       ]);
       expect(restoreResp.status()).toBe(200);
       await expect(toastRegion).toContainText('Restored 2 items');
       await expect(
-        page.locator('.home-stream-list .inbox-row', { hasText: 'Old Eligible Essay A' })
+        page.locator('.home-stream-list .inbox-row', { hasText: 'Old Eligible Essay A' }),
       ).toBeVisible();
       await expect(
-        page.locator('.home-stream-list .inbox-row', { hasText: 'Old Eligible Essay B' })
+        page.locator('.home-stream-list .inbox-row', { hasText: 'Old Eligible Essay B' }),
       ).toBeVisible();
     });
   });
@@ -457,7 +459,7 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
 
     const narrowInboxRes = await fetch(
       `${baseUrl}/api/v1/items/inbox?search=NarrowTarget&per_page=50`,
-      { headers: { Authorization: `Bearer ${token}` } }
+      { headers: { Authorization: `Bearer ${token}` } },
     );
     expect(narrowInboxRes.status).toBe(200);
     const narrowInbox = (await narrowInboxRes.json()) as {
@@ -472,13 +474,13 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
 
     await gotoAndAssertOk(page, baseUrl, '/?q=NarrowTarget', '/');
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'NarrowTarget Dispatch Alpha' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'NarrowTarget Dispatch Alpha' }),
     ).toBeVisible();
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'NarrowTarget Dispatch Beta' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'NarrowTarget Dispatch Beta' }),
     ).toBeVisible();
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'NarrowTarget In-Progress Gamma' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'NarrowTarget In-Progress Gamma' }),
     ).toBeVisible();
 
     const overflowTrigger = page.locator('button[aria-label="More inbox actions"]');
@@ -492,7 +494,7 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
 
     const [dryShownResp] = await Promise.all([
       page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch')
+        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch'),
       ),
       overflowPanel.locator('button', { hasText: 'Dismiss shown new (2)…' }).click(),
     ]);
@@ -504,44 +506,42 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
     };
     expect(dryShownPayload.all_unread).toBe(false);
     expect(dryShownPayload.dry_run).toBe(true);
-    expect(dryShownPayload.item_ids.toSorted()).toEqual(
-      [alphaItem!.id, betaItem!.id].toSorted()
-    );
+    expect(dryShownPayload.item_ids.toSorted()).toEqual([alphaItem!.id, betaItem!.id].toSorted());
 
     const confirmDialog = page.locator('#roche-confirm-dialog');
     await expect(confirmDialog).toBeVisible();
     await expect(confirmDialog).toContainText('Dismiss 2 shown new items?');
     await Promise.all([
       page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch')
+        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch'),
       ),
       confirmDialog.locator('button.btn-danger', { hasText: 'Dismiss 2 Items' }).click(),
     ]);
 
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'NarrowTarget Dispatch Alpha' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'NarrowTarget Dispatch Alpha' }),
     ).toHaveCount(0);
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'NarrowTarget Dispatch Beta' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'NarrowTarget Dispatch Beta' }),
     ).toHaveCount(0);
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'NarrowTarget In-Progress Gamma' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'NarrowTarget In-Progress Gamma' }),
     ).toBeVisible();
 
     const toastRegion = page.locator('#roche-toast-region');
     await expect(toastRegion).toContainText('Dismissed 2 items');
     await Promise.all([
       page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/restore-batch')
+        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/restore-batch'),
       ),
       toastRegion.locator('.roche-toast-undo').last().click(),
     ]);
     await expect(toastRegion).toContainText('Restored 2 items');
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'NarrowTarget Dispatch Alpha' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'NarrowTarget Dispatch Alpha' }),
     ).toBeVisible();
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'NarrowTarget Dispatch Beta' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'NarrowTarget Dispatch Beta' }),
     ).toBeVisible();
   });
 
@@ -627,10 +627,10 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
 
     await gotoAndAssertOk(page, baseUrl, '/', '/');
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'Cross-Route Essay One' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'Cross-Route Essay One' }),
     ).toBeVisible();
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'Cross-Route Essay Two' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'Cross-Route Essay Two' }),
     ).toBeVisible();
 
     const overflowTrigger = page.locator('button[aria-label="More inbox actions"]');
@@ -638,7 +638,7 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
     await overflowTrigger.click();
     const [dryAllResp] = await Promise.all([
       page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch')
+        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch'),
       ),
       overflowPanel.locator('button', { hasText: 'Dismiss all new in Inbox…' }).click(),
     ]);
@@ -650,16 +650,16 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
     await expect(confirmDialog).toBeVisible();
     await Promise.all([
       page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch')
+        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch'),
       ),
       confirmDialog.locator('button.btn-danger').click(),
     ]);
 
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'Cross-Route Essay One' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'Cross-Route Essay One' }),
     ).toHaveCount(0);
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'Cross-Route Essay Two' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'Cross-Route Essay Two' }),
     ).toHaveCount(0);
 
     const toastRegion = page.locator('#roche-toast-region');
@@ -676,30 +676,30 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
     await expect(page).toHaveURL(/\/$/);
     await expect(page.locator('.home-stream-title-group h2')).toHaveText('Inbox');
     await expect(
-      page.locator('.inbox-row', { hasText: 'Cross-Route In-Progress Three' })
+      page.locator('.inbox-row', { hasText: 'Cross-Route In-Progress Three' }),
     ).toBeVisible();
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'Cross-Route Essay One' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'Cross-Route Essay One' }),
     ).toHaveCount(0);
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'Cross-Route Essay Two' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'Cross-Route Essay Two' }),
     ).toHaveCount(0);
 
     // Clicking Undo on the persisted toast from the prior HomePage instance invalidates data
     // and immediately repopulates the newly mounted Inbox without manual reload
     const [restoreResp] = await Promise.all([
       page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/restore-batch')
+        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/restore-batch'),
       ),
       undoBtn.click(),
     ]);
     expect(restoreResp.status()).toBe(200);
     await expect(toastRegion).toContainText(`Restored ${dryAllBody.archived_count} items`);
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'Cross-Route Essay One' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'Cross-Route Essay One' }),
     ).toBeVisible();
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'Cross-Route Essay Two' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'Cross-Route Essay Two' }),
     ).toBeVisible();
   });
 
@@ -764,7 +764,7 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
 
     await gotoAndAssertOk(page, baseUrl, `/?feed=${encodeURIComponent(bulkFeed!.id)}`, '/');
     await expect(
-      page.locator('.home-stream-list .inbox-row', { hasText: 'Bulk Guard Dispatch #01' })
+      page.locator('.home-stream-list .inbox-row', { hasText: 'Bulk Guard Dispatch #01' }),
     ).toBeVisible();
 
     const overflowTrigger = page.locator('button[aria-label="More inbox actions"]');
@@ -790,7 +790,7 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
     await expect(overflowPanel).toBeVisible();
     const [dryBulkResp] = await Promise.all([
       page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch')
+        (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch'),
       ),
       overflowPanel.locator('button', { hasText: 'Dismiss all new in feed…' }).click(),
     ]);
@@ -811,9 +811,7 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
     await expect(confirmBtn).toBeDisabled();
 
     // Hovering disabled .btn-danger must retain light --danger-on-fill text color (never dark --ink)
-    const disabledColorBeforeHover = await confirmBtn.evaluate(
-      (el) => getComputedStyle(el).color
-    );
+    const disabledColorBeforeHover = await confirmBtn.evaluate((el) => getComputedStyle(el).color);
     await confirmBtn.hover({ force: true });
     const disabledColorOnHover = await confirmBtn.evaluate((el) => getComputedStyle(el).color);
     expect(disabledColorOnHover).toBe('rgb(251, 247, 237)');
@@ -838,7 +836,7 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
       await overflowTrigger.click();
       await Promise.all([
         page.waitForResponse(
-          (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch')
+          (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch'),
         ),
         overflowPanel.locator('button', { hasText: 'Dismiss all new in feed…' }).click(),
       ]);
@@ -855,7 +853,7 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
       await expect(confirmBtn).toBeEnabled();
       const [commitResp] = await Promise.all([
         page.waitForResponse(
-          (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch')
+          (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/dismiss-batch'),
         ),
         typedInput.press('Enter'),
       ]);
@@ -875,14 +873,14 @@ describeRocheA11y('Roche Web Accessibility — Safe Reversible Batch Dismiss', (
       // Undo restores all 52 items cleanly
       const [undoResp] = await Promise.all([
         page.waitForResponse(
-          (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/restore-batch')
+          (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/items/restore-batch'),
         ),
         page.locator('#roche-toast-region .roche-toast-undo').last().click(),
       ]);
       expect(undoResp.status()).toBe(200);
       await expect(page.locator('#roche-toast-region')).toContainText('Restored 52 items');
       await expect(
-        page.locator('.home-stream-list .inbox-row', { hasText: 'Bulk Guard Dispatch #01' })
+        page.locator('.home-stream-list .inbox-row', { hasText: 'Bulk Guard Dispatch #01' }),
       ).toBeVisible();
     });
   });

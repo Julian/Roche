@@ -132,11 +132,15 @@
   );
   let completedCount = $derived(generator.consumed_count + generator.abandoned_count);
   let progressPct = $derived(
-    generator.total_pool > 0 ? Math.min(100, Math.round((completedCount / generator.total_pool) * 100)) : 0,
+    generator.total_pool > 0
+      ? Math.min(100, Math.round((completedCount / generator.total_pool) * 100))
+      : 0,
   );
   let spotifyLink = $derived(externalLinks.find((l) => l.icon === 'spotify'));
   let wikiLink = $derived(externalLinks.find((l) => l.icon === 'wikipedia'));
-  let otherLinks = $derived(externalLinks.filter((l) => l.icon !== 'spotify' && l.icon !== 'wikipedia'));
+  let otherLinks = $derived(
+    externalLinks.filter((l) => l.icon !== 'spotify' && l.icon !== 'wikipedia'),
+  );
 
   async function handleFinish(e: SubmitEvent): Promise<void> {
     e.preventDefault();
@@ -218,9 +222,11 @@
         <a
           href={drawnHref}
           class="sleeve-art-link"
-          aria-label={drawnTvLink.canCast
-            ? `${drawnPlainTitle} (casts to ${drawnTvLink.deviceName?.trim() || 'TV'})`
-            : drawnPlainTitle}
+          aria-label={
+            drawnTvLink.canCast
+              ? `${drawnPlainTitle} (casts to ${drawnTvLink.deviceName?.trim() || 'TV'})`
+              : drawnPlainTitle
+          }
           onclick={drawnTvLink.onclick}
         >
           <FallbackImg
@@ -240,9 +246,11 @@
         <div class="sleeve-info">
           <h3 class="album-title">
             <a href={drawnHref} onclick={drawnTvLink.onclick}>
-              <MathTitle html={drawnPresentation?.titleHtml} text={drawnPlainTitle} />{#if drawnTvLink.canCast}<TvCastMark
-                  deviceName={drawnTvLink.deviceName}
-                />{/if}
+              <MathTitle html={drawnPresentation?.titleHtml} text={drawnPlainTitle} />{#if
+                drawnTvLink.canCast
+              }
+                <TvCastMark deviceName={drawnTvLink.deviceName} />
+              {/if}
             </a>
           </h3>
 
@@ -252,11 +260,11 @@
                 <CreatorLinks creators={drawn.creators} {artistLinks} />
               {/if}
               {#if drawn.release_year}
-                {#if drawn.creators.length > 0} · {/if}
+                {#if drawn.creators.length > 0}·{/if}
                 {drawn.release_year}
               {/if}
               {#if drawnTvLink.canCast}
-                {#if drawn.creators.length > 0 || drawn.release_year} · {/if}
+                {#if drawn.creators.length > 0 || drawn.release_year}·{/if}
                 <a
                   class="meta-details-link"
                   href={drawnHref}
@@ -317,7 +325,11 @@
                   onclick={extTvLink.onclick}
                 >
                   <Icons name={extTvLink.canCast ? 'tv' : lnk.icon} size={14} />
-                  <span>{extTvLink.canCast ? `Cast to ${extTvLink.deviceName?.trim() || 'TV'}` : lnk.label}</span>
+                  <span>
+                    {extTvLink.canCast
+                      ? `Cast to ${extTvLink.deviceName?.trim() || 'TV'}`
+                      : lnk.label}
+                  </span>
                 </a>
               {/each}
             </div>

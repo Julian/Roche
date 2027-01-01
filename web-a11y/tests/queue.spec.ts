@@ -30,7 +30,7 @@ describeRocheA11y('Roche Web Accessibility — Queue Workflows', (ctx) => {
       await page.locator('#queue-add-action').selectOption(action);
       await Promise.all([
         page.waitForResponse(
-          (r) => r.request().method() === 'POST' && r.url().includes('/api/v1/catalog/quick-log')
+          (r) => r.request().method() === 'POST' && r.url().includes('/api/v1/catalog/quick-log'),
         ),
         page.locator('aside.queue-rail details form button[type="submit"]').click(),
       ]);
@@ -46,7 +46,10 @@ describeRocheA11y('Roche Web Accessibility — Queue Workflows', (ctx) => {
     // 1. Finish the In Progress book -> turns into Rank and survives temporary search filter unmount
     await Promise.all([
       page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().includes('/api/v1/catalog/entries/') && r.url().endsWith('/log')
+        (r) =>
+          r.request().method() === 'POST' &&
+          r.url().includes('/api/v1/catalog/entries/') &&
+          r.url().endsWith('/log'),
       ),
       startedRow.locator('button[data-queue-action="finish"]').click(),
     ]);
@@ -79,7 +82,7 @@ describeRocheA11y('Roche Web Accessibility — Queue Workflows', (ctx) => {
         (r) =>
           r.request().method() === 'POST' &&
           r.url().includes('/api/v1/catalog/want/') &&
-          r.url().includes('/complete/')
+          r.url().includes('/complete/'),
       ),
       rowB.locator('button[data-queue-action="finish"]').click(),
     ]);
@@ -93,7 +96,7 @@ describeRocheA11y('Roche Web Accessibility — Queue Workflows', (ctx) => {
         (r) =>
           r.request().method() === 'POST' &&
           r.url().includes('/api/v1/catalog/want/') &&
-          r.url().includes('/complete/')
+          r.url().includes('/complete/'),
       ),
       page.keyboard.press('Enter'),
     ]);

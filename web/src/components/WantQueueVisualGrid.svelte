@@ -142,7 +142,8 @@
       showLabels,
       circularArtist,
     })}
-    {@const hasGalleryTopOverlay = showPriorityRank || (!finishedTarget && Boolean(inProgressBadge))}
+    {@const hasGalleryTopOverlay =
+      showPriorityRank || (!finishedTarget && Boolean(inProgressBadge))}
     {@const sleeveKicker = row.entry.release_year
       ? `${entryKindLabel(row.entry.kind)} · ${row.entry.release_year}`
       : entryKindLabel(row.entry.kind)}
@@ -190,20 +191,22 @@
       title={meta.plainTitle}
       titleHtml={dearrowState.titleHtml}
       canCastTv={meta.canCastTv}
-      galleryAriaLabel={!showLabels
-        ? buildGalleryAriaLabel({
-            plainTitle: meta.plainTitle,
-            creators: row.entry.creators,
-            rankNum,
-            year: row.entry.release_year,
-            videoDuration: meta.videoDuration,
-            inProgressBadge,
-            finishedTarget,
-            isVideo: meta.isVideo,
-            opensExternally: meta.opensExternally,
-            canCastTv: meta.canCastTv,
-          })
-        : undefined}
+      galleryAriaLabel={
+        !showLabels
+          ? buildGalleryAriaLabel({
+              plainTitle: meta.plainTitle,
+              creators: row.entry.creators,
+              rankNum,
+              year: row.entry.release_year,
+              videoDuration: meta.videoDuration,
+              inProgressBadge,
+              finishedTarget,
+              isVideo: meta.isVideo,
+              opensExternally: meta.opensExternally,
+              canCastTv: meta.canCastTv,
+            })
+          : undefined
+      }
       data-entry-id={row.entry.id}
       artwork={{
         src: dearrowState.thumbnailUrl,
@@ -225,10 +228,13 @@
             <span class="visual-grid-rank-num want-rank-num">#{rankNum}</span>
           {/if}
           <span class="visual-grid-meta-text want-meta-text">
-            {#if row.entry.creators.length > 0}<CreatorLinks
-                creators={row.entry.creators}
-                {artistLinks}
-              />{/if}{#if row.entry.creators.length > 0 && metaDetail}{' · '}{/if}{#if metaDetail}{metaDetail}{:else if row.entry.creators.length === 0}{entryKindLabel(row.entry.kind)}{/if}
+            {#if row.entry.creators.length > 0}
+              <CreatorLinks creators={row.entry.creators} {artistLinks} />
+            {/if}{#if row.entry.creators.length > 0 && metaDetail}{' · '}{/if}{#if metaDetail}
+              {metaDetail}
+            {:else if row.entry.creators.length === 0}
+              {entryKindLabel(row.entry.kind)}
+            {/if}
           </span>
           {#if finishedTarget}
             <span class="badge badge-finished">
@@ -260,7 +266,17 @@
           <span class="badge on-dark-status-started">{inProgressBadge}</span>
         {/if}
         <span class="visual-scrim-sub">
-          {#if creatorText}{creatorText}{/if}{#if creatorText && (row.entry.release_year || meta.videoDuration)}{' · '}{/if}{#if meta.videoDuration}{meta.videoDuration}{:else if row.entry.release_year}{row.entry.release_year}{:else if !creatorText}{entryKindLabel(row.entry.kind)}{/if}
+          {#if creatorText}{creatorText}{/if}{#if
+            creatorText && (row.entry.release_year || meta.videoDuration)
+          }
+            {' · '}
+          {/if}{#if meta.videoDuration}
+            {meta.videoDuration}
+          {:else if row.entry.release_year}
+            {row.entry.release_year}
+          {:else if !creatorText}
+            {entryKindLabel(row.entry.kind)}
+          {/if}
         </span>
       {/snippet}
     </VisualGridTile>

@@ -18,8 +18,8 @@ export function isPlayableAudioItem(
   if (!item) return false;
   return Boolean(
     item.audio_url?.trim() ||
-      audioMediaId ||
-      item.content_type === 'audio' ||
-      (item.entry_kind === 'podcast_episode' && item.video_url?.trim()),
+    audioMediaId ||
+    item.content_type === 'audio' ||
+    (item.entry_kind === 'podcast_episode' && item.video_url?.trim()),
   );
 }

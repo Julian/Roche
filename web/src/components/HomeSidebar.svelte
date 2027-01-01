@@ -156,11 +156,7 @@
                 title={hiddenFromInbox ? `${label} — Hidden from inbox` : label}
               >
                 <span class="sidebar-label sidebar-feed-label">
-                  <FeedFavicon
-                    title={label}
-                    candidates={feedFavicons[feed.id] ?? []}
-                    size="sm"
-                  />
+                  <FeedFavicon title={label} candidates={feedFavicons[feed.id] ?? []} size="sm" />
                   <span class="sidebar-feed-title">{label}</span>
                 </span>
                 {#if hiddenFromInbox || feed.unread_count > 0}
@@ -173,7 +169,7 @@
                       >
                         <Icons name="eye_off" size={12} />
                       </span>
-                      <span class="sr-only"> (hidden from inbox)</span>
+                      <span class="sr-only">(hidden from inbox)</span>
                     {/if}
                     {#if feed.unread_count > 0}
                       <span class="sidebar-count has-unread">{feed.unread_count}</span>

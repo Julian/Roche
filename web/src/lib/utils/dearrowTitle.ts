@@ -39,17 +39,7 @@ const TITLE_CASE_MINOR_WORDS = new Set([
   'yet',
 ]);
 
-const ROMAN_NUMERALS = new Set([
-  'II',
-  'III',
-  'IV',
-  'IX',
-  'VI',
-  'VII',
-  'VIII',
-  'XI',
-  'XII',
-]);
+const ROMAN_NUMERALS = new Set(['II', 'III', 'IV', 'IX', 'VI', 'VII', 'VIII', 'XI', 'XII']);
 
 const PRESERVED_UPPERCASE_WORDS = new Set([
   'AC',
@@ -251,8 +241,7 @@ export function buildDeArrowThumbnailUrl(
 ): string | null {
   const trimmed = videoId.trim();
   if (!isValidDeArrowVideoId(trimmed)) return null;
-  const formattedTs =
-    typeof timestamp === 'number' ? formatThumbnailTimestamp(timestamp) : null;
+  const formattedTs = typeof timestamp === 'number' ? formatThumbnailTimestamp(timestamp) : null;
   return formattedTs !== null
     ? `${DEARROW_THUMBNAIL_API_BASE}?videoID=${trimmed}&time=${formattedTs}`
     : `${DEARROW_THUMBNAIL_API_BASE}?videoID=${trimmed}`;
@@ -260,7 +249,11 @@ export function buildDeArrowThumbnailUrl(
 
 function isDigitOrdinalDecadeOrUnit(upperCore: string): boolean {
   let digitEnd = 0;
-  while (digitEnd < upperCore.length && upperCore.charCodeAt(digitEnd) >= 48 && upperCore.charCodeAt(digitEnd) <= 57) {
+  while (
+    digitEnd < upperCore.length &&
+    upperCore.charCodeAt(digitEnd) >= 48 &&
+    upperCore.charCodeAt(digitEnd) <= 57
+  ) {
     digitEnd += 1;
   }
   if (digitEnd === 0 || digitEnd === upperCore.length) return false;
@@ -270,11 +263,7 @@ function isDigitOrdinalDecadeOrUnit(upperCore: string): boolean {
 function isPreservedAcronym(upperCore: string): boolean {
   if (PRESERVED_UPPERCASE_WORDS.has(upperCore)) return true;
   if (isDigitOrdinalDecadeOrUnit(upperCore)) return false;
-  return (
-    ASCII_MODEL_TAG_RE.test(upperCore) &&
-    /[0-9]/.test(upperCore) &&
-    /[A-Z]/.test(upperCore)
-  );
+  return ASCII_MODEL_TAG_RE.test(upperCore) && /[0-9]/.test(upperCore) && /[A-Z]/.test(upperCore);
 }
 
 function isDottedAcronym(upperCore: string): boolean {
@@ -348,9 +337,7 @@ function isAllCapsWord(core: string): boolean {
 function isSingleUppercaseLetterWord(core: string): boolean {
   const chars = Array.from(core);
   return (
-    chars.length === 1 &&
-    UNICODE_LETTER_RE.test(chars[0]!) &&
-    UNICODE_UPPER_RE.test(chars[0]!)
+    chars.length === 1 && UNICODE_LETTER_RE.test(chars[0]!) && UNICODE_UPPER_RE.test(chars[0]!)
   );
 }
 
@@ -394,7 +381,10 @@ function splitCoreSubsegments(core: string): Array<[string, string | null]> {
 }
 
 function collapseWhitespaceAndBom(input: string): string {
-  return input.replace(/\uFEFF/g, ' ').trim().replace(/\s+/g, ' ');
+  return input
+    .replace(/\uFEFF/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
 }
 
 function collapseClickbaitPunctuation(input: string): string {
@@ -580,9 +570,7 @@ function defaultYoutubeFallbackThumb(
 ): string | null {
   const trimmed = originalThumbnailUrl?.trim();
   if (trimmed) return trimmed;
-  return isValidDeArrowVideoId(videoId)
-    ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
-    : null;
+  return isValidDeArrowVideoId(videoId) ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : null;
 }
 
 export function resolveDeArrowPresentation(opts: {
@@ -596,7 +584,7 @@ export function resolveDeArrowPresentation(opts: {
   const trimmedId = opts.videoId.trim();
   const fallbackThumb = isValidDeArrowVideoId(trimmedId)
     ? defaultYoutubeFallbackThumb(trimmedId, opts.originalThumbnailUrl)
-    : (opts.originalThumbnailUrl?.trim() || null);
+    : opts.originalThumbnailUrl?.trim() || null;
 
   if (!isValidDeArrowVideoId(trimmedId) || !opts.brandingLoaded) {
     return {
@@ -649,10 +637,8 @@ export function resolveDeArrowPresentation(opts: {
     effectiveThumbSource = 'fallback_frame';
   }
 
-  const titleChanged =
-    effectiveTitleSource !== 'original' && effectiveTitle !== opts.originalTitle;
-  const thumbChanged =
-    effectiveThumbSource !== 'original' && effectivePrimaryThumb !== null;
+  const titleChanged = effectiveTitleSource !== 'original' && effectiveTitle !== opts.originalTitle;
+  const thumbChanged = effectiveThumbSource !== 'original' && effectivePrimaryThumb !== null;
   const hasOverride = titleChanged || thumbChanged;
 
   if (opts.showOriginal) {

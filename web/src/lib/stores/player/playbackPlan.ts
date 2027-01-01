@@ -206,7 +206,7 @@ export function resolveEffectiveDurationAndTime(opts: {
         ? opts.trackDuration > 0
           ? opts.trackDuration
           : opts.castDuration
-        : opts.audioDuration ?? opts.trackDuration;
+        : (opts.audioDuration ?? opts.trackDuration);
 
   const currentTime =
     typeof opts.overrideTime === 'number' &&
@@ -215,7 +215,7 @@ export function resolveEffectiveDurationAndTime(opts: {
       ? opts.overrideTime
       : opts.isCasting
         ? opts.trackCurrentTime
-        : opts.audioCurrentTime ?? opts.trackCurrentTime;
+        : (opts.audioCurrentTime ?? opts.trackCurrentTime);
 
   return { currentTime, duration };
 }
@@ -243,11 +243,7 @@ export class PlaybackSeekController {
     this.#expectedInternalSeekTarget = null;
   }
 
-  resetForRestore(
-    currentTime: number,
-    duration = 0,
-    skipEndingSecs: number | null = null,
-  ): void {
+  resetForRestore(currentTime: number, duration = 0, skipEndingSecs: number | null = null): void {
     this.resetAll();
     this.#pendingSeekTime = currentTime > 1 ? currentTime : null;
     if (skipEndingSecs !== null && duration > 0) {

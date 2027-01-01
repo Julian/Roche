@@ -22,7 +22,7 @@
     disabled={fontSizeIdx <= MIN_READER_FONT}
     onclick={() => onAdjustFont(-1)}
   >
-    A−<span class="sr-only"> decrease text size</span>
+    A−<span class="sr-only">decrease text size</span>
   </button>
   <button
     type="button"
@@ -31,7 +31,7 @@
     disabled={fontSizeIdx >= MAX_READER_FONT}
     onclick={() => onAdjustFont(1)}
   >
-    A+<span class="sr-only"> increase text size</span>
+    A+<span class="sr-only">increase text size</span>
   </button>
 </div>
 

@@ -46,7 +46,8 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
         published_at: snapIso,
         score: 245,
         comment_count: 38,
-        summary: 'Collecting favorite print-inspired type scales, contrast rules, and reading layouts.',
+        summary:
+          'Collecting favorite print-inspired type scales, contrast rules, and reading layouts.',
         self_text_html:
           '<h3>Background</h3><p>Collecting favorite print-inspired type scales and contrast rules.</p><h3>Questions</h3><p>What serif stacks age best across macOS, Linux, and mobile?</p>',
         metadata_json: '{}',
@@ -174,7 +175,7 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     });
     await expect(inProgressStory).toBeVisible();
     await expect(page.locator('.home-stream-region')).toContainText(
-      'All unread items are currently in progress above.'
+      'All unread items are currently in progress above.',
     );
     await assertNoHorizontalOverflow(page, '/ (populated with in-progress item)');
     await assertAccessible(page, '/ (populated with in-progress item)');
@@ -190,10 +191,10 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     await expect(page.locator('.home-stream-list .inbox-row')).toHaveCount(2);
     await expect(page.locator('.home-stream-list .inbox-excerpt').first()).toBeVisible();
     await expect(
-      page.locator('.home-stream-list .inbox-title-line button[data-item-action="queue"]')
+      page.locator('.home-stream-list .inbox-title-line button[data-item-action="queue"]'),
     ).toHaveCount(2);
     await expect(
-      page.locator('.home-stream-list .inbox-controls button[data-item-action="queue"]')
+      page.locator('.home-stream-list .inbox-controls button[data-item-action="queue"]'),
     ).toHaveCount(0);
     await assertNoHorizontalOverflow(page, '/?status=all&feed=... (populated stream)');
     await assertAccessible(page, '/?status=all&feed=... (populated stream)');
@@ -243,7 +244,10 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     } finally {
       page.off('request', onBoardReloadRequest);
     }
-    expect(boardReloadRequests, 'Switching Board List <-> Grid must not re-fetch /api/v1/boards').toBe(0);
+    expect(
+      boardReloadRequests,
+      'Switching Board List <-> Grid must not re-fetch /api/v1/boards',
+    ).toBe(0);
 
     await page.locator('.board-settings-trigger').click();
     await expect(page.locator('.board-settings-panel')).toBeVisible();
@@ -289,7 +293,9 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     await expect(page.locator('.board-settings-panel')).toBeVisible();
     await expect(boardTitleInput).toHaveValue('Unsaved Board Name');
     await Promise.all([
-      page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/unarchive')),
+      page.waitForResponse(
+        (r) => r.request().method() === 'POST' && r.url().includes('/unarchive'),
+      ),
       page.locator('.board-settings-panel button', { hasText: 'Resume' }).click(),
     ]);
     await expect(boardTitleInput).toHaveValue('Unsaved Board Name');
@@ -308,15 +314,15 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     await withDarkTheme(page, async () => {
       await expect(page.locator('nav.primary-nav a.is-active')).toHaveCSS(
         'color',
-        'rgb(229, 112, 104)'
+        'rgb(229, 112, 104)',
       );
       await expect(page.locator('.board-comments-link').first()).toHaveCSS(
         'color',
-        'rgb(230, 157, 103)'
+        'rgb(230, 157, 103)',
       );
       await expect(page.locator('.board-comments-link').first()).toHaveCSS(
         'background-color',
-        'rgb(33, 29, 24)'
+        'rgb(33, 29, 24)',
       );
       await assertAccessible(page, '/boards (populated dark)');
 
@@ -337,11 +343,11 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     });
     await expect(page.locator('nav.primary-nav a.is-active')).toHaveCSS(
       'color',
-      'rgb(143, 29, 24)'
+      'rgb(143, 29, 24)',
     );
     await expect(page.locator('.board-comments-link').first()).toHaveCSS(
       'color',
-      'rgb(124, 53, 18)'
+      'rgb(124, 53, 18)',
     );
 
     // 5. Instant dismiss + backfill of #31 + Undo, then concurrent double-dismiss backfilling #31 & #32
@@ -350,23 +356,23 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     await thirdRow.locator('button[data-board-action="board-dismiss"]').click();
     await expect(thirdRow).toBeHidden();
     await expect(
-      page.locator('#roche-board-list .board-row[data-external-id="40031"]')
+      page.locator('#roche-board-list .board-row[data-external-id="40031"]'),
     ).toBeVisible();
     const undoBtn = page.locator('#roche-toast-region .roche-toast-undo');
     await expect(undoBtn).toBeVisible();
     await undoBtn.click();
     await expect(thirdRow).toBeVisible();
     await expect(
-      page.locator('#roche-board-list .board-row[data-external-id="40031"]')
+      page.locator('#roche-board-list .board-row[data-external-id="40031"]'),
     ).toHaveCount(0);
 
     // Trigger two simultaneous dismisses in the same tick to exercise pendingBackfills tracking
     await page.evaluate(() => {
       const b3 = document.querySelector(
-        '#roche-board-list .board-row[data-external-id="40003"] button[data-board-action="board-dismiss"]'
+        '#roche-board-list .board-row[data-external-id="40003"] button[data-board-action="board-dismiss"]',
       ) as HTMLButtonElement | null;
       const b4 = document.querySelector(
-        '#roche-board-list .board-row[data-external-id="40004"] button[data-board-action="board-dismiss"]'
+        '#roche-board-list .board-row[data-external-id="40004"] button[data-board-action="board-dismiss"]',
       ) as HTMLButtonElement | null;
       b3?.click();
       b4?.click();
@@ -374,16 +380,16 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     await expect(thirdRow).toBeHidden();
     await expect(fourthRow).toBeHidden();
     await expect(
-      page.locator('#roche-board-list .board-row[data-external-id="40031"]')
+      page.locator('#roche-board-list .board-row[data-external-id="40031"]'),
     ).toBeVisible();
     await expect(
-      page.locator('#roche-board-list .board-row[data-external-id="40032"]')
+      page.locator('#roche-board-list .board-row[data-external-id="40032"]'),
     ).toBeVisible();
     await expect(page.locator('#roche-board-list .board-row:not([hidden])')).toHaveCount(30);
     await expect(undoBtn).toHaveCount(2);
     await Promise.all([
       page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().includes('/undismiss-view')
+        (r) => r.request().method() === 'POST' && r.url().includes('/undismiss-view'),
       ),
       undoBtn.last().click(),
     ]);
@@ -393,31 +399,32 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     const firstRow = page.locator('#roche-board-list .board-row[data-external-id="40001"]');
     await Promise.all([
       page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().includes('/promote-view')
+        (r) => r.request().method() === 'POST' && r.url().includes('/promote-view'),
       ),
       firstRow.locator('.inbox-star-btn').click(),
     ]);
     await expect(firstRow.locator('.inbox-star-btn')).toHaveAttribute('aria-pressed', 'true');
     await Promise.all([
       page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().includes('/promote-view')
+        (r) => r.request().method() === 'POST' && r.url().includes('/promote-view'),
       ),
       firstRow.locator('button[data-board-action="board-queue"]').click(),
     ]);
-    await expect(firstRow.locator('.board-title-line button[data-board-action="unqueue"]')).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    );
+    await expect(
+      firstRow.locator('.board-title-line button[data-board-action="unqueue"]'),
+    ).toHaveAttribute('aria-pressed', 'true');
     await assertAccessible(page, '/boards (after star & queue)');
 
     // Reload and verify Star + Queue hydrated accurately from server `is_favorite` / `in_want_to_read`
     await page.reload({ waitUntil: 'load' });
     const reloadedFirstRow = page.locator('#roche-board-list .board-row[data-external-id="40001"]');
-    await expect(reloadedFirstRow.locator('.inbox-star-btn')).toHaveAttribute('aria-pressed', 'true');
-    await expect(reloadedFirstRow.locator('.board-title-line button[data-board-action="unqueue"]')).toHaveAttribute(
+    await expect(reloadedFirstRow.locator('.inbox-star-btn')).toHaveAttribute(
       'aria-pressed',
-      'true'
+      'true',
     );
+    await expect(
+      reloadedFirstRow.locator('.board-title-line button[data-board-action="unqueue"]'),
+    ).toHaveAttribute('aria-pressed', 'true');
 
     // 6b. Mark finished directly from the Board ⋯ overflow menu (List, Grid & Gallery) + keyboard/focus + dark mode + Undo
     const linkedRow = page.locator('#roche-board-list .board-row[data-external-id="40005"]');
@@ -470,15 +477,13 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     await linkedMoreBtn.click();
     await Promise.all([
       page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().includes('/promote-view')
+        (r) => r.request().method() === 'POST' && r.url().includes('/promote-view'),
       ),
       finishMenuBtn.click(),
     ]);
     await expect(linkedRow.locator('.badge-finished')).toBeVisible();
     await Promise.all([
-      page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().includes('/unfinish')
-      ),
+      page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/unfinish')),
       page.locator('#roche-toast-region .roche-toast-undo').last().click(),
     ]);
     await expect(linkedRow.locator('.badge-finished')).toHaveCount(0);
@@ -498,7 +503,7 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     await assertAccessible(page, '/boards (grid story ⋯ menu open)');
     await Promise.all([
       page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().includes('/promote-view')
+        (r) => r.request().method() === 'POST' && r.url().includes('/promote-view'),
       ),
       tileMenu.locator('button[data-board-action="board-finish"]').click(),
     ]);
@@ -514,7 +519,7 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     const wallMenu = page.locator('[role="menu"][data-state="open"]');
     await expect(wallMenu).toBeVisible();
     await expect(wallMenu.locator('a[data-board-action="board-discussion"]')).toContainText(
-      'Open discussion'
+      'Open discussion',
     );
     await assertNoHorizontalOverflow(page, '/boards (gallery story ⋯ menu open)');
     await assertAccessible(page, '/boards (gallery story ⋯ menu open)');
@@ -536,9 +541,7 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     await tileMenu.locator('button[data-board-action="board-unfinish"]').click();
     await expect(confirmDialog).toBeVisible();
     await Promise.all([
-      page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().includes('/unfinish')
-      ),
+      page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/unfinish')),
       confirmDialog.locator('button', { hasText: 'Undo Finished' }).click(),
     ]);
     await expect(linkedTile.locator('.badge-finished')).toHaveCount(0);
@@ -546,14 +549,9 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
 
     // 7. Dismissed view shows both board-dismissed and feed-dismissed stories, passes axe WCAG AA,
     //    and restoring all dismissed stories reveals empty state cleanly
-    await gotoAndAssertOk(
-      page,
-      baseUrl,
-      `/boards/${boardId}?view=dismissed`,
-      `/boards/${boardId}`
-    );
+    await gotoAndAssertOk(page, baseUrl, `/boards/${boardId}?view=dismissed`, `/boards/${boardId}`);
     await expect(
-      page.locator('#roche-board-list .board-row[data-external-id="40033"]')
+      page.locator('#roche-board-list .board-row[data-external-id="40033"]'),
     ).toBeVisible();
     const restoreBtns = page.locator('#roche-board-list button[data-board-action="board-restore"]');
     await expect(restoreBtns).toHaveCount(2);
@@ -584,13 +582,15 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
     // 8. Feed-backed board story routes directly to regular Reader with live HN discussion link
     await gotoAndAssertOk(page, baseUrl, `/boards/${boardId}`, `/boards/${boardId}`);
     const linkedStoryTitle = page.locator(
-      '#roche-board-list .board-row[data-external-id="40005"] .board-title'
+      '#roche-board-list .board-row[data-external-id="40005"] .board-title',
     );
     await expect(linkedStoryTitle).toHaveAttribute('href', /^\/reader\/[^/?]+\?return_to=/);
     await linkedStoryTitle.click();
     await expect(page).toHaveURL(/\/reader\/[^/?]+/);
     await expect(page.locator('.reader-prose')).toContainText('live Hacker News comments link');
-    await expect(page.locator('.reader-discussion-link')).toContainText('Hacker News (12 comments)');
+    await expect(page.locator('.reader-discussion-link')).toContainText(
+      'Hacker News (12 comments)',
+    );
     await assertNoHorizontalOverflow(page, '/reader (feed-backed entry)');
     const readerProseBox = await page.locator('.reader-prose').boundingBox();
     expect(readerProseBox).toBeTruthy();
@@ -624,10 +624,12 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
       page,
       baseUrl,
       `/boards/${boardId}/read/40001`,
-      `/boards/${boardId}/read/40001`
+      `/boards/${boardId}/read/40001`,
     );
     await expect(page.locator('.reader-prose')).toContainText('print-inspired type scales');
-    await expect(page.locator('.reader-discussion-link')).toContainText('Hacker News (38 comments)');
+    await expect(page.locator('.reader-discussion-link')).toContainText(
+      'Hacker News (38 comments)',
+    );
     await expect(page.locator('.reader-star-btn')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('.reader-quick-tools')).toContainText('In Queue');
     const boardViewportWidth = page.viewportSize()?.width ?? 1280;
@@ -646,13 +648,13 @@ describeRocheA11y('Roche Web Accessibility — Boards & Reader', (ctx) => {
       page,
       baseUrl,
       `/boards/${boardId}/read/40002`,
-      `/boards/${boardId}/read/40002`
+      `/boards/${boardId}/read/40002`,
     );
     await expect(page.locator('.board-reader-fallback')).toBeVisible();
     await expect(page.locator('.board-reader-fallback')).toContainText('PDF document');
     await expect(page.locator('.board-reader-fallback')).toContainText('Open PDF');
     await expect(page.locator('.board-reader-fallback')).toContainText(
-      'Open Hacker News Discussion (64 comments)'
+      'Open Hacker News Discussion (64 comments)',
     );
     await expect(page.locator('.js-font-dec')).toHaveCount(0);
     await expect(page.locator('.js-font-inc')).toHaveCount(0);

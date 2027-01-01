@@ -148,286 +148,292 @@
   onOpen={handleOpen}
   onClose={handleClose}
 >
-    {#if errorMsg}
-      <div class="notice notice-error cast-modal-notice" role="alert">{errorMsg}</div>
-    {/if}
-    {#if statusMsg}
-      <div class="notice cast-modal-status" role="status">{statusMsg}</div>
-    {/if}
+  {#if errorMsg}
+    <div class="notice notice-error cast-modal-notice" role="alert">{errorMsg}</div>
+  {/if}
+  {#if statusMsg}
+    <div class="notice cast-modal-status" role="status">{statusMsg}</div>
+  {/if}
 
-    <section class="cast-section" aria-labelledby="cast-tv-heading">
-      <h3 id="cast-tv-heading" class="mt-0">Linked TVs (YouTube Videos)</h3>
+  <section class="cast-section" aria-labelledby="cast-tv-heading">
+    <h3 id="cast-tv-heading" class="mt-0">Linked TVs (YouTube Videos)</h3>
 
-      {#if smartTube.devices.length === 0}
-        <p class="cast-note">
-          No TVs linked yet. Enter a TV code below to cast videos directly from Roche.
-        </p>
-      {:else}
-        <ul class="cast-device-list">
-          {#each smartTube.devices as device (device.id)}
-            {@const isSelected = smartTube.activeDeviceId === device.id}
-            {@const hasStatus = device.id in smartTube.deviceOnline}
-            {@const isOnline = smartTube.deviceOnline[device.id] === true}
-            {@const rowPlayback = tvRowPlaybackSummary(device.id)}
-            <li class="cast-device-row" class:is-selected={isSelected}>
-              <div class="cast-device-main">
-                <div class="cast-device-info">
-                  <span class="cast-device-name">
-                    <Icons name="tv" />
-                    <span>{device.name}</span>
-                  </span>
-                  <div class="cast-device-badges">
-                    {#if isSelected}
-                      <span class="badge badge-finished">Connected</span>
-                    {/if}
-                    {#if hasStatus}
-                      <span class="badge" class:badge-finished={isOnline} class:badge-dismissed={!isOnline}>
-                        {isOnline ? 'Online' : 'Offline'}
-                      </span>
-                    {/if}
-                    {#if rowPlayback?.originLabel}
-                      <span class="badge">{rowPlayback.originLabel}</span>
-                    {/if}
-                  </div>
+    {#if smartTube.devices.length === 0}
+      <p class="cast-note">
+        No TVs linked yet. Enter a TV code below to cast videos directly from Roche.
+      </p>
+    {:else}
+      <ul class="cast-device-list">
+        {#each smartTube.devices as device (device.id)}
+          {@const isSelected = smartTube.activeDeviceId === device.id}
+          {@const hasStatus = device.id in smartTube.deviceOnline}
+          {@const isOnline = smartTube.deviceOnline[device.id] === true}
+          {@const rowPlayback = tvRowPlaybackSummary(device.id)}
+          <li class="cast-device-row" class:is-selected={isSelected}>
+            <div class="cast-device-main">
+              <div class="cast-device-info">
+                <span class="cast-device-name">
+                  <Icons name="tv" />
+                  <span>{device.name}</span>
+                </span>
+                <div class="cast-device-badges">
+                  {#if isSelected}
+                    <span class="badge badge-finished">Connected</span>
+                  {/if}
+                  {#if hasStatus}
+                    <span
+                      class="badge"
+                      class:badge-finished={isOnline}
+                      class:badge-dismissed={!isOnline}
+                    >
+                      {isOnline ? 'Online' : 'Offline'}
+                    </span>
+                  {/if}
+                  {#if rowPlayback?.originLabel}
+                    <span class="badge">{rowPlayback.originLabel}</span>
+                  {/if}
                 </div>
-
-                {#if rowPlayback}
-                  <div class="cast-now-playing-line">
-                    <strong>{rowPlayback.statusWord}:</strong>
-                    <span>{rowPlayback.title}</span>
-                    {#if rowPlayback.channel}
-                      <span aria-hidden="true">·</span>
-                      <span>{rowPlayback.channel}</span>
-                    {/if}
-                    {#if rowPlayback.clock}
-                      <span aria-hidden="true">·</span>
-                      <span class="cast-clock">{rowPlayback.clock}</span>
-                    {/if}
-                  </div>
-                {/if}
               </div>
 
-              <div class="cast-device-actions">
-                {#if isSelected && rowPlayback}
-                  <button
-                    type="button"
-                    class="btn btn-small btn-ghost"
-                    aria-label={`${rowPlayback.isPlaying ? 'Pause' : 'Play'} ${device.name}`}
-                    onclick={() => void smartTube.control(rowPlayback.isPlaying ? 'pause' : 'play')}
-                  >
-                    {rowPlayback.isPlaying ? 'Pause' : 'Play'}
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-small btn-danger-outline"
-                    aria-label={`Stop TV playback on ${device.name}`}
-                    onclick={async () => {
-                      errorMsg = null;
-                      statusMsg = null;
-                      const ok = await smartTube.control('stop');
-                      if (ok) {
-                        statusMsg = `Stopped playback on ${device.name}.`;
-                      } else {
-                        errorMsg = `Unable to stop playback on ${device.name}.`;
-                      }
-                    }}
-                  >
-                    Stop TV
-                  </button>
-                {/if}
-                <button
-                  type="button"
-                  class="btn btn-small"
-                  class:btn-primary={!isSelected}
-                  class:btn-ghost={isSelected}
-                  aria-label={`${isSelected ? 'Disconnect' : 'Connect'} ${device.name}`}
-                  onclick={() => {
-                    errorMsg = null;
-                    if (isSelected) {
-                      statusMsg = `${smartTube.disconnectDevice({ silent: true })}.`;
-                    } else {
-                      smartTube.selectDevice(device.id);
-                      statusMsg = `Connected to ${device.name}.`;
-                    }
-                  }}
-                >
-                  {isSelected ? 'Disconnect' : 'Connect'}
-                </button>
+              {#if rowPlayback}
+                <div class="cast-now-playing-line">
+                  <strong>{rowPlayback.statusWord}:</strong>
+                  <span>{rowPlayback.title}</span>
+                  {#if rowPlayback.channel}
+                    <span aria-hidden="true">·</span>
+                    <span>{rowPlayback.channel}</span>
+                  {/if}
+                  {#if rowPlayback.clock}
+                    <span aria-hidden="true">·</span>
+                    <span class="cast-clock">{rowPlayback.clock}</span>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+
+            <div class="cast-device-actions">
+              {#if isSelected && rowPlayback}
                 <button
                   type="button"
                   class="btn btn-small btn-ghost"
-                  aria-label={smartTube.checkingStatusId === device.id
-                    ? `Checking ${device.name}`
-                    : `Check Status for ${device.name}`}
-                  disabled={smartTube.checkingStatusId === device.id}
-                  onclick={() => void handleCheckStatus(device.id, device.name)}
+                  aria-label={`${rowPlayback.isPlaying ? 'Pause' : 'Play'} ${device.name}`}
+                  onclick={() => void smartTube.control(rowPlayback.isPlaying ? 'pause' : 'play')}
                 >
-                  {smartTube.checkingStatusId === device.id ? 'Checking…' : 'Check Status'}
+                  {rowPlayback.isPlaying ? 'Pause' : 'Play'}
                 </button>
                 <button
                   type="button"
-                  class="btn btn-small btn-ghost btn-danger-quiet"
-                  aria-label={removingId === device.id
-                    ? `Removing ${device.name}`
-                    : `Remove ${device.name}`}
-                  disabled={removingId === device.id}
-                  onclick={() => void handleRemove(device.id, device.name)}
+                  class="btn btn-small btn-danger-outline"
+                  aria-label={`Stop TV playback on ${device.name}`}
+                  onclick={async () => {
+                    errorMsg = null;
+                    statusMsg = null;
+                    const ok = await smartTube.control('stop');
+                    if (ok) {
+                      statusMsg = `Stopped playback on ${device.name}.`;
+                    } else {
+                      errorMsg = `Unable to stop playback on ${device.name}.`;
+                    }
+                  }}
                 >
-                  {removingId === device.id ? 'Removing…' : 'Remove'}
+                  Stop TV
                 </button>
-              </div>
-            </li>
-          {/each}
-        </ul>
-      {/if}
+              {/if}
+              <button
+                type="button"
+                class="btn btn-small"
+                class:btn-primary={!isSelected}
+                class:btn-ghost={isSelected}
+                aria-label={`${isSelected ? 'Disconnect' : 'Connect'} ${device.name}`}
+                onclick={() => {
+                  errorMsg = null;
+                  if (isSelected) {
+                    statusMsg = `${smartTube.disconnectDevice({ silent: true })}.`;
+                  } else {
+                    smartTube.selectDevice(device.id);
+                    statusMsg = `Connected to ${device.name}.`;
+                  }
+                }}
+              >
+                {isSelected ? 'Disconnect' : 'Connect'}
+              </button>
+              <button
+                type="button"
+                class="btn btn-small btn-ghost"
+                aria-label={
+                  smartTube.checkingStatusId === device.id
+                    ? `Checking ${device.name}`
+                    : `Check Status for ${device.name}`
+                }
+                disabled={smartTube.checkingStatusId === device.id}
+                onclick={() => void handleCheckStatus(device.id, device.name)}
+              >
+                {smartTube.checkingStatusId === device.id ? 'Checking…' : 'Check Status'}
+              </button>
+              <button
+                type="button"
+                class="btn btn-small btn-ghost btn-danger-quiet"
+                aria-label={
+                  removingId === device.id ? `Removing ${device.name}` : `Remove ${device.name}`
+                }
+                disabled={removingId === device.id}
+                onclick={() => void handleRemove(device.id, device.name)}
+              >
+                {removingId === device.id ? 'Removing…' : 'Remove'}
+              </button>
+            </div>
+          </li>
+        {/each}
+      </ul>
+    {/if}
 
-      <form class="cast-pair-form" onsubmit={handlePairSubmit}>
-        <div class="cast-pair-title">Link with TV code</div>
-        <p id="cast-pair-hint" class="cast-hint">
-          Open Settings → Link with TV code in your TV video app.
-        </p>
-        <div class="roche-modal-grid">
-          <div class="field">
-            <label for="cast-pairing-code">12-Digit TV Code</label>
-            <input
-              id="cast-pairing-code"
-              type="text"
-              inputmode="numeric"
-              autocomplete="off"
-              required
-              aria-describedby="cast-pair-hint"
-              placeholder="123 456 789 012"
-              bind:value={pairingCode}
-            />
-          </div>
-          <div class="field">
-            <label for="cast-device-name">TV Name (optional)</label>
-            <input
-              id="cast-device-name"
-              type="text"
-              autocomplete="off"
-              placeholder="Living Room TV"
-              bind:value={deviceName}
-            />
-          </div>
+    <form class="cast-pair-form" onsubmit={handlePairSubmit}>
+      <div class="cast-pair-title">Link with TV code</div>
+      <p id="cast-pair-hint" class="cast-hint">
+        Open Settings → Link with TV code in your TV video app.
+      </p>
+      <div class="roche-modal-grid">
+        <div class="field">
+          <label for="cast-pairing-code">12-Digit TV Code</label>
+          <input
+            id="cast-pairing-code"
+            type="text"
+            inputmode="numeric"
+            autocomplete="off"
+            required
+            aria-describedby="cast-pair-hint"
+            placeholder="123 456 789 012"
+            bind:value={pairingCode}
+          />
         </div>
-        <div class="roche-modal-actions">
-          <button type="submit" class="btn btn-primary btn-small" disabled={pairing}>
-            {pairing ? 'Linking…' : 'Link TV'}
-          </button>
+        <div class="field">
+          <label for="cast-device-name">TV Name (optional)</label>
+          <input
+            id="cast-device-name"
+            type="text"
+            autocomplete="off"
+            placeholder="Living Room TV"
+            bind:value={deviceName}
+          />
         </div>
-      </form>
-    </section>
+      </div>
+      <div class="roche-modal-actions">
+        <button type="submit" class="btn btn-primary btn-small" disabled={pairing}>
+          {pairing ? 'Linking…' : 'Link TV'}
+        </button>
+      </div>
+    </form>
+  </section>
 
-    <section class="cast-section" aria-labelledby="cast-chromecast-heading">
-      <h3 id="cast-chromecast-heading">Podcast Audio (Chromecast)</h3>
+  <section class="cast-section" aria-labelledby="cast-chromecast-heading">
+    <h3 id="cast-chromecast-heading">Podcast Audio (Chromecast)</h3>
 
-      {#if chromecast.isConnected}
-        {@const ccMedia = chromecast.hasActiveRemoteMedia ? chromecast.remoteMedia : null}
-        {@const ccClock = ccMedia ? formatPlaybackClock(ccMedia.currentTime, ccMedia.duration) : null}
-        <div class="cast-chromecast-active">
-          <div class="cast-device-main">
-            <div class="cast-device-info">
-              <span class="cast-device-name">
-                <Icons name="cast" />
-                <span>{chromecast.deviceName ?? 'Chromecast'}</span>
-              </span>
-              <span class="badge badge-finished">Podcast audio only</span>
-              {#if ccMedia?.isExternal}
-                <span class="badge">Already playing</span>
+    {#if chromecast.isConnected}
+      {@const ccMedia = chromecast.hasActiveRemoteMedia ? chromecast.remoteMedia : null}
+      {@const ccClock = ccMedia ? formatPlaybackClock(ccMedia.currentTime, ccMedia.duration) : null}
+      <div class="cast-chromecast-active">
+        <div class="cast-device-main">
+          <div class="cast-device-info">
+            <span class="cast-device-name">
+              <Icons name="cast" />
+              <span>{chromecast.deviceName ?? 'Chromecast'}</span>
+            </span>
+            <span class="badge badge-finished">Podcast audio only</span>
+            {#if ccMedia?.isExternal}
+              <span class="badge">Already playing</span>
+            {/if}
+          </div>
+          {#if ccMedia}
+            <div class="cast-now-playing-line">
+              <strong>
+                {ccMedia.isPaused || ccMedia.playerState === 'PAUSED' ? 'Paused:' : 'Playing:'}
+              </strong>
+              <span>{ccMedia.title}</span>
+              {#if ccMedia.subtitle}
+                <span aria-hidden="true">·</span>
+                <span>{ccMedia.subtitle}</span>
+              {/if}
+              {#if ccClock}
+                <span aria-hidden="true">·</span>
+                <span class="cast-clock">{ccClock}</span>
               {/if}
             </div>
-            {#if ccMedia}
-              <div class="cast-now-playing-line">
-                <strong>{ccMedia.isPaused || ccMedia.playerState === 'PAUSED' ? 'Paused:' : 'Playing:'}</strong>
-                <span>{ccMedia.title}</span>
-                {#if ccMedia.subtitle}
-                  <span aria-hidden="true">·</span>
-                  <span>{ccMedia.subtitle}</span>
-                {/if}
-                {#if ccClock}
-                  <span aria-hidden="true">·</span>
-                  <span class="cast-clock">{ccClock}</span>
-                {/if}
-              </div>
-            {:else}
-              <div class="cast-now-playing-line">Idle — ready to cast a podcast episode.</div>
-            {/if}
-          </div>
-          <div class="cast-device-actions">
-            {#if ccMedia}
-              <button
-                type="button"
-                class="btn btn-small btn-danger-outline"
-                aria-label={`Stop casting on ${chromecast.deviceName ?? 'Chromecast'}`}
-                onclick={() => {
-                  const name = chromecast.deviceName ?? 'Chromecast';
-                  chromecast.stopAndDisconnect();
-                  errorMsg = null;
-                  statusMsg = `Stopped casting on ${name}.`;
-                }}
-              >
-                Stop
-              </button>
-              <button
-                type="button"
-                class="btn btn-small btn-ghost"
-                aria-label={`Disconnect from ${chromecast.deviceName ?? 'Chromecast'} without stopping`}
-                title="Disconnect without stopping playback on device"
-                onclick={() => {
-                  const name = chromecast.deviceName ?? 'Chromecast';
-                  chromecast.disconnect(false);
-                  errorMsg = null;
-                  statusMsg = `Disconnected from ${name} — playback continues on device.`;
-                }}
-              >
-                Disconnect
-              </button>
-            {:else}
-              <button
-                type="button"
-                class="btn btn-small btn-ghost"
-                aria-label={`Disconnect ${chromecast.deviceName ?? 'Chromecast'}`}
-                onclick={() => {
-                  const name = chromecast.deviceName ?? 'Chromecast';
-                  chromecast.disconnect(true);
-                  errorMsg = null;
-                  statusMsg = `Disconnected from ${name}.`;
-                }}
-              >
-                Disconnect
-              </button>
-            {/if}
-          </div>
+          {:else}
+            <div class="cast-now-playing-line">Idle — ready to cast a podcast episode.</div>
+          {/if}
         </div>
-        <p class="cast-hint cast-chromecast-hint">
-          Chromecast plays podcast audio only. To cast YouTube videos to a TV, connect a Linked TV
-          above.
-        </p>
-      {:else}
-        <p class="cast-note">
-          Connect to a Chromecast device for podcast audio, or click the Cast button in the audio
-          player bar while listening. Selecting a device running another app (like YouTube or
-          Spotify) will switch it to podcast casting. YouTube videos require a Linked TV above.
-        </p>
-        {#if chromecast.isSupportedEnvironment}
-          <div class="roche-modal-actions cast-cc-connect-row">
+        <div class="cast-device-actions">
+          {#if ccMedia}
             <button
               type="button"
-              class="btn btn-small btn-primary"
-              disabled={chromecast.isConnecting}
-              onclick={() => void chromecast.requestCast()}
+              class="btn btn-small btn-danger-outline"
+              aria-label={`Stop casting on ${chromecast.deviceName ?? 'Chromecast'}`}
+              onclick={() => {
+                const name = chromecast.deviceName ?? 'Chromecast';
+                chromecast.stopAndDisconnect();
+                errorMsg = null;
+                statusMsg = `Stopped casting on ${name}.`;
+              }}
             >
-              {chromecast.isConnecting ? 'Connecting…' : 'Connect Chromecast'}
+              Stop
             </button>
-          </div>
-        {:else}
-          <p class="cast-hint">
-            Chromecast requires Chrome or Edge over HTTPS (or localhost).
-          </p>
-        {/if}
+            <button
+              type="button"
+              class="btn btn-small btn-ghost"
+              aria-label={`Disconnect from ${chromecast.deviceName ?? 'Chromecast'} without stopping`}
+              title="Disconnect without stopping playback on device"
+              onclick={() => {
+                const name = chromecast.deviceName ?? 'Chromecast';
+                chromecast.disconnect(false);
+                errorMsg = null;
+                statusMsg = `Disconnected from ${name} — playback continues on device.`;
+              }}
+            >
+              Disconnect
+            </button>
+          {:else}
+            <button
+              type="button"
+              class="btn btn-small btn-ghost"
+              aria-label={`Disconnect ${chromecast.deviceName ?? 'Chromecast'}`}
+              onclick={() => {
+                const name = chromecast.deviceName ?? 'Chromecast';
+                chromecast.disconnect(true);
+                errorMsg = null;
+                statusMsg = `Disconnected from ${name}.`;
+              }}
+            >
+              Disconnect
+            </button>
+          {/if}
+        </div>
+      </div>
+      <p class="cast-hint cast-chromecast-hint">
+        Chromecast plays podcast audio only. To cast YouTube videos to a TV, connect a Linked TV
+        above.
+      </p>
+    {:else}
+      <p class="cast-note">
+        Connect to a Chromecast device for podcast audio, or click the Cast button in the audio
+        player bar while listening. Selecting a device running another app (like YouTube or Spotify)
+        will switch it to podcast casting. YouTube videos require a Linked TV above.
+      </p>
+      {#if chromecast.isSupportedEnvironment}
+        <div class="roche-modal-actions cast-cc-connect-row">
+          <button
+            type="button"
+            class="btn btn-small btn-primary"
+            disabled={chromecast.isConnecting}
+            onclick={() => void chromecast.requestCast()}
+          >
+            {chromecast.isConnecting ? 'Connecting…' : 'Connect Chromecast'}
+          </button>
+        </div>
+      {:else}
+        <p class="cast-hint">Chromecast requires Chrome or Edge over HTTPS (or localhost).</p>
       {/if}
-    </section>
+    {/if}
+  </section>
 </ModalDialog>
 
 <style>

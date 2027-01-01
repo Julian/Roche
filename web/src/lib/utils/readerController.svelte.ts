@@ -237,11 +237,10 @@ export class ReaderController {
           }
           const needsOtherFeedPrefs = Boolean(
             !feedPrefs.loaded &&
-              ((!payload.feed && payload.detail.feed_id) ||
-                (payload.audio_source?.feed_id &&
-                  payload.audio_source.feed_id !== payload.feed?.id) ||
-                (payload.video_source?.feed_id &&
-                  payload.video_source.feed_id !== payload.feed?.id)),
+            ((!payload.feed && payload.detail.feed_id) ||
+              (payload.audio_source?.feed_id &&
+                payload.audio_source.feed_id !== payload.feed?.id) ||
+              (payload.video_source?.feed_id && payload.video_source.feed_id !== payload.feed?.id)),
           );
           if (needsOtherFeedPrefs) {
             void feedPrefs.load();
@@ -412,9 +411,7 @@ export class ReaderController {
       if (this.#readerFetch.destroyed || this.data?.feed?.id !== feedId) return;
       this.data = { ...this.data, feed: updatedFeed };
       toast.show(
-        updatedFeed.show_in_inbox
-          ? 'Showing this feed in Inbox'
-          : 'Hid this feed from Inbox',
+        updatedFeed.show_in_inbox ? 'Showing this feed in Inbox' : 'Hid this feed from Inbox',
       );
     } catch (err) {
       if (!this.#readerFetch.destroyed && this.data?.feed?.id === feedId) {
@@ -992,7 +989,8 @@ export class ReaderController {
         startSeconds,
         explicitStart: true,
         duration:
-          this.data.video_source?.duration ?? (this.meta.isVideo ? this.data.detail.duration : null),
+          this.data.video_source?.duration ??
+          (this.meta.isVideo ? this.data.detail.duration : null),
       });
       return;
     }

@@ -51,7 +51,7 @@
 
 {#if resolvedComponent}
   {@const RouteComponent = resolvedComponent}
-  <RouteComponent {...(routeProps ?? ({} as LazyRoutePropsMap[K]))} />
+  <RouteComponent {...routeProps ?? ({} as LazyRoutePropsMap[K])} />
 {:else if activeError}
   <section class="route-load-error" role="alert">
     <h2>Couldn’t load page</h2>

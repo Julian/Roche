@@ -18,11 +18,12 @@ export interface LazyRoutePropsMap {
 export type LazyRouteKey = keyof LazyRoutePropsMap;
 
 type ExpectedLazyRouteName = Exclude<RouteMatch['name'], 'login' | 'home' | 'not_found'>;
-type AssertExactLazyRoutes = Exclude<ExpectedLazyRouteName, LazyRouteKey> extends never
-  ? Exclude<LazyRouteKey, ExpectedLazyRouteName> extends never
-    ? true
-    : never
-  : never;
+type AssertExactLazyRoutes =
+  Exclude<ExpectedLazyRouteName, LazyRouteKey> extends never
+    ? Exclude<LazyRouteKey, ExpectedLazyRouteName> extends never
+      ? true
+      : never
+    : never;
 const _EXHAUSTIVE_LAZY_ROUTES: AssertExactLazyRoutes = true;
 void _EXHAUSTIVE_LAZY_ROUTES;
 

@@ -76,7 +76,7 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
     await addTitleInput.fill('A Pattern Language');
     await Promise.all([
       page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().endsWith('/entries/resolve')
+        (r) => r.request().method() === 'POST' && r.url().endsWith('/entries/resolve'),
       ),
       page.locator('form[data-list-form="add"] button[type="submit"]').click(),
     ]);
@@ -96,7 +96,9 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
     await secondCardUpBtn.click();
     const activeIsStillMoveButton = await page.evaluate(() => {
       const el = document.activeElement;
-      return Boolean(el && (el.classList.contains('js-card-up') || el.classList.contains('js-card-down')));
+      return Boolean(
+        el && (el.classList.contains('js-card-up') || el.classList.contains('js-card-down')),
+      );
     });
     expect(activeIsStillMoveButton, 'Focus was lost after reordering rank card').toBe(true);
 
@@ -115,7 +117,9 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
     await size3Pill.click();
     await expect(page.locator('.js-rank-card')).toHaveCount(3);
     await expect(page.locator('.js-rank-excluded-tray')).toBeVisible();
-    await expect(page.locator('.js-rank-excluded-label')).toContainText('Set aside at this size (1)');
+    await expect(page.locator('.js-rank-excluded-label')).toContainText(
+      'Set aside at this size (1)',
+    );
     await expect(page.locator('.js-rank-restore-chip')).toHaveCount(1);
     await expect(page.locator('#rank-skip-form button[type="submit"]')).toBeEnabled();
     await assertAccessible(page, '/rank/design-classics (resized to 3)');
@@ -123,7 +127,9 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
     await page.locator('.js-rank-card').last().locator('.js-card-exclude').click();
     await expect(page.locator('.js-rank-card')).toHaveCount(2);
     await expect(page.locator('.js-rank-card').first().locator('.js-card-exclude')).toBeDisabled();
-    await expect(page.locator('.js-rank-excluded-label')).toContainText('Left out of this comparison (2)');
+    await expect(page.locator('.js-rank-excluded-label')).toContainText(
+      'Left out of this comparison (2)',
+    );
     await expect(page.locator('.js-rank-restore-chip')).toHaveCount(2);
     await assertAccessible(page, '/rank/design-classics (excluded down to 2)');
 
@@ -132,7 +138,7 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
     await expect(page.locator('.js-rank-excluded-tray')).toBeHidden();
     await expect(page.locator('.js-rank-size-opt[data-rank-k="4"]')).toHaveAttribute(
       'aria-current',
-      'true'
+      'true',
     );
     await page.keyboard.press('+');
     await expect(page.locator('.js-rank-card')).toHaveCount(4);
@@ -148,9 +154,7 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
 
     // Submit the comparison, verify Undo banner, then verify RankedTable renders numeric ScoreMark values cleanly
     const [submitResp] = await Promise.all([
-      page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().includes('/submit')
-      ),
+      page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/submit')),
       page.locator('.rank-actions button.btn-primary').click(),
     ]);
     expect(submitResp.status()).toBe(201);
@@ -198,9 +202,7 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
     // Tie the pair in Round 1 so the focused item keeps a confusable neighbor for Round 2
     await page.locator('.js-rank-card').nth(1).locator('.js-card-tie').click();
     const [focusSubmitResp] = await Promise.all([
-      page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().includes('/submit'),
-      ),
+      page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/submit')),
       page.locator('.rank-actions button.btn-primary').click(),
     ]);
     expect(focusSubmitResp.status()).toBe(201);
@@ -246,9 +248,7 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
     await tieAllBtn.click();
     await expect(tieAllBtn).toHaveAttribute('aria-pressed', 'true');
     const [defaultKSubmitResp] = await Promise.all([
-      page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().includes('/submit'),
-      ),
+      page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/submit')),
       page.waitForResponse(
         (r) =>
           r.request().method() === 'GET' &&
@@ -259,7 +259,9 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
     ]);
     expect(defaultKSubmitResp.status()).toBe(201);
     await expect(page.locator('.undo-banner')).toBeVisible();
-    await expect(page.locator('.settled-card, .rank-rail a:has-text("Stop Placing")')).toBeVisible();
+    await expect(
+      page.locator('.settled-card, .rank-rail a:has-text("Stop Placing")'),
+    ).toBeVisible();
     if ((await page.locator('.settled-card').count()) === 0) {
       await page.locator('.rank-rail a', { hasText: 'Stop Placing' }).click();
     }
@@ -271,9 +273,7 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
     await expect(roundBadge).toHaveText('Round 2');
     await page.locator('.rank-actions button', { hasText: 'Tie All' }).click();
     const [refineRoundSubmitResp] = await Promise.all([
-      page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().includes('/submit'),
-      ),
+      page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/submit')),
       page.locator('.rank-actions button.btn-primary').click(),
     ]);
     expect(refineRoundSubmitResp.status()).toBe(201);
@@ -298,13 +298,13 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
     );
     await expect(page.locator('.js-rank-size-note')).toContainText('(1 excluded)');
     const [excludeSubmitResp] = await Promise.all([
-      page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().includes('/submit'),
-      ),
+      page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/submit')),
       page.locator('.rank-actions button.btn-primary').click(),
     ]);
     expect(excludeSubmitResp.status()).toBe(201);
-    const excludeSubmitPayload = excludeSubmitResp.request().postDataJSON() as { k?: number } | null;
+    const excludeSubmitPayload = excludeSubmitResp.request().postDataJSON() as {
+      k?: number;
+    } | null;
     expect(excludeSubmitPayload?.k).toBe(4);
     await expect(page.locator('.js-rank-card').nth(1)).toBeVisible();
     await expect(page.locator('.js-rank-size-opt[data-rank-k="4"]')).toHaveAttribute(
@@ -373,9 +373,7 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
     await expect(page.locator('.js-rank-card')).toHaveCount(4);
     await page.locator('.rank-actions button', { hasText: 'Tie All' }).click();
     const [shrinkFocusSubmitResp] = await Promise.all([
-      page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().includes('/submit'),
-      ),
+      page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/submit')),
       page.waitForResponse(
         (r) =>
           r.request().method() === 'GET' &&
@@ -437,9 +435,7 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
     await expect(page.locator('.js-rank-card')).toHaveCount(4);
     expect(new URL(page.url()).searchParams.get('random')).toBe('1');
     const [keepComparingSubmitResp] = await Promise.all([
-      page.waitForResponse(
-        (r) => r.request().method() === 'POST' && r.url().includes('/submit'),
-      ),
+      page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/submit')),
       page.locator('.rank-actions button.btn-primary').click(),
     ]);
     expect(keepComparingSubmitResp.status()).toBe(201);
@@ -485,8 +481,8 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
       const catalog = document.getElementById('search-catalog');
       return Boolean(
         feeds &&
-          catalog &&
-          (feeds.compareDocumentPosition(catalog) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+        catalog &&
+        (feeds.compareDocumentPosition(catalog) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
       );
     });
     expect(feedsBeforeCatalog, '#search-feeds should render before #search-catalog').toBe(true);
@@ -595,7 +591,9 @@ describeRocheA11y('Roche Web Accessibility — Catalog, Lists & Rank Board', (ct
     await expect(page.locator('nav.pill-bar[aria-label="Filter by media type"]')).toBeVisible();
     const diarySearch = page.locator('#roche-diary-search');
     await diarySearch.fill('norman');
-    await expect(page.locator('.list-detail-title-group .list-count-badge')).toHaveText(/^1 of \d+$/);
+    await expect(page.locator('.list-detail-title-group .list-count-badge')).toHaveText(
+      /^1 of \d+$/,
+    );
     await expect(page.locator('.diary-entry-row')).toHaveCount(1);
     await diarySearch.fill('');
     await assertAccessible(page, '/diary (unified status labels)');

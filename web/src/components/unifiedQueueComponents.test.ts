@@ -325,7 +325,9 @@ describe('Unified Queue & Starred Guard SSR components', () => {
       },
     });
     expect(tooFewMovies.body).toContain('aria-label="Prioritization settled"');
-    expect(tooFewMovies.body).toContain('Need at least 2 movies in your queue before prioritizing.');
+    expect(tooFewMovies.body).toContain(
+      'Need at least 2 movies in your queue before prioritizing.',
+    );
     expect(tooFewMovies.body).toContain('href="/queue?kind=movie"');
     expect(tooFewMovies.body).toContain('Back to Queue');
 
@@ -392,7 +394,12 @@ describe('Unified Queue & Starred Guard SSR components', () => {
           is_priority_scope: false,
           total_rows: 4,
           kind_filter: 'movie',
-          collection: { ...baseSession.collection, slug: 'mixed-favorites', title: 'Mixed Favorites', role: 'list' },
+          collection: {
+            ...baseSession.collection,
+            slug: 'mixed-favorites',
+            title: 'Mixed Favorites',
+            role: 'list',
+          },
         },
         listSlug: 'mixed-favorites',
         focusParam: '',

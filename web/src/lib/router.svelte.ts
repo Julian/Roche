@@ -278,9 +278,10 @@ export function restoreScrollPosition(
   frameId = env.scheduleFrame(() => {
     frameId = null;
     if (attempt()) return;
-    stopLayout = env.observeLayout?.(() => {
-      attempt();
-    }) ?? null;
+    stopLayout =
+      env.observeLayout?.(() => {
+        attempt();
+      }) ?? null;
     if (settled) {
       cleanup();
       return;
@@ -348,7 +349,11 @@ class RouterStore {
     // Canonicalize legacy redirect aliases on initial load.
     const canonical = canonicalizePath(window.location.pathname);
     if (canonical !== window.location.pathname) {
-      window.history.replaceState(null, '', `${canonical}${window.location.search}${window.location.hash}`);
+      window.history.replaceState(
+        null,
+        '',
+        `${canonical}${window.location.search}${window.location.hash}`,
+      );
       this.#syncFromWindow();
     }
 
@@ -380,17 +385,19 @@ class RouterStore {
       const target = event.target as HTMLElement | null;
       const anchor = target?.closest('a[href]') as HTMLAnchorElement | null;
       if (!anchor) return;
-      if (
-        anchor.target &&
-        anchor.target !== '_self'
-      ) {
+      if (anchor.target && anchor.target !== '_self') {
         return;
       }
       if (anchor.hasAttribute('download') || anchor.getAttribute('data-native-nav') === '1') {
         return;
       }
       const rawHref = anchor.getAttribute('href');
-      if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('mailto:') || rawHref.startsWith('tel:')) {
+      if (
+        !rawHref ||
+        rawHref.startsWith('#') ||
+        rawHref.startsWith('mailto:') ||
+        rawHref.startsWith('tel:')
+      ) {
         return;
       }
       let parsed: URL;

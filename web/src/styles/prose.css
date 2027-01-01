@@ -9,19 +9,19 @@
   max-width: min(var(--prose-measure), 960px, 100%);
 }
 
-.reader-article[data-reader-size="0"] .reader-prose {
+.reader-article[data-reader-size='0'] .reader-prose {
   font-size: 0.95rem;
   max-width: min(var(--prose-measure), 960px, 100%);
 }
-.reader-article[data-reader-size="1"] .reader-prose {
+.reader-article[data-reader-size='1'] .reader-prose {
   font-size: 1.06rem;
   max-width: min(48rem, 960px, 100%);
 }
-.reader-article[data-reader-size="2"] .reader-prose {
+.reader-article[data-reader-size='2'] .reader-prose {
   font-size: 1.18rem;
   max-width: min(51rem, 960px, 100%);
 }
-.reader-article[data-reader-size="3"] .reader-prose {
+.reader-article[data-reader-size='3'] .reader-prose {
   font-size: 1.3rem;
   max-width: min(54rem, 960px, 100%);
 }
@@ -76,13 +76,13 @@
 }
 
 .reader-prose sup a,
-.reader-prose a[href^="#prose-"] {
+.reader-prose a[href^='#prose-'] {
   text-decoration: none;
   padding: 0 0.1em;
 }
 
 .reader-prose sup a:hover,
-.reader-prose a[href^="#prose-"]:hover {
+.reader-prose a[href^='#prose-']:hover {
   text-decoration: underline;
 }
 
@@ -302,20 +302,42 @@
 }
 
 /* Warm editorial syntax tokens (all backed by WCAG AA >= 4.5:1 tokens on --paper-deep) */
-.syn-cm { color: var(--ink-faint); font-style: italic; }
-.syn-kw { color: var(--accent); font-weight: 600; }
-.syn-str { color: var(--tier-A); }
-.syn-num { color: var(--tier-B); }
-.syn-fn { color: var(--link); }
-.syn-ty { color: var(--tier-S); }
-.syn-attr { color: var(--tier-C); }
-.syn-op { color: var(--ink-soft); }
-.syn-add { color: var(--tier-A); }
-.syn-del { color: var(--tier-D); }
+.syn-cm {
+  color: var(--ink-faint);
+  font-style: italic;
+}
+.syn-kw {
+  color: var(--accent);
+  font-weight: 600;
+}
+.syn-str {
+  color: var(--tier-A);
+}
+.syn-num {
+  color: var(--tier-B);
+}
+.syn-fn {
+  color: var(--link);
+}
+.syn-ty {
+  color: var(--tier-S);
+}
+.syn-attr {
+  color: var(--tier-C);
+}
+.syn-op {
+  color: var(--ink-soft);
+}
+.syn-add {
+  color: var(--tier-A);
+}
+.syn-del {
+  color: var(--tier-D);
+}
 
 /* Native HTML5 MathML editorial styling */
 math {
-  font-family: "STIX Two Math", "Cambria Math", "Latin Modern Math", math, serif;
+  font-family: 'STIX Two Math', 'Cambria Math', 'Latin Modern Math', math, serif;
   font-size: 1.03em;
 }
 
@@ -326,7 +348,7 @@ h2 math,
   font-weight: 400;
 }
 
-.reader-prose math[display="block"] {
+.reader-prose math[display='block'] {
   display: block;
   overflow-x: auto;
   overflow-y: hidden;
@@ -377,7 +399,7 @@ h2 math,
 }
 
 .reader-prose figure.video-embed > a::before {
-  content: "";
+  content: '';
   position: absolute;
   inset: 0;
   margin: auto;
@@ -387,11 +409,13 @@ h2 math,
   background: rgba(0, 0, 0, 0.65);
   border: 1.5px solid rgba(255, 255, 255, 0.88);
   pointer-events: none;
-  transition: transform 120ms ease, background-color 120ms ease;
+  transition:
+    transform 120ms ease,
+    background-color 120ms ease;
 }
 
 .reader-prose figure.video-embed > a::after {
-  content: "";
+  content: '';
   position: absolute;
   inset: 0;
   margin: auto;

@@ -88,10 +88,17 @@ describe('startPointerReorder lifecycle', () => {
   });
 
   function installFakeDom() {
-    const listeners = new Map<string, Array<{ fn: (...args: unknown[]) => void; capture: boolean }>>();
+    const listeners = new Map<
+      string,
+      Array<{ fn: (...args: unknown[]) => void; capture: boolean }>
+    >();
     const fakeWindow = {
       addEventListener: vi.fn(
-        (type: string, fn: (...args: unknown[]) => void, opts?: boolean | AddEventListenerOptions) => {
+        (
+          type: string,
+          fn: (...args: unknown[]) => void,
+          opts?: boolean | AddEventListenerOptions,
+        ) => {
           const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
           const list = listeners.get(type) ?? [];
           list.push({ fn, capture });
@@ -205,11 +212,23 @@ describe('startPointerReorder lifecycle', () => {
     expect(abort).not.toBeNull();
 
     // Sub-threshold move does not activate
-    dom.emit('pointermove', { pointerId: 3, clientX: 102, clientY: 101, cancelable: true, preventDefault: vi.fn() });
+    dom.emit('pointermove', {
+      pointerId: 3,
+      clientX: 102,
+      clientY: 101,
+      cancelable: true,
+      preventDefault: vi.fn(),
+    });
     expect(onStart).not.toHaveBeenCalled();
 
     // Exceeds threshold -> activates and disables userSelect
-    dom.emit('pointermove', { pointerId: 3, clientX: 100, clientY: 110, cancelable: true, preventDefault: vi.fn() });
+    dom.emit('pointermove', {
+      pointerId: 3,
+      clientX: 100,
+      clientY: 110,
+      cancelable: true,
+      preventDefault: vi.fn(),
+    });
     expect(onStart).toHaveBeenCalledTimes(1);
     expect(onMove).toHaveBeenLastCalledWith(100, 110);
     expect(dom.fakeDocument.body.style.userSelect).toBe('none');
@@ -246,7 +265,13 @@ describe('startPointerReorder lifecycle', () => {
       { handleSelector: '.grip', onStart, onMove, onCommit, onCancel },
     );
     expect(dom.listeners.get('keydown')?.[0]?.capture).toBe(true);
-    dom.emit('pointermove', { pointerId: 10, clientX: 50, clientY: 60, cancelable: true, preventDefault: vi.fn() });
+    dom.emit('pointermove', {
+      pointerId: 10,
+      clientX: 50,
+      clientY: 60,
+      cancelable: true,
+      preventDefault: vi.fn(),
+    });
     const escPrevent = vi.fn();
     const escStop = vi.fn();
     dom.emit('keydown', { key: 'Escape', preventDefault: escPrevent, stopPropagation: escStop });
@@ -272,7 +297,13 @@ describe('startPointerReorder lifecycle', () => {
       } as unknown as PointerEvent,
       { handleSelector: '.grip', onStart, onMove, onCommit, onCancel },
     );
-    dom.emit('pointermove', { pointerId: 11, clientX: 50, clientY: 70, cancelable: true, preventDefault: vi.fn() });
+    dom.emit('pointermove', {
+      pointerId: 11,
+      clientX: 50,
+      clientY: 70,
+      cancelable: true,
+      preventDefault: vi.fn(),
+    });
     expect(dom.fakeDocument.body.style.userSelect).toBe('none');
     dom.emit('blur', {});
     expect(onCancel).toHaveBeenCalledTimes(2);

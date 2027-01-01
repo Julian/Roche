@@ -15,8 +15,7 @@ export * from './urlSecurity';
 export function formatPlaybackClock(currentTime: number, duration: number): string | null {
   const safeTime = Number.isFinite(currentTime) && currentTime > 0 ? currentTime : 0;
   const elapsed = formatClockDuration(safeTime) ?? '0:00';
-  const dur =
-    Number.isFinite(duration) && duration > 0 ? formatClockDuration(duration) : null;
+  const dur = Number.isFinite(duration) && duration > 0 ? formatClockDuration(duration) : null;
   if (dur) return `${elapsed} / ${dur}`;
   return safeTime > 0 ? elapsed : null;
 }

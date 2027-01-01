@@ -67,10 +67,7 @@ export class HomeBatchDismissController {
     }
   }
 
-  async run(
-    scope: BatchDismissScope,
-    overflowTriggerEl: HTMLElement | null,
-  ): Promise<void> {
+  async run(scope: BatchDismissScope, overflowTriggerEl: HTMLElement | null): Promise<void> {
     if (this.#inFlight || this.undoInFlight > 0) return;
     const filterKeyAtStart = this.#host.getFilterKey();
     const previewController = new AbortController();
@@ -102,7 +99,11 @@ export class HomeBatchDismissController {
         triggerEl: overflowTriggerEl,
         fallbackFocusEl: this.#host.getFallbackFocusEl(),
       });
-      if (!confirmed || this.#host.isDestroyed() || this.#host.getFilterKey() !== filterKeyAtStart) {
+      if (
+        !confirmed ||
+        this.#host.isDestroyed() ||
+        this.#host.getFilterKey() !== filterKeyAtStart
+      ) {
         return;
       }
 

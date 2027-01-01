@@ -29,13 +29,9 @@ export function rebroadcastBadgeTitle(
   if (!item.is_rebroadcast && !item.is_updated_rebroadcast) return undefined;
   const count = item.rebroadcast_edition_count ?? 0;
   if (item.is_updated_rebroadcast) {
-    return count >= 2
-      ? `Updated rebroadcast (${count} editions in feed)`
-      : 'Updated rebroadcast';
+    return count >= 2 ? `Updated rebroadcast (${count} editions in feed)` : 'Updated rebroadcast';
   }
-  return count >= 2
-    ? `Rebroadcast (${count} editions in feed)`
-    : 'Self-declared rebroadcast';
+  return count >= 2 ? `Rebroadcast (${count} editions in feed)` : 'Self-declared rebroadcast';
 }
 
 /** Builds a Reader href targeting a specific edition (passing `edition=exact` for older editions). */

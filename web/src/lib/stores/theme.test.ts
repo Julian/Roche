@@ -9,13 +9,15 @@ interface MockEnv {
   getItemSpy: ReturnType<typeof vi.fn>;
 }
 
-function installDomEnv(opts: {
-  htmlAttr?: string | null;
-  stored?: string | null;
-  storageThrows?: boolean;
-  prefersDark?: boolean;
-  protocol?: 'http:' | 'https:';
-} = {}): MockEnv {
+function installDomEnv(
+  opts: {
+    htmlAttr?: string | null;
+    stored?: string | null;
+    storageThrows?: boolean;
+    prefersDark?: boolean;
+    protocol?: 'http:' | 'https:';
+  } = {},
+): MockEnv {
   const attrs = new Map<string, string>();
   if (opts.htmlAttr !== undefined && opts.htmlAttr !== null) {
     attrs.set('data-theme', opts.htmlAttr);
@@ -103,7 +105,11 @@ describe('ThemeStore', () => {
     expect(theme.mode).toBe('dark');
     expect(env.cookies).toEqual([]);
 
-    const throwingEnv = installDomEnv({ htmlAttr: 'light', storageThrows: true, prefersDark: true });
+    const throwingEnv = installDomEnv({
+      htmlAttr: 'light',
+      storageThrows: true,
+      prefersDark: true,
+    });
     theme.init();
     expect(theme.mode).toBe('light');
     expect(throwingEnv.cookies).toEqual([]);

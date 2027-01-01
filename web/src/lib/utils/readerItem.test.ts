@@ -174,9 +174,9 @@ describe('deriveReaderItemMeta', () => {
     ).toBe(false);
 
     // PDF disables full-article fetch; non-RSS feed disables feed full-content toggle
-    expect(
-      deriveReaderItemMeta(makePayload({ pdf_media_id: 'pdf-1' })).canFetchFullArticle,
-    ).toBe(false);
+    expect(deriveReaderItemMeta(makePayload({ pdf_media_id: 'pdf-1' })).canFetchFullArticle).toBe(
+      false,
+    );
     expect(
       deriveReaderItemMeta(makePayload({ feed: makeFeed({ feed_type: 'podcast' }) }))
         .canToggleFeedFullContent,
@@ -1120,6 +1120,8 @@ describe('simulcast unified reader metadata and payloads', () => {
         }),
       }),
     );
-    expect(ytNoThumbMeta.videoThumbnailUrl).toBe('https://i.ytimg.com/vi/9bZkp7q19f0/hqdefault.jpg');
+    expect(ytNoThumbMeta.videoThumbnailUrl).toBe(
+      'https://i.ytimg.com/vi/9bZkp7q19f0/hqdefault.jpg',
+    );
   });
 });

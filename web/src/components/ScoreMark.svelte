@@ -32,13 +32,7 @@
   class="score-wrap"
   title={`Score ${score10.toFixed(1)}/10 (μ=${mu.toFixed(2)}, σ=${sigma.toFixed(2)})`}
 >
-  <svg
-    class="score-mark"
-    width={W}
-    height={H}
-    viewBox={`0 0 ${W} ${H}`}
-    aria-hidden="true"
-  >
+  <svg class="score-mark" width={W} height={H} viewBox={`0 0 ${W} ${H}`} aria-hidden="true">
     <line x1={PAD} y1={H / 2} x2={W - PAD} y2={H / 2} stroke="var(--rule)" stroke-width="1.5" />
     <line
       x1={bandX1}
@@ -50,7 +44,7 @@
       stroke-linecap="round"
       opacity="0.38"
     />
-    <circle cx={cx} cy={H / 2} r="3.2" fill={tierColor} />
+    <circle {cx} cy={H / 2} r="3.2" fill={tierColor} />
   </svg>
   <span class="score-num">{score10.toFixed(1)}</span>
 </span>

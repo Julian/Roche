@@ -19,11 +19,7 @@
     playing?: boolean;
   }
 
-  let {
-    hero,
-    currentTime = $bindable(-1),
-    playing = $bindable(false),
-  }: Props = $props();
+  let { hero, currentTime = $bindable(-1), playing = $bindable(false) }: Props = $props();
 
   let validYoutubeVideoId = $derived(
     isValidYouTubeVideoId(hero.youtubeVideoId) ? hero.youtubeVideoId : null,
@@ -42,9 +38,7 @@
   );
   let lastEmbedKey: string | null = null;
 
-  let resumeSeconds = $derived(
-    computeVideoResumeSeconds(hero.readProgress, hero.durationSeconds),
-  );
+  let resumeSeconds = $derived(computeVideoResumeSeconds(hero.readProgress, hero.durationSeconds));
   let resumeDisplay = $derived(
     resumeSeconds !== undefined ? formatClockDuration(resumeSeconds) : null,
   );
@@ -57,24 +51,20 @@
           ? `Resume ${resumeDisplay} on ${tvLabel}: ${cleanTitle}`
           : `Resume ${resumeDisplay} on ${tvLabel}`;
       }
-      return cleanTitle
-        ? `Cast to ${tvLabel}: ${cleanTitle}`
-        : `Cast YouTube video to ${tvLabel}`;
+      return cleanTitle ? `Cast to ${tvLabel}: ${cleanTitle}` : `Cast YouTube video to ${tvLabel}`;
     }
     if (resumeDisplay) {
-      return cleanTitle
-        ? `Resume ${resumeDisplay}: ${cleanTitle}`
-        : `Resume ${resumeDisplay}`;
+      return cleanTitle ? `Resume ${resumeDisplay}: ${cleanTitle}` : `Resume ${resumeDisplay}`;
     }
     return cleanTitle ? `Play video: ${cleanTitle}` : 'Play YouTube video';
   });
   let showEmbedFooterBar = $derived(
     Boolean(
       hero.heroChannelName ||
-        hero.durationDisplay ||
-        safeItemHref ||
-        hero.canCastYouTube ||
-        hero.dearrowToggle.canToggle,
+      hero.durationDisplay ||
+      safeItemHref ||
+      hero.canCastYouTube ||
+      hero.dearrowToggle.canToggle,
     ),
   );
 
@@ -146,7 +136,11 @@
     let tvHandoffSec: number | null = null;
     const tvPb = smartTube.activePlayback;
     if (tvPb && tvPb.state !== 'idle') {
-      if (tvPb.videoId === validYoutubeVideoId && Number.isFinite(tvPb.currentTime) && tvPb.currentTime > 0) {
+      if (
+        tvPb.videoId === validYoutubeVideoId &&
+        Number.isFinite(tvPb.currentTime) &&
+        tvPb.currentTime > 0
+      ) {
         tvHandoffSec = Math.floor(tvPb.currentTime);
       }
       if (tvPb.state === 'playing' || tvPb.state === 'buffering') {
@@ -225,7 +219,7 @@
       onclick={variant === 'card' ? undefined : handleExternalWatchClick}
     >
       {variant === 'embed' || hero.isYouTubeVideo ? 'Watch on YouTube ↗' : 'Watch Video ↗'}
-      <span class="sr-only"> (opens in new tab)</span>
+      <span class="sr-only">(opens in new tab)</span>
     </a>
   {/if}
 {/snippet}
@@ -236,19 +230,11 @@
     {@render dearrowToggle('default')}
   {:else}
     {#if hero.canCastYouTube}
-      <button
-        type="button"
-        class="btn btn-small btn-primary"
-        onclick={handleCastClick}
-      >
+      <button type="button" class="btn btn-small btn-primary" onclick={handleCastClick}>
         <Icons name="tv" />
         <span>Cast to {tvLabel}</span>
       </button>
-      <button
-        type="button"
-        class="btn btn-small btn-ghost"
-        onclick={hero.queueVideoOnTv}
-      >
+      <button type="button" class="btn btn-small btn-ghost" onclick={hero.queueVideoOnTv}>
         + TV Queue
       </button>
     {/if}
@@ -267,11 +253,7 @@
         {/if}
       </button>
     {:else if variant === 'embed' && hero.canCastYouTube && !isEmbedMounted}
-      <button
-        type="button"
-        class="btn btn-small btn-ghost"
-        onclick={() => void startEmbed()}
-      >
+      <button type="button" class="btn btn-small btn-ghost" onclick={() => void startEmbed()}>
         <span aria-hidden="true">▶</span> Play here
       </button>
     {/if}
@@ -475,7 +457,9 @@
     height: 100%;
     object-fit: cover;
     display: block;
-    transition: transform 180ms ease, filter 180ms ease;
+    transition:
+      transform 180ms ease,
+      filter 180ms ease;
   }
 
   .video-facade-btn:hover :global(.video-facade-thumb),
@@ -505,7 +489,9 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: transform 140ms ease, background-color 140ms ease;
+    transition:
+      transform 140ms ease,
+      background-color 140ms ease;
   }
 
   .video-facade-play-triangle {

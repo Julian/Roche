@@ -68,9 +68,7 @@
     resetFileInput();
   }
 
-  type PreviewResult =
-    | { ok: true; report: AntennaPodImportReport }
-    | { ok: false; error: string };
+  type PreviewResult = { ok: true; report: AntennaPodImportReport } | { ok: false; error: string };
 
   async function handleFileChange(e: Event & { currentTarget: HTMLInputElement }): Promise<void> {
     const input = e.currentTarget;
@@ -204,7 +202,9 @@
         accept=".db,.sqlite,.sqlite3,application/x-sqlite3,application/vnd.sqlite3,application/octet-stream"
         disabled={importBusy}
         aria-invalid={Boolean(errorMsg)}
-        aria-describedby={errorMsg ? 'antennapod-db-hint antennapod-db-error' : 'antennapod-db-hint'}
+        aria-describedby={
+          errorMsg ? 'antennapod-db-hint antennapod-db-error' : 'antennapod-db-hint'
+        }
         onchange={(e) => void handleFileChange(e)}
       />
     </div>
@@ -224,9 +224,7 @@
         <span class="ap-loading-text">
           Inspecting {selectedFile.name} ({formatBackupFileSize(selectedFile.size)})…
         </span>
-        <button type="button" class="btn btn-ghost btn-small" onclick={handleCancel}>
-          Cancel
-        </button>
+        <button type="button" class="btn btn-ghost btn-small" onclick={handleCancel}>Cancel</button>
       </div>
     {/if}
 
@@ -245,8 +243,10 @@
             <dd>
               <strong>{preview.feeds_created}</strong> new ·
               <strong>{preview.feeds_matched}</strong> matched{#if preview.feeds_updated > 0}
-                ({preview.feeds_updated} updated){/if}{#if preview.feeds_skipped > 0}
-                · {preview.feeds_skipped} skipped{/if}
+                ({preview.feeds_updated} updated)
+              {/if}{#if preview.feeds_skipped > 0}
+                · {preview.feeds_skipped} skipped
+              {/if}
             </dd>
           </div>
           <div class="ap-stat-row">
@@ -254,7 +254,8 @@
             <dd>
               <strong>{preview.episodes_created}</strong> new ·
               <strong>{preview.episodes_updated}</strong> updated{#if preview.episodes_skipped > 0}
-                · {preview.episodes_skipped} skipped{/if}
+                · {preview.episodes_skipped} skipped
+              {/if}
             </dd>
           </div>
           <div class="ap-stat-row">
@@ -280,16 +281,12 @@
             Everything in this backup is already up to date in Roche.
           </p>
         {:else if isEmptyBackup}
-          <p class="ap-hint ap-unchanged">
-            No podcasts or episodes were found in this backup.
-          </p>
+          <p class="ap-hint ap-unchanged">No podcasts or episodes were found in this backup.</p>
         {/if}
 
         {#if preview.warning_count > 0}
           <details class="ap-warnings-details">
-            <summary>
-              Warnings ({preview.warning_count})
-            </summary>
+            <summary>Warnings ({preview.warning_count})</summary>
             {#if preview.warnings.length > 0}
               <ul class="ap-warnings-list">
                 {#each preview.warnings as warning, idx (idx)}

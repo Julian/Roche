@@ -13,13 +13,7 @@
     >
       Shortcuts (?)
     </button>
-    <button
-      type="button"
-      class="link-btn"
-      onclick={() => void auth.logout()}
-    >
-      Sign out
-    </button>
+    <button type="button" class="link-btn" onclick={() => void auth.logout()}>Sign out</button>
   </div>
 </footer>
 

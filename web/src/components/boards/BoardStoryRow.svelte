@@ -3,11 +3,7 @@
   import { resolveBoardStoryPresentation } from '../../lib/utils/boardStoryPresentation';
   import { feedAllItemsHref } from '../../lib/utils/entryDetail';
   import { createFallbackImageState } from '../../lib/utils/fallbackImage.svelte';
-  import {
-    clampExcerpt,
-    formatCommentsLabel,
-    safeUsableArtworkUrl,
-  } from '../../lib/utils/format';
+  import { clampExcerpt, formatCommentsLabel, safeUsableArtworkUrl } from '../../lib/utils/format';
   import { isVideoItem } from '../../lib/utils/video';
   import FallbackImg from '../FallbackImg.svelte';
   import FeedFavicon from '../FeedFavicon.svelte';
@@ -107,14 +103,12 @@
 
   <div class="board-body">
     <div class="board-title-line">
-      <a
-        class="board-title"
-        href={readerHref}
-        onclick={pres.handlePrimaryClick}
-      >
-        <MathTitle html={pres.dearrow.titleHtml} text={pres.displayTitle} />{#if pres.tvLink.canCast}<TvCastMark
-            deviceName={pres.tvLink.deviceName}
-          />{/if}
+      <a class="board-title" href={readerHref} onclick={pres.handlePrimaryClick}>
+        <MathTitle html={pres.dearrow.titleHtml} text={pres.displayTitle} />{#if
+          pres.tvLink.canCast
+        }
+          <TvCastMark deviceName={pres.tvLink.deviceName} />
+        {/if}
       </a>
       <button
         type="button"
@@ -122,9 +116,11 @@
         class:is-in-queue={story.in_want_to_read}
         data-board-action={story.in_want_to_read ? 'unqueue' : 'board-queue'}
         title={story.in_want_to_read ? 'In Queue (click to remove)' : 'Add to Queue'}
-        aria-label={story.in_want_to_read
-          ? `Remove ${pres.displayTitle} from Queue`
-          : `Add ${pres.displayTitle} to Queue`}
+        aria-label={
+          story.in_want_to_read
+            ? `Remove ${pres.displayTitle} from Queue`
+            : `Add ${pres.displayTitle} to Queue`
+        }
         aria-pressed={story.in_want_to_read}
         disabled={busy}
         onclick={() => void onQueue(story)}
@@ -142,9 +138,9 @@
             candidates={faviconCandidates}
             size="sm"
           />
-          <span class="text-ellipsis board-feed-pill-label"
-            >{pres.meta.linkedFeedLabel || 'In Feed'}</span
-          >
+          <span class="text-ellipsis board-feed-pill-label">
+            {pres.meta.linkedFeedLabel || 'In Feed'}
+          </span>
         </a>
       {/if}
       {#if story.is_finished}

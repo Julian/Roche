@@ -90,7 +90,8 @@
       class={[
         'art-overlay-pill',
         'art-overlay-duration',
-        classPrefix && (showLabels ? `${classPrefix}-duration-pill` : `${classPrefix}-gallery-duration`),
+        classPrefix &&
+          (showLabels ? `${classPrefix}-duration-pill` : `${classPrefix}-gallery-duration`),
       ]}
       aria-hidden="true"
     >
@@ -134,11 +135,13 @@
     {rel}
     onclick={onLinkClick}
   >
-    <MathTitle html={titleHtml} text={title} />{#if canCastTv}<TvCastMark
-        deviceName={tvDeviceName}
-      />{:else if opensExternally}<span class="ext-link-mark" aria-hidden="true">↗</span><span
-        class="sr-only"
-      >{' '}(opens in new tab)</span>{/if}
+    <MathTitle html={titleHtml} text={title} />{#if canCastTv}
+      <TvCastMark deviceName={tvDeviceName} />
+    {:else if opensExternally}
+      <span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only">
+        {' '}(opens in new tab)
+      </span>
+    {/if}
   </a>
 {/snippet}
 
@@ -212,9 +215,9 @@
           aria-hidden="true"
         >
           <span class="visual-scrim-title">
-            <MathTitle html={titleHtml} text={title} />{#if canCastTv}<TvCastMark
-                variant="scrim"
-              />{/if}
+            <MathTitle html={titleHtml} text={title} />{#if canCastTv}
+              <TvCastMark variant="scrim" />
+            {/if}
           </span>
           <span class="visual-scrim-meta">
             {@render scrimMeta()}

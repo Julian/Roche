@@ -10,12 +10,7 @@ import type { CastableVideoTarget } from '../cast/smarttube.svelte';
 import { confirmDialog } from '../stores/confirm.svelte';
 import { toast } from '../stores/toast.svelte';
 import type { RowMenuAction } from './rowActionMenu';
-import {
-  clampExcerpt,
-  formatCommentsLabel,
-  formatRelativeAge,
-  safeHttpHref,
-} from './format';
+import { clampExcerpt, formatCommentsLabel, formatRelativeAge, safeHttpHref } from './format';
 import { UNDO_FINISHED_DIALOG } from './readerAutoFinish';
 import {
   addItemToQueue,
@@ -166,8 +161,7 @@ export async function toggleBoardStoryQueue(
         entry_kind: options.linkedEntry.entry_kind,
       }
     : { url: story.url };
-  const shortTitle =
-    options.toastTitle !== undefined ? clampExcerpt(options.toastTitle, 48) : null;
+  const shortTitle = options.toastTitle !== undefined ? clampExcerpt(options.toastTitle, 48) : null;
 
   options.onOptimistic?.(next);
   try {
@@ -188,8 +182,7 @@ export async function toggleBoardStoryQueue(
         action: 'queue',
       });
       options.onPromoted?.(res);
-      const addedMsg =
-        shortTitle !== null ? `Added '${shortTitle}' to Queue` : 'Added to Queue';
+      const addedMsg = shortTitle !== null ? `Added '${shortTitle}' to Queue` : 'Added to Queue';
       if (options.undoAdd) {
         toast.show(addedMsg, {
           onUndo: async () => {
@@ -226,8 +219,7 @@ export async function finishBoardStory(
   story: Pick<BoardItemView, 'external_id' | 'url'>,
   options: FinishBoardStoryOptions = {},
 ): Promise<boolean> {
-  const shortTitle =
-    options.toastTitle !== undefined ? clampExcerpt(options.toastTitle, 48) : null;
+  const shortTitle = options.toastTitle !== undefined ? clampExcerpt(options.toastTitle, 48) : null;
   options.onOptimistic?.();
   try {
     const res = await endpoints.boards.promoteView(boardId, story.external_id, {

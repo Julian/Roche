@@ -354,8 +354,7 @@ export function excludeCard(
   const nextExcluded = new Map(state.excluded);
   nextExcluded.set(id, reason);
   const nextFlat = flattenBuckets(nextBuckets);
-  const nextSelected =
-    state.selectedId === id ? (nextFlat[0] ?? null) : state.selectedId;
+  const nextSelected = state.selectedId === id ? (nextFlat[0] ?? null) : state.selectedId;
   return {
     ...state,
     buckets: nextBuckets,

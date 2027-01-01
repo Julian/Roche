@@ -99,10 +99,7 @@ export function pruneQueuePayload(
  * When a Queue row finishes and stays in place with a `Rank` button,
  * removes any duplicate copy of `entryId` from `in_progress`.
  */
-export function deduplicateFinishedWantRow(
-  data: QueuesPayload,
-  entryId: string,
-): QueuesPayload {
+export function deduplicateFinishedWantRow(data: QueuesPayload, entryId: string): QueuesPayload {
   const nextInProgress = data.in_progress.filter((r) => inProgressRowEntryId(r) !== entryId);
   if (nextInProgress.length === data.in_progress.length) {
     return data;

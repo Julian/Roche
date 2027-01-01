@@ -149,7 +149,9 @@ class ChromecastStore {
     mediaInfo.customData = customData;
 
     const startSec =
-      typeof opts.currentTime === 'number' && Number.isFinite(opts.currentTime) && opts.currentTime > 0
+      typeof opts.currentTime === 'number' &&
+      Number.isFinite(opts.currentTime) &&
+      opts.currentTime > 0
         ? opts.currentTime
         : 0;
     const rate =
@@ -381,10 +383,7 @@ class ChromecastStore {
       images?: chrome.cast.Image[];
     } | null;
     const hasMediaDescriptor = Boolean(
-      sessionMedia?.contentId ||
-        meta?.title ||
-        playerMedia?.contentId ||
-        this.#remotePlayer?.title,
+      sessionMedia?.contentId || meta?.title || playerMedia?.contentId || this.#remotePlayer?.title,
     );
     if (!hasMediaDescriptor || playerState === 'IDLE') {
       return null;
@@ -413,7 +412,10 @@ class ChromecastStore {
         : Number(mediaSession?.currentTime ?? this.#remotePlayer?.currentTime ?? this.currentTime);
     const currentTime = Number.isFinite(estTime) && estTime >= 0 ? estTime : 0;
     const rawDur = Number(
-      sessionMedia?.duration ?? playerMedia?.duration ?? this.#remotePlayer?.duration ?? this.duration,
+      sessionMedia?.duration ??
+        playerMedia?.duration ??
+        this.#remotePlayer?.duration ??
+        this.duration,
     );
     const duration = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 0;
     const hasExplicitPlayerState =

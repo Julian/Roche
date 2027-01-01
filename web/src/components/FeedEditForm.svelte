@@ -1,8 +1,5 @@
 <script module lang="ts">
-  export {
-    createFeedEditDraft,
-    type FeedEditDraft,
-  } from '../lib/utils/unsavedChanges';
+  export { createFeedEditDraft, type FeedEditDraft } from '../lib/utils/unsavedChanges';
 </script>
 
 <script lang="ts">
@@ -11,10 +8,7 @@
   import { extractDisplayHost, feedTypeLabel, formatRelativeAge } from '../lib/utils/format';
   import { MAX_FEED_POLL_INTERVAL, MIN_FEED_POLL_INTERVAL } from '../lib/utils/feedSubscribe';
   import { feedInboxHref } from '../lib/utils/searchFeeds';
-  import {
-    describeFeedExternalLink,
-    type FeedBackfillCursor,
-  } from '../lib/utils/video';
+  import { describeFeedExternalLink, type FeedBackfillCursor } from '../lib/utils/video';
   import FeedTypeSettingsFields from './FeedTypeSettingsFields.svelte';
 
   interface Props {
@@ -79,9 +73,7 @@
     </div>
 
     {#if feed.is_active && feed.last_error}
-      <div class="notice notice-error feed-modal-error" role="status">
-        Error: {feed.last_error}
-      </div>
+      <div class="notice notice-error feed-modal-error" role="status">Error: {feed.last_error}</div>
     {/if}
 
     <div class="feed-modal-actions">
@@ -93,7 +85,9 @@
           target="_blank"
           rel="noopener noreferrer"
         >
-          {externalLink.buttonLabel} <span aria-hidden="true">↗</span><span class="sr-only"> — {title} (opens in new tab)</span>
+          {externalLink.buttonLabel} <span aria-hidden="true">↗</span><span class="sr-only">
+            — {title} (opens in new tab)
+          </span>
         </a>
       {/if}
       <button
@@ -137,11 +131,7 @@
         required
         bind:value={draft.url}
       />
-      <button
-        type="button"
-        class="btn btn-small btn-ghost"
-        onclick={() => onCopyUrl(draft.url)}
-      >
+      <button type="button" class="btn btn-small btn-ghost" onclick={() => onCopyUrl(draft.url)}>
         Copy URL
       </button>
       {#if !showQuickActions && externalLink}
@@ -151,7 +141,9 @@
           target="_blank"
           rel="noopener noreferrer"
         >
-          {externalLink.buttonLabel} <span aria-hidden="true">↗</span><span class="sr-only"> — {title} (opens in new tab)</span>
+          {externalLink.buttonLabel} <span aria-hidden="true">↗</span><span class="sr-only">
+            — {title} (opens in new tab)
+          </span>
         </a>
       {/if}
     </div>

@@ -125,7 +125,9 @@
   .art-mode-grid {
     border-radius: 3px;
     border: 1px solid var(--rule);
-    transition: border-color 140ms ease, box-shadow 140ms ease;
+    transition:
+      border-color 140ms ease,
+      box-shadow 140ms ease;
   }
 
   .art-mode-grid.is-circular {

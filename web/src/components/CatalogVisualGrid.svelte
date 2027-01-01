@@ -113,27 +113,16 @@
       {@const sleeveKicker = row.entry.release_year
         ? `${entryKindLabel(row.entry.kind)} · ${row.entry.release_year}`
         : entryKindLabel(row.entry.kind)}
-      {@const hasGalleryActions =
-        p.isPodcastFeed || p.hasReader || p.tvLink.canCast || showRemove}
+      {@const hasGalleryActions = p.isPodcastFeed || p.hasReader || p.tvLink.canCast || showRemove}
 
       {#snippet catalogGalleryActions()}
         {#if p.isPodcastFeed || p.tvLink.canCast}
-          <a
-            class="art-overlay-btn"
-            href={p.entryHref}
-            aria-label={`Details for ${p.title}`}
-          >
+          <a class="art-overlay-btn" href={p.entryHref} aria-label={`Details for ${p.title}`}>
             Details
           </a>
         {/if}
         {#if p.hasReader}
-          <a
-            class="art-overlay-btn"
-            href={p.readerHref}
-            aria-label={`Read ${p.title}`}
-          >
-            Read →
-          </a>
+          <a class="art-overlay-btn" href={p.readerHref} aria-label={`Read ${p.title}`}>Read →</a>
         {/if}
         {#if showRemove}
           <button
@@ -170,7 +159,9 @@
         titleHtml={p.titleHtml}
         canCastTv={p.tvLink.canCast}
         tvDeviceName={p.tvLink.deviceName}
-        galleryAriaLabel={!showLabels ? buildGalleryAriaLabel(row, p.title, p.tvLink.canCast) : undefined}
+        galleryAriaLabel={
+          !showLabels ? buildGalleryAriaLabel(row, p.title, p.tvLink.canCast) : undefined
+        }
         data-entry-id={row.entry.id}
         artwork={{
           src: p.thumbnailUrl,
@@ -187,10 +178,15 @@
         {#snippet captionMeta()}
           <div class="visual-grid-meta catalog-meta-row">
             <span class="visual-grid-meta-text catalog-meta-text">
-              {#if row.entry.creators.length > 0}<CreatorLinks
-                  creators={row.entry.creators}
-                  {artistLinks}
-                />{/if}{#if row.entry.creators.length > 0 && row.entry.release_year}{' · '}{/if}{#if row.entry.release_year}{row.entry.release_year}{/if}{#if row.entry.creators.length === 0 && !row.entry.release_year}{entryKindLabel(row.entry.kind)}{/if}
+              {#if row.entry.creators.length > 0}
+                <CreatorLinks creators={row.entry.creators} {artistLinks} />
+              {/if}{#if row.entry.creators.length > 0 && row.entry.release_year}{' · '}{/if}{#if
+                row.entry.release_year
+              }
+                {row.entry.release_year}
+              {/if}{#if row.entry.creators.length === 0 && !row.entry.release_year}
+                {entryKindLabel(row.entry.kind)}
+              {/if}
             </span>
 
             {#if rankedMode && !row.is_unranked}
@@ -212,12 +208,7 @@
               </a>
             {/if}
             {#if p.hasReader}
-              <a
-                class="badge aux-badge-link"
-                href={p.readerHref}
-              >
-                Read →
-              </a>
+              <a class="badge aux-badge-link" href={p.readerHref}>Read →</a>
             {/if}
           </div>
         {/snippet}
@@ -233,7 +224,9 @@
           {/if}
           {#if creatorText || row.entry.release_year}
             <span class="visual-scrim-sub">
-              {#if creatorText}{creatorText}{/if}{#if creatorText && row.entry.release_year}{' · '}{/if}{#if row.entry.release_year}{row.entry.release_year}{/if}
+              {#if creatorText}{creatorText}{/if}{#if creatorText && row.entry.release_year}
+                {' · '}
+              {/if}{#if row.entry.release_year}{row.entry.release_year}{/if}
             </span>
           {:else}
             <span class="visual-scrim-sub">{entryKindLabel(row.entry.kind)}</span>

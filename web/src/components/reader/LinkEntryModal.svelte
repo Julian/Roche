@@ -108,12 +108,7 @@
 
     try {
       const res = isRebroadcastMode
-        ? await endpoints.rebroadcast.searchCandidates(
-            entryId,
-            trimmed || undefined,
-            20,
-            ac.signal,
-          )
+        ? await endpoints.rebroadcast.searchCandidates(entryId, trimmed || undefined, 20, ac.signal)
         : await endpoints.simulcast.searchLinkCandidates(
             entryId,
             trimmed || undefined,
@@ -291,9 +286,9 @@
       aria-expanded={hasFreshCandidates}
       aria-controls={candidates.length > 0 ? 'roche-link-entry-listbox' : undefined}
       aria-activedescendant={activeOptionId}
-      placeholder={isRebroadcastMode
-        ? 'Filter episodes by title…'
-        : 'Filter by title, feed, or URL…'}
+      placeholder={
+        isRebroadcastMode ? 'Filter episodes by title…' : 'Filter by title, feed, or URL…'
+      }
       bind:value={query}
       oninput={() => scheduleSearch(query)}
       onkeydown={handleSearchKeydown}
@@ -316,11 +311,7 @@
   {#if searchErrorMsg}
     <div class="notice notice-error link-entry-error" role="alert">
       <span>{searchErrorMsg}</span>
-      <button
-        type="button"
-        class="btn btn-small btn-ghost"
-        onclick={() => void runSearch(query)}
-      >
+      <button type="button" class="btn btn-small btn-ghost" onclick={() => void runSearch(query)}>
         Retry
       </button>
     </div>
@@ -503,7 +494,9 @@
     cursor: pointer;
     box-sizing: border-box;
     overflow: hidden;
-    transition: border-color 120ms ease, background 120ms ease;
+    transition:
+      border-color 120ms ease,
+      background 120ms ease;
   }
 
   .link-candidate-option :global(.link-candidate-thumb) {

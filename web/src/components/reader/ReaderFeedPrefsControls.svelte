@@ -10,14 +10,8 @@
     onToggleShowInInbox: () => void | Promise<void>;
   }
 
-  let {
-    feed,
-    canToggleFullContent,
-    busy,
-    variant,
-    onToggleAutoFetch,
-    onToggleShowInInbox,
-  }: Props = $props();
+  let { feed, canToggleFullContent, busy, variant, onToggleAutoFetch, onToggleShowInInbox }: Props =
+    $props();
 </script>
 
 {#if variant === 'compact'}
@@ -31,7 +25,7 @@
         disabled={busy}
         onclick={() => void onToggleAutoFetch()}
       >
-        {#if feed.fetch_full_content}<span aria-hidden="true">✓ </span>{/if}Auto-fetch full articles
+        {#if feed.fetch_full_content}<span aria-hidden="true">✓</span>{/if}Auto-fetch full articles
       </button>
     {/if}
     <button
@@ -42,7 +36,7 @@
       disabled={busy}
       onclick={() => void onToggleShowInInbox()}
     >
-      {#if feed.show_in_inbox}<span aria-hidden="true">✓ </span>{/if}Show in Inbox
+      {#if feed.show_in_inbox}<span aria-hidden="true">✓</span>{/if}Show in Inbox
     </button>
   </div>
 {:else}
@@ -55,7 +49,8 @@
       disabled={busy}
       onclick={() => void onToggleAutoFetch()}
     >
-      {#if feed.fetch_full_content}<span aria-hidden="true">✓ </span>{/if}Always fetch full articles for feed
+      {#if feed.fetch_full_content}<span aria-hidden="true">✓</span>{/if}Always fetch full articles
+      for feed
     </button>
   {/if}
   <button
@@ -66,7 +61,7 @@
     disabled={busy}
     onclick={() => void onToggleShowInInbox()}
   >
-    {#if feed.show_in_inbox}<span aria-hidden="true">✓ </span>{/if}Show feed in Inbox
+    {#if feed.show_in_inbox}<span aria-hidden="true">✓</span>{/if}Show feed in Inbox
   </button>
 {/if}
 

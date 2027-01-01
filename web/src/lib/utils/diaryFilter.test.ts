@@ -76,9 +76,9 @@ describe('filterDiaryLogs', () => {
         (l) => l.entry.id,
       ),
     ).toEqual(['a1']);
-    expect(
-      filterDiaryLogs(logs, 'quantum muller', undefined, undefined, feedTitles),
-    ).toHaveLength(0);
+    expect(filterDiaryLogs(logs, 'quantum muller', undefined, undefined, feedTitles)).toHaveLength(
+      0,
+    );
     // Works cleanly when entryFeedTitles is omitted
     expect(filterDiaryLogs(logs, 'quantum digest')).toHaveLength(0);
     expect(filterDiaryLogs(logs, 'muller cafe').map((l) => l.entry.id)).toEqual(['b1']);

@@ -105,7 +105,10 @@ export function isFeedEditDraftDirty(feed: Feed, draft: FeedEditDraft): boolean 
   if (isNumericFieldDirty(draft.poll_interval, normalizedSavedFeedPollInterval(feed))) return true;
   if (draft.feed_type !== feed.feed_type) return true;
   if (Boolean(draft.show_in_inbox) !== Boolean(feed.show_in_inbox)) return true;
-  if (feed.feed_type === 'youtube' && Boolean(draft.include_shorts) !== Boolean(feed.include_shorts)) {
+  if (
+    feed.feed_type === 'youtube' &&
+    Boolean(draft.include_shorts) !== Boolean(feed.include_shorts)
+  ) {
     return true;
   }
   if (
@@ -339,10 +342,7 @@ function handleBeforeUnload(e: BeforeUnloadEvent): void {
   e.returnValue = '';
 }
 
-export function registerUnsavedSurface(
-  isDirty: () => boolean,
-  onDiscard?: () => void,
-): () => void {
+export function registerUnsavedSurface(isDirty: () => boolean, onDiscard?: () => void): () => void {
   const token = Symbol('unsaved-surface');
   unsavedSurfaces.set(token, { isDirty, onDiscard });
   if (!beforeUnloadAttached && typeof window !== 'undefined') {

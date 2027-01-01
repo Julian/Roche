@@ -11,7 +11,10 @@ html {
   font-size: 17px;
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
-  font-feature-settings: "kern" 1, "liga" 1, "onum" 1;
+  font-feature-settings:
+    'kern' 1,
+    'liga' 1,
+    'onum' 1;
 }
 
 body {
@@ -102,7 +105,11 @@ h3 {
   font-size: 0.78rem;
   letter-spacing: 0.12em;
   text-transform: uppercase;
-  font-feature-settings: "kern" 1, "liga" 1, "lnum" 1, "tnum" 1;
+  font-feature-settings:
+    'kern' 1,
+    'liga' 1,
+    'lnum' 1,
+    'tnum' 1;
   font-variant-numeric: lining-nums tabular-nums;
   color: var(--ink-soft);
   margin: 2rem 0 0.65rem;
@@ -132,7 +139,9 @@ a {
   text-decoration-color: var(--control-border);
   text-underline-offset: 0.18em;
   text-decoration-thickness: 1px;
-  transition: color 120ms ease, text-decoration-color 120ms ease;
+  transition:
+    color 120ms ease,
+    text-decoration-color 120ms ease;
 }
 
 a:hover {

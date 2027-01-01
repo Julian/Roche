@@ -8,10 +8,7 @@ import {
   type EntryKind,
   type QuickLogResponse,
 } from '../api/types';
-import {
-  getCastableYouTubeVideoId,
-  type CastableVideoTarget,
-} from '../cast/smarttube.svelte';
+import { getCastableYouTubeVideoId, type CastableVideoTarget } from '../cast/smarttube.svelte';
 import { audioQueue } from '../stores/audioQueue.svelte';
 import { toast } from '../stores/toast.svelte';
 import {
@@ -169,10 +166,10 @@ export function deriveWantEntryMeta(input: WantEntryMetaInput): WantEntryMeta {
       : Boolean(input.isSubscribedFeed) && entry.kind === 'podcast';
   const isWebEntry = Boolean(
     input.isReader ||
-      entry.kind === 'article' ||
-      entry.kind === 'paper' ||
-      entry.kind === 'podcast_episode' ||
-      entry.kind === 'video',
+    entry.kind === 'article' ||
+    entry.kind === 'paper' ||
+    entry.kind === 'podcast_episode' ||
+    entry.kind === 'video',
   );
   const encodedId = encodeURIComponent(entry.id);
   const baseDetails =
@@ -186,14 +183,10 @@ export function deriveWantEntryMeta(input: WantEntryMetaInput): WantEntryMeta {
   const canCastTv = Boolean(input.hasActiveTvDevice && ytVideoId);
   const opensExternally = Boolean(extVideoHref);
   const showDetailsLink = opensExternally || canCastTv || isPodcastFeed;
-  const primaryHref = isPodcastFeed
-    ? feedAllItemsHref(entry.id)
-    : (extVideoHref ?? detailsHref);
-  const durationSeconds =
-    input.durationSeconds ?? extractMetadataDurationSeconds(entry.metadata);
+  const primaryHref = isPodcastFeed ? feedAllItemsHref(entry.id) : (extVideoHref ?? detailsHref);
+  const durationSeconds = input.durationSeconds ?? extractMetadataDurationSeconds(entry.metadata);
   const videoDuration = isVideo ? formatClockDuration(durationSeconds) : null;
-  const durationLabel =
-    videoDuration ?? (durationSeconds ? formatDuration(durationSeconds) : null);
+  const durationLabel = videoDuration ?? (durationSeconds ? formatDuration(durationSeconds) : null);
   const distinctFeed = distinctFeedTitle(input.feedTitle, entry.creators);
   const host = extractDisplayHost(entry.url);
   const sourceLabel = distinctFeed ?? host;

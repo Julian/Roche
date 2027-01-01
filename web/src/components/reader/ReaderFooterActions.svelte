@@ -103,9 +103,7 @@
         Finish &amp; Rank
       </button>
     {:else if isFinished && compareHref}
-      <a class="btn btn-small btn-ghost" href={compareHref}>
-        Compare →
-      </a>
+      <a class="btn btn-small btn-ghost" href={compareHref}>Compare →</a>
     {/if}
   </div>
 

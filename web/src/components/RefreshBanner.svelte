@@ -14,14 +14,28 @@
 </script>
 
 {#if refresh.isRefreshing}
-  <div id="roche-refresh-banner" class="refresh-banner" role="status" aria-live="polite" data-active="1">
+  <div
+    id="roche-refresh-banner"
+    class="refresh-banner"
+    role="status"
+    aria-live="polite"
+    data-active="1"
+  >
     <span class="refresh-spinner" aria-hidden="true">↻</span>
     <span>
-      Refreshing feeds &amp; boards{refresh.activeCount > 1 ? ` (${refresh.activeCount} active)` : ''}…
+      Refreshing feeds &amp; boards{refresh.activeCount > 1
+        ? ` (${refresh.activeCount} active)`
+        : ''}…
     </span>
   </div>
 {:else if refresh.pendingReloadDelta !== null}
-  <div id="roche-refresh-banner" class="refresh-banner is-complete" role="status" aria-live="polite" data-active="0">
+  <div
+    id="roche-refresh-banner"
+    class="refresh-banner is-complete"
+    role="status"
+    aria-live="polite"
+    data-active="0"
+  >
     <span>
       {refresh.pendingReloadDelta > 0
         ? `+${refresh.pendingReloadDelta} new item${refresh.pendingReloadDelta === 1 ? '' : 's'} fetched.`

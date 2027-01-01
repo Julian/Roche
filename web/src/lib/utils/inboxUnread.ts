@@ -37,10 +37,10 @@ export function isUnreadFeedItem(
 ): boolean {
   return Boolean(
     item &&
-      item.feed_id &&
-      item.status === 'unread' &&
-      item.inbox_state === 'unread' &&
-      !item.is_finished,
+    item.feed_id &&
+    item.status === 'unread' &&
+    item.inbox_state === 'unread' &&
+    !item.is_finished,
   );
 }
 
@@ -107,8 +107,8 @@ export function shouldRefreshAfterFeedUpdate(
 ): boolean {
   return Boolean(
     updated.is_active &&
-      (prev.url !== updated.url ||
-        (!prev.include_shorts && Boolean(updated.include_shorts)) ||
-        (!prev.fetch_full_content && Boolean(updated.fetch_full_content))),
+    (prev.url !== updated.url ||
+      (!prev.include_shorts && Boolean(updated.include_shorts)) ||
+      (!prev.fetch_full_content && Boolean(updated.fetch_full_content))),
   );
 }

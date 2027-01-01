@@ -259,7 +259,8 @@ describe('boardActions helpers', () => {
       const onPromoted = vi.fn();
       const onUndo = vi.fn();
 
-      const longTitle = 'A Very Long Technical Story Title That Exceeds Forty-Eight Characters Easily';
+      const longTitle =
+        'A Very Long Technical Story Title That Exceeds Forty-Eight Characters Easily';
       expect(
         await toggleBoardStoryQueue('board-1', SAMPLE_STORY, {
           toastTitle: longTitle,
@@ -353,9 +354,9 @@ describe('boardActions helpers', () => {
       const onOptimistic = vi.fn();
       const onRevert = vi.fn();
 
-      expect(
-        await toggleBoardStoryQueue('board-1', SAMPLE_STORY, { onOptimistic, onRevert }),
-      ).toBe(false);
+      expect(await toggleBoardStoryQueue('board-1', SAMPLE_STORY, { onOptimistic, onRevert })).toBe(
+        false,
+      );
       expect(onOptimistic).toHaveBeenCalledWith(true);
       expect(onRevert).toHaveBeenCalledWith(false);
       expect(toastSpy).toHaveBeenCalledWith('Queue unavailable', { isError: true });
@@ -453,9 +454,7 @@ describe('boardActions helpers', () => {
 
       // ApiError and non-ApiError rejections revert and toast
       postSpy.mockRejectedValueOnce(new ApiError({ status: 500, message: 'Finish failed' }));
-      expect(
-        await finishBoardStory('board-1', SAMPLE_STORY, { onRevert }),
-      ).toBe(false);
+      expect(await finishBoardStory('board-1', SAMPLE_STORY, { onRevert })).toBe(false);
       expect(onRevert).toHaveBeenCalledTimes(1);
       expect(toastSpy).toHaveBeenLastCalledWith('Finish failed', { isError: true });
 
@@ -480,7 +479,9 @@ describe('boardActions helpers', () => {
       const postSpy = vi.spyOn(api, 'post').mockResolvedValueOnce(promoted);
       const toastSpy = vi.spyOn(toast, 'show').mockReturnValue(1);
 
-      expect(await finishBoardStory('board-1', videoStory, { toastTitle: 'Great Talk' })).toBe(true);
+      expect(await finishBoardStory('board-1', videoStory, { toastTitle: 'Great Talk' })).toBe(
+        true,
+      );
       expect(toastSpy).toHaveBeenCalledWith(
         "Marked 'Great Talk' watched & logged to Diary",
         expect.any(Object),
@@ -505,9 +506,7 @@ describe('boardActions helpers', () => {
 
       // onRequestStart returning false aborts without API call
       confirmSpy.mockResolvedValueOnce(true);
-      expect(
-        await unfinishBoardStory(linkedFinished, { onRequestStart: () => false }),
-      ).toBe(false);
+      expect(await unfinishBoardStory(linkedFinished, { onRequestStart: () => false })).toBe(false);
       expect(postSpy).toHaveBeenCalledTimes(1);
 
       // Confirming with explicit linkedEntryId override calls unfinish(requeue: false)

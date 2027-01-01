@@ -228,9 +228,9 @@ describe('feedsLoader', () => {
     const pActive = fetchFeedsList();
     expect(listSpy).toHaveBeenCalledTimes(1);
 
-    await expect(
-      fetchFeedsList({ signal: aborted.signal, force: true }),
-    ).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(fetchFeedsList({ signal: aborted.signal, force: true })).rejects.toMatchObject({
+      name: 'AbortError',
+    });
     expect(listSpy).toHaveBeenCalledTimes(1);
 
     const payload = makePayload(['still-ok']);

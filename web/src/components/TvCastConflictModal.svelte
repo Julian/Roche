@@ -30,7 +30,7 @@
   let canOpenInRoche = $derived(
     Boolean(
       requested?.itemId &&
-        !(router.route.name === 'reader' && router.route.id === requested.itemId),
+      !(router.route.name === 'reader' && router.route.id === requested.itemId),
     ),
   );
 
@@ -140,12 +140,7 @@
         >
           Add to TV queue
         </button>
-        <button
-          type="button"
-          class="btn btn-ghost"
-          disabled={busy}
-          onclick={handleOpenLocally}
-        >
+        <button type="button" class="btn btn-ghost" disabled={busy} onclick={handleOpenLocally}>
           {canOpenInRoche ? 'Open in Roche' : 'Open on YouTube'}
         </button>
         <button

@@ -117,11 +117,7 @@ export function parseDisplayDate(iso: string | null | undefined): Date | null {
     const month = Number(dateOnly[2]);
     const day = Number(dateOnly[3]);
     const local = new Date(year, month - 1, day);
-    if (
-      local.getFullYear() !== year ||
-      local.getMonth() !== month - 1 ||
-      local.getDate() !== day
-    ) {
+    if (local.getFullYear() !== year || local.getMonth() !== month - 1 || local.getDate() !== day) {
       return null;
     }
     return local;

@@ -40,11 +40,7 @@
     onOpenEdit,
   }: Props = $props();
 
-  function buildGalleryAriaLabel(
-    feed: Feed,
-    title: string,
-    statsLabel: string | null,
-  ): string {
+  function buildGalleryAriaLabel(feed: Feed, title: string, statsLabel: string | null): string {
     const parts: string[] = [title, feedTypeLabel(feed.feed_type)];
     if (feed.unread_count > 0) {
       parts.push(`${feed.unread_count} unread`);
@@ -110,12 +106,14 @@
       {showLabels}
       classPrefix="feed"
       titleClass="feed-tile-title"
-      class={[
-        !feed.is_active ? 'is-paused' : '',
-        feed.id === highlightedFeedId ? 'is-just-subscribed' : '',
-      ]
-        .filter(Boolean)
-        .join(' ') || undefined}
+      class={
+        [
+          !feed.is_active ? 'is-paused' : '',
+          feed.id === highlightedFeedId ? 'is-just-subscribed' : '',
+        ]
+          .filter(Boolean)
+          .join(' ') || undefined
+      }
       {href}
       {title}
       galleryAriaLabel={!showLabels ? buildGalleryAriaLabel(feed, title, statsLabel) : undefined}

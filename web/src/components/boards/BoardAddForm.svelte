@@ -63,12 +63,7 @@
   </div>
   <div class="field">
     <label for={`${idPrefix}-title`}>Title (optional)</label>
-    <input
-      id={`${idPrefix}-title`}
-      type="text"
-      placeholder={titlePlaceholder}
-      bind:value={title}
-    />
+    <input id={`${idPrefix}-title`} type="text" placeholder={titlePlaceholder} bind:value={title} />
   </div>
 {/snippet}
 

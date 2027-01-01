@@ -253,7 +253,10 @@
         }
         if (pendingLateResume && dur > 0) {
           pendingLateResume = false;
-          const resumeSec = computeVideoResumeSeconds(untrack(() => readProgress), dur);
+          const resumeSec = computeVideoResumeSeconds(
+            untrack(() => readProgress),
+            dur,
+          );
           if (resumeSec !== undefined) {
             hasPlayedOrSeeked = true;
             lateResumeTargetSec = resumeSec;
@@ -359,7 +362,7 @@
           target="_blank"
           rel="noopener noreferrer"
         >
-          Watch on YouTube ↗<span class="sr-only"> (opens in new tab)</span>
+          Watch on YouTube ↗<span class="sr-only">(opens in new tab)</span>
         </a>
       {/if}
       {#if embedSrc}

@@ -1,9 +1,5 @@
 <script lang="ts">
-  import type {
-    ConsumptionLogView,
-    ConsumptionStatus,
-    TierLetter,
-  } from '../lib/api/types';
+  import type { ConsumptionLogView, ConsumptionStatus, TierLetter } from '../lib/api/types';
   import { smartTube } from '../lib/cast/smarttube.svelte';
   import { resolveCatalogEntryPresentation } from '../lib/utils/catalogEntryPresentation';
   import {
@@ -172,16 +168,18 @@
             titleHtml={p.titleHtml}
             canCastTv={p.tvLink.canCast}
             tvDeviceName={p.tvLink.deviceName}
-            galleryAriaLabel={!showLabels
-              ? buildGalleryAriaLabel(
-                  log,
-                  p.title,
-                  dateLabel,
-                  tier,
-                  p.tvLink.canCast,
-                  p.feedTitle,
-                )
-              : undefined}
+            galleryAriaLabel={
+              !showLabels
+                ? buildGalleryAriaLabel(
+                    log,
+                    p.title,
+                    dateLabel,
+                    tier,
+                    p.tvLink.canCast,
+                    p.feedTitle,
+                  )
+                : undefined
+            }
             data-log-id={log.id}
             data-entry-id={log.entry.id}
             artwork={{
@@ -199,10 +197,15 @@
               <div class="visual-grid-meta diary-grid-meta">
                 <span class="diary-grid-date">{dateLabel}</span>
                 <span class="visual-grid-meta-text diary-grid-meta-text">
-                  {#if log.entry.creators.length > 0}<CreatorLinks
-                      creators={log.entry.creators}
-                      {artistLinks}
-                    />{#if p.feedTitle} · {p.feedTitle}{/if}{:else if p.feedTitle}{p.feedTitle}{:else}{entryKindLabel(log.entry.kind)}{/if}
+                  {#if log.entry.creators.length > 0}
+                    <CreatorLinks creators={log.entry.creators} {artistLinks} />{#if p.feedTitle}
+                      · {p.feedTitle}
+                    {/if}
+                  {:else if p.feedTitle}
+                    {p.feedTitle}
+                  {:else}
+                    {entryKindLabel(log.entry.kind)}
+                  {/if}
                 </span>
                 {#if log.status !== 'consumed'}
                   <span class={`badge ${statusBadgeClass(log.status)}`}>
@@ -210,7 +213,7 @@
                   </span>
                 {:else if tier}
                   <span class={`tier-pill tier-pill-compact tier-${tier}`}>
-                    <span class="sr-only">Tier </span>{tier}
+                    <span class="sr-only">Tier</span>{tier}
                   </span>
                 {/if}
                 {#if p.tvLink.canCast}

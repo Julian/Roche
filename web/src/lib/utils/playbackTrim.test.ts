@@ -37,12 +37,10 @@ describe('playbackTrim utilities', () => {
 
   it('resolves skip-intro target only on fresh starts and guards short trailers', () => {
     // Fresh start with ample duration -> skips intro
-    expect(
-      resolveSkipIntroTarget({ skipIntroSecs: 30, durationSecs: 1800, progress: 0 }),
-    ).toBe(30);
-    expect(
-      resolveSkipIntroTarget({ skipIntroSecs: 30, durationSecs: 1800, progress: 0.005 }),
-    ).toBe(30);
+    expect(resolveSkipIntroTarget({ skipIntroSecs: 30, durationSecs: 1800, progress: 0 })).toBe(30);
+    expect(resolveSkipIntroTarget({ skipIntroSecs: 30, durationSecs: 1800, progress: 0.005 })).toBe(
+      30,
+    );
 
     // Resumed episode (>= 1%) -> does not skip intro
     expect(

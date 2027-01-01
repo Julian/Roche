@@ -17,10 +17,14 @@ import {
   type AnchorLike,
 } from './foundIn';
 
-function makeAnchor(rawHref: string | null, resolvedHref?: string, parentIsVideoEmbed = false): AnchorLike {
+function makeAnchor(
+  rawHref: string | null,
+  resolvedHref?: string,
+  parentIsVideoEmbed = false,
+): AnchorLike {
   return {
     getAttribute: (name: string) => (name === 'href' ? rawHref : null),
-    href: resolvedHref ?? (rawHref ?? ''),
+    href: resolvedHref ?? rawHref ?? '',
     parentElement: parentIsVideoEmbed
       ? { matches: (sel: string) => sel === 'figure.video-embed' }
       : { matches: () => false },
@@ -41,7 +45,9 @@ describe('foundIn utilities', () => {
     expect(buildReaderHref('entry-1', null)).toBe('/reader/entry-1');
 
     const hugeNested = `/reader/deep?return_to=${'a'.repeat(600)}`;
-    expect(buildReaderHref('entry-2', hugeNested)).toBe('/reader/entry-2?return_to=%2Freader%2Fdeep');
+    expect(buildReaderHref('entry-2', hugeNested)).toBe(
+      '/reader/entry-2?return_to=%2Freader%2Fdeep',
+    );
   });
 
   it('resolves ReaderFoundInLink items across internal, external, plain, and unsafe URLs', () => {
@@ -193,8 +199,12 @@ describe('foundIn utilities', () => {
     });
 
     // Rejects blank title or missing both entry_id and public url
-    expect(sanitizeFoundInOrigin({ entry_id: 'e-1', title: '   ', url: 'https://example.org' })).toBeNull();
-    expect(sanitizeFoundInOrigin({ entry_id: null, title: 'No ref', url: 'http://localhost/x' })).toBeNull();
+    expect(
+      sanitizeFoundInOrigin({ entry_id: 'e-1', title: '   ', url: 'https://example.org' }),
+    ).toBeNull();
+    expect(
+      sanitizeFoundInOrigin({ entry_id: null, title: 'No ref', url: 'http://localhost/x' }),
+    ).toBeNull();
   });
 
   it('normalizes comparable URLs and detects self-links & duplicate provenance origins', () => {
@@ -202,8 +212,12 @@ describe('foundIn utilities', () => {
       'example.com/post?a=1&b=2',
     );
     expect(normalizeComparableUrl('https://youtu.be/dQw4w9WgXcQ?t=42')).toBe('yt:dQw4w9WgXcQ');
-    expect(normalizeComparableUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ')).toBe('yt:dQw4w9WgXcQ');
-    expect(normalizeComparableUrl('https://arxiv.org/pdf/2301.07041v2.pdf')).toBe('arxiv:2301.07041');
+    expect(normalizeComparableUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ')).toBe(
+      'yt:dQw4w9WgXcQ',
+    );
+    expect(normalizeComparableUrl('https://arxiv.org/pdf/2301.07041v2.pdf')).toBe(
+      'arxiv:2301.07041',
+    );
     expect(normalizeComparableUrl('https://arxiv.org/abs/2301.07041')).toBe('arxiv:2301.07041');
 
     const origin: FoundInSource = {
@@ -239,16 +253,26 @@ describe('foundIn utilities', () => {
 
     expect(hasOriginInFoundIn([{ entry_id: 'entry-cur', title: 'Old Title' }], origin)).toBe(true);
     expect(
-      hasOriginInFoundIn([{ title: 'Board Copy', url: 'https://www.example.com/current-essay' }], origin),
+      hasOriginInFoundIn(
+        [{ title: 'Board Copy', url: 'https://www.example.com/current-essay' }],
+        origin,
+      ),
     ).toBe(true);
     expect(
       hasOriginInFoundIn(
         [{ entry_id: 'entry-cur', title: 'Saved Entry', url: 'https://example.com/current-essay' }],
-        { entry_id: null, title: 'Unpromoted Board View', url: 'https://www.example.com/current-essay/' },
+        {
+          entry_id: null,
+          title: 'Unpromoted Board View',
+          url: 'https://www.example.com/current-essay/',
+        },
       ),
     ).toBe(true);
     expect(
-      hasOriginInFoundIn([{ entry_id: 'other', title: 'Other', url: 'https://other.org/1' }], origin),
+      hasOriginInFoundIn(
+        [{ entry_id: 'other', title: 'Other', url: 'https://other.org/1' }],
+        origin,
+      ),
     ).toBe(false);
 
     // Shared-URL podcast episodes: distinct non-empty entry_ids sharing the same show homepage URL
@@ -286,7 +310,10 @@ describe('foundIn utilities', () => {
     expect(extractProseAnchorHref(makeAnchor('data:text/html,hi'), loc)).toBeNull();
     expect(
       extractProseAnchorHref(
-        makeAnchor('https://roche.example/reader/e-1#sec-2', 'https://roche.example/reader/e-1#sec-2'),
+        makeAnchor(
+          'https://roche.example/reader/e-1#sec-2',
+          'https://roche.example/reader/e-1#sec-2',
+        ),
         loc,
       ),
     ).toBeNull();
@@ -298,8 +325,12 @@ describe('foundIn utilities', () => {
       'https://example.org/proto-rel',
     );
 
-    expect(isVideoEmbedPosterAnchor(makeAnchor('https://youtu.be/dQw4w9WgXcQ', undefined, true))).toBe(true);
-    expect(isVideoEmbedPosterAnchor(makeAnchor('https://youtu.be/dQw4w9WgXcQ', undefined, false))).toBe(false);
+    expect(
+      isVideoEmbedPosterAnchor(makeAnchor('https://youtu.be/dQw4w9WgXcQ', undefined, true)),
+    ).toBe(true);
+    expect(
+      isVideoEmbedPosterAnchor(makeAnchor('https://youtu.be/dQw4w9WgXcQ', undefined, false)),
+    ).toBe(false);
     expect(isQueueableVideoHref('https://youtu.be/dQw4w9WgXcQ')).toBe(true);
     expect(isQueueableVideoHref('https://example.org/post')).toBe(false);
   });
@@ -321,7 +352,11 @@ describe('foundIn utilities', () => {
     expect(postSpy).toHaveBeenCalledWith('/api/v1/items/save', plainBody);
 
     // Extended save with optional second foundIn param injects found_in
-    const origin: FoundInSource = { entry_id: 'src-1', title: 'Source', url: 'https://src.example/1' };
+    const origin: FoundInSource = {
+      entry_id: 'src-1',
+      title: 'Source',
+      url: 'https://src.example/1',
+    };
     await endpoints.items.save({ url: 'https://example.org/with-prov' }, origin);
     expect(postSpy).toHaveBeenCalledWith('/api/v1/items/save', {
       url: 'https://example.org/with-prov',

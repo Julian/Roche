@@ -1,11 +1,7 @@
 import { endpoints } from '../api/endpoints';
 import { MAX_BOARD_PREVIEW_BATCH_URLS } from '../api/types';
 import { resolveYoutubeThumbnailFallback } from '../utils/thumbnails';
-import {
-  isNonPublicHost,
-  safeHttpHref,
-  safeUsableArtworkUrl,
-} from '../utils/urlSecurity';
+import { isNonPublicHost, safeHttpHref, safeUsableArtworkUrl } from '../utils/urlSecurity';
 import { extractYouTubeVideoId } from '../utils/video';
 import { DebouncedBatchCache } from './debouncedBatchCache.svelte';
 
@@ -55,8 +51,7 @@ class BoardPreviewsStore {
       const hits = new Map<string, string>();
       const failedKeys = new Set<string>(res.failed_urls ?? []);
       for (const url of chunk) {
-        const hasExplicitPreview =
-          res.previews !== undefined && Object.hasOwn(res.previews, url);
+        const hasExplicitPreview = res.previews !== undefined && Object.hasOwn(res.previews, url);
         const validThumb = hasExplicitPreview ? safeUsableArtworkUrl(res.previews[url]) : null;
         if (validThumb) {
           hits.set(url, validThumb);

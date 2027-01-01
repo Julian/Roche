@@ -52,9 +52,7 @@
     abortActiveDrag?.();
   });
 
-  let remainingSummary = $derived(
-    formatRemainingListeningTime(audioQueue.remainingDurationSecs),
-  );
+  let remainingSummary = $derived(formatRemainingListeningTime(audioQueue.remainingDurationSecs));
   let canReorder = $derived(audioQueue.count > 1);
   let isQueuePlaying = $derived(
     Boolean(player.isPlaying && player.track && audioQueue.has(player.track.itemId)),
@@ -81,7 +79,9 @@
   ): void {
     player.playItem(item, {
       triggerEl,
-      titlePlain: display?.titlePlain ?? dearrow.peekTitle(item.url, audioQueue.titlePlain[item.id] ?? item.title),
+      titlePlain:
+        display?.titlePlain ??
+        dearrow.peekTitle(item.url, audioQueue.titlePlain[item.id] ?? item.title),
       titleHtml: display ? display.titleHtml : (audioQueue.titleHtml[item.id] ?? null),
     });
   }
@@ -89,9 +89,7 @@
   function handlePlayQueue(triggerEl: HTMLElement): void {
     if (audioQueue.items.length === 0) return;
     const activeId = player.track?.itemId;
-    const activeInQueue = activeId
-      ? audioQueue.items.find((i) => i.id === activeId)
-      : undefined;
+    const activeInQueue = activeId ? audioQueue.items.find((i) => i.id === activeId) : undefined;
     const target = activeInQueue ?? audioQueue.items[0];
     if (!target) return;
     const baseTitle = audioQueue.titlePlain[target.id] ?? target.title;
@@ -286,7 +284,8 @@
     <p class="empty aq-empty">Loading Up Next…</p>
   {:else if audioQueue.count === 0}
     <p class="empty aq-empty">
-      Up Next is empty. Use <strong>Play Next</strong> or <strong>Add to Up Next</strong> from any episode’s ⋯ menu.
+      Up Next is empty. Use <strong>Play Next</strong> or <strong>Add to Up Next</strong> from any
+      episode’s ⋯ menu.
     </p>
   {:else}
     <p class="sr-only" role="status" aria-live="polite">{reorderAnnouncement}</p>
@@ -314,10 +313,8 @@
           })}
         {@const durLabel = itemDurationLabel(item)}
         {@const isDragging = draggedItemId === item.id}
-        {@const isDropBefore =
-          dropTargetIdx === idx && dragFromIdx >= 0 && dragFromIdx > idx}
-        {@const isDropAfter =
-          dropTargetIdx === idx && dragFromIdx >= 0 && dragFromIdx < idx}
+        {@const isDropBefore = dropTargetIdx === idx && dragFromIdx >= 0 && dragFromIdx > idx}
+        {@const isDropAfter = dropTargetIdx === idx && dragFromIdx >= 0 && dragFromIdx < idx}
         <li
           class="aq-row"
           class:is-current={isLoaded}
@@ -350,7 +347,8 @@
               handlePlayEpisode(item, e.currentTarget, {
                 titlePlain: plainTitle,
                 titleHtml: itemTitleHtml,
-              })}
+              })
+            }
           >
             <span class="sr-only">{isPlaying ? 'Pause ' : 'Play '}</span>
             <RowThumbnail
@@ -547,7 +545,10 @@
     border-bottom: 1px solid var(--rule-soft);
     border-left: 2px solid transparent;
     border-top: 2px solid transparent;
-    transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+    transition:
+      background 120ms ease,
+      border-color 120ms ease,
+      opacity 120ms ease;
   }
 
   .audio-queue-shell.is-compact .aq-row {

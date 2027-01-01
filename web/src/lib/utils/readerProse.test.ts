@@ -16,13 +16,7 @@ describe('readerProse TOC extraction', () => {
     ];
 
     const toc = assignHeadingIdsAndExtractToc(headings, 'sec');
-    expect(headings.map((h) => h.id)).toEqual([
-      'intro',
-      'intro-2',
-      'intro-3',
-      'sec-4',
-      'sec-5',
-    ]);
+    expect(headings.map((h) => h.id)).toEqual(['intro', 'intro-2', 'intro-3', 'sec-4', 'sec-5']);
     expect(toc).toEqual([
       { id: 'intro', text: 'Introduction', level: 2 },
       { id: 'intro-2', text: 'Repeated Heading', level: 3 },

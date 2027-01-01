@@ -1,0 +1,12 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "printWidth": 100,
+  "singleQuote": true,
+  "sortPackageJson": false,
+  "ignorePatterns": [
+    "dist/**",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "src/lib/api/types.generated.ts"
+  ]
+}

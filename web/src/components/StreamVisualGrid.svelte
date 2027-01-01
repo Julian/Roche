@@ -2,11 +2,7 @@
   import type { FeedType, Item } from '../lib/api/types';
   import type { FeedAffinity } from '../lib/utils/feedAffinity';
   import type { StreamTriageAction } from '../lib/utils/streamItem.svelte';
-  import type {
-    ArtworkAspect,
-    ObservedGridLayout,
-    WebTileDensity,
-  } from '../lib/utils/viewMode';
+  import type { ArtworkAspect, ObservedGridLayout, WebTileDensity } from '../lib/utils/viewMode';
   import StreamCard from './StreamCard.svelte';
   import VisualGridList from './VisualGridList.svelte';
 

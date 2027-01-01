@@ -41,14 +41,16 @@ describe('urlSecurity utilities', () => {
 
   it('normalizes bare host inputs, preserves subscription/dangerous schemes, and validates safeHttpHref', () => {
     expect(normalizeUrlInput('example.org/feed')).toBe('https://example.org/feed');
-    expect(normalizeUrlInput('example.org:8443/feed.xml')).toBe('https://example.org:8443/feed.xml');
+    expect(normalizeUrlInput('example.org:8443/feed.xml')).toBe(
+      'https://example.org:8443/feed.xml',
+    );
     expect(normalizeUrlInput('localhost:3000')).toBe('https://localhost:3000');
     expect(normalizeUrlInput('localhost:3000/feed.xml')).toBe('https://localhost:3000/feed.xml');
     expect(normalizeUrlInput('https://example.org/feed.xml')).toBe('https://example.org/feed.xml');
     expect(normalizeUrlInput('http://example.org/feed.xml')).toBe('http://example.org/feed.xml');
-    expect(
-      normalizeUrlInput('https://subscribeonandroid.com/example.com/feed/podcast/'),
-    ).toBe('https://subscribeonandroid.com/example.com/feed/podcast/');
+    expect(normalizeUrlInput('https://subscribeonandroid.com/example.com/feed/podcast/')).toBe(
+      'https://subscribeonandroid.com/example.com/feed/podcast/',
+    );
     expect(normalizeUrlInput('@3Blue1Brown')).toBe('@3Blue1Brown');
     expect(normalizeUrlInput('UCYO_jab_esuFRV4b17AJtAw')).toBe('UCYO_jab_esuFRV4b17AJtAw');
 
@@ -125,8 +127,12 @@ describe('urlSecurity utilities', () => {
     expect(isIconAssetUrl('https://example.com/favicon-32x32.png?v=1')).toBe(true);
     expect(isIconAssetUrl('https://icons.duckduckgo.com/ip3/example.com.ico')).toBe(true);
     expect(isIconAssetUrl('https://icons.duckduckgo.com/ip3/example.com.png')).toBe(true);
-    expect(isIconAssetUrl('https://www.google.com/s2/favicons?domain=example.com&sz=64')).toBe(true);
-    expect(isIconAssetUrl('https://t2.gstatic.com/faviconV2?client=SOCIAL&url=https://example.com')).toBe(true);
+    expect(isIconAssetUrl('https://www.google.com/s2/favicons?domain=example.com&sz=64')).toBe(
+      true,
+    );
+    expect(
+      isIconAssetUrl('https://t2.gstatic.com/faviconV2?client=SOCIAL&url=https://example.com'),
+    ).toBe(true);
     expect(isIconAssetUrl('https://example.com/assets/logo.svg#mark')).toBe(true);
     expect(isIconAssetUrl('https://example.com/assets/logo.svgz')).toBe(true);
     expect(isIconAssetUrl('https://example.com/apple-touch-icon.png')).toBe(true);
@@ -139,7 +145,9 @@ describe('urlSecurity utilities', () => {
     expect(isIconAssetUrl('https://yt3.googleusercontent.com/ytc/avatar=s900')).toBe(false);
     expect(isIconAssetUrl(null)).toBe(false);
 
-    expect(isNonThumbnailUrl('https://s.w.org/images/core/emoji/14.0.0/72x72/1f600.png')).toBe(true);
+    expect(isNonThumbnailUrl('https://s.w.org/images/core/emoji/14.0.0/72x72/1f600.png')).toBe(
+      true,
+    );
     expect(isNonThumbnailUrl('https://twemoji.maxcdn.com/v/latest/72x72/1f600.png')).toBe(true);
     expect(isNonThumbnailUrl('https://cdn.example.com/spacer.gif')).toBe(true);
     expect(isNonThumbnailUrl('https://cdn.example.com/1x1.png')).toBe(true);
@@ -164,7 +172,9 @@ describe('urlSecurity utilities', () => {
     expect(isUsableArtworkUrl('https://blog.example/%66avicon.png')).toBe(false);
     expect(isUsableArtworkUrl('https://blog.example/apple-touch-icon-180x180.png')).toBe(false);
     expect(isUsableArtworkUrl('https://icons.duckduckgo.com/ip3/blog.example.ico')).toBe(false);
-    expect(isUsableArtworkUrl('https://www.google.com/s2/favicons?domain=blog.example')).toBe(false);
+    expect(isUsableArtworkUrl('https://www.google.com/s2/favicons?domain=blog.example')).toBe(
+      false,
+    );
     expect(safeUsableArtworkUrl('javascript:alert(1)')).toBeNull();
     expect(safeUsableArtworkUrl(null)).toBeNull();
 
@@ -179,7 +189,9 @@ describe('urlSecurity utilities', () => {
     expect(safeLocalMediaPath('/api/v1/items/1')).toBeNull();
 
     expect(safeImageSrc('/api/v1/media/thumb-123')).toBe('/api/v1/media/thumb-123');
-    expect(safeImageSrc('https://cdn.example.com/cover.jpg')).toBe('https://cdn.example.com/cover.jpg');
+    expect(safeImageSrc('https://cdn.example.com/cover.jpg')).toBe(
+      'https://cdn.example.com/cover.jpg',
+    );
     expect(safeImageSrc('javascript:alert(1)')).toBeNull();
     expect(safeUsableArtworkUrl('/api/v1/media/thumb-123')).toBe('/api/v1/media/thumb-123');
     expect(isUsableArtworkUrl('/api/v1/media/thumb-123')).toBe(true);

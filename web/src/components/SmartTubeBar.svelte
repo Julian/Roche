@@ -75,7 +75,7 @@
           onclick={() => void smartTube.control(isPlaying ? 'pause' : 'play')}
         >
           <span aria-hidden="true">{isPlaying ? '❚❚' : '▶'}</span>
-          {isPlaying ? 'Pause' : 'Play'}<span class="sr-only"> TV playback</span>
+          {isPlaying ? 'Pause' : 'Play'}<span class="sr-only">TV playback</span>
         </button>
 
         <button
@@ -84,7 +84,7 @@
           title="Back 15 seconds"
           onclick={() => smartTube.seekBy(-15)}
         >
-          -15s<span class="sr-only"> TV</span>
+          -15s<span class="sr-only">TV</span>
         </button>
 
         <div class="tv-scrub-group">
@@ -105,7 +105,7 @@
           title="Forward 30 seconds"
           onclick={() => smartTube.seekBy(30)}
         >
-          +30s<span class="sr-only"> TV</span>
+          +30s<span class="sr-only">TV</span>
         </button>
 
         <button

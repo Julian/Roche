@@ -83,7 +83,9 @@
           }
         }}
       >
-        Log / Queue Media{#if mediaDirty}<span aria-hidden="true"> •</span><span class="sr-only"> (unsaved draft)</span>{/if}
+        Log / Queue Media{#if mediaDirty}
+          <span aria-hidden="true">•</span><span class="sr-only">(unsaved draft)</span>
+        {/if}
       </button>
       <button
         type="button"
@@ -107,7 +109,9 @@
           }
         }}
       >
-        Save URL{#if urlDirty}<span aria-hidden="true"> •</span><span class="sr-only"> (unsaved draft)</span>{/if}
+        Save URL{#if urlDirty}
+          <span aria-hidden="true">•</span><span class="sr-only">(unsaved draft)</span>
+        {/if}
       </button>
     </div>
   {/snippet}

@@ -43,6 +43,14 @@
       : extraStyle,
   );
   let hasGridLayoutObserver = $derived(Boolean(onGridLayout));
+  let gridLayoutAttachment = $derived(
+    hasGridLayoutObserver
+      ? observeGridColumns({
+          onLayout: (layout) => onGridLayout?.(layout),
+          key: `${scopeKey ?? ''}:${showLabels}:${aspect}:${columns ?? 'auto'}`,
+        })
+      : undefined,
+  );
 </script>
 
 <ul
@@ -58,12 +66,7 @@
   data-grid-labels={emitGridDataAttrs ? (showLabels ? 'on' : 'off') : undefined}
   data-grid-columns={emitGridDataAttrs && columns !== null ? columns : undefined}
   data-tile-density={tileDensity}
-  {@attach hasGridLayoutObserver
-    ? observeGridColumns({
-        onLayout: (layout) => onGridLayout?.(layout),
-        key: `${scopeKey ?? ''}:${showLabels}:${aspect}:${columns ?? 'auto'}`,
-      })
-    : undefined}
+  {@attach gridLayoutAttachment}
 >
   {@render children()}
 </ul>

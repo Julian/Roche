@@ -1,14 +1,7 @@
 import { expect, type Page } from '@playwright/test';
 import { AxeBuilder } from '@axe-core/playwright';
 
-const WCAG_TAGS = [
-  'wcag2a',
-  'wcag2aa',
-  'wcag21a',
-  'wcag21aa',
-  'wcag22aa',
-  'best-practice',
-];
+const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'];
 
 export async function flushCssTransitions(page: Page): Promise<void> {
   await page.evaluate(
@@ -39,7 +32,7 @@ export async function flushCssTransitions(page: Page): Promise<void> {
         };
         requestAnimationFrame(done);
         setTimeout(done, 100);
-      })
+      }),
   );
 }
 
@@ -58,14 +51,14 @@ export async function withDarkTheme<T>(page: Page, fn: () => Promise<T>): Promis
 
 function formatViolations(
   route: string,
-  violations: Awaited<ReturnType<AxeBuilder['analyze']>>['violations']
+  violations: Awaited<ReturnType<AxeBuilder['analyze']>>['violations'],
 ): string {
   return violations
     .map((v) => {
       const nodes = v.nodes
         .map(
           (n) =>
-            `    - target: ${n.target.join(' ')}\n      html: ${n.html}\n      summary: ${n.failureSummary ?? ''}`
+            `    - target: ${n.target.join(' ')}\n      html: ${n.html}\n      summary: ${n.failureSummary ?? ''}`,
         )
         .join('\n');
       return `[${v.impact ?? 'unknown'}] ${v.id} on ${route}: ${v.help} (${v.helpUrl})\n${nodes}`;
@@ -78,7 +71,7 @@ export async function assertAccessible(page: Page, routeLabel: string): Promise<
   const results = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
   expect(
     results.violations,
-    `Accessibility violations found on ${routeLabel}:\n\n${formatViolations(routeLabel, results.violations)}`
+    `Accessibility violations found on ${routeLabel}:\n\n${formatViolations(routeLabel, results.violations)}`,
   ).toEqual([]);
 }
 
@@ -89,7 +82,7 @@ export async function assertNoHorizontalOverflow(page: Page, label: string): Pro
   }));
   expect(
     scrollWidth,
-    `${label}: horizontal overflow (${scrollWidth} > ${clientWidth})`
+    `${label}: horizontal overflow (${scrollWidth} > ${clientWidth})`,
   ).toBeLessThanOrEqual(clientWidth);
 }
 
@@ -105,7 +98,7 @@ export async function gotoAndAssertOk(
   page: Page,
   baseUrl: string,
   route: string,
-  expectedPath?: string
+  expectedPath?: string,
 ): Promise<void> {
   const response = await page.goto(`${baseUrl}${route}`, { waitUntil: 'load' });
   expect(response, `No HTTP response for ${route}`).not.toBeNull();

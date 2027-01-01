@@ -168,11 +168,7 @@ export function parseYouTubeEmbedMessage(raw: unknown): YouTubeEmbedEvent | null
       parsed.playerState = playerState;
     }
     const currentTime = ownProp(info, 'currentTime');
-    if (
-      typeof currentTime === 'number' &&
-      Number.isFinite(currentTime) &&
-      currentTime >= 0
-    ) {
+    if (typeof currentTime === 'number' && Number.isFinite(currentTime) && currentTime >= 0) {
       parsed.currentTime = currentTime;
     }
     const duration = ownProp(info, 'duration');

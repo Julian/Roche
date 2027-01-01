@@ -195,29 +195,29 @@ describe('rankModel', () => {
     expect(
       formatRankRoundBadge({ focusId: 'focus-1', want: false, round: 3, settled: false }),
     ).toBe('Round 4');
-    expect(
-      formatRankRoundBadge({ focusId: null, want: true, round: 2, settled: false }),
-    ).toBe('Queue Priority · Round 3');
-    expect(
-      formatRankRoundBadge({ focusId: null, want: false, round: 0, settled: false }),
-    ).toBe('Round 1');
+    expect(formatRankRoundBadge({ focusId: null, want: true, round: 2, settled: false })).toBe(
+      'Queue Priority · Round 3',
+    );
+    expect(formatRankRoundBadge({ focusId: null, want: false, round: 0, settled: false })).toBe(
+      'Round 1',
+    );
 
     // Settled rounds (never "Round 0" or off-by-one "Round 4" after 3 rounds)
-    expect(
-      formatRankRoundBadge({ focusId: 'focus-1', want: false, round: 0, settled: true }),
-    ).toBe('Settled');
-    expect(
-      formatRankRoundBadge({ focusId: 'focus-1', want: false, round: 1, settled: true }),
-    ).toBe('1 round');
-    expect(
-      formatRankRoundBadge({ focusId: 'focus-1', want: false, round: 4, settled: true }),
-    ).toBe('4 rounds');
-    expect(
-      formatRankRoundBadge({ focusId: null, want: false, round: 3, settled: true }),
-    ).toBe('3 rounds');
-    expect(
-      formatRankRoundBadge({ focusId: null, want: true, round: 0, settled: true }),
-    ).toBe('Settled');
+    expect(formatRankRoundBadge({ focusId: 'focus-1', want: false, round: 0, settled: true })).toBe(
+      'Settled',
+    );
+    expect(formatRankRoundBadge({ focusId: 'focus-1', want: false, round: 1, settled: true })).toBe(
+      '1 round',
+    );
+    expect(formatRankRoundBadge({ focusId: 'focus-1', want: false, round: 4, settled: true })).toBe(
+      '4 rounds',
+    );
+    expect(formatRankRoundBadge({ focusId: null, want: false, round: 3, settled: true })).toBe(
+      '3 rounds',
+    );
+    expect(formatRankRoundBadge({ focusId: null, want: true, round: 0, settled: true })).toBe(
+      'Settled',
+    );
 
     // Provisional focus rank: uncompared -> null, sparse -> compared rank/tier, full -> overall rank/tier
     expect(

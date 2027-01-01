@@ -26,10 +26,7 @@
     extractMetadataDurationSeconds,
     formatDiscogSummaryCount,
   } from '../lib/utils/entryDetail';
-  import {
-    entryKindDefaultListSlug,
-    entryKindListTitle,
-  } from '../lib/utils/format';
+  import { entryKindDefaultListSlug, entryKindListTitle } from '../lib/utils/format';
   import { hasOpenAutoPopover, hasOpenModalDialog } from '../lib/utils/popover';
   import { createRouteFetch, watchDataRevision } from '../lib/utils/routeFetch.svelte';
   import { safeHttpHref } from '../lib/utils/urlSecurity';
@@ -105,9 +102,7 @@
   let isStarred = $derived(Boolean(data?.parent_lists.some((p) => p.slug === 'starred')));
   let entryHref = $derived(safeHttpHref(data?.detail.entry.url));
   let readerItemId = $derived(data?.has_reader_item ? data.detail.entry.id : null);
-  let entryDurationSeconds = $derived(
-    extractMetadataDurationSeconds(data?.detail.entry.metadata),
-  );
+  let entryDurationSeconds = $derived(extractMetadataDurationSeconds(data?.detail.entry.metadata));
   const videoHero = createVideoHeroController({
     getSource: () => {
       if (!data) return null;
@@ -130,9 +125,7 @@
     }
   });
   let albumTracks = $derived(isAlbum ? (data?.tracks ?? []) : []);
-  let totalAlbumMs = $derived(
-    albumTracks.reduce((sum, t) => sum + (t.duration_ms ?? 0), 0),
-  );
+  let totalAlbumMs = $derived(albumTracks.reduce((sum, t) => sum + (t.duration_ms ?? 0), 0));
   let actionExternalLinks = $derived(
     buildEntryActionExternalLinks(data?.external_links ?? [], {
       isSubscribedFeed: Boolean(data?.is_subscribed_feed),

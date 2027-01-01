@@ -66,9 +66,7 @@
 
     {#if auth.tailscaleUser}
       <div class="tailscale-box">
-        <p class="meta mb-sm">
-          Signed in to Tailscale as <strong>{auth.tailscaleUser}</strong>.
-        </p>
+        <p class="meta mb-sm">Signed in to Tailscale as <strong>{auth.tailscaleUser}</strong>.</p>
         <button
           type="button"
           class="btn btn-primary w-full"
@@ -129,7 +127,8 @@
 
     {#if auth.tailscaleEnabled && !auth.tailscaleUser}
       <p class="meta login-tip">
-        Tip: access Roche over your Tailscale Serve URL to enable automatic Tailscale identity sign-in.
+        Tip: access Roche over your Tailscale Serve URL to enable automatic Tailscale identity
+        sign-in.
       </p>
     {/if}
   </div>

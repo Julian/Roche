@@ -1,9 +1,5 @@
 <script lang="ts">
-  import {
-    MAX_GRID_COLUMNS,
-    MIN_GRID_COLUMNS,
-    type ViewMode,
-  } from '../lib/utils/viewMode';
+  import { MAX_GRID_COLUMNS, MIN_GRID_COLUMNS, type ViewMode } from '../lib/utils/viewMode';
   import Icons, { type IconName } from './Icons.svelte';
 
   const MODE_OPTIONS: ReadonlyArray<{ value: ViewMode; label: string; icon: IconName }> = [
@@ -38,15 +34,9 @@
   );
   let displayColumns = $derived(Math.max(MIN_GRID_COLUMNS, Math.min(effectiveMax, columns)));
   let columnUnit = $derived(displayColumns === 1 ? 'column' : 'columns');
-  let scopePrefix = $derived(
-    ariaLabel ? ariaLabel.replace(/\s*view mode\s*$/i, '').trim() : '',
-  );
-  let stepperGroupLabel = $derived(
-    scopePrefix ? `${scopePrefix} grid columns` : 'Grid columns',
-  );
-  let labelsButtonAriaLabel = $derived(
-    scopePrefix ? `Labels for ${scopePrefix}` : undefined,
-  );
+  let scopePrefix = $derived(ariaLabel ? ariaLabel.replace(/\s*view mode\s*$/i, '').trim() : '');
+  let stepperGroupLabel = $derived(scopePrefix ? `${scopePrefix} grid columns` : 'Grid columns');
+  let labelsButtonAriaLabel = $derived(scopePrefix ? `Labels for ${scopePrefix}` : undefined);
   let liveAnnouncement = $state('');
 
   $effect(() => {

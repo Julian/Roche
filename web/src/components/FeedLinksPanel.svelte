@@ -2,12 +2,7 @@
   import { tick, untrack } from 'svelte';
   import { apiErrorMessage } from '../lib/api/client';
   import { endpoints } from '../lib/api/endpoints';
-  import type {
-    Feed,
-    FeedLinkSuggestionView,
-    FeedLinkView,
-    FeedType,
-  } from '../lib/api/types';
+  import type { Feed, FeedLinkSuggestionView, FeedLinkView, FeedType } from '../lib/api/types';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
@@ -126,9 +121,7 @@
   }
 
   let sortedFeeds = $derived(
-    feeds.toSorted((a, b) =>
-      compareTitlesIgnoringArticles(displayFeedName(a), displayFeedName(b)),
-    ),
+    feeds.toSorted((a, b) => compareTitlesIgnoringArticles(displayFeedName(a), displayFeedName(b))),
   );
 
   let counterpartFeeds = $derived(
@@ -139,7 +132,9 @@
   let selectedFeedB = $derived(counterpartFeeds.find((f) => f.id === selectedFeedBId) ?? null);
   let selectedPairBusy = $derived(
     Boolean(
-      selectedFeedA && selectedFeedB && busyPairKeys.has(pairKey(selectedFeedA.id, selectedFeedB.id)),
+      selectedFeedA &&
+      selectedFeedB &&
+      busyPairKeys.has(pairKey(selectedFeedA.id, selectedFeedB.id)),
     ),
   );
 
@@ -479,7 +474,12 @@
     await runPairMutation(key, 'Unable to unlink feed pair.', async (releaseBusy) => {
       const titleA = displayPairFeedTitle(link.feed_a_id, link.feed_a_title, link.feed_a_type);
       const titleB = displayPairFeedTitle(link.feed_b_id, link.feed_b_title, link.feed_b_type);
-      const pairLabel = formatFeedLinkPairSummary(titleA, link.feed_a_type, titleB, link.feed_b_type);
+      const pairLabel = formatFeedLinkPairSummary(
+        titleA,
+        link.feed_a_type,
+        titleB,
+        link.feed_b_type,
+      );
       await endpoints.simulcast.deleteFeedLink(link.feed_a_id, link.feed_b_id);
       const panelAlive = !linksFetch.destroyed;
       if (panelAlive) {
@@ -535,13 +535,7 @@
   faviconCandidates: string[],
 )}
   <span class="feed-link-side">
-    <FeedListAvatar
-      {title}
-      {feedType}
-      {thumbnailUrl}
-      {faviconCandidates}
-      size="sm"
-    />
+    <FeedListAvatar {title} {feedType} {thumbnailUrl} {faviconCandidates} size="sm" />
     <a class="feed-link-name" href={feedAllItemsHref(feedId)}>
       {title}
     </a>
@@ -739,7 +733,9 @@
               <button
                 type="submit"
                 class="btn btn-small btn-primary"
-                disabled={createBusy || scanning || selectedPairBusy || !selectedFeedA || !selectedFeedB}
+                disabled={
+                  createBusy || scanning || selectedPairBusy || !selectedFeedA || !selectedFeedB
+                }
                 aria-busy={createBusy}
               >
                 {createBusy ? 'Linking…' : 'Link Feed Pair'}
@@ -851,7 +847,7 @@
                             onchange={() => void handleToggleStaticVideo(link, ytSide)}
                           />
                           <span>
-                            Static image video<span class="sr-only"> for {pairAccessible}</span>
+                            Static image video<span class="sr-only">for {pairAccessible}</span>
                           </span>
                         </label>
                       {/if}

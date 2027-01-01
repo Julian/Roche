@@ -331,7 +331,9 @@ describe('createStreamItemController', () => {
 
       // SmartTube casting/queueing must receive the ORIGINAL title so SmartTubeBar can reactively
       // apply or revert DeArrow on its own.
-      const castClickSpy = vi.spyOn(smartTube, 'handleYouTubeLinkClick').mockImplementation(() => {});
+      const castClickSpy = vi
+        .spyOn(smartTube, 'handleYouTubeLinkClick')
+        .mockImplementation(() => {});
       const queueTvSpy = vi.spyOn(smartTube, 'queueVideo').mockResolvedValue(true);
       ctrl.handleVideoPrimaryClick({} as MouseEvent);
       expect(castClickSpy).toHaveBeenCalledWith(
@@ -361,9 +363,9 @@ describe('createStreamItemController', () => {
     expect(articleCtrl.restoreLabel).toBe('Inbox');
     expect(articleCtrl.queueBtnTitle).toBe('Add to Queue');
     expect(articleCtrl.queueBtnAriaLabel).toBe('Add Consensus Deep Dive to Queue');
-    expect(articleCtrl.buildMenuActions().map((a) => (a.kind === 'divider' ? '---' : a.label))).toEqual([
-      'Mark finished',
-    ]);
+    expect(
+      articleCtrl.buildMenuActions().map((a) => (a.kind === 'divider' ? '---' : a.label)),
+    ).toEqual(['Mark finished']);
     expect(
       articleCtrl
         .buildMenuActions({ includeQueueToggle: true })
@@ -391,12 +393,9 @@ describe('createStreamItemController', () => {
     });
     expect(audioCtrl.queueBtnTitle).toBe('Add to Queue (saved backlog)');
     expect(audioCtrl.queueBtnAriaLabel).toBe('Add Consensus Deep Dive to Queue');
-    expect(audioCtrl.buildMenuActions().map((a) => (a.kind === 'divider' ? '---' : a.label))).toEqual([
-      'Mark finished',
-      '---',
-      'Play Next',
-      'Add to Up Next',
-    ]);
+    expect(
+      audioCtrl.buildMenuActions().map((a) => (a.kind === 'divider' ? '---' : a.label)),
+    ).toEqual(['Mark finished', '---', 'Play Next', 'Add to Up Next']);
 
     hasAudioSpy.mockReturnValue(true);
     expect(
@@ -405,8 +404,11 @@ describe('createStreamItemController', () => {
         .map((a) => (a.kind === 'divider' ? '---' : a.label)),
     ).toEqual(['---', 'Play Next', 'Remove from Up Next']);
     expect(
-      audioCtrl
-        .buildMenuActions({ includeFinish: false, includeDetails: false, suppressQueueActions: true }),
+      audioCtrl.buildMenuActions({
+        includeFinish: false,
+        includeDetails: false,
+        suppressQueueActions: true,
+      }),
     ).toEqual([]);
 
     // Dismissed audio: hides Play Next; shows Remove from Up Next only if still in Up Next
@@ -459,11 +461,9 @@ describe('createStreamItemController', () => {
         });
       },
     });
-    expect(vimeoCtrl.buildMenuActions().map((a) => (a.kind === 'divider' ? '---' : a.label))).toEqual([
-      'Mark watched',
-      '---',
-      'Details',
-    ]);
+    expect(
+      vimeoCtrl.buildMenuActions().map((a) => (a.kind === 'divider' ? '---' : a.label)),
+    ).toEqual(['Mark watched', '---', 'Details']);
 
     const prevActive = smartTube.activeDevice;
     smartTube.activeDevice = {
@@ -483,14 +483,16 @@ describe('createStreamItemController', () => {
         },
       });
       // Blank device name trims to 'TV' fallback
-      expect(ytCtrl.buildMenuActions().map((a) => (a.kind === 'divider' ? '---' : a.label))).toEqual([
-        'Mark watched',
-        '---',
-        'Queue on TV',
-        '---',
-        'Details',
-      ]);
-      expect(ytCtrl.buildMenuActions({ includeFinish: false, includeDetails: false, suppressQueueActions: true })).toEqual([]);
+      expect(
+        ytCtrl.buildMenuActions().map((a) => (a.kind === 'divider' ? '---' : a.label)),
+      ).toEqual(['Mark watched', '---', 'Queue on TV', '---', 'Details']);
+      expect(
+        ytCtrl.buildMenuActions({
+          includeFinish: false,
+          includeDetails: false,
+          suppressQueueActions: true,
+        }),
+      ).toEqual([]);
     } finally {
       smartTube.activeDevice = prevActive;
     }

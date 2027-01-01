@@ -7,10 +7,7 @@ import { toast } from '../toast.svelte';
 import type { PlaybackSeekController } from './playbackPlan';
 
 /** Displays a toast announcing an automatic podcast intro skip with a "Start at 0:00" undo action. */
-export function showIntroSkippedToast(
-  introSecs: number,
-  onUndo: () => void,
-): number | null {
+export function showIntroSkippedToast(introSecs: number, onUndo: () => void): number | null {
   if (!Number.isFinite(introSecs) || introSecs <= 0) return null;
   return toast.show(`Skipped ${formatTrimClock(introSecs)} intro`, {
     undoLabel: 'Start at 0:00',

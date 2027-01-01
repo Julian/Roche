@@ -30,11 +30,7 @@
 </script>
 
 {#if img.hasImage && img.activeSrc}
-  <span
-    class="feed-list-avatar"
-    class:is-sm={size === 'sm'}
-    aria-hidden="true"
-  >
+  <span class="feed-list-avatar" class:is-sm={size === 'sm'} aria-hidden="true">
     <FallbackImg
       state={img}
       class={['feed-list-avatar-img', feedType === 'youtube' && 'is-focal-top']}

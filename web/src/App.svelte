@@ -49,8 +49,7 @@
     if (typeof document === 'undefined') return;
     const hasAudioBar = player.hasActiveTrack;
     const hasTvBar = auth.authenticated && smartTube.hasActivePlayback;
-    const hasCastRemoteBar =
-      chromecast.hasActiveRemoteMedia && !player.isCastingCurrentTrack;
+    const hasCastRemoteBar = chromecast.hasActiveRemoteMedia && !player.isCastingCurrentTrack;
     const active = hasAudioBar || hasTvBar || hasCastRemoteBar;
     document.body.classList.toggle('has-player-bar', active);
     document.documentElement.classList.toggle('has-player-bar', active);

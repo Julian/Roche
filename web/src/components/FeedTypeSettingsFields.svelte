@@ -28,20 +28,12 @@
 
 {#if feedType === 'youtube'}
   <div class="field field-check" class:mb-sm={spaced}>
-    <input
-      id={`${idPrefix}-include-shorts`}
-      type="checkbox"
-      bind:checked={includeShorts}
-    />
+    <input id={`${idPrefix}-include-shorts`} type="checkbox" bind:checked={includeShorts} />
     <label for={`${idPrefix}-include-shorts`}>Include YouTube Shorts</label>
   </div>
 {:else if feedType === 'rss'}
   <div class="field field-check" class:mb-sm={spaced}>
-    <input
-      id={`${idPrefix}-fetch-full-content`}
-      type="checkbox"
-      bind:checked={fetchFullContent}
-    />
+    <input id={`${idPrefix}-fetch-full-content`} type="checkbox" bind:checked={fetchFullContent} />
     <label for={`${idPrefix}-fetch-full-content`}>
       Fetch full articles from original web pages
     </label>
@@ -51,11 +43,7 @@
     <details class="editorial-panel rail-editorial-panel">
       <summary>Podcast Settings (optional)</summary>
       <div class="mt-sm">
-        <PodcastFeedSettingsFields
-          idPrefix={`${idPrefix}-podcast`}
-          bind:draft={podcast}
-          compact
-        />
+        <PodcastFeedSettingsFields idPrefix={`${idPrefix}-podcast`} bind:draft={podcast} compact />
       </div>
     </details>
   {:else}

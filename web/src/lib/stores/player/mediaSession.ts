@@ -53,10 +53,7 @@ export function resolveMediaSessionPosition(
   }
 
   const isLocalAudioReady =
-    !isCasting &&
-    audioEl !== null &&
-    audioEl.readyState >= 1 &&
-    audioEl.src.endsWith(track.src);
+    !isCasting && audioEl !== null && audioEl.readyState >= 1 && audioEl.src.endsWith(track.src);
   const rawPos = isLocalAudioReady
     ? Number.isFinite(audioEl.currentTime)
       ? audioEl.currentTime

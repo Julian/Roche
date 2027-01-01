@@ -102,10 +102,7 @@ function parseTimestampMs(raw: string | null | undefined): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
-function compareTimestampsDesc(
-  a: string | null | undefined,
-  b: string | null | undefined,
-): number {
+function compareTimestampsDesc(a: string | null | undefined, b: string | null | undefined): number {
   const msA = parseTimestampMs(a);
   const msB = parseTimestampMs(b);
   if (msA === null && msB === null) return 0;
@@ -114,11 +111,7 @@ function compareTimestampsDesc(
   return msB - msA;
 }
 
-function compareLabelsAsc(
-  a: Feed,
-  b: Feed,
-  labelFn: (feed: Feed) => string,
-): number {
+function compareLabelsAsc(a: Feed, b: Feed, labelFn: (feed: Feed) => string): number {
   const labelA = labelFn(a);
   const labelB = labelFn(b);
   return compareTitlesIgnoringArticles(labelA, labelB) || a.id.localeCompare(b.id);
@@ -150,10 +143,7 @@ function compareWithinActiveGroup(
         compareLabelsAsc(a, b, labelFn)
       );
     case 'subscribed':
-      return (
-        compareTimestampsDesc(a.created_at, b.created_at) ||
-        compareLabelsAsc(a, b, labelFn)
-      );
+      return compareTimestampsDesc(a.created_at, b.created_at) || compareLabelsAsc(a, b, labelFn);
     case 'alphabetical':
       return compareLabelsAsc(a, b, labelFn);
     case 'unread':

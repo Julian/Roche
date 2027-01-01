@@ -98,9 +98,9 @@ describe('format utilities', () => {
 
   it('guards feed media artwork against favicons', () => {
     // Podcast & YouTube feeds allow non-icon raster artwork
-    expect(
-      resolveFeedMediaArtworkUrl('https://cdn.example.com/podcast-cover.jpg', 'podcast'),
-    ).toBe('https://cdn.example.com/podcast-cover.jpg');
+    expect(resolveFeedMediaArtworkUrl('https://cdn.example.com/podcast-cover.jpg', 'podcast')).toBe(
+      'https://cdn.example.com/podcast-cover.jpg',
+    );
     expect(
       resolveFeedMediaArtworkUrl('https://yt3.googleusercontent.com/ytc/avatar=s900', 'youtube'),
     ).toBe('https://yt3.googleusercontent.com/ytc/avatar=s900');
@@ -111,8 +111,12 @@ describe('format utilities', () => {
     expect(resolveFeedMediaArtworkUrl('https://show.fm/logo.svgz', 'youtube')).toBeNull();
 
     // RSS & arXiv feeds NEVER leak tiny PNG or ICO favicons as large poster/audio artwork
-    expect(resolveFeedMediaArtworkUrl('https://blog.example.com/favicon-32x32.png', 'rss')).toBeNull();
-    expect(resolveFeedMediaArtworkUrl('https://arxiv.org/apple-touch-icon.png', 'arxiv')).toBeNull();
+    expect(
+      resolveFeedMediaArtworkUrl('https://blog.example.com/favicon-32x32.png', 'rss'),
+    ).toBeNull();
+    expect(
+      resolveFeedMediaArtworkUrl('https://arxiv.org/apple-touch-icon.png', 'arxiv'),
+    ).toBeNull();
     expect(resolveFeedMediaArtworkUrl('javascript:alert(1)', 'podcast')).toBeNull();
   });
 

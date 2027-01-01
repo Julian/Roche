@@ -2,15 +2,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { READER_SHORT_DWELL_MS, type ScrollProgressSnapshot } from './readerProgress';
 import { ReaderDwellController } from './readerDwell.svelte';
 
-function makeController(overrides: {
-  snapshot?: () => ScrollProgressSnapshot;
-  visible?: () => boolean;
-  canAutoTrackScroll?: () => boolean;
-  hasDwellContent?: () => boolean;
-  onAutoFinish?: () => void;
-  onScrollFraction?: (frac: number, maxScroll: number) => void;
-  onFlushProgress?: (keepalive: boolean) => void;
-} = {}) {
+function makeController(
+  overrides: {
+    snapshot?: () => ScrollProgressSnapshot;
+    visible?: () => boolean;
+    canAutoTrackScroll?: () => boolean;
+    hasDwellContent?: () => boolean;
+    onAutoFinish?: () => void;
+    onScrollFraction?: (frac: number, maxScroll: number) => void;
+    onFlushProgress?: (keepalive: boolean) => void;
+  } = {},
+) {
   const onAutoFinish = overrides.onAutoFinish ?? vi.fn();
   const onScrollFraction = overrides.onScrollFraction ?? vi.fn();
   const onFlushProgress = overrides.onFlushProgress ?? vi.fn();

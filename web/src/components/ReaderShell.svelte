@@ -43,11 +43,7 @@
 {:else if loading && !ready}
   <p class="empty">{loadingLabel}</p>
 {:else if ready}
-  <div
-    class="reader-layout"
-    class:no-toc={!hasVisibleToc}
-    data-pdf-mode={pdfMode ?? undefined}
-  >
+  <div class="reader-layout" class:no-toc={!hasVisibleToc} data-pdf-mode={pdfMode ?? undefined}>
     <article
       class="reader-article"
       data-board-reader={isBoardReader ? '1' : undefined}
@@ -92,21 +88,21 @@
     background: var(--accent);
   }
 
-  .reader-layout[data-pdf-mode="pdf"] article.reader-article {
+  .reader-layout[data-pdf-mode='pdf'] article.reader-article {
     max-width: none;
   }
 
-  .reader-layout[data-pdf-mode="split"] {
+  .reader-layout[data-pdf-mode='split'] {
     grid-template-columns: minmax(0, 1fr) clamp(11rem, 15vw, 14rem);
     gap: clamp(1.25rem, 2vw, 2rem);
   }
 
-  .reader-layout[data-pdf-mode="split"] article.reader-article {
+  .reader-layout[data-pdf-mode='split'] article.reader-article {
     max-width: none;
   }
 
   @media (max-width: 1020px) {
-    .reader-layout[data-pdf-mode="split"] {
+    .reader-layout[data-pdf-mode='split'] {
       grid-template-columns: minmax(0, 1fr);
     }
   }

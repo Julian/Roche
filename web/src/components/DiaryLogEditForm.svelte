@@ -107,7 +107,9 @@
 
 <details bind:this={detailsEl} class="log-edit-details">
   <summary>
-    Edit{#if summarySrText}<span class="sr-only"> {summarySrText}</span>{/if}{#if dirty} <span class="log-edit-unsaved">· unsaved</span>{/if}
+    Edit{#if summarySrText}<span class="sr-only">{summarySrText}</span>{/if}{#if dirty}
+      <span class="log-edit-unsaved">· unsaved</span>
+    {/if}
   </summary>
   <form class="rail-form mt-sm" onsubmit={handleSubmit}>
     {#if grid}

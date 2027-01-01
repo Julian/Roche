@@ -39,7 +39,7 @@ export function resolveServerBinary(): string {
     return newest;
   }
   throw new Error(
-    `Could not find roche-server binary. Build it first with \`cargo build -p roche-server\` or set ROCHE_SERVER_BIN. Checked: ${candidates.join(', ')}`
+    `Could not find roche-server binary. Build it first with \`cargo build -p roche-server\` or set ROCHE_SERVER_BIN. Checked: ${candidates.join(', ')}`,
   );
 }
 
@@ -150,7 +150,7 @@ class ServerLogTracker {
     const newViolations = this.#outboundViolations.slice(this.#reportedViolationCount);
     this.#reportedViolationCount = this.#outboundViolations.length;
     const pendingViolations = [this.#pending.stdout, this.#pending.stderr].filter((line) =>
-      matchesForbiddenServerLog(line)
+      matchesForbiddenServerLog(line),
     );
     return [...newViolations, ...pendingViolations];
   }
@@ -159,7 +159,7 @@ class ServerLogTracker {
     const allViolations = this.drainNewOutboundViolations();
     expect(
       allViolations,
-      `Server attempted outbound network access during ${contextLabel}:\n${allViolations.join('\n')}`
+      `Server attempted outbound network access during ${contextLabel}:\n${allViolations.join('\n')}`,
     ).toEqual([]);
   }
 
@@ -174,7 +174,7 @@ async function waitForServer(
   baseUrl: string,
   child: ChildProcess,
   getLogs: () => string,
-  timeoutMs = 20_000
+  timeoutMs = 20_000,
 ): Promise<void> {
   let exitReason: string | null = null;
   const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
@@ -211,7 +211,7 @@ async function waitForServer(
       await new Promise((r) => setTimeout(r, 50));
     }
     throw new Error(
-      `Timed out waiting for Roche server at ${baseUrl}\n--- server output ---\n${getLogs()}`
+      `Timed out waiting for Roche server at ${baseUrl}\n--- server output ---\n${getLogs()}`,
     );
   } finally {
     child.off('exit', onExit);
@@ -221,7 +221,7 @@ async function waitForServer(
 
 async function stopServerGracefully(
   child: ChildProcess | undefined,
-  closedPromise: Promise<void> | undefined
+  closedPromise: Promise<void> | undefined,
 ): Promise<void> {
   if (!child) {
     return;
@@ -275,7 +275,7 @@ export function runServerCli(
   serverBin: string,
   args: string[],
   dataDir: string,
-  options: { input?: string } = {}
+  options: { input?: string } = {},
 ): string {
   const res = spawnSync(serverBin, args, {
     input: options.input,
@@ -289,7 +289,7 @@ export function runServerCli(
   const stderr = res.stderr ?? '';
   if (res.status !== 0) {
     throw new Error(
-      `roche-server ${args.join(' ')} failed (status=${res.status}, signal=${res.signal})\n--- stdout ---\n${stdout}\n--- stderr ---\n${stderr}`
+      `roche-server ${args.join(' ')} failed (status=${res.status}, signal=${res.signal})\n--- stdout ---\n${stdout}\n--- stderr ---\n${stderr}`,
     );
   }
   const violations = `${stdout}\n${stderr}`
@@ -297,7 +297,7 @@ export function runServerCli(
     .filter((line) => matchesForbiddenServerLog(line));
   if (violations.length > 0) {
     throw new Error(
-      `CLI command \`roche-server ${args.join(' ')}\` attempted outbound network access:\n${violations.join('\n')}`
+      `CLI command \`roche-server ${args.join(' ')}\` attempted outbound network access:\n${violations.join('\n')}`,
     );
   }
   return stdout;
@@ -326,7 +326,7 @@ function isExpectedOfflineFaviconHost(hostname: string): boolean {
 function classifyBrowserRequest(
   rawUrl: string,
   resourceType: string,
-  allowedOrigin: string
+  allowedOrigin: string,
 ): BrowserUrlPolicy {
   if (rawUrl.startsWith('data:') || rawUrl.startsWith('blob:') || rawUrl.startsWith('about:')) {
     return 'allow';
@@ -360,7 +360,10 @@ function classifyBrowserRequest(
     parsed.origin === 'https://i.ytimg.com' &&
     hasNoCredsOrQuery &&
     /^\/vi\/[A-Za-z0-9_-]{11}\/hqdefault\.jpg$/.test(parsed.pathname);
-  if (resourceType === 'image' && (isDdgFavicon || isOriginFavicon || isYoutubeDeterministicThumb)) {
+  if (
+    resourceType === 'image' &&
+    (isDdgFavicon || isOriginFavicon || isYoutubeDeterministicThumb)
+  ) {
     return 'abort-expected-favicon';
   }
   return 'block-unexpected';
@@ -370,7 +373,7 @@ export async function installOfflineBrowserGuard(
   context: BrowserContext,
   baseUrl: string,
   unexpectedExternalRequests: string[],
-  isAllowedMockedRequest?: (req: Request) => boolean
+  isAllowedMockedRequest?: (req: Request) => boolean,
 ): Promise<void> {
   const allowedOrigin = new URL(baseUrl).origin;
   const recordedRequests = new WeakSet<Request>();
@@ -385,7 +388,9 @@ export async function installOfflineBrowserGuard(
   // Also observe requests at the context event level so cross-origin HTTP 3xx redirects and
   // popup navigations cannot bypass route interception silently.
   context.on('request', (req) => {
-    if (classifyBrowserRequest(req.url(), req.resourceType(), allowedOrigin) === 'block-unexpected') {
+    if (
+      classifyBrowserRequest(req.url(), req.resourceType(), allowedOrigin) === 'block-unexpected'
+    ) {
       recordUnexpected(req);
     }
   });
@@ -411,7 +416,7 @@ export async function installOfflineBrowserGuard(
 function formatServerDiagnostics(
   child: ChildProcess | undefined,
   exitInfo: string | null,
-  logs: string
+  logs: string,
 ): string {
   const state = child
     ? `pid=${child.pid ?? 'none'}, exitCode=${child.exitCode}, signalCode=${child.signalCode}, event=${exitInfo ?? 'running'}`
@@ -462,7 +467,7 @@ function tryCopySeedTemplate(serverBin: string, dataDir: string): boolean {
 
 export async function startSeededRocheServer(
   browser: Browser,
-  seedSource: SeedSource
+  seedSource: SeedSource,
 ): Promise<RunningRocheServer> {
   const serverBin = resolveServerBinary();
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'roche-web-a11y-'));
@@ -498,7 +503,7 @@ export async function startSeededRocheServer(
         {
           stdio: ['ignore', 'pipe', 'pipe'],
           env: rocheTestEnv(dataDir, { RUST_LOG: 'warn' }),
-        }
+        },
       );
       serverProcess = child;
       serverClosedPromise = new Promise<void>((resolve) => {
@@ -533,7 +538,7 @@ export async function startSeededRocheServer(
         const msg = err instanceof Error ? err.message : String(err);
         throw new Error(
           `Failed to start roche-server at ${baseUrl}: ${msg}\n${formatServerDiagnostics(child, serverExitInfo, logs)}`,
-          { cause: err }
+          { cause: err },
         );
       }
     }
@@ -552,14 +557,14 @@ export async function startSeededRocheServer(
       sessionCookies = await authContext.cookies();
       expect(
         authExternalRequests,
-        `Unexpected outbound browser requests during login: ${authExternalRequests.join(', ')}`
+        `Unexpected outbound browser requests during login: ${authExternalRequests.join(', ')}`,
       ).toEqual([]);
       logTracker.assertNoNewOutboundViolations('beforeAll');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       throw new Error(
         `beforeAll login failed against ${baseUrl}: ${msg}\n${formatServerDiagnostics(serverProcess, serverExitInfo, logTracker.getRecentLogs())}`,
-        { cause: err }
+        { cause: err },
       );
     } finally {
       await authContext.unrouteAll({ behavior: 'ignoreErrors' });

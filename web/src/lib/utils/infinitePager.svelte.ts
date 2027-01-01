@@ -1,9 +1,5 @@
 import { toast } from '../stores/toast.svelte';
-import {
-  advancePaginationState,
-  computeNextInboxPage,
-  shouldAutoLoadMore,
-} from './infiniteScroll';
+import { advancePaginationState, computeNextInboxPage, shouldAutoLoadMore } from './infiniteScroll';
 import { createRouteFetch, type RouteFetch } from './routeFetch.svelte';
 
 export interface InfinitePagerConfig {
@@ -104,9 +100,7 @@ class InfinitePager {
     });
   }
 
-  async loadMore(
-    params: LoadMoreParams,
-  ): Promise<{ freshCount: number; completed: boolean }> {
+  async loadMore(params: LoadMoreParams): Promise<{ freshCount: number; completed: boolean }> {
     const manual = Boolean(params.manual);
     if (params.loading || this.loadingMore) return { freshCount: 0, completed: false };
     if (!params.hasMore && !(manual && params.allowWhenNoMore)) {

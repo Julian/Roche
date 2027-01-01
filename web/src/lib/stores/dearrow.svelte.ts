@@ -6,10 +6,7 @@ import {
   type DeArrowThumbnailSource,
   type DeArrowTitleSource,
 } from '../api/types';
-import {
-  isValidDeArrowVideoId,
-  resolveDeArrowPresentation,
-} from '../utils/dearrowTitle';
+import { isValidDeArrowVideoId, resolveDeArrowPresentation } from '../utils/dearrowTitle';
 import { safeImageSrc } from '../utils/urlSecurity';
 import { resolveYoutubeThumbnailFallback } from '../utils/thumbnails';
 import { extractYouTubeVideoId } from '../utils/video';
@@ -102,13 +99,11 @@ export function deriveDeArrowToggleState(
   const activeThumbSafe = safeImageSrc(item.thumbnailUrl);
   const dearrowThumbFailed = Boolean(
     !opts.ignoreThumbnailFailure &&
-      !item.isShowingOriginal &&
-      activeThumbSafe &&
-      opts.failedThumbnailSrc === activeThumbSafe,
+    !item.isShowingOriginal &&
+    activeThumbSafe &&
+    opts.failedThumbnailSrc === activeThumbSafe,
   );
-  const hasThumb = Boolean(
-    opts.showThumbnail && item.hasThumbnailOverride && !dearrowThumbFailed,
-  );
+  const hasThumb = Boolean(opts.showThumbnail && item.hasThumbnailOverride && !dearrowThumbFailed);
   const scope: DeArrowOverrideScope =
     hasTitle && hasThumb ? 'both' : hasTitle ? 'title' : 'thumbnail';
   const summary = buildDeArrowOverrideSummary(

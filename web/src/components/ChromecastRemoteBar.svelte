@@ -15,7 +15,9 @@
   );
   let deviceName = $derived(chromecast.deviceName ?? 'Chromecast');
   let isPlaying = $derived(
-    media !== null && (media.playerState === 'PLAYING' || media.playerState === 'BUFFERING') && !media.isPaused,
+    media !== null &&
+      (media.playerState === 'PLAYING' || media.playerState === 'BUFFERING') &&
+      !media.isPaused,
   );
   let duration = $derived(media && media.duration > 0 ? media.duration : 0);
   let resetKey = $derived(`${media?.contentId ?? ''}:${deviceName}`);
@@ -79,7 +81,7 @@
           onclick={() => chromecast.togglePlayPause()}
         >
           <span aria-hidden="true">{isPlaying ? '❚❚' : '▶'}</span>
-          {isPlaying ? 'Pause' : 'Play'}<span class="sr-only"> Chromecast playback</span>
+          {isPlaying ? 'Pause' : 'Play'}<span class="sr-only">Chromecast playback</span>
         </button>
 
         <button
@@ -88,7 +90,7 @@
           title="Back 15 seconds"
           onclick={() => chromecast.seekBy(-15)}
         >
-          -15s<span class="sr-only"> Chromecast</span>
+          -15s<span class="sr-only">Chromecast</span>
         </button>
 
         <div class="cast-scrub-group">
@@ -109,7 +111,7 @@
           title="Forward 30 seconds"
           onclick={() => chromecast.seekBy(30)}
         >
-          +30s<span class="sr-only"> Chromecast</span>
+          +30s<span class="sr-only">Chromecast</span>
         </button>
 
         <button

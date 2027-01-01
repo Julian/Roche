@@ -9,11 +9,7 @@
   import { registerPageSearch } from '../lib/stores/pageSearch.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
   import { toast } from '../lib/stores/toast.svelte';
-  import {
-    ALL_SEARCHABLE_KINDS,
-    entryKindLabel,
-    parseCsvList,
-  } from '../lib/utils/format';
+  import { ALL_SEARCHABLE_KINDS, entryKindLabel, parseCsvList } from '../lib/utils/format';
   import { createRouteFetch } from '../lib/utils/routeFetch.svelte';
   import { matchesSearchTokens, tokenizeSearchQuery } from '../lib/utils/textSearch';
   import {
@@ -64,7 +60,9 @@
   let addBusy = $state(false);
   let genBusy = $state(false);
 
-  let pageParam = $derived(Math.max(1, Number.parseInt(router.route.query.get('page') ?? '1', 10) || 1));
+  let pageParam = $derived(
+    Math.max(1, Number.parseInt(router.route.query.get('page') ?? '1', 10) || 1),
+  );
   let statusParam = $derived.by<ListStatusFilter | ''>(() => {
     const raw = (router.route.query.get('status') ?? '').trim().toLowerCase();
     if (raw === 'engaged' || raw === 'consumed' || raw === 'started' || raw === 'all') {
@@ -87,24 +85,15 @@
   );
   let isMixedManual = $derived(
     Boolean(
-      data &&
-        isManualList &&
-        data.view.collection.role !== 'want' &&
-        data.kind_counts.length > 1,
+      data && isManualList && data.view.collection.role !== 'want' && data.kind_counts.length > 1,
     ),
   );
   let canRankList = $derived(Boolean(data && !isStarredList && data.can_rank));
-  let rankedMode = $derived(
-    Boolean(!isStarredList && (data?.view.comparison_count ?? 0) > 0),
-  );
+  let rankedMode = $derived(Boolean(!isStarredList && (data?.view.comparison_count ?? 0) > 0));
   let activeStatus = $derived<ListStatusFilter>(
-    data?.view.is_priority_scope
-      ? 'all'
-      : statusParam || data?.default_status_filter || 'all',
+    data?.view.is_priority_scope ? 'all' : statusParam || data?.default_status_filter || 'all',
   );
-  let isStatusNonDefault = $derived(
-    Boolean(data && activeStatus !== data.default_status_filter),
-  );
+  let isStatusNonDefault = $derived(Boolean(data && activeStatus !== data.default_status_filter));
   let isFiltered = $derived(Boolean(tierParam || kindParam || qParam || isStatusNonDefault));
   let countBadgeText = $derived.by(() => {
     if (!data) return '';
@@ -201,17 +190,15 @@
     });
   });
 
-  let circularArtistGrid = $derived(
-    effectiveDominantKind === 'artist' && viewMode.showLabels,
-  );
+  let circularArtistGrid = $derived(effectiveDominantKind === 'artist' && viewMode.showLabels);
   let groupByTier = $derived(
     Boolean(
       data &&
-        !data.view.is_priority_scope &&
-        rankedMode &&
-        !tierParam &&
-        (data.full_tier_counts.some((c) => c > 0) ||
-          displayedRows.some((r) => !r.is_unranked && r.tier !== null)),
+      !data.view.is_priority_scope &&
+      rankedMode &&
+      !tierParam &&
+      (data.full_tier_counts.some((c) => c > 0) ||
+        displayedRows.some((r) => !r.is_unranked && r.tier !== null)),
     ),
   );
   let tierCountsForDisplay = $derived.by<Partial<Record<TierLetter, number>> | undefined>(() => {
@@ -232,8 +219,7 @@
     const nextPage = overrides.page !== undefined ? overrides.page : pageParam;
     const defaultStatus = data?.default_status_filter;
     const nextStatus = overrides.status !== undefined ? overrides.status : statusParam || null;
-    const emittedStatus =
-      nextStatus && nextStatus !== defaultStatus ? nextStatus : undefined;
+    const emittedStatus = nextStatus && nextStatus !== defaultStatus ? nextStatus : undefined;
     const nextTier = overrides.tier !== undefined ? overrides.tier : tierParam;
     const nextKind =
       overrides.kind !== undefined
@@ -431,9 +417,7 @@
             ariaLabel="List view mode"
           />
           {#if canRankList}
-            <a class="btn btn-primary btn-small" href={rankHref}>
-              Rank
-            </a>
+            <a class="btn btn-primary btn-small" href={rankHref}>Rank</a>
           {/if}
         </div>
       </div>
@@ -441,7 +425,7 @@
       {#if col.summary || showComparisons}
         <p class="lede">
           {#if col.summary}{col.summary}{/if}
-          {#if col.summary && showComparisons} · {/if}
+          {#if col.summary && showComparisons}·{/if}
           {#if showComparisons}
             {data.view.comparison_count} comparison{data.view.comparison_count === 1 ? '' : 's'}
           {/if}
@@ -545,92 +529,98 @@
       {/if}
 
       <div class:is-reloading={loading} aria-busy={loading}>
-      <Pagination
-        page={data.page_num}
-        totalPages={data.total_pages}
-        ariaLabel="Pagination (top)"
-        hrefForPage={(p) => buildListHref({ page: p })}
-      />
+        <Pagination
+          page={data.page_num}
+          totalPages={data.total_pages}
+          ariaLabel="Pagination (top)"
+          hrefForPage={(p) => buildListHref({ page: p })}
+        />
 
-      {#if displayedRows.length === 0}
-        {#if data.all_total === 0}
-          <p class="empty">No works in this list yet.</p>
-        {:else if data.status_filter === 'engaged' && data.full_total === 0 && !tierParam && !kindParam && !qParam}
-          <div class="empty-filter">
-            <p class="empty mt-0 mb-sm">
-              No started or finished works yet ({data.all_total} in list).
-            </p>
-            <a
-              class="btn btn-small btn-ghost"
-              href={buildListHref({ status: 'all', tier: null, page: 1 })}
-            >
-              Show all ({data.all_total})
-            </a>
-          </div>
-        {:else}
-          <div class="empty-filter">
-            <p class="empty mt-0 mb-sm">No entries match the current filter.</p>
-            {#if isFiltered || localFilter.trim().length > 0}
-              <button
-                type="button"
+        {#if displayedRows.length === 0}
+          {#if data.all_total === 0}
+            <p class="empty">No works in this list yet.</p>
+          {:else if
+            data.status_filter === 'engaged' &&
+            data.full_total === 0 &&
+            !tierParam &&
+            !kindParam &&
+            !qParam
+          }
+            <div class="empty-filter">
+              <p class="empty mt-0 mb-sm">
+                No started or finished works yet ({data.all_total} in list).
+              </p>
+              <a
                 class="btn btn-small btn-ghost"
-                onclick={() => {
-                  localFilter = '';
-                  if (isFiltered) {
-                    router.navigate(
-                      buildListHref({ status: null, tier: null, kind: null, q: null, page: 1 }),
-                    );
-                  }
-                }}
+                href={buildListHref({ status: 'all', tier: null, page: 1 })}
               >
-                Clear filters
-              </button>
-            {/if}
-          </div>
+                Show all ({data.all_total})
+              </a>
+            </div>
+          {:else}
+            <div class="empty-filter">
+              <p class="empty mt-0 mb-sm">No entries match the current filter.</p>
+              {#if isFiltered || localFilter.trim().length > 0}
+                <button
+                  type="button"
+                  class="btn btn-small btn-ghost"
+                  onclick={() => {
+                    localFilter = '';
+                    if (isFiltered) {
+                      router.navigate(
+                        buildListHref({ status: null, tier: null, kind: null, q: null, page: 1 }),
+                      );
+                    }
+                  }}
+                >
+                  Clear filters
+                </button>
+              {/if}
+            </div>
+          {/if}
+        {:else if viewMode.mode === 'list'}
+          <RankedTable
+            rows={displayedRows}
+            {rankedMode}
+            artistLinks={data.artist_links}
+            readerItemIds={readerIds}
+            {subscribedFeedIds}
+            titleHtml={data.title_html}
+            titlePlain={data.title_plain}
+            entryFeedTitles={data.entry_feed_titles}
+            showRemove={isEditableManual}
+            onRemove={handleRemoveEntry}
+          />
+        {:else}
+          <CatalogVisualGrid
+            rows={displayedRows}
+            scopeKey={viewMode.scopeKey}
+            showLabels={viewMode.showLabels}
+            columns={viewMode.effectiveCustomColumns}
+            tileDensity={viewMode.tileDensity}
+            onGridLayout={viewMode.recordGridLayout}
+            {rankedMode}
+            {groupByTier}
+            tierCounts={tierCountsForDisplay}
+            aspect={collectionAspect}
+            circularPortrait={circularArtistGrid}
+            artistLinks={data.artist_links}
+            readerItemIds={readerIds}
+            {subscribedFeedIds}
+            titleHtml={data.title_html}
+            titlePlain={data.title_plain}
+            entryFeedTitles={data.entry_feed_titles}
+            showRemove={isEditableManual}
+            onRemove={handleRemoveEntry}
+          />
         {/if}
-      {:else if viewMode.mode === 'list'}
-        <RankedTable
-          rows={displayedRows}
-          {rankedMode}
-          artistLinks={data.artist_links}
-          readerItemIds={readerIds}
-          {subscribedFeedIds}
-          titleHtml={data.title_html}
-          titlePlain={data.title_plain}
-          entryFeedTitles={data.entry_feed_titles}
-          showRemove={isEditableManual}
-          onRemove={handleRemoveEntry}
-        />
-      {:else}
-        <CatalogVisualGrid
-          rows={displayedRows}
-          scopeKey={viewMode.scopeKey}
-          showLabels={viewMode.showLabels}
-          columns={viewMode.effectiveCustomColumns}
-          tileDensity={viewMode.tileDensity}
-          onGridLayout={viewMode.recordGridLayout}
-          {rankedMode}
-          {groupByTier}
-          tierCounts={tierCountsForDisplay}
-          aspect={collectionAspect}
-          circularPortrait={circularArtistGrid}
-          artistLinks={data.artist_links}
-          readerItemIds={readerIds}
-          {subscribedFeedIds}
-          titleHtml={data.title_html}
-          titlePlain={data.title_plain}
-          entryFeedTitles={data.entry_feed_titles}
-          showRemove={isEditableManual}
-          onRemove={handleRemoveEntry}
-        />
-      {/if}
 
-      <Pagination
-        page={data.page_num}
-        totalPages={data.total_pages}
-        ariaLabel="Pagination (bottom)"
-        hrefForPage={(p) => buildListHref({ page: p })}
-      />
+        <Pagination
+          page={data.page_num}
+          totalPages={data.total_pages}
+          ariaLabel="Pagination (bottom)"
+          hrefForPage={(p) => buildListHref({ page: p })}
+        />
       </div>
     </section>
 
@@ -680,17 +670,11 @@
           <h3 class="mt-0">Ranking</h3>
           {#if canRankList}
             <p class="meta mb-sm">Compare works side-by-side to establish S–D tiers.</p>
-            <a class="btn btn-primary btn-small" href={rankHref}>
-              Start Ranking
-            </a>
+            <a class="btn btn-primary btn-small" href={rankHref}>Start Ranking</a>
           {:else if isMixedManual && !parsedKind}
-            <p class="meta mb-0">
-              Filter by a media type to rank works in this mixed list.
-            </p>
+            <p class="meta mb-0">Filter by a media type to rank works in this mixed list.</p>
           {:else if parsedKind}
-            <p class="meta mb-0">
-              Need at least 2 works of this type to rank.
-            </p>
+            <p class="meta mb-0">Need at least 2 works of this type to rank.</p>
           {:else}
             <p class="meta mb-0">
               {data.default_status_filter === 'engaged'

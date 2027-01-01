@@ -31,12 +31,7 @@ import { resolveReaderFetchErrorNotice, type ReaderFetchErrorNotice } from './re
 import { READER_SHORT_PAGE_MAX_SCROLL } from './readerProgress';
 import { canLinkMoreRebroadcastEditions } from './rebroadcast';
 import { canLinkMoreSources as canLinkMoreSimulcastSources } from './simulcast';
-import {
-  extractYouTubeVideoId,
-  isVideoItem,
-  isYouTubeUrl,
-  resolveDirectVideoUrl,
-} from './video';
+import { extractYouTubeVideoId, isVideoItem, isYouTubeUrl, resolveDirectVideoUrl } from './video';
 import { isValidYouTubeVideoId } from './youtubeEmbed';
 
 export interface ReaderItemMeta {
@@ -157,8 +152,8 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
   const canLinkMoreSources = canLinkMoreSimulcastSources(linkedSources.length);
   const canLinkRebroadcast = Boolean(
     data?.detail.feed_id &&
-      (data.feed?.feed_type === 'podcast' || data.detail.entry_kind === 'podcast_episode') &&
-      canLinkMoreRebroadcastEditions(data.rebroadcast?.editions.length ?? 0),
+    (data.feed?.feed_type === 'podcast' || data.detail.entry_kind === 'podcast_episode') &&
+    canLinkMoreRebroadcastEditions(data.rebroadcast?.editions.length ?? 0),
   );
 
   const audioSource = data?.audio_source ?? null;
@@ -187,7 +182,9 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
   const authorText = data?.detail.author?.trim() ?? '';
   const detailFeedTitle = data?.detail.feed_title?.trim() ?? '';
   const videoSourceFeedTitle = videoSource?.feed_title?.trim() ?? '';
-  const isVideoFromSibling = Boolean(videoSource && data && videoSource.entry_id !== data.detail.id);
+  const isVideoFromSibling = Boolean(
+    videoSource && data && videoSource.entry_id !== data.detail.id,
+  );
   const videoChannelName = isVideoFromSibling
     ? videoSourceFeedTitle || feedPlainTitle || detailFeedTitle || authorText || null
     : feedPlainTitle || videoSourceFeedTitle || detailFeedTitle || authorText || null;
@@ -228,17 +225,15 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
   );
   const videoSourceThumb = sanitizeMediaImageHref(videoSource?.thumbnail_url);
   const videoThumbnailUrl =
-    videoSourceThumb ??
-    (isVideo ? (localItemThumb ?? remoteDetailThumb) : null) ??
-    ytFallbackThumb;
+    videoSourceThumb ?? (isVideo ? (localItemThumb ?? remoteDetailThumb) : null) ?? ytFallbackThumb;
   const videoThumbnailFallbackUrl =
-    [isVideo ? remoteDetailThumb : null, ytFallbackThumb].find(
-      (candidate): candidate is string => Boolean(candidate && candidate !== videoThumbnailUrl),
+    [isVideo ? remoteDetailThumb : null, ytFallbackThumb].find((candidate): candidate is string =>
+      Boolean(candidate && candidate !== videoThumbnailUrl),
     ) ?? null;
   const isStaticVideo = Boolean(videoSource?.is_static_video);
   const hasVideoHero = Boolean(
     !videoSrc &&
-      (videoSource ? Boolean(youtubeVideoId || videoHref || videoThumbnailUrl) : isVideo),
+    (videoSource ? Boolean(youtubeVideoId || videoHref || videoThumbnailUrl) : isVideo),
   );
   const audioArtworkUrl =
     sanitizeMediaImageHref(audioSource?.artwork_url) ??
@@ -277,10 +272,10 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
       : null;
   const isVideoPodcast = Boolean(
     data &&
-      videoSrc &&
-      (videoSourceLinkedEntry
-        ? videoSourceLinkedEntry.entry_kind === 'podcast_episode'
-        : data.detail.entry_kind === 'podcast_episode'),
+    videoSrc &&
+    (videoSourceLinkedEntry
+      ? videoSourceLinkedEntry.entry_kind === 'podcast_episode'
+      : data.detail.entry_kind === 'podcast_episode'),
   );
 
   const hasSelfPlayableAudio = isPlayableAudioItem(data?.detail, data?.audio_media_id);
@@ -300,19 +295,19 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
       const hasAudioStream = Boolean(audioSource.audio_url?.trim() || audioSource.audio_media_id);
       const isSameEntryVideoOnly = Boolean(
         videoSrc &&
-          !hasAudioStream &&
-          audioSource.entry_id === (videoSource?.entry_id ?? data.detail.id),
+        !hasAudioStream &&
+        audioSource.entry_id === (videoSource?.entry_id ?? data.detail.id),
       );
       hasAudio = !isSameEntryVideoOnly;
     } else {
       hasAudio = Boolean(
         hasSelfPlayableAudio &&
-          !(
-            videoSrc &&
-            !data.detail.audio_url &&
-            !data.audio_media_id &&
-            data.detail.content_type === 'video'
-          ),
+        !(
+          videoSrc &&
+          !data.detail.audio_url &&
+          !data.audio_media_id &&
+          data.detail.content_type === 'video'
+        ),
       );
     }
   }
@@ -325,12 +320,12 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
     data?.detail.content_type === 'article' || data?.detail.content_type === 'paper';
   const canFetchFullArticle = Boolean(
     data &&
-      itemHref &&
-      !isVideo &&
-      !hasSelfPlayableAudio &&
-      !selfDirectVideoUrl &&
-      ((!data.pdf_media_id && isArticleOrPaper) ||
-        (isArxivPaper && (!data.pdf_media_id || !data.content_html?.trim()))),
+    itemHref &&
+    !isVideo &&
+    !hasSelfPlayableAudio &&
+    !selfDirectVideoUrl &&
+    ((!data.pdf_media_id && isArticleOrPaper) ||
+      (isArxivPaper && (!data.pdf_media_id || !data.content_html?.trim()))),
   );
   const canToggleFeedFullContent = Boolean(
     canFetchFullArticle && data?.feed && data.feed.feed_type === 'rss',
@@ -343,9 +338,9 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
   const fetchErrorNotice = resolveReaderFetchErrorNotice(data?.fetch_error);
   const canResumeScroll = Boolean(
     data &&
-      isArticleOrPaper &&
-      data.detail.read_progress >= 0.05 &&
-      data.detail.read_progress < 0.95,
+    isArticleOrPaper &&
+    data.detail.read_progress >= 0.05 &&
+    data.detail.read_progress < 0.95,
   );
   const effectiveProgress = data
     ? typeof data.group_progress === 'number' &&
@@ -502,20 +497,18 @@ export function canAutoTrackReaderScroll(params: {
   const hasReadablePaperBody = !isPaper || Boolean(data?.content_html?.trim());
   return Boolean(
     data &&
-      !fetchingFull &&
-      (data.detail.content_type === 'article' ||
-        data.detail.content_type === 'paper' ||
-        isPaper) &&
-      hasReadablePaperBody &&
-      data.detail.entry_kind !== 'podcast_episode' &&
-      !isVideoItem(data.detail) &&
-      !directVideoUrl &&
-      !data.video_media_id &&
-      !data.video_source?.video_media_id &&
-      !sanitizeDirectVideoHref(data.video_source?.direct_video_url) &&
-      pdfMode !== 'pdf' &&
-      !isAudioPlaying &&
-      !isVideoPlaying,
+    !fetchingFull &&
+    (data.detail.content_type === 'article' || data.detail.content_type === 'paper' || isPaper) &&
+    hasReadablePaperBody &&
+    data.detail.entry_kind !== 'podcast_episode' &&
+    !isVideoItem(data.detail) &&
+    !directVideoUrl &&
+    !data.video_media_id &&
+    !data.video_source?.video_media_id &&
+    !sanitizeDirectVideoHref(data.video_source?.direct_video_url) &&
+    pdfMode !== 'pdf' &&
+    !isAudioPlaying &&
+    !isVideoPlaying,
   );
 }
 
@@ -574,8 +567,7 @@ export function shouldReenableAutoFinishAfterFetch(params: {
   shouldUndoAutoFinish: boolean;
   updatedTriageState: ItemReaderPayload['triage_state'];
 }): boolean {
-  const didUndoAutoFinish =
-    params.shouldUndoAutoFinish && params.updatedTriageState !== 'finished';
+  const didUndoAutoFinish = params.shouldUndoAutoFinish && params.updatedTriageState !== 'finished';
   return params.maxScroll > READER_SHORT_PAGE_MAX_SCROLL || didUndoAutoFinish;
 }
 

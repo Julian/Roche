@@ -302,7 +302,11 @@ function extractVerifiedWrapperRawTail(
   const authorityEnd = afterOuterScheme.search(/[/?#]/);
   if (authorityEnd === -1 || afterOuterScheme[authorityEnd] !== '/') return null;
   const outerAuthority = afterOuterScheme.slice(0, authorityEnd);
-  if (outerAuthority.includes('@') || outerAuthority.includes(':') || !matchesHost(outerAuthority)) {
+  if (
+    outerAuthority.includes('@') ||
+    outerAuthority.includes(':') ||
+    !matchesHost(outerAuthority)
+  ) {
     return null;
   }
   const outer = parseValidatedHttpUrl(outerStr);
@@ -383,7 +387,7 @@ function decodeGooglePodcastsBase64(rawEncoded: string): string | null {
   if (!rawEncoded || rawEncoded.length > MAX_GOOGLE_PODCASTS_BASE64_LEN) return null;
 
   let normalized = '';
-  for (let i = 0; i < rawEncoded.length; ) {
+  for (let i = 0; i < rawEncoded.length;) {
     const ch = rawEncoded[i]!;
     if (ch === '%') {
       if (i + 2 >= rawEncoded.length) return null;
@@ -688,7 +692,10 @@ export function isPodcastSubscribeInput(raw: string | null | undefined): boolean
 
   if (KNOWN_PODCAST_FEED_HOSTS.has(host) && hasCleanFeedPath) return true;
   if (isBlubrryHostedPodcastFeedPath(host, cleanPath)) return true;
-  if ((host === 'omnycontent.com' || host.endsWith('.omnycontent.com')) && cleanPath.endsWith('.rss')) {
+  if (
+    (host === 'omnycontent.com' || host.endsWith('.omnycontent.com')) &&
+    cleanPath.endsWith('.rss')
+  ) {
     return true;
   }
   if (isPodcastJsonFeedPath(cleanPath)) return true;

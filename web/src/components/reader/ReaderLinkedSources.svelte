@@ -115,16 +115,9 @@
           : []}
     <span class="linked-source-pill" class:is-current={src.is_current}>
       {#if src.feed_id}
-        <a
-          class="linked-source-feed"
-          href={feedAllItemsHref(src.feed_id)}
-        >
+        <a class="linked-source-feed" href={feedAllItemsHref(src.feed_id)}>
           {#if pillFavicons.length > 0}
-            <FeedFavicon
-              title={label}
-              candidates={pillFavicons}
-              size="sm"
-            />
+            <FeedFavicon title={label} candidates={pillFavicons} size="sm" />
           {/if}
           <span>{label}</span>
           {#if showFormatHint}
@@ -134,11 +127,7 @@
       {:else}
         <span class="linked-source-feed">
           {#if pillFavicons.length > 0}
-            <FeedFavicon
-              title={label}
-              candidates={pillFavicons}
-              size="sm"
-            />
+            <FeedFavicon title={label} candidates={pillFavicons} size="sm" />
           {/if}
           <span>{label}</span>
           {#if showFormatHint}
@@ -152,16 +141,22 @@
           href={extHref}
           target={tvLink.canCast ? undefined : '_blank'}
           rel="noopener noreferrer"
-          title={tvLink.canCast ? `Cast ${accessibleLabel} to ${tvLabel}` : `Open ${accessibleLabel}`}
-          aria-label={tvLink.canCast
-            ? `Cast ${accessibleLabel} to ${tvLabel}`
-            : `Open ${accessibleLabel} source (opens in new tab)`}
-          onclick={tvLink.onclick
-            ? (e) => {
-                tvLink.onclick?.(e);
-                if (e.defaultPrevented) onBeforeCast?.();
-              }
-            : undefined}
+          title={
+            tvLink.canCast ? `Cast ${accessibleLabel} to ${tvLabel}` : `Open ${accessibleLabel}`
+          }
+          aria-label={
+            tvLink.canCast
+              ? `Cast ${accessibleLabel} to ${tvLabel}`
+              : `Open ${accessibleLabel} source (opens in new tab)`
+          }
+          onclick={
+            tvLink.onclick
+              ? (e) => {
+                  tvLink.onclick?.(e);
+                  if (e.defaultPrevented) onBeforeCast?.();
+                }
+              : undefined
+          }
         >
           {#if tvLink.canCast}
             <Icons name="tv" size={12} />
@@ -210,164 +205,172 @@
             pendingRestoreFocus = true;
           }}
         >
-      <div class="linked-sources-panel-head">
-        <span>Linked Sources ({sources.length})</span>
-      </div>
+          <div class="linked-sources-panel-head">
+            <span>Linked Sources ({sources.length})</span>
+          </div>
 
-      <ul class="linked-sources-list">
-        {#each sources as src (src.entry_id)}
-          {@const srcThumbInput = {
-            thumbnail_url: safeUsableArtworkUrl(src.thumbnail_url),
-            feed_thumbnail_url: safeUsableArtworkUrl(src.feed_thumbnail_url),
-            url: src.url,
-            entry_kind: src.entry_kind,
-          }}
-          {@const baseThumb = resolvePreferredItemThumbnail(srcThumbInput, {
-            feedType: src.feed_type,
-            includePodcastFeedFallback: true,
-          })}
-          {@const srcDearrow = dearrow.resolve({
-            url: src.url,
-            originalTitle: src.title,
-            originalThumbnailUrl: baseThumb,
-          })}
-          {@const srcThumbFallback =
-            srcDearrow.fallbackThumbnailUrl ??
-            resolveSecondaryItemThumbnailFallback(srcThumbInput, srcDearrow.thumbnailUrl, {
-              feedType: src.feed_type,
-              includePodcastFeedFallback: true,
-            })}
-          {@const label = formatLinkedSourceLabel(src)}
-          {@const accessibleLabel = formatLinkedSourceAccessibleLabel(src, sources)}
-          {@const formatTag = linkedSourceFormatTag(src)}
-          {@const dur = formatLinkedSourceDuration(src)}
-          {@const originLabel = linkedSourceOriginLabel(src.link_origin)}
-          {@const extHref = safeHttpHref(src.url)}
-          {@const tvLink = smartTube.resolveLink({
-            url: src.url,
-            kind: src.entry_kind,
-            itemId: src.entry_id,
-            title: src.title,
-            channel: label,
-            readProgress: groupProgress,
-            duration: src.duration,
-          })}
-          {@const tvLabel = tvLink.deviceName?.trim() || 'TV'}
-          {@const rowFavicons =
-            src.favicon_candidates.length > 0
-              ? src.favicon_candidates
-              : src.is_current && currentFeedId === src.feed_id
-                ? currentFaviconCandidates
-                : []}
-          <li class="linked-source-row" class:is-current={src.is_current}>
-            <CollapsibleThumb
-              src={srcDearrow.thumbnailUrl}
-              fallbackSrc={srcThumbFallback}
-              class="linked-source-thumb"
-            />
-            <div class="linked-source-row-main">
-              <div class="linked-source-row-top">
-                {#if src.feed_id}
-                  <a
-                    class="linked-source-row-feed"
-                    href={feedAllItemsHref(src.feed_id)}
-                    onclick={() => closePopover(false)}
-                  >
-                    {#if rowFavicons.length > 0}
-                      <FeedFavicon title={label} candidates={rowFavicons} size="sm" />
+          <ul class="linked-sources-list">
+            {#each sources as src (src.entry_id)}
+              {@const srcThumbInput = {
+                thumbnail_url: safeUsableArtworkUrl(src.thumbnail_url),
+                feed_thumbnail_url: safeUsableArtworkUrl(src.feed_thumbnail_url),
+                url: src.url,
+                entry_kind: src.entry_kind,
+              }}
+              {@const baseThumb = resolvePreferredItemThumbnail(srcThumbInput, {
+                feedType: src.feed_type,
+                includePodcastFeedFallback: true,
+              })}
+              {@const srcDearrow = dearrow.resolve({
+                url: src.url,
+                originalTitle: src.title,
+                originalThumbnailUrl: baseThumb,
+              })}
+              {@const srcThumbFallback =
+                srcDearrow.fallbackThumbnailUrl ??
+                resolveSecondaryItemThumbnailFallback(srcThumbInput, srcDearrow.thumbnailUrl, {
+                  feedType: src.feed_type,
+                  includePodcastFeedFallback: true,
+                })}
+              {@const label = formatLinkedSourceLabel(src)}
+              {@const accessibleLabel = formatLinkedSourceAccessibleLabel(src, sources)}
+              {@const formatTag = linkedSourceFormatTag(src)}
+              {@const dur = formatLinkedSourceDuration(src)}
+              {@const originLabel = linkedSourceOriginLabel(src.link_origin)}
+              {@const extHref = safeHttpHref(src.url)}
+              {@const tvLink = smartTube.resolveLink({
+                url: src.url,
+                kind: src.entry_kind,
+                itemId: src.entry_id,
+                title: src.title,
+                channel: label,
+                readProgress: groupProgress,
+                duration: src.duration,
+              })}
+              {@const tvLabel = tvLink.deviceName?.trim() || 'TV'}
+              {@const rowFavicons =
+                src.favicon_candidates.length > 0
+                  ? src.favicon_candidates
+                  : src.is_current && currentFeedId === src.feed_id
+                    ? currentFaviconCandidates
+                    : []}
+              <li class="linked-source-row" class:is-current={src.is_current}>
+                <CollapsibleThumb
+                  src={srcDearrow.thumbnailUrl}
+                  fallbackSrc={srcThumbFallback}
+                  class="linked-source-thumb"
+                />
+                <div class="linked-source-row-main">
+                  <div class="linked-source-row-top">
+                    {#if src.feed_id}
+                      <a
+                        class="linked-source-row-feed"
+                        href={feedAllItemsHref(src.feed_id)}
+                        onclick={() => closePopover(false)}
+                      >
+                        {#if rowFavicons.length > 0}
+                          <FeedFavicon title={label} candidates={rowFavicons} size="sm" />
+                        {/if}
+                        <span>{label}</span>
+                      </a>
+                    {:else}
+                      <span class="linked-source-row-feed">
+                        {#if rowFavicons.length > 0}
+                          <FeedFavicon title={label} candidates={rowFavicons} size="sm" />
+                        {/if}
+                        <span>{label}</span>
+                      </span>
                     {/if}
-                    <span>{label}</span>
-                  </a>
-                {:else}
-                  <span class="linked-source-row-feed">
-                    {#if rowFavicons.length > 0}
-                      <FeedFavicon title={label} candidates={rowFavicons} size="sm" />
+                    <span class="badge badge-kind">{formatTag}</span>
+                    {#if src.is_current}
+                      <span class="badge">Current</span>
                     {/if}
-                    <span>{label}</span>
-                  </span>
-                {/if}
-                <span class="badge badge-kind">{formatTag}</span>
-                {#if src.is_current}
-                  <span class="badge">Current</span>
-                {/if}
-              </div>
-              <div class="linked-source-row-sub">
-                <span class="linked-source-row-title">{srcDearrow.title}</span>
-                {#if dur || originLabel}
-                  <span class="linked-source-row-meta">
-                    {#if dur}{dur}{/if}
-                    {#if dur && originLabel} · {/if}
-                    {#if originLabel}{originLabel}{/if}
-                  </span>
-                {/if}
-              </div>
-            </div>
+                  </div>
+                  <div class="linked-source-row-sub">
+                    <span class="linked-source-row-title">{srcDearrow.title}</span>
+                    {#if dur || originLabel}
+                      <span class="linked-source-row-meta">
+                        {#if dur}{dur}{/if}
+                        {#if dur && originLabel}·{/if}
+                        {#if originLabel}{originLabel}{/if}
+                      </span>
+                    {/if}
+                  </div>
+                </div>
 
-            <div class="linked-source-row-actions">
-              {#if extHref}
-                <a
-                  class="btn btn-small btn-quiet"
-                  href={extHref}
-                  target={tvLink.canCast ? undefined : '_blank'}
-                  rel="noopener noreferrer"
-                  title={tvLink.canCast ? `Cast ${accessibleLabel} to ${tvLabel}` : `Open ${accessibleLabel}`}
-                  aria-label={tvLink.canCast
-                    ? `Cast ${accessibleLabel} to ${tvLabel}`
-                    : `Open ${accessibleLabel} source (opens in new tab)`}
-                  onclick={tvLink.onclick
-                    ? (e) => {
-                        tvLink.onclick?.(e);
-                        if (e.defaultPrevented) {
-                          closePopover(false);
-                          onBeforeCast?.();
-                        }
+                <div class="linked-source-row-actions">
+                  {#if extHref}
+                    <a
+                      class="btn btn-small btn-quiet"
+                      href={extHref}
+                      target={tvLink.canCast ? undefined : '_blank'}
+                      rel="noopener noreferrer"
+                      title={
+                        tvLink.canCast
+                          ? `Cast ${accessibleLabel} to ${tvLabel}`
+                          : `Open ${accessibleLabel}`
                       }
-                    : undefined}
-                >
-                  {#if tvLink.canCast}
-                    <Icons name="tv" size={13} />
-                    <span>Cast</span>
-                  {:else}
-                    ↗
+                      aria-label={
+                        tvLink.canCast
+                          ? `Cast ${accessibleLabel} to ${tvLabel}`
+                          : `Open ${accessibleLabel} source (opens in new tab)`
+                      }
+                      onclick={
+                        tvLink.onclick
+                          ? (e) => {
+                              tvLink.onclick?.(e);
+                              if (e.defaultPrevented) {
+                                closePopover(false);
+                                onBeforeCast?.();
+                              }
+                            }
+                          : undefined
+                      }
+                    >
+                      {#if tvLink.canCast}
+                        <Icons name="tv" size={13} />
+                        <span>Cast</span>
+                      {:else}
+                        ↗
+                      {/if}
+                    </a>
                   {/if}
-                </a>
-              {/if}
-              {#if !src.is_current}
-                <button
-                  type="button"
-                  class="btn btn-small btn-ghost btn-danger-quiet"
-                  disabled={busy}
-                  aria-label={`Unlink ${accessibleLabel}`}
-                  onclick={() => void handleUnlink(src.entry_id, accessibleLabel)}
-                >
-                  Unlink
-                </button>
-              {/if}
-            </div>
-          </li>
-        {/each}
-      </ul>
+                  {#if !src.is_current}
+                    <button
+                      type="button"
+                      class="btn btn-small btn-ghost btn-danger-quiet"
+                      disabled={busy}
+                      aria-label={`Unlink ${accessibleLabel}`}
+                      onclick={() => void handleUnlink(src.entry_id, accessibleLabel)}
+                    >
+                      Unlink
+                    </button>
+                  {/if}
+                </div>
+              </li>
+            {/each}
+          </ul>
 
-      <div class="linked-sources-panel-foot">
-        {#if canLinkMore}
-          <button
-            type="button"
-            class="btn btn-small btn-ghost"
-            disabled={busy}
-            onclick={handleOpenLink}
-          >
-            Link another…
-          </button>
-        {/if}
-        <button
-          type="button"
-          class="btn btn-small btn-ghost btn-danger-quiet"
-          disabled={busy}
-          onclick={() => void handleSplit()}
-        >
-          Split this entry
-        </button>
-      </div>
+          <div class="linked-sources-panel-foot">
+            {#if canLinkMore}
+              <button
+                type="button"
+                class="btn btn-small btn-ghost"
+                disabled={busy}
+                onclick={handleOpenLink}
+              >
+                Link another…
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="btn btn-small btn-ghost btn-danger-quiet"
+              disabled={busy}
+              onclick={() => void handleSplit()}
+            >
+              Split this entry
+            </button>
+          </div>
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

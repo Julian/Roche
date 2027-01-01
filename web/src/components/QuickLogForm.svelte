@@ -94,9 +94,7 @@
 
   let effectiveAction = $derived(fixedAction ?? action);
   let canRankAfter = $derived(effectiveAction === 'consumed' || effectiveAction === 'want');
-  let effectiveRankLabel = $derived(
-    effectiveAction === 'want' ? prioritizeLabel : rankLabel,
-  );
+  let effectiveRankLabel = $derived(effectiveAction === 'want' ? prioritizeLabel : rankLabel);
 
   $effect(() => {
     if (!canRankAfter) {
@@ -297,9 +295,7 @@
 
   {#if onCancel}
     <div class="roche-modal-actions">
-      <button type="button" class="btn btn-ghost js-modal-close" onclick={onCancel}>
-        Cancel
-      </button>
+      <button type="button" class="btn btn-ghost js-modal-close" onclick={onCancel}>Cancel</button>
       <button type="submit" class="btn btn-primary" disabled={submitting || disabled}>
         {submitting ? 'Saving…' : submitLabel}
       </button>

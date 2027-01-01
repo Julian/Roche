@@ -16,10 +16,7 @@
   import FeedFavicon from './FeedFavicon.svelte';
   import FoundInCue from './FoundInCue.svelte';
   import Icons from './Icons.svelte';
-  import {
-    rebroadcastBadgeLabel,
-    rebroadcastBadgeTitle,
-  } from '../lib/utils/rebroadcast';
+  import { rebroadcastBadgeLabel, rebroadcastBadgeTitle } from '../lib/utils/rebroadcast';
   import MathTitle from './MathTitle.svelte';
   import RowActionMenu from './RowActionMenu.svelte';
   import RowThumbnail from './RowThumbnail.svelte';
@@ -150,11 +147,7 @@
     });
   });
   let hasControls = $derived(
-    ctrl.hasAudio ||
-      queueMode ||
-      ctrl.isDismissed ||
-      !ctrl.isFinished ||
-      menuActions.length > 0,
+    ctrl.hasAudio || queueMode || ctrl.isDismissed || !ctrl.isFinished || menuActions.length > 0,
   );
   let excerptText = $derived(showExcerpt ? clampExcerpt(item.summary, 240) : '');
   let authorText = $derived(
@@ -185,9 +178,9 @@
   class:has-feed-affinity={ctrl.activeAffinity !== null}
   data-item-id={item.id}
   data-feed-affinity={ctrl.affinityTier !== 'none' ? ctrl.affinityTier : undefined}
-  style:--affinity-strength={ctrl.activeAffinity
-    ? ctrl.activeAffinity.intensity.toFixed(3)
-    : undefined}
+  style:--affinity-strength={
+    ctrl.activeAffinity ? ctrl.activeAffinity.intensity.toFixed(3) : undefined
+  }
 >
   <RowThumbnail
     src={ctrl.rowThumbnailUrl}
@@ -215,235 +208,239 @@
       </button>
 
       <div class="inbox-title-line">
-      <a
-        href={ctrl.primaryHref}
-        class="inbox-title"
-        target={ctrl.opensExternally && !ctrl.canCastYouTube ? '_blank' : undefined}
-        rel={ctrl.opensExternally ? 'noopener noreferrer' : undefined}
-        onclick={ctrl.handleVideoPrimaryClick}
-      >
-        <MathTitle html={ctrl.displayTitleHtml} text={ctrl.plainTitle} />
-        {#if ctrl.canCastYouTube}
-          <TvCastMark />
-        {:else if ctrl.opensExternally}
-          <span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>
+        <a
+          href={ctrl.primaryHref}
+          class="inbox-title"
+          target={ctrl.opensExternally && !ctrl.canCastYouTube ? '_blank' : undefined}
+          rel={ctrl.opensExternally ? 'noopener noreferrer' : undefined}
+          onclick={ctrl.handleVideoPrimaryClick}
+        >
+          <MathTitle html={ctrl.displayTitleHtml} text={ctrl.plainTitle} />
+          {#if ctrl.canCastYouTube}
+            <TvCastMark />
+          {:else if ctrl.opensExternally}
+            <span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only">
+              (opens in new tab)
+            </span>
+          {/if}
+        </a>
+        {#if item.feed_id && !finishedRankTarget}
+          <button
+            type="button"
+            class="btn btn-small btn-ghost title-queue-btn"
+            class:is-in-queue={ctrl.inQueue}
+            data-item-action="queue"
+            title={ctrl.queueBtnTitle}
+            aria-label={ctrl.queueBtnAriaLabel}
+            aria-pressed={ctrl.inQueue}
+            disabled={ctrl.busyQueue}
+            onclick={ctrl.toggleQueue}
+          >
+            <span aria-hidden="true">{ctrl.inQueue ? '✓' : '+'}</span>
+          </button>
         {/if}
-      </a>
-      {#if item.feed_id && !finishedRankTarget}
-        <button
-          type="button"
-          class="btn btn-small btn-ghost title-queue-btn"
-          class:is-in-queue={ctrl.inQueue}
-          data-item-action="queue"
-          title={ctrl.queueBtnTitle}
-          aria-label={ctrl.queueBtnAriaLabel}
-          aria-pressed={ctrl.inQueue}
-          disabled={ctrl.busyQueue}
-          onclick={ctrl.toggleQueue}
-        >
-          <span aria-hidden="true">{ctrl.inQueue ? '✓' : '+'}</span>
-        </button>
-      {/if}
-      {#if ctrl.isFinished || finishedRankTarget}
-        <span class="badge badge-finished">{ctrl.isVideo ? '✓ Watched' : '✓ Finished'}</span>
-      {:else if ctrl.isDismissed}
-        <span class="badge badge-dismissed">Dismissed</span>
-      {/if}
-      {#if kindBadge}
-        <span class="badge badge-kind">{kindBadge}</span>
-      {/if}
-      {#if ctrl.linkedBadge}
-        <span
-          class="badge badge-linked"
-          title={item.linked_count > 0
-            ? `Linked across ${item.linked_count + 1} sources`
-            : undefined}
-        >
-          {ctrl.linkedBadge}
-        </span>
-      {/if}
-      {#if rebBadge}
-        <span
-          class={item.is_updated_rebroadcast
-            ? 'badge badge-rebroadcast-updated'
-            : 'badge badge-rebroadcast'}
-          title={rebroadcastBadgeTitle(item)}
-        >
-          {rebBadge}
-        </span>
-      {/if}
-    </div>
-
-    <div class="item-byline">
-      {#if ctrl.feedTitleText && ctrl.feedLinkHref}
-        <a
-          class="feed-byline-link"
-          class:is-affinity-warm={ctrl.affinityTier === 'warm'}
-          class:is-affinity-high={ctrl.affinityTier === 'high'}
-          href={ctrl.feedLinkHref}
-          title={ctrl.feedLinkTitle}
-        >
-          <FeedFavicon
-            title={ctrl.feedTitleText}
-            candidates={faviconCandidates}
-            size="sm"
-          />
-          <span>{ctrl.feedTitleText}</span>
-        </a>
-      {/if}
-      {#if authorText}
-        <span class="byline-item">{authorText}</span>
-      {/if}
-      {#if ctrl.durationText}
-        <span class="byline-item">{ctrl.durationText}</span>
-      {/if}
-      {#if ctrl.remainingText}
-        <span class="byline-item">{ctrl.remainingText}</span>
-      {/if}
-      {#if fallbackProgressLabel}
-        <span class="byline-item">{fallbackProgressLabel}</span>
-      {/if}
-      {#if item.published_at || item.created_at}
-        <span class="byline-item">{formatShortDate(item.published_at ?? item.created_at)}</span>
-      {/if}
-      <FoundInCue links={foundInLinks} {returnTo} />
-      {#if queueMode && (ctrl.opensExternally || ctrl.canCastYouTube)}
-        <a
-          class="byline-discussion-link"
-          href={ctrl.readerHref}
-          data-item-action="details"
-          aria-label={`Details for ${ctrl.plainTitle}`}
-        >
-          Details
-        </a>
-      {/if}
-      {#each discussionLinks as disc (disc.href)}
-        <a
-          class="byline-discussion-link"
-          href={disc.href}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label={`${disc.label} discussion for ${ctrl.plainTitle} (opens in new tab)`}
-        >
-          {disc.label}<span class="ext-link-mark" aria-hidden="true">↗</span>
-        </a>
-      {/each}
-      {#each item.tag_names as tagName (tagName)}
-        {@const tid = tagIdByLowerName[tagName.toLowerCase()]}
-        {#if tid}
-          <a class="tag-pill" href={`/?status=all&tag=${encodeURIComponent(tid)}`}>#{tagName}</a>
-        {:else}
-          <span class="tag-pill">#{tagName}</span>
+        {#if ctrl.isFinished || finishedRankTarget}
+          <span class="badge badge-finished">{ctrl.isVideo ? '✓ Watched' : '✓ Finished'}</span>
+        {:else if ctrl.isDismissed}
+          <span class="badge badge-dismissed">Dismissed</span>
         {/if}
-      {/each}
-    </div>
-
-    {#if showProgress && item.read_progress > 0}
-      <div class="item-progress-row">
-        <progress value={Math.round(item.read_progress * 100)} max="100"></progress>
-        <span class="text-faint">{Math.round(item.read_progress * 100)}%</span>
+        {#if kindBadge}
+          <span class="badge badge-kind">{kindBadge}</span>
+        {/if}
+        {#if ctrl.linkedBadge}
+          <span
+            class="badge badge-linked"
+            title={
+              item.linked_count > 0 ? `Linked across ${item.linked_count + 1} sources` : undefined
+            }
+          >
+            {ctrl.linkedBadge}
+          </span>
+        {/if}
+        {#if rebBadge}
+          <span
+            class={
+              item.is_updated_rebroadcast
+                ? 'badge badge-rebroadcast-updated'
+                : 'badge badge-rebroadcast'
+            }
+            title={rebroadcastBadgeTitle(item)}
+          >
+            {rebBadge}
+          </span>
+        {/if}
       </div>
-    {/if}
 
-    {#if excerptText}
-      <p class="inbox-excerpt">{excerptText}</p>
-    {/if}
+      <div class="item-byline">
+        {#if ctrl.feedTitleText && ctrl.feedLinkHref}
+          <a
+            class="feed-byline-link"
+            class:is-affinity-warm={ctrl.affinityTier === 'warm'}
+            class:is-affinity-high={ctrl.affinityTier === 'high'}
+            href={ctrl.feedLinkHref}
+            title={ctrl.feedLinkTitle}
+          >
+            <FeedFavicon title={ctrl.feedTitleText} candidates={faviconCandidates} size="sm" />
+            <span>{ctrl.feedTitleText}</span>
+          </a>
+        {/if}
+        {#if authorText}
+          <span class="byline-item">{authorText}</span>
+        {/if}
+        {#if ctrl.durationText}
+          <span class="byline-item">{ctrl.durationText}</span>
+        {/if}
+        {#if ctrl.remainingText}
+          <span class="byline-item">{ctrl.remainingText}</span>
+        {/if}
+        {#if fallbackProgressLabel}
+          <span class="byline-item">{fallbackProgressLabel}</span>
+        {/if}
+        {#if item.published_at || item.created_at}
+          <span class="byline-item">{formatShortDate(item.published_at ?? item.created_at)}</span>
+        {/if}
+        <FoundInCue links={foundInLinks} {returnTo} />
+        {#if queueMode && (ctrl.opensExternally || ctrl.canCastYouTube)}
+          <a
+            class="byline-discussion-link"
+            href={ctrl.readerHref}
+            data-item-action="details"
+            aria-label={`Details for ${ctrl.plainTitle}`}
+          >
+            Details
+          </a>
+        {/if}
+        {#each discussionLinks as disc (disc.href)}
+          <a
+            class="byline-discussion-link"
+            href={disc.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={`${disc.label} discussion for ${ctrl.plainTitle} (opens in new tab)`}
+          >
+            {disc.label}<span class="ext-link-mark" aria-hidden="true">↗</span>
+          </a>
+        {/each}
+        {#each item.tag_names as tagName (tagName)}
+          {@const tid = tagIdByLowerName[tagName.toLowerCase()]}
+          {#if tid}
+            <a class="tag-pill" href={`/?status=all&tag=${encodeURIComponent(tid)}`}>#{tagName}</a>
+          {:else}
+            <span class="tag-pill">#{tagName}</span>
+          {/if}
+        {/each}
+      </div>
+
+      {#if showProgress && item.read_progress > 0}
+        <div class="item-progress-row">
+          <progress value={Math.round(item.read_progress * 100)} max="100"></progress>
+          <span class="text-faint">{Math.round(item.read_progress * 100)}%</span>
+        </div>
+      {/if}
+
+      {#if excerptText}
+        <p class="inbox-excerpt">{excerptText}</p>
+      {/if}
     </div>
 
     {#if hasControls}
       <div class="inbox-controls" class:inbox-controls-subtle={!queueMode && !finishedRankTarget}>
-    {#if ctrl.hasAudio}
-      <button
-        type="button"
-        class="btn btn-small btn-ghost"
-        aria-pressed={ctrl.isPlayingThis}
-        onclick={ctrl.handlePlay}
-      >
-        <span aria-hidden="true">{ctrl.isPlayingThis ? '❚❚' : '▶'}</span>
-        {ctrl.isPlayingThis ? 'Pause' : 'Play'}
-      </button>
-    {/if}
+        {#if ctrl.hasAudio}
+          <button
+            type="button"
+            class="btn btn-small btn-ghost"
+            aria-pressed={ctrl.isPlayingThis}
+            onclick={ctrl.handlePlay}
+          >
+            <span aria-hidden="true">{ctrl.isPlayingThis ? '❚❚' : '▶'}</span>
+            {ctrl.isPlayingThis ? 'Pause' : 'Play'}
+          </button>
+        {/if}
 
-    {#if queueMode}
-      {#if finishedRankTarget || !ctrl.isFinished}
-        <button
-          type="button"
-          class="btn btn-small"
-          class:btn-primary={Boolean(finishedRankTarget)}
-          class:btn-ghost={!finishedRankTarget}
-          data-item-action={finishedRankTarget ? 'rank' : 'done'}
-          data-queue-action={finishedRankTarget ? 'rank' : 'finish'}
-          title={finishedRankTarget ? 'Rank now' : ctrl.isVideo ? 'Mark watched' : 'Mark finished'}
-          aria-disabled={ctrl.busyTriage ? 'true' : undefined}
-          onclick={() => {
-            if (ctrl.busyTriage) return;
-            if (finishedRankTarget) {
-              router.navigate(
-                `/rank/${encodeURIComponent(finishedRankTarget.rankSlug)}?focus=${encodeURIComponent(finishedRankTarget.focusId)}`,
-              );
-            } else {
-              void ctrl.handleFinish();
-            }
-          }}
-        >
-          {finishedRankTarget ? 'Rank' : 'Finish'}<span class="sr-only">: {ctrl.plainTitle}</span>
-        </button>
-      {/if}
-      <button
-        type="button"
-        class="btn btn-small btn-ghost btn-danger-quiet"
-        data-item-action="dismiss"
-        data-queue-action="dismiss"
-        title={finishedRankTarget ? 'Dismiss from list' : 'Dismiss from In Progress'}
-        aria-label={`Dismiss ${ctrl.plainTitle}`}
-        disabled={ctrl.busyTriage}
-        onclick={() => {
-          if (finishedRankTarget) {
-            queueFinish?.onDismiss?.(item.id);
-          } else {
-            void ctrl.handleDismiss();
-          }
-        }}
-      >
-        <Icons name="dismiss" />
-      </button>
-    {:else}
-      {#if ctrl.isDismissed}
-        <button
-          type="button"
-          class="btn btn-small btn-ghost"
-          data-item-action="restore"
-          title={ctrl.restoreTitle}
-          aria-label={ctrl.restoreAriaLabel}
-          disabled={ctrl.busyTriage}
-          onclick={ctrl.handleMarkNew}
-        >
-          <Icons name="restore" />
-          <span>{ctrl.restoreLabel}</span>
-        </button>
-      {:else if !ctrl.isFinished}
-        <button
-          type="button"
-          class="btn btn-small btn-ghost btn-quiet"
-          data-item-action="dismiss"
-          title={ctrl.dismissTitle}
-          aria-label={`Dismiss ${ctrl.plainTitle}`}
-          disabled={ctrl.busyTriage}
-          onclick={ctrl.handleDismiss}
-        >
-          <Icons name="dismiss" />
-        </button>
-      {/if}
-    {/if}
+        {#if queueMode}
+          {#if finishedRankTarget || !ctrl.isFinished}
+            <button
+              type="button"
+              class="btn btn-small"
+              class:btn-primary={Boolean(finishedRankTarget)}
+              class:btn-ghost={!finishedRankTarget}
+              data-item-action={finishedRankTarget ? 'rank' : 'done'}
+              data-queue-action={finishedRankTarget ? 'rank' : 'finish'}
+              title={
+                finishedRankTarget ? 'Rank now' : ctrl.isVideo ? 'Mark watched' : 'Mark finished'
+              }
+              aria-disabled={ctrl.busyTriage ? 'true' : undefined}
+              onclick={() => {
+                if (ctrl.busyTriage) return;
+                if (finishedRankTarget) {
+                  router.navigate(
+                    `/rank/${encodeURIComponent(finishedRankTarget.rankSlug)}?focus=${encodeURIComponent(finishedRankTarget.focusId)}`,
+                  );
+                } else {
+                  void ctrl.handleFinish();
+                }
+              }}
+            >
+              {finishedRankTarget ? 'Rank' : 'Finish'}<span class="sr-only">
+                : {ctrl.plainTitle}
+              </span>
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="btn btn-small btn-ghost btn-danger-quiet"
+            data-item-action="dismiss"
+            data-queue-action="dismiss"
+            title={finishedRankTarget ? 'Dismiss from list' : 'Dismiss from In Progress'}
+            aria-label={`Dismiss ${ctrl.plainTitle}`}
+            disabled={ctrl.busyTriage}
+            onclick={() => {
+              if (finishedRankTarget) {
+                queueFinish?.onDismiss?.(item.id);
+              } else {
+                void ctrl.handleDismiss();
+              }
+            }}
+          >
+            <Icons name="dismiss" />
+          </button>
+        {:else}
+          {#if ctrl.isDismissed}
+            <button
+              type="button"
+              class="btn btn-small btn-ghost"
+              data-item-action="restore"
+              title={ctrl.restoreTitle}
+              aria-label={ctrl.restoreAriaLabel}
+              disabled={ctrl.busyTriage}
+              onclick={ctrl.handleMarkNew}
+            >
+              <Icons name="restore" />
+              <span>{ctrl.restoreLabel}</span>
+            </button>
+          {:else if !ctrl.isFinished}
+            <button
+              type="button"
+              class="btn btn-small btn-ghost btn-quiet"
+              data-item-action="dismiss"
+              title={ctrl.dismissTitle}
+              aria-label={`Dismiss ${ctrl.plainTitle}`}
+              disabled={ctrl.busyTriage}
+              onclick={ctrl.handleDismiss}
+            >
+              <Icons name="dismiss" />
+            </button>
+          {/if}
+        {/if}
 
-    <RowActionMenu
-      items={menuActions}
-      ariaLabel={`More actions for ${ctrl.plainTitle}`}
-      variant="row"
-      dataAttr="data-item-action"
-      triggerAction="more"
-      resetKey={`${item.id}:${item.status}:${item.is_finished}:${Boolean(finishedRankTarget)}`}
-    />
+        <RowActionMenu
+          items={menuActions}
+          ariaLabel={`More actions for ${ctrl.plainTitle}`}
+          variant="row"
+          dataAttr="data-item-action"
+          triggerAction="more"
+          resetKey={`${item.id}:${item.status}:${item.is_finished}:${Boolean(finishedRankTarget)}`}
+        />
       </div>
     {/if}
   </div>
@@ -459,7 +456,7 @@
   }
 
   li.inbox-row.is-selected::before {
-    content: "";
+    content: '';
     position: absolute;
     left: 0;
     top: 0;
@@ -499,7 +496,7 @@
   }
 
   li.inbox-row.has-feed-affinity:not(.is-selected)::after {
-    content: "";
+    content: '';
     position: absolute;
     left: 0;
     top: 0.45rem;

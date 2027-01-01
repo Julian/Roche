@@ -31,9 +31,7 @@ function createHarness(initialTrack: AudioTrack | null = makeTrack()) {
   let hooks: ChromecastHooks = {};
   const seek = new PlaybackSeekController();
 
-  let resolvedSrc = initialTrack
-    ? new URL(initialTrack.src, 'https://roche.example').href
-    : '';
+  let resolvedSrc = initialTrack ? new URL(initialTrack.src, 'https://roche.example').href : '';
   const audioEl = {
     get src() {
       return resolvedSrc;
@@ -47,7 +45,11 @@ function createHarness(initialTrack: AudioTrack | null = makeTrack()) {
     readyState: 1,
   } as unknown as HTMLAudioElement;
 
-  const cast: CastBackend & { isConnected: boolean; duration: number; hooks: () => ChromecastHooks } = {
+  const cast: CastBackend & {
+    isConnected: boolean;
+    duration: number;
+    hooks: () => ChromecastHooks;
+  } = {
     isConnected: true,
     deviceName: 'Living Room Speaker',
     duration: 1800,
@@ -301,7 +303,10 @@ describe('PlayerCastHandoff', () => {
 
     h.cast.hooks().onConnected?.('Living Room Speaker', matchingMedia);
     expect(h.cast.loadMedia).not.toHaveBeenCalled();
-    expect(h.cast.claimRemoteMedia).toHaveBeenCalledWith('ep-cast-1', 'https://cdn.example/ep1.mp3');
+    expect(h.cast.claimRemoteMedia).toHaveBeenCalledWith(
+      'ep-cast-1',
+      'https://cdn.example/ep1.mp3',
+    );
     expect(h.handoff.ownsActiveCastSession).toBe(true);
     expect(h.getTrack()?.currentTime).toBe(420);
     expect(h.isPlaying()).toBe(true);

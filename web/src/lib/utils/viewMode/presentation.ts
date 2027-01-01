@@ -1,9 +1,4 @@
-import type {
-  EntryKind,
-  Feed,
-  FeedType,
-  TierLetter,
-} from '../../api/types';
+import type { EntryKind, Feed, FeedType, TierLetter } from '../../api/types';
 import type { ArtworkAspect, ViewModeConfig } from './codec';
 import { countRowKinds } from './inference';
 

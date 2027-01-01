@@ -378,7 +378,9 @@ describe('RankSessionController', () => {
   });
 
   it('blocks skip with guidance when all items are already shown, and skips cleanly when other items exist', async () => {
-    vi.spyOn(endpoints.catalog, 'rankSession').mockResolvedValueOnce(makeSessionPayload({ total_rows: 4 }));
+    vi.spyOn(endpoints.catalog, 'rankSession').mockResolvedValueOnce(
+      makeSessionPayload({ total_rows: 4 }),
+    );
     const navSpy = vi.spyOn(router, 'navigate').mockImplementation(() => {});
 
     const ctrl = new RankSessionController({
@@ -662,10 +664,7 @@ describe('RankSessionController', () => {
     // Reload and submit preserves kind
     await ctrl.loadSession();
     await ctrl.handleSubmitComparison();
-    expect(submitSpy).toHaveBeenCalledWith(
-      'queue',
-      expect.objectContaining({ want: true }),
-    );
+    expect(submitSpy).toHaveBeenCalledWith('queue', expect.objectContaining({ want: true }));
     const afterSubmitUrl = navSpy.mock.calls.at(-1)![0];
     expect(afterSubmitUrl).toContain('want=true');
     expect(afterSubmitUrl).toContain('kind=movie');

@@ -66,7 +66,7 @@
           : null;
       return activeEl && popoverEl && activeEl !== popoverEl && popoverEl.contains(activeEl)
         ? activeEl
-        : lastFocusedInsideEl ?? popoverEl;
+        : (lastFocusedInsideEl ?? popoverEl);
     },
     getFallbackFocusEl: () => popoverEl,
     onConfirmDiscard: () => {
@@ -109,8 +109,8 @@
     try {
       return Boolean(
         target.closest('#roche-toast-region') ||
-          target.closest('dialog') ||
-          target.closest('[popover="auto"]:popover-open'),
+        target.closest('dialog') ||
+        target.closest('[popover="auto"]:popover-open'),
       );
     } catch {
       return Boolean(target.closest('#roche-toast-region') || target.closest('dialog'));
@@ -367,9 +367,7 @@
             />
           </div>
           <div class="flex-row">
-            <button type="submit" class="btn btn-small btn-primary" disabled={busy}>
-              Save
-            </button>
+            <button type="submit" class="btn btn-small btn-primary" disabled={busy}>Save</button>
             <button
               type="button"
               class="btn btn-small btn-ghost"

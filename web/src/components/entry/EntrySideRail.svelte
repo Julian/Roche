@@ -137,7 +137,10 @@
   }
 </script>
 
-<aside class="entry-rail" aria-label={isArtist ? 'Rankings and lists' : 'Rankings, diary, and lists'}>
+<aside
+  class="entry-rail"
+  aria-label={isArtist ? 'Rankings and lists' : 'Rankings, diary, and lists'}
+>
   {#if rankedAppearances.length > 0}
     <section class="rail-block rail-card" aria-labelledby="rail-heading-rankings">
       <h3 id="rail-heading-rankings" class="mt-0">Rankings</h3>
@@ -162,7 +165,7 @@
             <div class="flex-row flex-center">
               {#if app.tier}
                 <span class="tier-pill tier-{app.tier}">
-                  <span class="sr-only">Tier </span>{app.tier}
+                  <span class="sr-only">Tier</span>{app.tier}
                 </span>
               {/if}
               {#if canRankApp}
@@ -324,7 +327,10 @@
   </section>
 
   <div class="rail-block rail-utility-block">
-    <details class="editorial-panel rail-editorial-panel rail-merge-panel" open={Boolean(mergePreviewParam)}>
+    <details
+      class="editorial-panel rail-editorial-panel rail-merge-panel"
+      open={Boolean(mergePreviewParam)}
+    >
       <summary>Merge Duplicate…</summary>
       <form class="rail-form" onsubmit={handleMergeSearchSubmit}>
         <div class="field">
@@ -392,7 +398,9 @@
 <style>
   .byline-tabular {
     font-variant-numeric: lining-nums tabular-nums;
-    font-feature-settings: 'lnum' 1, 'tnum' 1;
+    font-feature-settings:
+      'lnum' 1,
+      'tnum' 1;
   }
 
   .rail-simple-list {

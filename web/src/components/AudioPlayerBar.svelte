@@ -121,12 +121,7 @@
   }}
 />
 
-<aside
-  id="roche-player-bar"
-  class="player-bar"
-  aria-label="Audio player"
-  hidden={!player.track}
->
+<aside id="roche-player-bar" class="player-bar" aria-label="Audio player" hidden={!player.track}>
   <div class="player-inner">
     <div class="player-identity">
       <FallbackImg
@@ -149,7 +144,7 @@
               <span>{plainTrackFeed}</span>
             {/if}
             {#if plainTrackFeed && speedAdjustedRemaining}
-              <span aria-hidden="true"> · </span>
+              <span aria-hidden="true">·</span>
             {/if}
             {#if speedAdjustedRemaining}
               <span class="player-speed-rem">{speedAdjustedRemaining}</span>
@@ -193,7 +188,7 @@
             onclick={() => player.togglePlayPause()}
           >
             <span aria-hidden="true">{player.isPlaying ? '❚❚' : '▶'}</span>
-            {player.isPlaying ? 'Pause' : 'Play'}<span class="sr-only"> cast audio</span>
+            {player.isPlaying ? 'Pause' : 'Play'}<span class="sr-only">cast audio</span>
           </button>
 
           <MediaScrubber
@@ -295,16 +290,20 @@
           class="btn btn-small btn-ghost player-icon-btn cast-trigger-btn"
           class:is-casting={isCastingAudio}
           aria-pressed={isCastingAudio}
-          aria-label={isCastingAudio
-            ? `Casting to ${chromecast.deviceName ?? 'Chromecast'} — manage Cast device`
-            : chromecast.isConnected
-              ? `Cast audio to ${chromecast.deviceName ?? 'Chromecast'} (currently busy)`
-              : 'Cast audio to Chromecast'}
-          title={isCastingAudio
-            ? `Casting to ${chromecast.deviceName ?? 'Chromecast'}`
-            : chromecast.isConnected
-              ? `Cast to ${chromecast.deviceName ?? 'Chromecast'}`
-              : 'Cast audio to Chromecast'}
+          aria-label={
+            isCastingAudio
+              ? `Casting to ${chromecast.deviceName ?? 'Chromecast'} — manage Cast device`
+              : chromecast.isConnected
+                ? `Cast audio to ${chromecast.deviceName ?? 'Chromecast'} (currently busy)`
+                : 'Cast audio to Chromecast'
+          }
+          title={
+            isCastingAudio
+              ? `Casting to ${chromecast.deviceName ?? 'Chromecast'}`
+              : chromecast.isConnected
+                ? `Cast to ${chromecast.deviceName ?? 'Chromecast'}`
+                : 'Cast audio to Chromecast'
+          }
           disabled={chromecast.isConnecting}
           onclick={() => void player.castCurrentTrack()}
         >
@@ -351,11 +350,7 @@
         onClose={() => drawerPopover.close(true)}
       />
       <div class="up-next-drawer-footer">
-        <a
-          class="up-next-full-link"
-          href="/queue"
-          onclick={() => drawerPopover.close(false)}
-        >
+        <a class="up-next-full-link" href="/queue" onclick={() => drawerPopover.close(false)}>
           Open full Queue page →
         </a>
       </div>

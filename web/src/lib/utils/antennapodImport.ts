@@ -13,8 +13,7 @@ export const SQLITE_HEADER_LENGTH = 16;
 export const ANTENNAPOD_HEADER_PROBE_BYTES = 64;
 
 const SQLITE_MAGIC_BYTES = new Uint8Array([
-  0x53, 0x51, 0x4c, 0x69, 0x74, 0x65, 0x20, 0x66,
-  0x6f, 0x72, 0x6d, 0x61, 0x74, 0x20, 0x33, 0x00,
+  0x53, 0x51, 0x4c, 0x69, 0x74, 0x65, 0x20, 0x66, 0x6f, 0x72, 0x6d, 0x61, 0x74, 0x20, 0x33, 0x00,
 ]);
 
 function looksLikeXmlOrOpml(bytes: Uint8Array): boolean {
@@ -49,10 +48,7 @@ function looksLikeZipArchive(bytes: Uint8Array): boolean {
   if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
     return false;
   }
-  return (
-    (bytes[2] === 0x03 && bytes[3] === 0x04) ||
-    (bytes[2] === 0x05 && bytes[3] === 0x06)
-  );
+  return (bytes[2] === 0x03 && bytes[3] === 0x04) || (bytes[2] === 0x05 && bytes[3] === 0x06);
 }
 
 /**
@@ -60,10 +56,7 @@ function looksLikeZipArchive(bytes: Uint8Array): boolean {
  * Mirrors `core/src/feeds/antennapod.rs::validate_antennapod_db_header`.
  * Returns a human-readable error message when invalid, or `null` when valid.
  */
-export function validateAntennaPodFileHeader(
-  bytes: Uint8Array,
-  totalSize: number,
-): string | null {
+export function validateAntennaPodFileHeader(bytes: Uint8Array, totalSize: number): string | null {
   if (!Number.isFinite(totalSize) || totalSize <= 0) {
     return 'The selected file is empty.';
   }
@@ -117,9 +110,7 @@ export function hasAntennaPodImportChanges(report: AntennaPodImportReport): bool
 /** Formats a concise, editorial summary string suitable for toasts and status regions. */
 export function formatAntennaPodImportSummary(report: AntennaPodImportReport): string {
   const warningSuffix =
-    report.warning_count > 0
-      ? ` (${pluralize(report.warning_count, 'warning')})`
-      : '';
+    report.warning_count > 0 ? ` (${pluralize(report.warning_count, 'warning')})` : '';
 
   const parts: string[] = [];
   if (report.feeds_created > 0) {

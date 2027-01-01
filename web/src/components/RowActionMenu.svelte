@@ -1,10 +1,7 @@
 <script lang="ts">
   import { DropdownMenu } from 'bits-ui';
   import { untrack } from 'svelte';
-  import {
-    normalizeRowMenuActions,
-    type RowMenuAction,
-  } from '../lib/utils/rowActionMenu';
+  import { normalizeRowMenuActions, type RowMenuAction } from '../lib/utils/rowActionMenu';
   import Icons from './Icons.svelte';
 
   interface Props {
@@ -150,7 +147,9 @@
                     target={item.external ? '_blank' : undefined}
                     rel={item.external ? 'noopener noreferrer' : undefined}
                     data-item-action={dataAttr === 'data-item-action' ? item.dataAction : undefined}
-                    data-board-action={dataAttr === 'data-board-action' ? item.dataAction : undefined}
+                    data-board-action={
+                      dataAttr === 'data-board-action' ? item.dataAction : undefined
+                    }
                     onclick={(e) => {
                       item.onClick?.(e);
                       (props.onclick as ((ev: MouseEvent) => void) | undefined)?.(e);
@@ -159,7 +158,7 @@
                     <span>{item.label}</span>
                     {#if item.external}
                       <span class="row-action-ext" aria-hidden="true">↗</span>
-                      <span class="sr-only"> (opens in new tab)</span>
+                      <span class="sr-only">(opens in new tab)</span>
                     {/if}
                   </a>
                 {/snippet}
@@ -177,7 +176,9 @@
                     class:is-accent={item.tone === 'accent'}
                     class:is-danger={item.tone === 'danger'}
                     data-item-action={dataAttr === 'data-item-action' ? item.dataAction : undefined}
-                    data-board-action={dataAttr === 'data-board-action' ? item.dataAction : undefined}
+                    data-board-action={
+                      dataAttr === 'data-board-action' ? item.dataAction : undefined
+                    }
                     disabled={disabled || item.disabled}
                   >
                     <span>{item.label}</span>
@@ -227,7 +228,10 @@
     text-align: left;
     text-decoration: none;
     cursor: pointer;
-    transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+    transition:
+      background 120ms ease,
+      border-color 120ms ease,
+      color 120ms ease;
   }
 
   .row-action-item:hover:not(:disabled),

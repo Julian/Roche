@@ -23,7 +23,7 @@
   let host = $derived(extractDisplayHost(safeHref));
   let libState = $derived(links.libraryState);
 
-  let knownTitle = $derived(links.lookup?.found ? (links.lookup.title?.trim() || null) : null);
+  let knownTitle = $derived(links.lookup?.found ? links.lookup.title?.trim() || null : null);
   let anchorText = $derived.by(() => {
     const text = links.activeAnchorText.trim();
     if (!text) return null;
@@ -138,12 +138,7 @@
 
   <div class="link-sheet-actions">
     {#if libState === 'loading'}
-      <button
-        type="button"
-        class="btn btn-primary link-sheet-btn"
-        disabled
-        aria-busy="true"
-      >
+      <button type="button" class="btn btn-primary link-sheet-btn" disabled aria-busy="true">
         Checking library…
       </button>
     {:else if libState === 'lookup_error'}
@@ -205,11 +200,7 @@
         {queueLabel}
       </button>
       {#if links.readerHref}
-        <a
-          class="btn btn-ghost link-sheet-btn"
-          href={links.readerHref}
-          onclick={closeSheet}
-        >
+        <a class="btn btn-ghost link-sheet-btn" href={links.readerHref} onclick={closeSheet}>
           Open in Reader
         </a>
       {/if}
@@ -254,7 +245,7 @@
         rel="noopener noreferrer"
         onclick={closeSheet}
       >
-        Open Link ↗<span class="sr-only"> (opens in new tab)</span>
+        Open Link ↗<span class="sr-only">(opens in new tab)</span>
       </a>
       <button
         type="button"

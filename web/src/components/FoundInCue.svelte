@@ -23,9 +23,11 @@
       <a
         class="found-in-cue-link"
         href={first.href}
-        aria-label={extraCount > 0
-          ? `Found in ${first.title} and ${extraCount} more source${extraCount === 1 ? '' : 's'}`
-          : `Found in ${first.title}`}
+        aria-label={
+          extraCount > 0
+            ? `Found in ${first.title} and ${extraCount} more source${extraCount === 1 ? '' : 's'}`
+            : `Found in ${first.title}`
+        }
       >
         <span class="found-in-cue-title">{first.title}</span>
       </a>
@@ -35,14 +37,18 @@
         href={first.href}
         target="_blank"
         rel="noopener noreferrer"
-        aria-label={extraCount > 0
-          ? `Found in ${first.title} and ${extraCount} more source${extraCount === 1 ? '' : 's'} (opens in new tab)`
-          : `Found in ${first.title} (opens in new tab)`}
+        aria-label={
+          extraCount > 0
+            ? `Found in ${first.title} and ${extraCount} more source${extraCount === 1 ? '' : 's'} (opens in new tab)`
+            : `Found in ${first.title} (opens in new tab)`
+        }
       >
         <span class="found-in-cue-title">{first.title}</span><span
           class="ext-link-mark"
-          aria-hidden="true">↗</span
+          aria-hidden="true"
         >
+          ↗
+        </span>
       </a>
     {:else}
       <span class="found-in-cue-text">{first.title}</span>

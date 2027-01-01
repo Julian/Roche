@@ -29,9 +29,7 @@
   let durationLabel = $derived(
     safeDuration > 0 ? (formatClockDuration(safeDuration) ?? '0:00') : null,
   );
-  let valueText = $derived(
-    durationLabel ? `${elapsedLabel} of ${durationLabel}` : elapsedLabel,
-  );
+  let valueText = $derived(durationLabel ? `${elapsedLabel} of ${durationLabel}` : elapsedLabel);
 
   $effect(() => {
     void resetKey;
@@ -68,7 +66,7 @@
   onchange={handleChange}
 />
 <span class={`media-scrubber-time ${timeClass}`.trim()} aria-live="off">
-  {elapsedLabel}{#if durationLabel} / {durationLabel}{/if}
+  {elapsedLabel}{#if durationLabel}/ {durationLabel}{/if}
 </span>
 
 <style>

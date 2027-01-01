@@ -8,9 +8,7 @@ export default defineConfig({
   workers: process.env.CI ? Math.min(4, Math.max(2, os.availableParallelism())) : undefined,
   retries: 0,
   timeout: 60_000,
-  reporter: process.env.CI
-    ? [['github'], ['list'], ['html', { open: 'never' }]]
-    : [['list']],
+  reporter: process.env.CI ? [['github'], ['list'], ['html', { open: 'never' }]] : [['list']],
   use: {
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',

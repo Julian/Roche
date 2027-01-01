@@ -164,10 +164,18 @@ export const api = {
   get<T>(path: string, signal?: AbortSignal): Promise<T> {
     return performRequest<T>(path, { method: 'GET', signal });
   },
-  post<T>(path: string, body?: unknown, opts?: Omit<RequestOptions, 'method' | 'body'>): Promise<T> {
+  post<T>(
+    path: string,
+    body?: unknown,
+    opts?: Omit<RequestOptions, 'method' | 'body'>,
+  ): Promise<T> {
     return performRequest<T>(path, { ...opts, method: 'POST', body });
   },
-  patch<T>(path: string, body?: unknown, opts?: Omit<RequestOptions, 'method' | 'body'>): Promise<T> {
+  patch<T>(
+    path: string,
+    body?: unknown,
+    opts?: Omit<RequestOptions, 'method' | 'body'>,
+  ): Promise<T> {
     return performRequest<T>(path, { ...opts, method: 'PATCH', body });
   },
   put<T>(path: string, body?: unknown, opts?: Omit<RequestOptions, 'method' | 'body'>): Promise<T> {
@@ -203,7 +211,9 @@ export function sendProgressBeacon(
     );
 }
 
-export function buildQuery(params: Record<string, string | number | boolean | null | undefined>): string {
+export function buildQuery(
+  params: Record<string, string | number | boolean | null | undefined>,
+): string {
   const sp = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) {
     if (v === null || v === undefined || v === '') continue;

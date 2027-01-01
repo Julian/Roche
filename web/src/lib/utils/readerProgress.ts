@@ -21,7 +21,10 @@ export function loadReaderFontSize(
 ): number {
   if (!storage) return DEFAULT_READER_FONT;
   try {
-    const saved = Number.parseInt(storage.getItem(READER_FONT_KEY) ?? String(DEFAULT_READER_FONT), 10);
+    const saved = Number.parseInt(
+      storage.getItem(READER_FONT_KEY) ?? String(DEFAULT_READER_FONT),
+      10,
+    );
     if (Number.isFinite(saved) && saved >= MIN_READER_FONT && saved <= MAX_READER_FONT) {
       return saved;
     }

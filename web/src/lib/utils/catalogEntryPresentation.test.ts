@@ -78,14 +78,11 @@ describe('resolveCatalogEntryPresentation', () => {
     expect(diaryExact.readerHref).toBe('/reader/ep-1?edition=exact&return_to=%2Fdiary');
 
     // Surfaces with separate Read -> badges keep primary href on /entries while preserving hasReader
-    const split = resolveCatalogEntryPresentation(
-      makeEntry({ id: 'art-1', kind: 'article' }),
-      {
-        subscribedFeedIds: subscribed,
-        readerItemIds: readers,
-        openReaderOnPrimary: false,
-      },
-    );
+    const split = resolveCatalogEntryPresentation(makeEntry({ id: 'art-1', kind: 'article' }), {
+      subscribedFeedIds: subscribed,
+      readerItemIds: readers,
+      openReaderOnPrimary: false,
+    });
     expect(split.hasReader).toBe(true);
     expect(split.href).toBe('/entries/art-1');
     expect(split.entryHref).toBe('/entries/art-1');

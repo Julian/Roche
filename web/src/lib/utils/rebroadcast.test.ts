@@ -21,15 +21,15 @@ describe('rebroadcast formatting helpers', () => {
     expect(
       rebroadcastBadgeLabel({ is_rebroadcast: false, is_updated_rebroadcast: false }),
     ).toBeNull();
-    expect(
-      rebroadcastBadgeLabel({ is_rebroadcast: true, is_updated_rebroadcast: false }),
-    ).toBe('Rebroadcast');
-    expect(
-      rebroadcastBadgeLabel({ is_rebroadcast: false, is_updated_rebroadcast: true }),
-    ).toBe('Updated rebroadcast');
-    expect(
-      rebroadcastBadgeLabel({ is_rebroadcast: true, is_updated_rebroadcast: true }),
-    ).toBe('Updated rebroadcast');
+    expect(rebroadcastBadgeLabel({ is_rebroadcast: true, is_updated_rebroadcast: false })).toBe(
+      'Rebroadcast',
+    );
+    expect(rebroadcastBadgeLabel({ is_rebroadcast: false, is_updated_rebroadcast: true })).toBe(
+      'Updated rebroadcast',
+    );
+    expect(rebroadcastBadgeLabel({ is_rebroadcast: true, is_updated_rebroadcast: true })).toBe(
+      'Updated rebroadcast',
+    );
     expect(
       rebroadcastBadgeTitle({
         is_rebroadcast: false,

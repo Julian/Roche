@@ -268,7 +268,9 @@ describe('viewMode URL parsing, structured codec & localStorage persistence', ()
     expect(updateOverrideShowLabels(legacyGrid, false, albumDefault)).toBeNull();
     const legacyGallery = decodeViewOverride('gallery');
     expect(updateOverrideColumns(legacyGallery, 4, albumDefault, 4)).toBeNull();
-    expect(pruneViewOverride({ mode: 'grid', showLabels: false, columns: 4 }, albumDefault, 4)).toBeNull();
+    expect(
+      pruneViewOverride({ mode: 'grid', showLabels: false, columns: 4 }, albumDefault, 4),
+    ).toBeNull();
   });
 
   it('emits ?view= when non-default OR when overriding a conflicting localStorage preference', () => {
@@ -278,13 +280,13 @@ describe('viewMode URL parsing, structured codec & localStorage persistence', ()
     expect(
       resolveEmittedViewParam({ mode: 'grid', defaultMode: 'grid', savedMode: 'grid' }),
     ).toBeUndefined();
-    expect(
-      resolveEmittedViewParam({ mode: 'list', defaultMode: 'grid', savedMode: 'list' }),
-    ).toBe('list');
+    expect(resolveEmittedViewParam({ mode: 'list', defaultMode: 'grid', savedMode: 'list' })).toBe(
+      'list',
+    );
     // Shared link ?view=grid while localStorage holds 'list' must stay pinned!
-    expect(
-      resolveEmittedViewParam({ mode: 'grid', defaultMode: 'grid', savedMode: 'list' }),
-    ).toBe('grid');
+    expect(resolveEmittedViewParam({ mode: 'grid', defaultMode: 'grid', savedMode: 'list' })).toBe(
+      'grid',
+    );
   });
 
   it('computes responsive auto columns, max-column caps, and tile density cleanly', () => {
@@ -548,13 +550,25 @@ describe('Feeds Directory & Inbox Stream default view configs', () => {
   });
 
   it('checks feed cover art asset-awareness (never upscaling RSS/arXiv or icons)', () => {
-    expect(hasFeedCoverArt({ feed_type: 'rss', thumbnail_url: 'https://blog.example/cover.png' })).toBe(false);
-    expect(hasFeedCoverArt({ feed_type: 'arxiv', thumbnail_url: 'https://arxiv.org/logo.png' })).toBe(false);
-    expect(hasFeedCoverArt({ feed_type: 'podcast', thumbnail_url: 'https://cdn.example/show.jpg' })).toBe(true);
-    expect(hasFeedCoverArt({ feed_type: 'podcast', thumbnail_url: 'https://cdn.example/favicon.ico' })).toBe(false);
+    expect(
+      hasFeedCoverArt({ feed_type: 'rss', thumbnail_url: 'https://blog.example/cover.png' }),
+    ).toBe(false);
+    expect(
+      hasFeedCoverArt({ feed_type: 'arxiv', thumbnail_url: 'https://arxiv.org/logo.png' }),
+    ).toBe(false);
+    expect(
+      hasFeedCoverArt({ feed_type: 'podcast', thumbnail_url: 'https://cdn.example/show.jpg' }),
+    ).toBe(true);
+    expect(
+      hasFeedCoverArt({ feed_type: 'podcast', thumbnail_url: 'https://cdn.example/favicon.ico' }),
+    ).toBe(false);
     expect(hasFeedCoverArt({ feed_type: 'podcast', thumbnail_url: null })).toBe(false);
-    expect(hasFeedCoverArt({ feed_type: 'youtube', thumbnail_url: 'https://yt.example/avatar.jpg' })).toBe(true);
-    expect(hasFeedCoverArt({ feed_type: 'youtube', thumbnail_url: 'https://yt.example/icon.svg' })).toBe(false);
+    expect(
+      hasFeedCoverArt({ feed_type: 'youtube', thumbnail_url: 'https://yt.example/avatar.jpg' }),
+    ).toBe(true);
+    expect(
+      hasFeedCoverArt({ feed_type: 'youtube', thumbnail_url: 'https://yt.example/icon.svg' }),
+    ).toBe(false);
   });
 
   it('sets exact defaults for Inbox', () => {
@@ -564,14 +578,22 @@ describe('Feeds Directory & Inbox Stream default view configs', () => {
       showLabels: true,
       columns: null,
     });
-    expect(defaultInboxViewConfig({ activeFeed: { feed_type: 'youtube' }, kindParam: '' })).toEqual({
-      mode: 'grid',
-      showLabels: true,
-      columns: null,
-    });
-    expect(defaultInboxViewConfig({ activeFeed: { feed_type: 'rss' }, kindParam: '' }).mode).toBe('list');
-    expect(defaultInboxViewConfig({ activeFeed: { feed_type: 'podcast' }, kindParam: '' }).mode).toBe('list');
-    expect(defaultInboxViewConfig({ activeFeed: { feed_type: 'arxiv' }, kindParam: '' }).mode).toBe('list');
+    expect(defaultInboxViewConfig({ activeFeed: { feed_type: 'youtube' }, kindParam: '' })).toEqual(
+      {
+        mode: 'grid',
+        showLabels: true,
+        columns: null,
+      },
+    );
+    expect(defaultInboxViewConfig({ activeFeed: { feed_type: 'rss' }, kindParam: '' }).mode).toBe(
+      'list',
+    );
+    expect(
+      defaultInboxViewConfig({ activeFeed: { feed_type: 'podcast' }, kindParam: '' }).mode,
+    ).toBe('list');
+    expect(defaultInboxViewConfig({ activeFeed: { feed_type: 'arxiv' }, kindParam: '' }).mode).toBe(
+      'list',
+    );
   });
 });
 
@@ -701,15 +723,17 @@ describe('nextViewMode toggling and v keyboard shortcut helper', () => {
     };
   }
 
-  function makeKeyEvent(overrides: {
-    key?: string;
-    shiftKey?: boolean;
-    repeat?: boolean;
-    metaKey?: boolean;
-    ctrlKey?: boolean;
-    altKey?: boolean;
-    matchedSelectors?: readonly string[];
-  } = {}) {
+  function makeKeyEvent(
+    overrides: {
+      key?: string;
+      shiftKey?: boolean;
+      repeat?: boolean;
+      metaKey?: boolean;
+      ctrlKey?: boolean;
+      altKey?: boolean;
+      matchedSelectors?: readonly string[];
+    } = {},
+  ) {
     let prevented = false;
     const matched = overrides.matchedSelectors ?? [];
     return {
@@ -856,9 +880,11 @@ describe('Unified Queue & Diary view mode scope keys and defaults', () => {
     ).toEqual({ mode: 'list', showLabels: true, columns: null });
 
     // Empty All queue defaults to List
-    expect(
-      defaultQueueViewConfig({ selectedKind: null, rows: [], baselineCoverage: 0 }),
-    ).toEqual({ mode: 'list', showLabels: true, columns: null });
+    expect(defaultQueueViewConfig({ selectedKind: null, rows: [], baselineCoverage: 0 })).toEqual({
+      mode: 'list',
+      showLabels: true,
+      columns: null,
+    });
 
     // Homogeneous All queue adopts that single kind's visual default
     expect(
@@ -913,9 +939,9 @@ describe('Unified Queue & Diary view mode scope keys and defaults', () => {
       expect(
         defaultQueueViewConfig({ selectedKind: kind, rows: [], baselineCoverage: 0.5 }),
       ).toEqual({ mode: 'grid', showLabels: true, columns: null });
-      expect(
-        defaultQueueViewConfig({ selectedKind: kind, rows: [], baselineCoverage: 1 }),
-      ).toEqual({ mode: 'grid', showLabels: true, columns: null });
+      expect(defaultQueueViewConfig({ selectedKind: kind, rows: [], baselineCoverage: 1 })).toEqual(
+        { mode: 'grid', showLabels: true, columns: null },
+      );
     }
   });
 

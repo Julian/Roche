@@ -30,7 +30,9 @@ function installFakeCastEnvironment(): FakeCastHarness {
   >();
 
   let idleReason: string | null = null;
-  const loadMediaMock = vi.fn<cast.framework.CastSession['loadMedia']>().mockResolvedValue(undefined);
+  const loadMediaMock = vi
+    .fn<cast.framework.CastSession['loadMedia']>()
+    .mockResolvedValue(undefined);
   const sendMessageMock = vi
     .fn<cast.framework.CastSession['sendMessage']>()
     .mockResolvedValue(undefined);
@@ -95,7 +97,10 @@ function installFakeCastEnvironment(): FakeCastHarness {
     playOrPause = vi.fn();
     seek = vi.fn();
     stop = vi.fn();
-    addEventListener(type: string, handler: (event: { field: string; value: unknown }) => void): void {
+    addEventListener(
+      type: string,
+      handler: (event: { field: string; value: unknown }) => void,
+    ): void {
       const list = remoteListeners.get(type) ?? [];
       list.push(handler);
       remoteListeners.set(type, list);
@@ -234,8 +239,9 @@ describe('ChromecastStore & AudioPlayerStore integration', () => {
 
     vi.stubGlobal('window', fakeWin);
     vi.stubGlobal('document', {
-      querySelector: vi.fn((sel: string) =>
-        scripts.find((s) => sel.includes(s.src) && s.remove.mock.calls.length === 0) ?? null,
+      querySelector: vi.fn(
+        (sel: string) =>
+          scripts.find((s) => sel.includes(s.src) && s.remove.mock.calls.length === 0) ?? null,
       ),
       createElement: vi.fn(() => {
         const errorListeners: Array<() => void> = [];

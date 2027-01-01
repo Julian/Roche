@@ -107,9 +107,7 @@ describe('resolveBoardStoryPresentation', () => {
       'Open original',
     ]);
 
-    const tvQueueAction = pres.menuActions.find(
-      (a) => a.kind === 'button' && a.id === 'tv-queue',
-    );
+    const tvQueueAction = pres.menuActions.find((a) => a.kind === 'button' && a.id === 'tv-queue');
     expect(tvQueueAction?.kind).toBe('button');
     if (tvQueueAction?.kind === 'button') {
       tvQueueAction.onSelect(null);
@@ -198,9 +196,7 @@ describe('resolveBoardStoryPresentation', () => {
     });
 
     expect(pres.displayTitle).toBe('Clean DeArrow Title');
-    const tvQueueAction = pres.menuActions.find(
-      (a) => a.kind === 'button' && a.id === 'tv-queue',
-    );
+    const tvQueueAction = pres.menuActions.find((a) => a.kind === 'button' && a.id === 'tv-queue');
     expect(tvQueueAction?.kind).toBe('button');
     if (tvQueueAction?.kind === 'button') {
       tvQueueAction.onSelect(null);

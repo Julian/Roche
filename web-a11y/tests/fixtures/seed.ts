@@ -157,7 +157,7 @@ export function seedFixtures(serverBin: string, dataDir: string): void {
     <outline text="Design Talks" title="Design Talks" type="rss" xmlUrl="https://www.youtube.com/feeds/videos.xml?channel_id=UC1234567890" htmlUrl="https://www.youtube.com/channel/UC1234567890"/>
   </body>
 </opml>`,
-    'utf8'
+    'utf8',
   );
 
   runServerCli(serverBin, ['--data-dir', dataDir, 'import', opmlPath], dataDir);
@@ -167,7 +167,7 @@ export async function pairSyncToken(
   serverBin: string,
   dataDir: string,
   baseUrl: string,
-  deviceName: string
+  deviceName: string,
 ): Promise<string> {
   const apiPairCode = runServerCli(serverBin, ['--data-dir', dataDir, 'pair'], dataDir).trim();
   const pairRes = await fetch(`${baseUrl}/auth/pair`, {
@@ -190,7 +190,7 @@ export async function pushPeerSync<T = Record<string, unknown>>(
     collection_entries?: unknown[];
     consumption_log?: unknown[];
     boards?: unknown[];
-  }
+  },
 ): Promise<T> {
   const res = await fetch(`${baseUrl}/api/v1/sync/peer`, {
     method: 'POST',
@@ -209,7 +209,7 @@ export async function pushPeerSync<T = Record<string, unknown>>(
 
 export const PNG_1X1 = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8b8AAAAASUVORK5CYII=',
-  'base64'
+  'base64',
 );
 
 export function makeFeedSyncEntry(opts: {

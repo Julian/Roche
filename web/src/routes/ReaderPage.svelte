@@ -79,7 +79,8 @@
         castChannelName: meta.videoChannelName,
         itemId: meta.videoEntryId ?? data.detail.id,
         readProgress: meta.effectiveProgress,
-        durationSeconds: data.video_source?.duration ?? (meta.isVideo ? data.detail.duration : null),
+        durationSeconds:
+          data.video_source?.duration ?? (meta.isVideo ? data.detail.duration : null),
         isStaticVideo: meta.isStaticVideo,
         ignoreThumbnailFailure: Boolean(meta.videoSrc),
         resetKey: ctrl.videoResetKey,
@@ -117,8 +118,8 @@
   let isCastingThisVideo = $derived(
     Boolean(
       meta.youtubeVideoId &&
-        smartTube.activePlayback?.videoId === meta.youtubeVideoId &&
-        smartTube.activePlayback.state !== 'idle',
+      smartTube.activePlayback?.videoId === meta.youtubeVideoId &&
+      smartTube.activePlayback.state !== 'idle',
     ),
   );
   let isTvVideoPlaying = $derived(
@@ -180,7 +181,8 @@
     onStar: ctrl.toggleStar,
     onQueue: ctrl.toggleQueue,
     onDismiss: ctrl.toggleDismiss,
-    getDiscussionHref: () => data?.discussions.map((d) => safeHttpHref(d.url)).find(Boolean) ?? null,
+    getDiscussionHref: () =>
+      data?.discussions.map((d) => safeHttpHref(d.url)).find(Boolean) ?? null,
     onBack: () => router.navigate(ctrl.returnTo),
     onProseVideoPlay: () => {
       videoPlayerRef?.pause();
@@ -196,9 +198,7 @@
         : null,
   );
   let linksProseEl = $derived(proseEl ?? fallbackSummaryEl);
-  let proseLinksKey = $derived(
-    data && proseHtml ? `${data.detail.id}:${proseHtml}` : null,
-  );
+  let proseLinksKey = $derived(data && proseHtml ? `${data.detail.id}:${proseHtml}` : null);
   let hasVisibleToc = $derived(reader.tocItems.length > 0 && ctrl.pdfMode !== 'pdf');
 
   const revisionWatcher = watchDataRevision(() => {
@@ -481,7 +481,11 @@
         onPodcastFinished={ctrl.handlePodcastVideoFinished}
       />
       {#if videoHero.canCastYouTube}
-        <div class="reader-simulcast-tv-bar" role="region" aria-label="Cast linked YouTube video to TV">
+        <div
+          class="reader-simulcast-tv-bar"
+          role="region"
+          aria-label="Cast linked YouTube video to TV"
+        >
           <button
             type="button"
             class="btn btn-small btn-primary"
@@ -490,16 +494,13 @@
                 Number.isFinite(ctrl.videoCurrentTime) && ctrl.videoCurrentTime > 0
                   ? Math.floor(ctrl.videoCurrentTime)
                   : undefined,
-              )}
+              )
+            }
           >
             <Icons name="tv" />
             <span>Cast to {activeTvLabel}</span>
           </button>
-          <button
-            type="button"
-            class="btn btn-small btn-ghost"
-            onclick={videoHero.queueVideoOnTv}
-          >
+          <button type="button" class="btn btn-small btn-ghost" onclick={videoHero.queueVideoOnTv}>
             + TV Queue
           </button>
         </div>
@@ -511,7 +512,11 @@
         bind:playing={ctrl.videoPlaying}
       />
     {:else if showAudioCoverHero && audioCoverImg.hasImage && audioCoverImg.activeSrc}
-      <div class="reader-media-box audio-hero-card" role="region" aria-label="Audio episode artwork and playback">
+      <div
+        class="reader-media-box audio-hero-card"
+        role="region"
+        aria-label="Audio episode artwork and playback"
+      >
         <FallbackImg state={audioCoverImg} class="audio-hero-cover" draggable={false} />
         <div class="audio-hero-body">
           {#if audioHeroShowTitle || meta.durationDisplay}
@@ -560,8 +565,16 @@
       pdfMediaId={data.pdf_media_id}
       pdfIframeLoaded={ctrl.pdfIframeLoaded}
       titlePlain={data.title_plain}
-      thumbnailUrl={!meta.videoSrc && !meta.hasVideoHero && !showAudioCoverHero ? meta.articleLeadThumbnailUrl : null}
-      fallbackThumbnailUrl={!meta.videoSrc && !meta.hasVideoHero && !showAudioCoverHero ? meta.articleLeadFallbackThumbnailUrl : null}
+      thumbnailUrl={
+        !meta.videoSrc && !meta.hasVideoHero && !showAudioCoverHero
+          ? meta.articleLeadThumbnailUrl
+          : null
+      }
+      fallbackThumbnailUrl={
+        !meta.videoSrc && !meta.hasVideoHero && !showAudioCoverHero
+          ? meta.articleLeadFallbackThumbnailUrl
+          : null
+      }
       hasVideoSrc={Boolean(meta.videoSrc)}
       isPaper={meta.isPaper}
       isVideo={meta.isVideo}
@@ -625,7 +638,11 @@
         historyHref={`/entries/${encodeURIComponent(data.detail.id)}`}
         isFinished={meta.isFinished}
         compareHref={meta.compareHref}
-        railLinksExtra={data.feed || meta.canLinkMoreSources || meta.canLinkRebroadcast ? railLinksExtra : undefined}
+        railLinksExtra={
+          data.feed || meta.canLinkMoreSources || meta.canLinkRebroadcast
+            ? railLinksExtra
+            : undefined
+        }
       />
     {/if}
   {/snippet}

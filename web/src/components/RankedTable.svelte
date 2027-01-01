@@ -91,14 +91,10 @@
             />
             <div class="work-info">
               <div class="work-title-row">
-                <a
-                  class="work-title"
-                  href={p.href}
-                  onclick={p.tvLink.onclick}
-                >
-                  <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}<TvCastMark
-                      deviceName={p.tvLink.deviceName}
-                    />{/if}
+                <a class="work-title" href={p.href} onclick={p.tvLink.onclick}>
+                  <MathTitle html={p.titleHtml} text={p.title} />{#if p.tvLink.canCast}
+                    <TvCastMark deviceName={p.tvLink.deviceName} />
+                  {/if}
                 </a>
                 {#if p.isPodcastFeed || p.tvLink.canCast}
                   <a
@@ -110,12 +106,7 @@
                   </a>
                 {/if}
                 {#if p.hasReader}
-                  <a
-                    class="badge aux-badge-link"
-                    href={p.readerHref}
-                  >
-                    Read →
-                  </a>
+                  <a class="badge aux-badge-link" href={p.readerHref}>Read →</a>
                 {/if}
               </div>
               <div class="work-meta">
@@ -123,14 +114,14 @@
                   <CreatorLinks creators={row.entry.creators} {artistLinks} />
                 {/if}
                 {#if p.feedTitle}
-                  {#if row.entry.creators.length > 0} · {/if}
+                  {#if row.entry.creators.length > 0}·{/if}
                   <span>{p.feedTitle}</span>
                 {/if}
                 {#if row.entry.release_year}
-                  {#if row.entry.creators.length > 0 || p.feedTitle} · {/if}
+                  {#if row.entry.creators.length > 0 || p.feedTitle}·{/if}
                   {row.entry.release_year}
                 {/if}
-                {#if row.entry.creators.length > 0 || p.feedTitle || row.entry.release_year} · {/if}
+                {#if row.entry.creators.length > 0 || p.feedTitle || row.entry.release_year}·{/if}
                 <span>{entryKindLabel(row.entry.kind)}</span>
               </div>
             </div>

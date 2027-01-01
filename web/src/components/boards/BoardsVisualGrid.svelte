@@ -5,10 +5,7 @@
   import { feedAllItemsHref } from '../../lib/utils/entryDetail';
   import { formatCommentsLabel } from '../../lib/utils/format';
   import { isVideoItem } from '../../lib/utils/video';
-  import {
-    type ObservedGridLayout,
-    type WebTileDensity,
-  } from '../../lib/utils/viewMode';
+  import { type ObservedGridLayout, type WebTileDensity } from '../../lib/utils/viewMode';
   import FeedFavicon from '../FeedFavicon.svelte';
   import Icons from '../Icons.svelte';
   import MathTitle from '../MathTitle.svelte';
@@ -94,9 +91,9 @@
     class:is-in-queue={story.in_want_to_read}
     data-board-action={story.in_want_to_read ? 'unqueue' : 'board-queue'}
     title={story.in_want_to_read ? 'In Queue (click to remove)' : 'Add to Queue'}
-    aria-label={story.in_want_to_read
-      ? `Remove ${displayTitle} from Queue`
-      : `Add ${displayTitle} to Queue`}
+    aria-label={
+      story.in_want_to_read ? `Remove ${displayTitle} from Queue` : `Add ${displayTitle} to Queue`
+    }
     aria-pressed={story.in_want_to_read}
     disabled={busy}
     onclick={() => void onQueue(story)}
@@ -240,9 +237,9 @@
                   candidates={favicons}
                   size="sm"
                 />
-                <span class="text-ellipsis board-tile-domain-text"
-                  >{pres.meta.linkedFeedLabel || 'In Feed'}</span
-                >
+                <span class="text-ellipsis board-tile-domain-text">
+                  {pres.meta.linkedFeedLabel || 'In Feed'}
+                </span>
               </a>
             {:else if story.domain}
               <span class="board-tile-domain">
@@ -276,25 +273,13 @@
           </div>
 
           <div class="visual-grid-card-actions board-tile-actions">
-            {@render storyActions(
-              story,
-              pres.displayTitle,
-              pres.menuActions,
-              busy,
-              'grid',
-            )}
+            {@render storyActions(story, pres.displayTitle, pres.menuActions, busy, 'grid')}
           </div>
         </div>
       {/snippet}
 
       {#snippet galleryActions()}
-        {@render storyActions(
-          story,
-          pres.displayTitle,
-          pres.menuActions,
-          busy,
-          'gallery',
-        )}
+        {@render storyActions(story, pres.displayTitle, pres.menuActions, busy, 'gallery')}
       {/snippet}
 
       {#snippet scrimMeta()}

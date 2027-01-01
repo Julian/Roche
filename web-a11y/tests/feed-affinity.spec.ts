@@ -322,10 +322,9 @@ describeRocheA11y('Roche Web Accessibility — Inbox Feed Read-Fraction Affinity
 
     // 5. Status=all hints unread rows while suppressing finished & dismissed rows in the same list
     await gotoAndAssertOk(page, baseUrl, '/?status=all&view=list', '/');
-    await expect(page.locator('li.inbox-row', { hasText: 'Fresh Must-Read Essay' })).toHaveAttribute(
-      'data-feed-affinity',
-      'high',
-    );
+    await expect(
+      page.locator('li.inbox-row', { hasText: 'Fresh Must-Read Essay' }),
+    ).toHaveAttribute('data-feed-affinity', 'high');
     const finishedInAll = page.locator('li.inbox-row', { hasText: 'Must-Read Archive 10' });
     await expect(finishedInAll).toBeVisible();
     await expect(finishedInAll).not.toHaveAttribute('data-feed-affinity', /.+/);

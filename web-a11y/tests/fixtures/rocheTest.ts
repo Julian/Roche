@@ -24,7 +24,7 @@ interface RocheSuiteHandle {
   mockExternalRoute: (
     page: Page,
     predicate: (req: Request) => boolean,
-    handler: (route: OfflineMockRoute) => Promise<void> | void
+    handler: (route: OfflineMockRoute) => Promise<void> | void,
   ) => Promise<() => Promise<void>>;
 }
 
@@ -35,7 +35,7 @@ interface RocheSuiteHandle {
  */
 export function describeRocheA11y(
   suiteName: string,
-  defineTests: (ctx: RocheSuiteHandle) => void
+  defineTests: (ctx: RocheSuiteHandle) => void,
 ): void {
   test.describe(suiteName, () => {
     let running: RunningRocheServer | undefined;
@@ -70,9 +70,9 @@ export function describeRocheA11y(
             return false;
           }
           return allowedMockedEntries.some(
-            (entry) => entry.page === reqPage && entry.predicate(req)
+            (entry) => entry.page === reqPage && entry.predicate(req),
           );
-        }
+        },
       );
       page.on('pageerror', (err) => {
         pageErrors.push(`pageerror: ${err.message}`);
@@ -106,19 +106,21 @@ export function describeRocheA11y(
         await cleanup().catch(() => {});
       }
       await context.unrouteAll({ behavior: 'ignoreErrors' });
-      const serverOutboundViolations = running ? running.logTracker.drainNewOutboundViolations() : [];
+      const serverOutboundViolations = running
+        ? running.logTracker.drainNewOutboundViolations()
+        : [];
       expect.soft(pageErrors, `Uncaught JS runtime errors in ${testInfo.title}`).toEqual([]);
       expect.soft(cspViolations, `CSP violations detected in ${testInfo.title}`).toEqual([]);
       expect
         .soft(
           unexpectedExternalRequests,
-          `Unexpected outbound browser requests in ${testInfo.title}`
+          `Unexpected outbound browser requests in ${testInfo.title}`,
         )
         .toEqual([]);
       expect
         .soft(
           serverOutboundViolations,
-          `Server attempted outbound network access during ${testInfo.title}:\n${serverOutboundViolations.join('\n')}`
+          `Server attempted outbound network access during ${testInfo.title}:\n${serverOutboundViolations.join('\n')}`,
         )
         .toEqual([]);
     });

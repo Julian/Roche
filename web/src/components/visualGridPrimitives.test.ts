@@ -43,7 +43,10 @@ function makeEntry(overrides: Partial<CatalogEntry> = {}): CatalogEntry {
   };
 }
 
-function makeRow(overrides: Partial<RankedEntryRow> = {}, entryOverrides: Partial<CatalogEntry> = {}): RankedEntryRow {
+function makeRow(
+  overrides: Partial<RankedEntryRow> = {},
+  entryOverrides: Partial<CatalogEntry> = {},
+): RankedEntryRow {
   return {
     rank: 1,
     entry: makeEntry(entryOverrides),
@@ -193,7 +196,9 @@ describe('VisualGridList primitive', () => {
     expect(body).toContain('id="custom-grid"');
     expect(body).toContain('aria-label="Sample grid"');
     expect(body).toContain('data-custom-view="grid"');
-    expect(body).toContain('class="visual-grid-list extra-grid is-grid is-aspect-landscape has-custom-columns"');
+    expect(body).toContain(
+      'class="visual-grid-list extra-grid is-grid is-aspect-landscape has-custom-columns"',
+    );
     expect(body).toContain('style="--grid-columns: 4"');
     expect(body).toContain('data-grid-labels="on"');
     expect(body).toContain('data-grid-columns="4"');
@@ -234,7 +239,9 @@ describe('VisualGridList primitive', () => {
     });
 
     expect(body).toContain('style="--grid-columns: 3; margin-top: 1rem"');
-    expect(body).toContain('class="visual-grid-list custom-list is-grid is-aspect-portrait has-custom-columns"');
+    expect(body).toContain(
+      'class="visual-grid-list custom-list is-grid is-aspect-portrait has-custom-columns"',
+    );
     expect(body).not.toContain('undefined');
     expect(body).not.toContain('false');
   });
@@ -492,7 +499,9 @@ describe('Refactored visual-grid components preserve DOM contracts in Grid & Gal
     const grid = render(BoardsVisualGrid, { props: { ...commonProps, showLabels: true } });
     expect(grid.body).toContain('id="roche-board-list"');
     expect(grid.body).toContain('data-boards-view="grid"');
-    expect(grid.body).toContain('board-tile board-in-feed is-kbd-selected visual-grid-tile is-grid');
+    expect(grid.body).toContain(
+      'board-tile board-in-feed is-kbd-selected visual-grid-tile is-grid',
+    );
     expect(grid.body).toContain('data-external-id="40005"');
     expect(grid.body).toContain('data-live-row="1"');
     expect(grid.body).toContain('data-in-feed="1"');

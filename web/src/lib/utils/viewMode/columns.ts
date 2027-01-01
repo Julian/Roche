@@ -1,11 +1,6 @@
 import { untrack } from 'svelte';
 import type { Attachment } from 'svelte/attachments';
-import {
-  MAX_GRID_COLUMNS,
-  MIN_GRID_COLUMNS,
-  clampGridColumns,
-  type ArtworkAspect,
-} from './codec';
+import { MAX_GRID_COLUMNS, MIN_GRID_COLUMNS, clampGridColumns, type ArtworkAspect } from './codec';
 
 export type WebGridVariant = 'default' | 'feeds' | 'stream';
 export type WebTileDensity = 'regular' | 'compact' | 'micro';
@@ -26,7 +21,9 @@ export function resolveMaxWebColumns(
   showLabels: boolean,
 ): number {
   const safeWidth =
-    typeof containerWidthPx === 'number' && Number.isFinite(containerWidthPx) && containerWidthPx > 0
+    typeof containerWidthPx === 'number' &&
+    Number.isFinite(containerWidthPx) &&
+    containerWidthPx > 0
       ? containerWidthPx
       : 960;
   const minTrackPx = showLabels ? MIN_LABELED_TILE_PX : MIN_COVER_WALL_TILE_PX;
@@ -44,7 +41,9 @@ export function resolveWebTileDensity(
   showLabels: boolean,
 ): WebTileDensity {
   const safeWidth =
-    typeof containerWidthPx === 'number' && Number.isFinite(containerWidthPx) && containerWidthPx > 0
+    typeof containerWidthPx === 'number' &&
+    Number.isFinite(containerWidthPx) &&
+    containerWidthPx > 0
       ? containerWidthPx
       : 960;
   const safeCols = Math.max(MIN_GRID_COLUMNS, Math.round(columns));
@@ -107,11 +106,9 @@ export function computeAutoWebColumns(opts: {
     if (variant === 'feeds') {
       minTrackRem = 9.75;
     } else if (variant === 'stream') {
-      minTrackRem =
-        opts.aspect === 'landscape' ? 14.5 : opts.aspect === 'portrait' ? 9 : 10.5;
+      minTrackRem = opts.aspect === 'landscape' ? 14.5 : opts.aspect === 'portrait' ? 9 : 10.5;
     } else {
-      minTrackRem =
-        opts.aspect === 'landscape' ? 14 : opts.aspect === 'portrait' ? 8.75 : 9.5;
+      minTrackRem = opts.aspect === 'landscape' ? 14 : opts.aspect === 'portrait' ? 8.75 : 9.5;
     }
   } else {
     gapPx = 3;

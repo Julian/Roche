@@ -93,7 +93,9 @@ describe('createRouteLoader', () => {
     const p2 = loader.load('rank');
     expect(p1).toBe(p2);
 
-    firstAttempt.reject(new TypeError('Failed to fetch dynamically imported module: /assets/RankPage.js'));
+    firstAttempt.reject(
+      new TypeError('Failed to fetch dynamically imported module: /assets/RankPage.js'),
+    );
 
     await expect(p1).rejects.toThrow(/Failed to fetch/);
     await expect(p2).rejects.toThrow(/Failed to fetch/);
@@ -160,19 +162,25 @@ describe('formatRouteLoadError', () => {
   it('normalizes browser dynamic-import network errors into user-friendly copy', () => {
     expect(
       formatRouteLoadError(
-        new TypeError('Failed to fetch dynamically imported module: https://example.com/assets/x.js'),
+        new TypeError(
+          'Failed to fetch dynamically imported module: https://example.com/assets/x.js',
+        ),
       ),
     ).toBe(DEFAULT_ROUTE_LOAD_ERROR);
     expect(formatRouteLoadError(new TypeError('Importing a module script failed.'))).toBe(
       DEFAULT_ROUTE_LOAD_ERROR,
     );
     expect(
-      formatRouteLoadError(new TypeError('error loading dynamically imported module: /assets/x.js')),
+      formatRouteLoadError(
+        new TypeError('error loading dynamically imported module: /assets/x.js'),
+      ),
     ).toBe(DEFAULT_ROUTE_LOAD_ERROR);
   });
 
   it('preserves concise explicit error messages and falls back on non-Error values', () => {
-    expect(formatRouteLoadError(new Error('Chunk checksum mismatch'))).toBe('Chunk checksum mismatch');
+    expect(formatRouteLoadError(new Error('Chunk checksum mismatch'))).toBe(
+      'Chunk checksum mismatch',
+    );
     expect(formatRouteLoadError(new Error(''))).toBe(DEFAULT_ROUTE_LOAD_ERROR);
     expect(formatRouteLoadError(new Error('x'.repeat(200)))).toBe(DEFAULT_ROUTE_LOAD_ERROR);
     expect(formatRouteLoadError(null)).toBe(DEFAULT_ROUTE_LOAD_ERROR);

@@ -22,11 +22,7 @@
     );
   }
 
-  function syncToastPopover(
-    el: HTMLDivElement,
-    count: number,
-    shouldPromote: boolean,
-  ): void {
+  function syncToastPopover(el: HTMLDivElement, count: number, shouldPromote: boolean): void {
     if (typeof el.showPopover !== 'function') return;
     try {
       if (count === 0) {

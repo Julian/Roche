@@ -40,10 +40,7 @@ function pickNearestHorizontally(
   for (const c of candidates) {
     const edgeDist = horizontalDistanceToRect(clientX, c.left, c.width);
     const centerDist = Math.abs(clientX - (c.left + c.width / 2));
-    if (
-      edgeDist < bestEdgeDist ||
-      (edgeDist === bestEdgeDist && centerDist < bestCenterDist)
-    ) {
+    if (edgeDist < bestEdgeDist || (edgeDist === bestEdgeDist && centerDist < bestCenterDist)) {
       bestEdgeDist = edgeDist;
       bestCenterDist = centerDist;
       best = c;
@@ -197,9 +194,8 @@ export function startPointerReorder(
   if (!e.isPrimary) return null;
   if (e.pointerType === 'mouse' && e.button !== 0) return null;
 
-  const target = e.target && typeof (e.target as Element).closest === 'function'
-    ? (e.target as Element)
-    : null;
+  const target =
+    e.target && typeof (e.target as Element).closest === 'function' ? (e.target as Element) : null;
   const fromHandle = Boolean(target?.closest(opts.handleSelector));
 
   if (e.pointerType === 'touch' && !fromHandle) {
@@ -231,7 +227,10 @@ export function startPointerReorder(
     }
     if (captureEl && typeof captureEl.releasePointerCapture === 'function') {
       try {
-        if (typeof captureEl.hasPointerCapture !== 'function' || captureEl.hasPointerCapture(pointerId)) {
+        if (
+          typeof captureEl.hasPointerCapture !== 'function' ||
+          captureEl.hasPointerCapture(pointerId)
+        ) {
           captureEl.releasePointerCapture(pointerId);
         }
       } catch {

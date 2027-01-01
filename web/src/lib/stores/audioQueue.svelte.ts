@@ -414,9 +414,7 @@ class AudioQueueStore {
 
       if (failedCount > 0) {
         if (restoredIds.length > 0) {
-          toast.show(
-            `Restored ${restoredIds.length} of ${prevIds.length} episodes to Up Next`,
-          );
+          toast.show(`Restored ${restoredIds.length} of ${prevIds.length} episodes to Up Next`);
         } else {
           toast.show('Could not restore episodes to Up Next.', { isError: true });
         }

@@ -84,10 +84,9 @@ describe('itemActions helpers', () => {
     const onChanged = vi.fn();
     expect(await toggleItemQueue(SAMPLE_ITEM, { onChanged })).toBe(true);
     expect(onChanged).toHaveBeenCalledWith(true);
-    expect(postSpy).toHaveBeenCalledWith(
-      expect.stringContaining('/api/v1/catalog/lists/'),
-      { entry_id: 'item-1' },
-    );
+    expect(postSpy).toHaveBeenCalledWith(expect.stringContaining('/api/v1/catalog/lists/'), {
+      entry_id: 'item-1',
+    });
 
     // Video items also announce unified Queue (never "Video Queue")
     const videoItem: Item = {

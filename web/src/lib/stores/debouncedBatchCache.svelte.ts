@@ -40,10 +40,7 @@ export class DebouncedBatchCache<TValue> {
   readonly #failedRetryCooldownMs: number;
   readonly #isEnabled?: () => boolean;
   readonly #onSessionReset?: () => void;
-  readonly #fetchChunk: (
-    keys: string[],
-    signal: AbortSignal,
-  ) => Promise<BatchFetchResult<TValue>>;
+  readonly #fetchChunk: (keys: string[], signal: AbortSignal) => Promise<BatchFetchResult<TValue>>;
 
   #authenticated = $state(true);
   #entries = new SvelteMap<string, CachedBatchEntry<TValue>>();

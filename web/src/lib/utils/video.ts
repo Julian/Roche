@@ -322,10 +322,7 @@ export function defaultQueueCollectionIdForItem(_item?: VideoLikeItem | null): s
   return WANT_TO_READ_COLLECTION_ID;
 }
 
-export async function addItemToQueue(
-  itemId: string,
-  item?: VideoLikeItem | null,
-): Promise<string> {
+export async function addItemToQueue(itemId: string, item?: VideoLikeItem | null): Promise<string> {
   const collectionId = defaultQueueCollectionIdForItem(item);
   await endpoints.catalog.addListEntry(collectionId, { entry_id: itemId });
   return collectionId;
@@ -434,8 +431,7 @@ export async function backfillYouTubeFeed(
       hasMore: response.has_more,
       loadedOnce: true,
       failed: false,
-      consecutiveZeroInserts:
-        addedToFeed > 0 ? 0 : (cursor?.consecutiveZeroInserts ?? 0) + 1,
+      consecutiveZeroInserts: addedToFeed > 0 ? 0 : (cursor?.consecutiveZeroInserts ?? 0) + 1,
       feedUrl: opts?.feedUrl ?? cursor?.feedUrl ?? null,
       includeShorts: opts?.includeShorts ?? cursor?.includeShorts ?? null,
     },
@@ -451,7 +447,8 @@ export async function removeItemFromQueue(
   return collectionId;
 }
 
-const VIDEO_EMBED_GENERIC_LABEL_RE = /^(?:watch on youtube|watch on vimeo|youtube video|vimeo video)$/i;
+const VIDEO_EMBED_GENERIC_LABEL_RE =
+  /^(?:watch on youtube|watch on vimeo|youtube video|vimeo video)$/i;
 const VIDEO_EMBED_SUFFIX_RE = /\s*·\s*Watch on (?:YouTube|Vimeo)$/i;
 
 function resolveVideoEmbedTitle(
@@ -502,7 +499,9 @@ export function attachProseVideoEmbedHandlers(
     }
   };
 
-  for (const anchor of container.querySelectorAll<HTMLAnchorElement>('figure.video-embed a[href]')) {
+  for (const anchor of container.querySelectorAll<HTMLAnchorElement>(
+    'figure.video-embed a[href]',
+  )) {
     const figure = anchor.closest('figure.video-embed');
     const isEmbeddablePoster = Boolean(
       figure && anchor.parentElement === figure && extractYouTubeVideoId(anchor.href),
@@ -519,7 +518,8 @@ export function attachProseVideoEmbedHandlers(
   applyPosterLabels(initialTvDeviceName);
 
   const onProseClick = (e: MouseEvent): void => {
-    const target = e.target instanceof Element ? e.target.closest('figure.video-embed a[href]') : null;
+    const target =
+      e.target instanceof Element ? e.target.closest('figure.video-embed a[href]') : null;
     if (!(target instanceof HTMLAnchorElement)) return;
     const figure = target.closest('figure.video-embed');
     // Only intercept/upgrade the poster link (`figure.video-embed > a`) on unmodified left-clicks;

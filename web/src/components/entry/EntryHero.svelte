@@ -4,11 +4,7 @@
   import type { DeArrowOverrideScope } from '../../lib/stores/dearrow.svelte';
   import { formatAlbumTotalDuration, formatShortDate } from '../../lib/utils/dates';
   import { feedAllItemsHref } from '../../lib/utils/entryDetail';
-  import {
-    entryKindLabel,
-    faviconInitial,
-    isIconAssetUrl,
-  } from '../../lib/utils/format';
+  import { entryKindLabel, faviconInitial, isIconAssetUrl } from '../../lib/utils/format';
   import { createFallbackImageState } from '../../lib/utils/fallbackImage.svelte';
   import { aspectForEntryKind } from '../../lib/utils/viewMode';
   import CreatorLinks from '../CreatorLinks.svelte';
@@ -131,13 +127,16 @@
     entry.kind === 'publication' && isIconAssetUrl(entry.thumbnail_url),
   );
   let isPosterHero = $derived(aspectForEntryKind(entry.kind) === 'portrait');
-  let showHeroArt = $derived(
-    !hideHeroArt && (isArtist || (hasHeroImage && !isPublicationIconArt)),
-  );
+  let showHeroArt = $derived(!hideHeroArt && (isArtist || (hasHeroImage && !isPublicationIconArt)));
   let hasByline = $derived(
     isArtist
       ? Boolean(data.artist_subtitle || discogSummaryCount)
-      : Boolean(entry.creators.length > 0 || entry.release_year || entry.published_at || albumTrackCount > 0),
+      : Boolean(
+          entry.creators.length > 0 ||
+          entry.release_year ||
+          entry.published_at ||
+          albumTrackCount > 0,
+        ),
   );
 
   let entryId = $derived(data.detail.entry.id);
@@ -226,18 +225,9 @@
   </div>
 {/if}
 
-<header
-  class="entry-hero"
-  class:has-art={showHeroArt}
-  class:is-artist-hero={isArtist}
->
+<header class="entry-hero" class:has-art={showHeroArt} class:is-artist-hero={isArtist}>
   {#if isArtist && !hideHeroArt}
-    <FallbackImg
-      state={heroImg}
-      class="entry-art is-portrait"
-      loading={null}
-      decoding={null}
-    >
+    <FallbackImg state={heroImg} class="entry-art is-portrait" loading={null} decoding={null}>
       {#snippet fallback()}
         <div class="entry-art is-portrait entry-art-monogram" aria-hidden="true">
           {faviconInitial(resolvedTitlePlain)}
@@ -260,11 +250,7 @@
 
     <h2 class:entry-title-with-icon={isPublicationIconArt}>
       {#if isPublicationIconArt}
-        <FeedFavicon
-          title={resolvedTitlePlain}
-          candidates={data.favicon_candidates}
-          size="lg"
-        />
+        <FeedFavicon title={resolvedTitlePlain} candidates={data.favicon_candidates} size="lg" />
       {/if}
       <span class="entry-title-text">
         {#if episodesHref}
@@ -279,7 +265,17 @@
             rel="noopener noreferrer"
             onclick={onTitleLinkClick}
           >
-            <MathTitle html={resolvedTitleHtml} text={resolvedTitlePlain} />{#if canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {activeTvDeviceName?.trim() || 'TV'})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
+            <MathTitle html={resolvedTitleHtml} text={resolvedTitlePlain} />{#if canCastYouTube}
+              <span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span
+                class="sr-only"
+              >
+                (casts to {activeTvDeviceName?.trim() || 'TV'})
+              </span>
+            {:else}
+              <span class="title-ext-mark" aria-hidden="true">↗</span><span class="sr-only">
+                (opens in new tab)
+              </span>
+            {/if}
           </a>
         {:else}
           <MathTitle html={resolvedTitleHtml} text={resolvedTitlePlain} />
@@ -316,7 +312,9 @@
               {albumTrackCount} {albumTrackCount === 1 ? 'track' : 'tracks'}
             </span>
             {#if formatAlbumTotalDuration(totalAlbumMs)}
-              <span class="byline-part byline-tabular">{formatAlbumTotalDuration(totalAlbumMs)}</span>
+              <span class="byline-part byline-tabular">
+                {formatAlbumTotalDuration(totalAlbumMs)}
+              </span>
             {/if}
           {/if}
         {/if}
@@ -331,13 +329,23 @@
       {#if doiVal || arxivVal || isbnVal || data.tags.length > 0}
         <div class="entry-facts" class:is-artist-tags={isArtist}>
           {#if doiVal}
-            <a class="badge" href={`https://doi.org/${encodeURIComponent(doiVal)}`} target="_blank" rel="noopener noreferrer">
-              DOI: {doiVal}<span class="sr-only"> (opens in new tab)</span>
+            <a
+              class="badge"
+              href={`https://doi.org/${encodeURIComponent(doiVal)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              DOI: {doiVal}<span class="sr-only">(opens in new tab)</span>
             </a>
           {/if}
           {#if arxivVal}
-            <a class="badge" href={`https://arxiv.org/abs/${encodeURIComponent(arxivVal)}`} target="_blank" rel="noopener noreferrer">
-              arXiv: {arxivVal}<span class="sr-only"> (opens in new tab)</span>
+            <a
+              class="badge"
+              href={`https://arxiv.org/abs/${encodeURIComponent(arxivVal)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              arXiv: {arxivVal}<span class="sr-only">(opens in new tab)</span>
             </a>
           {/if}
           {#if isbnVal}
@@ -569,7 +577,9 @@
 
   .byline-tabular {
     font-variant-numeric: lining-nums tabular-nums;
-    font-feature-settings: 'lnum' 1, 'tnum' 1;
+    font-feature-settings:
+      'lnum' 1,
+      'tnum' 1;
   }
 
   .artist-bio-block {

@@ -20,7 +20,8 @@ describeRocheA11y('Roche Web Accessibility — Routes, Modals & Favicons', (ctx)
     await page.fill('#pairing_code', 'definitely-invalid-code');
     const [errResp] = await Promise.all([
       page.waitForResponse(
-        (r) => new URL(r.url()).pathname === '/api/v1/auth/login' && r.request().method() === 'POST'
+        (r) =>
+          new URL(r.url()).pathname === '/api/v1/auth/login' && r.request().method() === 'POST',
       ),
       page.click('button[type="submit"]'),
     ]);
@@ -88,10 +89,10 @@ describeRocheA11y('Roche Web Accessibility — Routes, Modals & Favicons', (ctx)
           await expect(page.locator('aside.inbox-sidebar')).toBeVisible();
           await expect(page.locator('aside.inbox-sidebar')).toContainText('Editorial Essays');
           // Clicking a 0-unread feed must not render inline dismiss or overflow actions controls
-          await page
-            .locator('aside.inbox-sidebar a', { hasText: 'Editorial Essays' })
-            .click();
-          await expect(page.locator('.home-stream-title-group h2')).toContainText('Editorial Essays');
+          await page.locator('aside.inbox-sidebar a', { hasText: 'Editorial Essays' }).click();
+          await expect(page.locator('.home-stream-title-group h2')).toContainText(
+            'Editorial Essays',
+          );
           const feedHeaderLink = page.locator('.home-stream-title-group h2 a.stream-heading-link');
           await expect(feedHeaderLink).toHaveAttribute('href', 'https://editorial.example/');
           await expect(feedHeaderLink).toHaveAttribute('target', '_blank');
@@ -100,7 +101,9 @@ describeRocheA11y('Roche Web Accessibility — Routes, Modals & Favicons', (ctx)
           await assertAccessible(page, '/ (active feed heading link)');
           await expect(page.locator('button', { hasText: /Dismiss Feed New/ })).toHaveCount(0);
           await expect(page.locator('button[aria-label="More inbox actions"]')).toHaveCount(0);
-          await expect(page.locator('a', { hasText: 'Show all items in Editorial Essays' })).toBeVisible();
+          await expect(
+            page.locator('a', { hasText: 'Show all items in Editorial Essays' }),
+          ).toBeVisible();
           await page.locator('.active-filters a', { hasText: 'Clear filters' }).click();
           await expect(page.locator('.home-stream-title-group h2')).toHaveText('Inbox');
         } else {
@@ -176,13 +179,19 @@ describeRocheA11y('Roche Web Accessibility — Routes, Modals & Favicons', (ctx)
         await expect(sortSelect).toHaveValue('added_desc');
         await expect(page.locator('.queue-pill-strip')).toHaveCount(0);
         await expect(page.locator('[role="group"][aria-label="Filter by queue"]')).toHaveCount(0);
-        await expect(
-          page.locator('[role="group"][aria-label="Filter by media type"]'),
-        ).toHaveCount(0);
+        await expect(page.locator('[role="group"][aria-label="Filter by media type"]')).toHaveCount(
+          0,
+        );
         await expect(page.locator('.queue-rank-num')).toHaveCount(0);
-        await expect(page.locator('.queue-item-row').first().locator('button[data-queue-action="finish"]')).toBeVisible();
-        await expect(page.locator('.queue-item-row').first().locator('button[data-queue-action="dismiss"]')).toBeVisible();
-        await expect(page.locator('.queue-item-row button', { hasText: 'Finish & Rank' })).toHaveCount(0);
+        await expect(
+          page.locator('.queue-item-row').first().locator('button[data-queue-action="finish"]'),
+        ).toBeVisible();
+        await expect(
+          page.locator('.queue-item-row').first().locator('button[data-queue-action="dismiss"]'),
+        ).toBeVisible();
+        await expect(
+          page.locator('.queue-item-row button', { hasText: 'Finish & Rank' }),
+        ).toHaveCount(0);
 
         const prioritizeLink = page.locator('.queue-prioritize-link');
         await expect(prioritizeLink).toBeVisible();
@@ -211,7 +220,7 @@ describeRocheA11y('Roche Web Accessibility — Routes, Modals & Favicons', (ctx)
           page.waitForResponse(
             (r) =>
               new URL(r.url()).pathname === '/api/v1/catalog/queues' &&
-              new URL(r.url()).searchParams.get('sort') === 'priority'
+              new URL(r.url()).searchParams.get('sort') === 'priority',
           ),
           sortSelect.selectOption('priority'),
         ]);
@@ -223,18 +232,18 @@ describeRocheA11y('Roche Web Accessibility — Routes, Modals & Favicons', (ctx)
           page.waitForResponse(
             (r) =>
               new URL(r.url()).pathname === '/api/v1/catalog/queues' &&
-              new URL(r.url()).searchParams.get('sort') === 'published_desc'
+              new URL(r.url()).searchParams.get('sort') === 'published_desc',
           ),
           sortSelect.selectOption('published_desc'),
         ]);
         expect(publishedResp.status()).toBe(200);
         await expect(page.locator('.queue-rank-num')).toHaveCount(0);
         await expect(page.locator('.queue-item-row').nth(0)).toContainText(
-          'The Elements of Typographic Style'
+          'The Elements of Typographic Style',
         );
         await expect(page.locator('.queue-item-row').nth(0)).toContainText('1992');
         await expect(page.locator('.queue-item-row').nth(1)).toContainText(
-          'Grid Systems in Graphic Design'
+          'Grid Systems in Graphic Design',
         );
         await expect(page.locator('.queue-item-row').nth(1)).toContainText('1981');
 
@@ -357,7 +366,7 @@ describeRocheA11y('Roche Web Accessibility — Routes, Modals & Favicons', (ctx)
       await expect(loadedBadge).toHaveClass(/is-loaded/);
       await expect(loadedBadge.locator('img')).toHaveAttribute(
         'src',
-        'https://editorial.example/apple-touch-icon.png'
+        'https://editorial.example/apple-touch-icon.png',
       );
       await expect(loadedBadge).toHaveText('');
       expect(cdpEditorialRequests).toEqual([

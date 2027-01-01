@@ -105,11 +105,13 @@
           rel={meta.opensExternally ? 'noopener noreferrer' : undefined}
           onclick={(e) => smartTube.handleYouTubeLinkClick(e, meta.tvCastTarget)}
         >
-          <MathTitle html={dearrowState.titleHtml} text={meta.plainTitle} />{#if meta.canCastTv}<TvCastMark
-            />{:else if meta.opensExternally}<span
-              class="ext-link-mark"
-              aria-hidden="true">↗</span
-            ><span class="sr-only"> (opens in new tab)</span>{/if}
+          <MathTitle html={dearrowState.titleHtml} text={meta.plainTitle} />{#if meta.canCastTv}
+            <TvCastMark />
+          {:else if meta.opensExternally}
+            <span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only">
+              (opens in new tab)
+            </span>
+          {/if}
         </a>
       </div>
       <div class="queue-item-meta">
@@ -137,7 +139,10 @@
           {/if}
         {/if}
         <span>{entryKindLabel(row.entry.kind)}</span>
-        {#if meta.queuedTime && (sort === 'priority' || (sort === 'published_desc' && meta.publishedLabel))}
+        {#if
+          meta.queuedTime &&
+          (sort === 'priority' || (sort === 'published_desc' && meta.publishedLabel))
+        }
           <span>{meta.queuedTime}</span>
         {/if}
         <FoundInCue links={foundInLinks} {returnTo} />

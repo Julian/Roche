@@ -69,9 +69,9 @@ describe('textSearch utilities', () => {
   });
 
   it('matches tokens across haystack parts with diacritic folding and scheme exclusion', () => {
-    expect(matchesSearchTokens(['CAFÉ WEEKLY', 'editorial.example'], tokenizeSearchQuery('CAFÉ'))).toBe(
-      true,
-    );
+    expect(
+      matchesSearchTokens(['CAFÉ WEEKLY', 'editorial.example'], tokenizeSearchQuery('CAFÉ')),
+    ).toBe(true);
     expect(
       matchesSearchTokens(
         [stripUrlScheme('https://editorial.example/rss.xml')],

@@ -45,9 +45,7 @@ function detachSubscriber(req: InFlightFeedsRequest): void {
  * - Per-caller `AbortSignal` isolation: aborting one caller rejects only that caller; the underlying
  *   HTTP request is aborted only when every attached caller has aborted.
  */
-export function fetchFeedsList(
-  options: FetchFeedsListOptions = {},
-): Promise<FeedsListResponse> {
+export function fetchFeedsList(options: FetchFeedsListOptions = {}): Promise<FeedsListResponse> {
   const { signal, force = false } = options;
 
   if (signal?.aborted) {

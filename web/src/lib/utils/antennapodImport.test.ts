@@ -55,18 +55,18 @@ describe('validateAntennaPodFileHeader', () => {
   });
 
   it('rejects files larger than 512 MiB', () => {
-    expect(
-      validateAntennaPodFileHeader(sqliteHeaderBytes(), MAX_ANTENNAPOD_DB_BYTES + 1),
-    ).toMatch(/512 MiB/i);
+    expect(validateAntennaPodFileHeader(sqliteHeaderBytes(), MAX_ANTENNAPOD_DB_BYTES + 1)).toMatch(
+      /512 MiB/i,
+    );
   });
 
   it('rejects files shorter than 16 bytes or truncated below MIN_SQLITE_DB_BYTES (100 bytes)', () => {
     expect(validateAntennaPodFileHeader(sqliteHeaderBytes().subarray(0, 15), 15)).toMatch(
       /too small/i,
     );
-    expect(
-      validateAntennaPodFileHeader(sqliteHeaderBytes(), MIN_SQLITE_DB_BYTES - 1),
-    ).toMatch(/too small|truncated/i);
+    expect(validateAntennaPodFileHeader(sqliteHeaderBytes(), MIN_SQLITE_DB_BYTES - 1)).toMatch(
+      /too small|truncated/i,
+    );
   });
 
   it('rejects ZIP archives (including empty ZIP magic PK\\x05\\x06) with an actionable export hint', () => {
@@ -191,7 +191,9 @@ describe('formatAntennaPodImportSummary', () => {
       'All 3 podcasts already up to date',
     );
     expect(
-      formatAntennaPodImportSummary(emptyReport({ dry_run: true, feeds_matched: 1, warning_count: 2 })),
+      formatAntennaPodImportSummary(
+        emptyReport({ dry_run: true, feeds_matched: 1, warning_count: 2 }),
+      ),
     ).toBe('Preview: All 1 podcast already up to date (2 warnings)');
     expect(formatAntennaPodImportSummary(emptyReport({ dry_run: true }))).toBe(
       'Preview: No podcasts or episodes found to import',
@@ -219,11 +221,12 @@ describe('endpoints.feeds.importAntennaPod', () => {
     });
 
     const report = emptyReport({ dry_run: true, feeds_created: 2, episodes_created: 10 });
-    const fetchMock = vi.fn<typeof fetch>(async () =>
-      new Response(JSON.stringify(report), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      }),
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(JSON.stringify(report), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
     );
     globalThis.fetch = fetchMock;
 
@@ -280,22 +283,27 @@ describe('endpoints.feeds.importAntennaPod', () => {
     const res = await endpoints.feeds.importAntennaPod(buf, { dryRun: false, background: true });
     expect(res).toEqual(okReport);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls[1]![0]).toBe('/api/v1/import/antennapod?dry_run=false&background=true');
+    expect(fetchMock.mock.calls[1]![0]).toBe(
+      '/api/v1/import/antennapod?dry_run=false&background=true',
+    );
     expect(fetchMock.mock.calls[1]![1]?.body).toBe(buf);
-    expect((fetchMock.mock.calls[1]![1]?.headers as Headers | undefined)?.get('X-Roche-Csrf')).toBe('fresh-csrf');
+    expect((fetchMock.mock.calls[1]![1]?.headers as Headers | undefined)?.get('X-Roche-Csrf')).toBe(
+      'fresh-csrf',
+    );
 
     // Now test 400 Problem Details
-    globalThis.fetch = vi.fn<typeof fetch>(async () =>
-      new Response(
-        JSON.stringify({
-          title: 'Bad Request',
-          detail: 'Missing required AntennaPod Feeds table.',
-        }),
-        {
-          status: 400,
-          headers: { 'Content-Type': 'application/problem+json' },
-        },
-      ),
+    globalThis.fetch = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({
+            title: 'Bad Request',
+            detail: 'Missing required AntennaPod Feeds table.',
+          }),
+          {
+            status: 400,
+            headers: { 'Content-Type': 'application/problem+json' },
+          },
+        ),
     );
     await expect(endpoints.feeds.importAntennaPod(buf, { dryRun: true })).rejects.toMatchObject({
       name: 'ApiError',

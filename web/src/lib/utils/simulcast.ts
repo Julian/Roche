@@ -70,7 +70,11 @@ export function linkedSourceFormatTag(source: {
   if (source.feed_type === 'youtube') return 'YouTube';
   if (source.feed_type === 'podcast' || source.entry_kind === 'podcast_episode') return 'Podcast';
   if (source.entry_kind === 'video' || source.content_type === 'video') return 'Video';
-  if (source.feed_type === 'arxiv' || source.entry_kind === 'paper' || source.content_type === 'paper') {
+  if (
+    source.feed_type === 'arxiv' ||
+    source.entry_kind === 'paper' ||
+    source.content_type === 'paper'
+  ) {
     return 'Paper';
   }
   if (source.content_type === 'audio') return 'Audio';
@@ -253,9 +257,7 @@ export function formatFeedMatchReason(
       return 'Matching title';
     case 'observed_cross_links':
       if (typeof observedCrossLinks === 'number' && observedCrossLinks > 0) {
-        return observedCrossLinks === 1
-          ? '1 cross-link'
-          : `${observedCrossLinks} cross-links`;
+        return observedCrossLinks === 1 ? '1 cross-link' : `${observedCrossLinks} cross-links`;
       }
       return 'Observed cross-links';
     case 'shared_domain_and_title':
@@ -360,8 +362,12 @@ export function formatFeedLinkPairAccessibleLabel(pair: {
   const titleB = pair.feed_b_title?.trim() || feedTypeLabel(pair.feed_b_type);
   const typeA = feedTypeLabel(pair.feed_a_type);
   const typeB = feedTypeLabel(pair.feed_b_type);
-  const labelA = titleA.toLowerCase().includes(typeA.toLowerCase()) ? titleA : `${titleA} (${typeA})`;
-  const labelB = titleB.toLowerCase().includes(typeB.toLowerCase()) ? titleB : `${titleB} (${typeB})`;
+  const labelA = titleA.toLowerCase().includes(typeA.toLowerCase())
+    ? titleA
+    : `${titleA} (${typeA})`;
+  const labelB = titleB.toLowerCase().includes(typeB.toLowerCase())
+    ? titleB
+    : `${titleB} (${typeB})`;
   return `${labelA} and ${labelB}`;
 }
 

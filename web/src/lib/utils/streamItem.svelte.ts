@@ -18,10 +18,7 @@ import {
   formatDuration,
   formatRemainingListeningTime,
 } from './format';
-import {
-  resolvePreferredItemThumbnail,
-  resolveSecondaryItemThumbnailFallback,
-} from './thumbnails';
+import { resolvePreferredItemThumbnail, resolveSecondaryItemThumbnailFallback } from './thumbnails';
 import {
   dismissItem,
   finishItem,
@@ -160,9 +157,7 @@ export function createStreamItemController(props: StreamItemControllerProps) {
         props.item.read_progress >= IN_PROGRESS_MIN_PROGRESS &&
         props.item.read_progress < READER_AUTO_READ_THRESHOLD,
     );
-    progressPct = $derived(
-      this.hasInProgress ? Math.round(props.item.read_progress * 100) : 0,
-    );
+    progressPct = $derived(this.hasInProgress ? Math.round(props.item.read_progress * 100) : 0);
     remainingText = $derived.by(() => {
       if (!this.hasInProgress || !props.item.duration) return null;
       const rem = computeRemainingSeconds(
@@ -190,9 +185,7 @@ export function createStreamItemController(props: StreamItemControllerProps) {
           : 'Add to Queue',
     );
     queueBtnAriaLabel = $derived(
-      this.inQueue
-        ? `Remove ${this.plainTitle} from Queue`
-        : `Add ${this.plainTitle} to Queue`,
+      this.inQueue ? `Remove ${this.plainTitle} from Queue` : `Add ${this.plainTitle} to Queue`,
     );
     dismissTitle = $derived(props.item.feed_id ? 'Dismiss from Inbox' : 'Dismiss from Queue');
     restoreTitle = $derived(props.item.feed_id ? 'Put back to Inbox' : 'Put back to Queue');
@@ -352,12 +345,14 @@ export function createStreamItemController(props: StreamItemControllerProps) {
       }
     };
 
-    buildMenuActions(opts: {
-      includeFinish?: boolean;
-      includeDetails?: boolean;
-      includeQueueToggle?: boolean;
-      suppressQueueActions?: boolean;
-    } = {}): RowMenuAction[] {
+    buildMenuActions(
+      opts: {
+        includeFinish?: boolean;
+        includeDetails?: boolean;
+        includeQueueToggle?: boolean;
+        suppressQueueActions?: boolean;
+      } = {},
+    ): RowMenuAction[] {
       const {
         includeFinish = true,
         includeDetails = true,
@@ -485,7 +480,7 @@ export function createStreamItemController(props: StreamItemControllerProps) {
         kind: item.entry_kind,
         itemId: item.id,
         title: this.#basePlainTitle,
-        channel: this.feedTitleText || (item.author?.trim() || null),
+        channel: this.feedTitleText || item.author?.trim() || null,
         readProgress: item.read_progress,
         duration: item.duration,
         preferServerResume: true,
@@ -500,7 +495,7 @@ export function createStreamItemController(props: StreamItemControllerProps) {
         videoId,
         itemId: item.id,
         title: this.#basePlainTitle,
-        channel: this.feedTitleText || (item.author?.trim() || null),
+        channel: this.feedTitleText || item.author?.trim() || null,
       });
     };
   }

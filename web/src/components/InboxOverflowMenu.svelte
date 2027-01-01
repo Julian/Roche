@@ -162,7 +162,10 @@
     line-height: 1.3;
     text-align: left;
     cursor: pointer;
-    transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+    transition:
+      background 120ms ease,
+      border-color 120ms ease,
+      color 120ms ease;
   }
 
   .inbox-overflow-item:hover:not(:disabled),

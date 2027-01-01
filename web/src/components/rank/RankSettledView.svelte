@@ -103,22 +103,31 @@
         </FallbackImg>
       </a>
       <div class="settled-focus-copy">
-        <div class="album-kicker">
-          Placement Settled · {formatEntryKindLabel(focusEntry.kind)}
-        </div>
+        <div class="album-kicker">Placement Settled · {formatEntryKindLabel(focusEntry.kind)}</div>
         <h3 class="settled-title">
           <MathTitle html={focusDearrow.titleHtml} text={focusDearrow.title} />
         </h3>
         {#if focusEntry.creators.length > 0 || focusEntry.release_year}
           <p class="settled-sub meta">
-            {focusEntry.creators.join(', ')}{#if focusEntry.creators.length > 0 && focusEntry.release_year} · {/if}{focusEntry.release_year ?? ''}
+            {focusEntry.creators.join(', ')}{#if
+              focusEntry.creators.length > 0 && focusEntry.release_year
+            }
+              ·
+            {/if}{focusEntry.release_year ?? ''}
           </p>
         {/if}
         <p class="lede mb-0">
-          {#if data.focus_is_compared && data.compared_rows < data.total_rows && data.focus_compared_rank !== null}
+          {#if
+            data.focus_is_compared &&
+            data.compared_rows < data.total_rows &&
+            data.focus_compared_rank !== null
+          }
             Settled at <strong>#{data.focus_compared_rank}</strong> of {data.compared_rows} ranked
             {#if data.focus_compared_tier}
-              · <strong class="tier-{data.focus_compared_tier}">Tier {data.focus_compared_tier}</strong>
+              ·
+              <strong class="tier-{data.focus_compared_tier}">
+                Tier {data.focus_compared_tier}
+              </strong>
             {/if}
             {data.round > 0
               ? ` after ${data.round} comparison ${data.round === 1 ? 'round' : 'rounds'}.`
@@ -183,7 +192,8 @@
     {#if data.want}
       <p class="lede mb-md">
         This work is not in your <strong>Queue</strong> yet. Add it to your queue from its
-        <a href={`/entries/${encodeURIComponent(focusParam)}`}>entry page</a> before prioritizing it.
+        <a href={`/entries/${encodeURIComponent(focusParam)}`}>entry page</a> before prioritizing
+        it.
       </p>
     {:else}
       <p class="lede mb-md">
@@ -199,9 +209,7 @@
     {#if data.want}
       <a class="btn btn-primary" href={queueReturnHref}>Back to Queue</a>
     {:else}
-      <a class="btn btn-primary" href={listReturnHref}>
-        View Ranked List
-      </a>
+      <a class="btn btn-primary" href={listReturnHref}>View Ranked List</a>
     {/if}
 
     {#if data.focus_row && data.total_rows >= 2 && data.round < MAX_FOCUSED_CUSTOM_ROUNDS}
@@ -214,9 +222,7 @@
     {/if}
 
     {#if data.total_rows >= 2}
-      <a class="btn" href={buildRankUrl(buildKeepComparingOverrides())}>
-        Keep Comparing
-      </a>
+      <a class="btn" href={buildRankUrl(buildKeepComparingOverrides())}>Keep Comparing</a>
     {/if}
 
     <a class="btn btn-ghost" href="/">Home</a>

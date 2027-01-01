@@ -128,9 +128,13 @@ describe('filterQueueRows', () => {
 
   it('filters by title, creators, display host, and full URL', () => {
     expect(filterQueueRows(rows, 'bringhurst', 'all').map((r) => r.entry.id)).toEqual(['1']);
-    expect(filterQueueRows(rows, 'practicaltypography.com', 'all').map((r) => r.entry.id)).toEqual(['2']);
+    expect(filterQueueRows(rows, 'practicaltypography.com', 'all').map((r) => r.entry.id)).toEqual([
+      '2',
+    ]);
     expect(filterQueueRows(rows, '1706.03762', 'all').map((r) => r.entry.id)).toEqual(['3']);
-    expect(filterQueueRows(rows, 'butterick typography', 'all').map((r) => r.entry.id)).toEqual(['2']);
+    expect(filterQueueRows(rows, 'butterick typography', 'all').map((r) => r.entry.id)).toEqual([
+      '2',
+    ]);
   });
 
   it('filters by kind and combines with search query', () => {
@@ -147,16 +151,16 @@ describe('filterQueueRows', () => {
       }),
     ];
     const titlePlain = { t1: 'Review of H2O in Nature' };
-    expect(filterQueueRows(taggedRows, 'h2o nature', 'all', titlePlain).map((r) => r.entry.id)).toEqual([
-      't1',
-    ]);
-    expect(filterQueueRows(taggedRows, 'café press', 'all', titlePlain).map((r) => r.entry.id)).toEqual([
-      't1',
-    ]);
+    expect(
+      filterQueueRows(taggedRows, 'h2o nature', 'all', titlePlain).map((r) => r.entry.id),
+    ).toEqual(['t1']);
+    expect(
+      filterQueueRows(taggedRows, 'café press', 'all', titlePlain).map((r) => r.entry.id),
+    ).toEqual(['t1']);
     // Accent-insensitive diacritic folding and URL scheme exclusion
-    expect(filterQueueRows(taggedRows, 'cafe press', 'all', titlePlain).map((r) => r.entry.id)).toEqual([
-      't1',
-    ]);
+    expect(
+      filterQueueRows(taggedRows, 'cafe press', 'all', titlePlain).map((r) => r.entry.id),
+    ).toEqual(['t1']);
     expect(filterQueueRows(rows, 'https', 'all')).toHaveLength(0);
     expect(filterQueueRows(rows, '###', 'all')).toHaveLength(0);
   });
@@ -312,12 +316,12 @@ describe('filterInProgressRows', () => {
     const resolveTitle = (_url: string | null | undefined, orig: string) =>
       orig === 'SHOCKING CLICKBAIT!!!' ? 'Rust Memory Model Benchmarks' : orig;
 
-    expect(filterQueueRows(ytRows, 'benchmarks', 'all', undefined, resolveTitle).map((r) => r.entry.id)).toEqual([
-      'yt-1',
-    ]);
-    expect(filterQueueRows(ytRows, 'clickbait', 'all', undefined, resolveTitle).map((r) => r.entry.id)).toEqual([
-      'yt-1',
-    ]);
+    expect(
+      filterQueueRows(ytRows, 'benchmarks', 'all', undefined, resolveTitle).map((r) => r.entry.id),
+    ).toEqual(['yt-1']);
+    expect(
+      filterQueueRows(ytRows, 'clickbait', 'all', undefined, resolveTitle).map((r) => r.entry.id),
+    ).toEqual(['yt-1']);
 
     const ytInProgress: InProgressRow[] = [
       {
@@ -342,16 +346,22 @@ describe('filterInProgressRows', () => {
       'item-1': 'CSS Layout Dispatch',
     };
     expect(
-      rowIds(filterInProgressRows(rows, 'jazz podcast', 'all', undefined, undefined, entryFeedTitles)),
+      rowIds(
+        filterInProgressRows(rows, 'jazz podcast', 'all', undefined, undefined, entryFeedTitles),
+      ),
     ).toEqual(['cat-1']);
     expect(
       rowIds(filterInProgressRows(rows, 'jazz blue', 'all', undefined, undefined, entryFeedTitles)),
     ).toEqual(['cat-1']);
     expect(
-      rowIds(filterInProgressRows(rows, 'dispatch grids', 'all', undefined, undefined, entryFeedTitles)),
+      rowIds(
+        filterInProgressRows(rows, 'dispatch grids', 'all', undefined, undefined, entryFeedTitles),
+      ),
     ).toEqual(['item-1']);
     expect(
-      rowIds(filterInProgressRows(rows, 'unknown show', 'all', undefined, undefined, entryFeedTitles)),
+      rowIds(
+        filterInProgressRows(rows, 'unknown show', 'all', undefined, undefined, entryFeedTitles),
+      ),
     ).toEqual([]);
   });
 });
@@ -417,9 +427,7 @@ describe('Queue URL kind normalization & legacy ?queue= mapping', () => {
       needsCanonicalSync: true,
     });
     // Explicit ?kind= takes precedence over legacy ?queue=
-    expect(
-      resolveQueueKindFromQuery(new URLSearchParams('kind=book&queue=want:videos')),
-    ).toEqual({
+    expect(resolveQueueKindFromQuery(new URLSearchParams('kind=book&queue=want:videos'))).toEqual({
       kind: 'book',
       needsCanonicalSync: true,
     });

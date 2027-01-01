@@ -1,8 +1,4 @@
-import type {
-  FoundInSource,
-  ItemLookupResponse,
-  ReaderFoundInLink,
-} from '../api/types';
+import type { FoundInSource, ItemLookupResponse, ReaderFoundInLink } from '../api/types';
 import { safeLocalReturnTo } from '../returnTo';
 import { isNonPublicHost, safeHttpHref } from './urlSecurity';
 import { extractYouTubeVideoId, isYouTubeVideoUrl } from './video';
@@ -20,7 +16,8 @@ const TRACKING_QUERY_PARAMS = new Set([
 ]);
 
 const ARXIV_HOSTS = new Set(['arxiv.org', 'www.arxiv.org', 'export.arxiv.org']);
-const ARXIV_PATH_RE = /^\/(?:abs|pdf|html)\/((?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?\/\d{7}))(?:v\d+)?(?:\.pdf)?\/?$/i;
+const ARXIV_PATH_RE =
+  /^\/(?:abs|pdf|html)\/((?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?\/\d{7}))(?:v\d+)?(?:\.pdf)?\/?$/i;
 
 export type ResolvedFoundInItem =
   | {
@@ -201,7 +198,10 @@ export function normalizeComparableUrl(rawUrl: string | null | undefined): strin
   }
   try {
     const parsed = new URL(safe);
-    const host = parsed.hostname.toLowerCase().replace(/^www\./, '').replace(/\.+$/, '');
+    const host = parsed.hostname
+      .toLowerCase()
+      .replace(/^www\./, '')
+      .replace(/\.+$/, '');
     if (ARXIV_HOSTS.has(parsed.hostname.toLowerCase().replace(/\.+$/, ''))) {
       const m = ARXIV_PATH_RE.exec(parsed.pathname);
       if (m?.[1]) {

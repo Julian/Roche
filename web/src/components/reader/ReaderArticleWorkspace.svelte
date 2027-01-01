@@ -48,13 +48,8 @@
 
 {#snippet fetchErrorActions()}
   {#if itemHref}
-    <a
-      class="btn btn-primary"
-      href={itemHref}
-      target="_blank"
-      rel="noopener noreferrer"
-    >
-      Open Original ↗<span class="sr-only"> (opens in new tab)</span>
+    <a class="btn btn-primary" href={itemHref} target="_blank" rel="noopener noreferrer">
+      Open Original ↗<span class="sr-only">(opens in new tab)</span>
     </a>
   {/if}
   {#if canFetchFullArticle}
@@ -72,13 +67,8 @@
 
 {#snippet paperFallbackActions()}
   {#if itemHref}
-    <a
-      class="btn btn-primary"
-      href={itemHref}
-      target="_blank"
-      rel="noopener noreferrer"
-    >
-      Open Paper ↗<span class="sr-only"> (opens in new tab)</span>
+    <a class="btn btn-primary" href={itemHref} target="_blank" rel="noopener noreferrer">
+      Open Paper ↗<span class="sr-only">(opens in new tab)</span>
     </a>
   {/if}
   {#if canFetchFullArticle}
@@ -116,11 +106,13 @@
       {fallbackThumbnailUrl}
       previewHref={itemHref}
       kicker="Research paper"
-      message={fetchErrorNotice
-        ? fetchErrorNotice.message
-        : hasSummary
-          ? `Official HTML is not available yet — showing abstract.${actionHint}`
-          : `Full paper text is not available locally.${actionHint}`}
+      message={
+        fetchErrorNotice
+          ? fetchErrorNotice.message
+          : hasSummary
+            ? `Official HTML is not available yet — showing abstract.${actionHint}`
+            : `Full paper text is not available locally.${actionHint}`
+      }
       summaryHtml={hasSummary ? summaryHtml : null}
       bind:summaryEl={fallbackSummaryEl}
       actions={itemHref || canFetchFullArticle ? paperFallbackActions : undefined}
@@ -163,9 +155,7 @@
         message="No extracted text available. Open the original link above to read."
       >
         {#snippet noPreviewFallback()}
-          <p class="empty">
-            No extracted text available. Open the original link above to read.
-          </p>
+          <p class="empty">No extracted text available. Open the original link above to read.</p>
         {/snippet}
       </ReaderFallbackCard>
     {:else}
@@ -201,38 +191,38 @@
     display: block;
   }
 
-  :global(.reader-layout[data-pdf-mode="extracted"]) .reader-pdf-box {
+  :global(.reader-layout[data-pdf-mode='extracted']) .reader-pdf-box {
     display: none;
   }
 
-  :global(.reader-layout[data-pdf-mode="pdf"]) .reader-prose,
-  :global(.reader-layout[data-pdf-mode="pdf"] .reader-paper-fallback) {
+  :global(.reader-layout[data-pdf-mode='pdf']) .reader-prose,
+  :global(.reader-layout[data-pdf-mode='pdf'] .reader-paper-fallback) {
     display: none;
   }
 
-  :global(.reader-layout[data-pdf-mode="split"]) .reader-pdf-workspace {
+  :global(.reader-layout[data-pdf-mode='split']) .reader-pdf-workspace {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 1.5rem;
     align-items: start;
   }
 
-  :global(.reader-layout[data-pdf-mode="split"]) .reader-pdf-box {
+  :global(.reader-layout[data-pdf-mode='split']) .reader-pdf-box {
     position: sticky;
     top: 1rem;
     margin: 0;
   }
 
-  :global(.reader-layout[data-pdf-mode="split"]) .reader-pdf-frame {
+  :global(.reader-layout[data-pdf-mode='split']) .reader-pdf-frame {
     height: calc(100dvh - 5.5rem);
     min-height: 32rem;
   }
 
   @media (max-width: 1120px) {
-    :global(.reader-layout[data-pdf-mode="split"]) .reader-pdf-workspace {
+    :global(.reader-layout[data-pdf-mode='split']) .reader-pdf-workspace {
       grid-template-columns: 1fr;
     }
-    :global(.reader-layout[data-pdf-mode="split"]) .reader-pdf-box {
+    :global(.reader-layout[data-pdf-mode='split']) .reader-pdf-box {
       position: static;
       margin-bottom: 1.5rem;
     }

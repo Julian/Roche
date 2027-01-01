@@ -67,9 +67,9 @@ describe('opmlImport helpers', () => {
     const win1252Suffix = Array.from(
       encodeLatin1(' Weekly" xmlUrl="https://example.org/win1252.xml" /></body></opml>'),
     );
-    expect(opmlHasOutlineFeedUrls(encodeSingleByte([...win1252Prefix, 0x97, ...win1252Suffix]))).toBe(
-      true,
-    );
+    expect(
+      opmlHasOutlineFeedUrls(encodeSingleByte([...win1252Prefix, 0x97, ...win1252Suffix])),
+    ).toBe(true);
   });
 
   it('handles case-insensitivity, quotes, namespace prefixes, CDATA, data-xmlUrl, and linear-time unclosed quotes', () => {

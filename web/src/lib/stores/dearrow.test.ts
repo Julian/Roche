@@ -141,9 +141,9 @@ describe('dearrow store', () => {
         'YOU WILL NOT BELIEVE THIS SONG!!!',
       ),
     ).toBe('Rick Astley — Never Gonna Give You Up');
-    expect(
-      dearrow.peekTitle('https://youtu.be/aaaaaaaaaaa', 'UNCACHED TITLE!!!'),
-    ).toBe('UNCACHED TITLE!!!');
+    expect(dearrow.peekTitle('https://youtu.be/aaaaaaaaaaa', 'UNCACHED TITLE!!!')).toBe(
+      'UNCACHED TITLE!!!',
+    );
     await vi.advanceTimersByTimeAsync(50);
     expect(spy).toHaveBeenCalledTimes(1);
 
@@ -271,7 +271,8 @@ describe('dearrow store', () => {
     expect(spy).toHaveBeenCalledTimes(1);
 
     expect(
-      dearrow.resolve({ url: 'https://youtu.be/9bZkp7q19f0', originalTitle: 'SHOCKING VIDEO 2!!!' }).title,
+      dearrow.resolve({ url: 'https://youtu.be/9bZkp7q19f0', originalTitle: 'SHOCKING VIDEO 2!!!' })
+        .title,
     ).toBe('Shocking Video 2');
 
     // Advance past 2-minute retry cooldown -> retry timer ticks -> next resolve re-fetches!
@@ -281,7 +282,8 @@ describe('dearrow store', () => {
 
     expect(spy).toHaveBeenCalledTimes(2);
     expect(
-      dearrow.resolve({ url: 'https://youtu.be/9bZkp7q19f0', originalTitle: 'SHOCKING VIDEO 2!!!' }).title,
+      dearrow.resolve({ url: 'https://youtu.be/9bZkp7q19f0', originalTitle: 'SHOCKING VIDEO 2!!!' })
+        .title,
     ).toBe('Recovered After Failed IDs');
   });
 
@@ -319,9 +321,7 @@ describe('dearrow store', () => {
     // Logout clears cached entries while preserving the user's enabled toggle preference.
     dearrow.setAuthenticated(false);
     expect(dearrow.enabled).toBe(true);
-    expect(
-      dearrow.peekTitle('https://youtu.be/dQw4w9WgXcQ', 'RAW TITLE!!!'),
-    ).toBe('RAW TITLE!!!');
+    expect(dearrow.peekTitle('https://youtu.be/dQw4w9WgXcQ', 'RAW TITLE!!!')).toBe('RAW TITLE!!!');
   });
 
   it('aborts all overlapping flushes and prevents stale finally from clearing new-epoch inFlightIds', async () => {
@@ -406,7 +406,8 @@ describe('dearrow store', () => {
     await vi.advanceTimersByTimeAsync(30);
     expect(spy).toHaveBeenCalledTimes(2);
     expect(
-      dearrow.resolve({ url: 'https://youtu.be/dQw4w9WgXcQ', originalTitle: 'SHOCKING VIDEO!!!' }).title,
+      dearrow.resolve({ url: 'https://youtu.be/dQw4w9WgXcQ', originalTitle: 'SHOCKING VIDEO!!!' })
+        .title,
     ).toBe('Recovered After Toggle');
   });
 

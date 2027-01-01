@@ -19,9 +19,9 @@ describe('keyboard shortcut guards', () => {
     expect(shouldIgnoreGlobalShortcut({ ...baseEvent, metaKey: true }, false)).toBe(true);
     expect(shouldIgnoreGlobalShortcut({ ...baseEvent, ctrlKey: true }, false)).toBe(true);
     expect(shouldIgnoreGlobalShortcut({ ...baseEvent, altKey: true }, false)).toBe(true);
-    expect(
-      shouldIgnoreGlobalShortcut({ ...baseEvent, target: fakeTarget(['input']) }, false),
-    ).toBe(true);
+    expect(shouldIgnoreGlobalShortcut({ ...baseEvent, target: fakeTarget(['input']) }, false)).toBe(
+      true,
+    );
     expect(
       shouldIgnoreGlobalShortcut(
         { ...baseEvent, target: fakeTarget(['[contenteditable]:not([contenteditable="false"])']) },
@@ -44,11 +44,9 @@ describe('keyboard shortcut guards', () => {
       expect(shouldIgnoreGlobalShortcut(baseEvent, false)).toBe(true);
       expect(shouldIgnoreGlobalShortcut(baseEvent, false, { allowInsideDialog: true })).toBe(false);
       expect(
-        shouldIgnoreGlobalShortcut(
-          { ...baseEvent, target: fakeTarget(['input']) },
-          false,
-          { allowInsideDialog: true },
-        ),
+        shouldIgnoreGlobalShortcut({ ...baseEvent, target: fakeTarget(['input']) }, false, {
+          allowInsideDialog: true,
+        }),
       ).toBe(true);
     } finally {
       (globalThis as unknown as { document: Document | undefined }).document = origDocument;

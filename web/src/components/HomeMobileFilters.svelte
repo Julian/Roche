@@ -2,11 +2,7 @@
   import type { Feed, Tag } from '../lib/api/types';
   import { router } from '../lib/router.svelte';
   import { feedLabel } from '../lib/utils/format';
-  import {
-    FORMAT_OPTIONS,
-    STATUS_TABS,
-    type HomeHrefOverrides,
-  } from './HomeSidebar.svelte';
+  import { FORMAT_OPTIONS, STATUS_TABS, type HomeHrefOverrides } from './HomeSidebar.svelte';
 
   interface Props {
     statusParam: string;
@@ -40,9 +36,7 @@
     (kindParam ? 1 : 0) + (feedParam ? 1 : 0) + (tagParam ? 1 : 0),
   );
   let selectableFeeds = $derived(
-    activeFeed && !activeFeed.is_active
-      ? [activeFeed, ...sortedActiveFeeds]
-      : sortedActiveFeeds,
+    activeFeed && !activeFeed.is_active ? [activeFeed, ...sortedActiveFeeds] : sortedActiveFeeds,
   );
 </script>
 
@@ -70,9 +64,7 @@
     data-default-open="1"
     open={activeMobileFilterCount > 0 || undefined}
   >
-    <summary>
-      Filters{#if activeMobileFilterCount > 0} ({activeMobileFilterCount}){/if}
-    </summary>
+    <summary>Filters{#if activeMobileFilterCount > 0}({activeMobileFilterCount}){/if}</summary>
     <div class="mobile-filter-grid">
       <div>
         <label for="mobile-kind-select" class="sr-only">Select format</label>
@@ -107,7 +99,11 @@
             <option value="">All active feeds</option>
             {#each selectableFeeds as feed (feed.id)}
               <option value={feed.id} selected={feed.id === feedParam}>
-                {feedLabel(feed, feedTitlePlain[feed.id])}{!feed.is_active ? ' · paused' : ''}{!feed.show_in_inbox ? ' · hidden' : ''}{feed.unread_count > 0 ? ` (${feed.unread_count})` : ''}
+                {feedLabel(feed, feedTitlePlain[feed.id])}{!feed.is_active
+                  ? ' · paused'
+                  : ''}{!feed.show_in_inbox ? ' · hidden' : ''}{feed.unread_count > 0
+                  ? ` (${feed.unread_count})`
+                  : ''}
               </option>
             {/each}
           </select>

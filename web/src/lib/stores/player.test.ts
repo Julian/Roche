@@ -383,9 +383,7 @@ describe('AudioPlayerStore chapter seek via playOrToggle(startTimeSeconds)', () 
   });
 
   it('applies skip_intro_secs on fresh metadata load and never re-triggers after manual seek to 0', () => {
-    feedPrefs.syncFromFeeds([
-      makePodcastFeed('feed-intro', { skip_intro_secs: 45 }),
-    ]);
+    feedPrefs.syncFromFeeds([makePodcastFeed('feed-intro', { skip_intro_secs: 45 })]);
 
     const audio = createMockAudio(1800, 0);
     player.bindAudioElement(audio as unknown as HTMLAudioElement);
@@ -426,9 +424,7 @@ describe('AudioPlayerStore chapter seek via playOrToggle(startTimeSeconds)', () 
   });
 
   it('enforces skip_ending_secs to auto-finish & advance queue, and bypasses when manually scrubbing into outro', async () => {
-    feedPrefs.syncFromFeeds([
-      makePodcastFeed('feed-outro', { skip_ending_secs: 30 }),
-    ]);
+    feedPrefs.syncFromFeeds([makePodcastFeed('feed-outro', { skip_ending_secs: 30 })]);
 
     const ep1 = { ...makeQueuedEpisode('ep-o1', 'Outro Episode 1', 1000), feed_id: 'feed-outro' };
     const ep2 = { ...makeQueuedEpisode('ep-o2', 'Next Up Episode', 1200), feed_id: 'feed-outro' };
@@ -536,9 +532,11 @@ describe('AudioPlayerStore chapter seek via playOrToggle(startTimeSeconds)', () 
     const mockMediaSession = {
       metadata: null as { title?: string; artist?: string; artwork?: MediaImage[] } | null,
       playbackState: 'none' as MediaSessionPlaybackState,
-      setActionHandler: vi.fn((action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
-        handlers.set(action, handler);
-      }),
+      setActionHandler: vi.fn(
+        (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+          handlers.set(action, handler);
+        },
+      ),
       setPositionState,
     };
     class MockMediaMetadata {
@@ -621,9 +619,11 @@ describe('AudioPlayerStore chapter seek via playOrToggle(startTimeSeconds)', () 
     const mockMediaSession = {
       metadata: null as { title?: string; artist?: string; artwork?: MediaImage[] } | null,
       playbackState: 'none' as MediaSessionPlaybackState,
-      setActionHandler: vi.fn((action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
-        handlers.set(action, handler);
-      }),
+      setActionHandler: vi.fn(
+        (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+          handlers.set(action, handler);
+        },
+      ),
       setPositionState,
     };
     vi.stubGlobal('navigator', { mediaSession: mockMediaSession });
@@ -855,9 +855,7 @@ describe('AudioPlayerStore chapter seek via playOrToggle(startTimeSeconds)', () 
     vi.spyOn(api, 'get').mockResolvedValueOnce(queueRes([existing]));
     await audioQueue.load();
 
-    const postSpy = vi
-      .spyOn(api, 'post')
-      .mockResolvedValue(queueRes([fresh, existing]));
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue(queueRes([fresh, existing]));
     const audio = createMockAudio(1200, 1);
     player.bindAudioElement(audio as unknown as HTMLAudioElement);
 
@@ -910,7 +908,9 @@ describe('AudioPlayerStore chapter seek via playOrToggle(startTimeSeconds)', () 
     );
     expect(skipToast).toBeDefined();
 
-    vi.spyOn(api, 'post').mockResolvedValueOnce(makeQueuedEpisode('ep-solo-outro', 'Solo Outro Episode', 1000));
+    vi.spyOn(api, 'post').mockResolvedValueOnce(
+      makeQueuedEpisode('ep-solo-outro', 'Solo Outro Episode', 1000),
+    );
     await toast.triggerUndo(skipToast!.id);
 
     // User resumes playing inside the outro (973s -> 975s) -> must NOT immediately re-finish!

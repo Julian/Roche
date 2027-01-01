@@ -12,14 +12,7 @@ function div(id: string): RowMenuAction {
 describe('normalizeRowMenuActions', () => {
   it('strips leading, trailing, and consecutive dividers while keeping inner separators', () => {
     expect(
-      normalizeRowMenuActions([
-        div('d0'),
-        btn('a'),
-        div('d1'),
-        div('d2'),
-        btn('b'),
-        div('d3'),
-      ]),
+      normalizeRowMenuActions([div('d0'), btn('a'), div('d1'), div('d2'), btn('b'), div('d3')]),
     ).toEqual([
       expect.objectContaining({ id: 'a' }),
       expect.objectContaining({ id: 'd1', kind: 'divider' }),

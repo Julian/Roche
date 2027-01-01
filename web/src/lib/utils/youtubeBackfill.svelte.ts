@@ -1,11 +1,7 @@
 import { apiErrorMessage } from '../api/client';
 import type { FeedBackfillResponse } from '../api/types';
 import { toast } from '../stores/toast.svelte';
-import {
-  backfillYouTubeFeed,
-  formatBackfillToast,
-  type FeedBackfillCursor,
-} from './video';
+import { backfillYouTubeFeed, formatBackfillToast, type FeedBackfillCursor } from './video';
 
 export interface FeedBackfillFingerprint {
   url?: string | null;
@@ -38,18 +34,11 @@ export class YouTubeBackfillController {
   #nextRunToken = 0;
   #activeRuns = new Map<string, number>();
 
-  cursorFor(
-    feedId: string,
-    fingerprint?: FeedBackfillFingerprint,
-  ): FeedBackfillCursor | null {
+  cursorFor(feedId: string, fingerprint?: FeedBackfillFingerprint): FeedBackfillCursor | null {
     const cursor = this.cursors[feedId] ?? null;
     if (!cursor) return null;
     if (fingerprint) {
-      if (
-        fingerprint.url != null &&
-        cursor.feedUrl != null &&
-        cursor.feedUrl !== fingerprint.url
-      ) {
+      if (fingerprint.url != null && cursor.feedUrl != null && cursor.feedUrl !== fingerprint.url) {
         return null;
       }
       if (

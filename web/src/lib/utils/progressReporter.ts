@@ -81,7 +81,10 @@ export class ProgressReporter {
     if (now - this.#lastPostTs < this.#minIntervalMs) {
       return false;
     }
-    if (this.#minPeriodicDelta > 0 && Math.abs(frac - this.#lastPostedProgress) < this.#minPeriodicDelta) {
+    if (
+      this.#minPeriodicDelta > 0 &&
+      Math.abs(frac - this.#lastPostedProgress) < this.#minPeriodicDelta
+    ) {
       return false;
     }
     this.#lastPostTs = now;

@@ -90,7 +90,8 @@
         titleHtml: data.title_html,
         originalThumbnailUrl: basePreviewThumbnailUrl,
         heroChannelName: item.author?.trim() || item.domain || null,
-        castChannelName: item.linked_feed_title?.trim() || item.author?.trim() || item.domain || null,
+        castChannelName:
+          item.linked_feed_title?.trim() || item.author?.trim() || item.domain || null,
         itemId: linkedEntryId,
         readProgress: linkedReadProgress,
         durationSeconds: linkedDurationSeconds,
@@ -103,14 +104,16 @@
   let showVideoHero = $derived(
     Boolean(data && item && (data.view.fallback_reason === 'video' || videoHero.isYouTubeVideo)),
   );
-  let fallbackPreviewThumbUrl = $derived(!hasProse && !showVideoHero ? videoHero.thumbnailUrl : null);
+  let fallbackPreviewThumbUrl = $derived(
+    !hasProse && !showVideoHero ? videoHero.thumbnailUrl : null,
+  );
   let fallbackPreviewFallbackThumbUrl = $derived(
     !hasProse && !showVideoHero ? (videoHero.dearrowState?.fallbackThumbnailUrl ?? null) : null,
   );
   let hasFallbackPreviewCandidate = $derived(
     Boolean(
       safeUsableArtworkUrl(fallbackPreviewThumbUrl) ||
-        safeUsableArtworkUrl(fallbackPreviewFallbackThumbUrl),
+      safeUsableArtworkUrl(fallbackPreviewFallbackThumbUrl),
     ),
   );
   $effect(() => {
@@ -259,20 +262,17 @@
   async function loadBoardReader(): Promise<void> {
     autoFinish.resetForReload();
     reader.clearShortDwell();
-    await readerFetch.run(
-      (signal) => endpoints.boards.readerView(boardId, externalId, signal),
-      {
-        onSuccess: async (payload, signal) => {
-          data = payload;
-          videoHero.resetForNavigation();
-          router.setTitle(payload.title_plain);
-          await tick();
-          if (signal.aborted || readerFetch.destroyed) return;
-          reader.recomputeReadPct();
-          reader.scheduleShortDwell();
-        },
+    await readerFetch.run((signal) => endpoints.boards.readerView(boardId, externalId, signal), {
+      onSuccess: async (payload, signal) => {
+        data = payload;
+        videoHero.resetForNavigation();
+        router.setTitle(payload.title_plain);
+        await tick();
+        if (signal.aborted || readerFetch.destroyed) return;
+        reader.recomputeReadPct();
+        reader.scheduleShortDwell();
       },
-    );
+    });
   }
 
   $effect(() => {
@@ -603,7 +603,19 @@
             rel="noopener noreferrer"
             onclick={videoHero.isYouTubeVideo ? videoHero.handleVideoLinkClick : undefined}
           >
-            <MathTitle html={videoHero.displayTitleHtml} text={videoHero.displayTitlePlain} />{#if videoHero.isYouTubeVideo && videoHero.canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {videoHero.activeTvDeviceName?.trim() || 'TV'})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>{/if}
+            <MathTitle html={videoHero.displayTitleHtml} text={videoHero.displayTitlePlain} />{#if
+              videoHero.isYouTubeVideo && videoHero.canCastYouTube
+            }
+              <span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span
+                class="sr-only"
+              >
+                (casts to {videoHero.activeTvDeviceName?.trim() || 'TV'})
+              </span>
+            {:else}
+              <span class="title-ext-mark" aria-hidden="true">↗</span><span class="sr-only">
+                (opens in new tab)
+              </span>
+            {/if}
           </a>
         {:else}
           <MathTitle html={videoHero.displayTitleHtml} text={videoHero.displayTitlePlain} />
@@ -652,20 +664,12 @@
           <span>{boardTitle}</span>
           <span class="board-reader-source">
             <span aria-hidden="true">·</span>
-            <FeedFavicon
-              title={item.domain}
-              candidates={data.favicon_candidates}
-              size="sm"
-            />
+            <FeedFavicon title={item.domain} candidates={data.favicon_candidates} size="sm" />
             <span>{item.domain}</span>
           </span>
         {:else if hasFaviconSource}
           <span class="board-reader-source">
-            <FeedFavicon
-              title={boardTitle}
-              candidates={data.favicon_candidates}
-              size="sm"
-            />
+            <FeedFavicon title={boardTitle} candidates={data.favicon_candidates} size="sm" />
             <span>{boardTitle}</span>
           </span>
         {:else}
@@ -697,12 +701,7 @@
       {#if data.fallback_summary_html || (discHref && discHref !== itemHref)}
         {#snippet videoNotesActions()}
           {#if discHref && discHref !== itemHref}
-            <a
-              class="btn btn-ghost"
-              href={discHref}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
+            <a class="btn btn-ghost" href={discHref} target="_blank" rel="noopener noreferrer">
               Open Hacker News Discussion ({formatCommentsLabel(item.comment_count)}) ↗
             </a>
           {/if}
@@ -719,22 +718,12 @@
     {:else}
       {#snippet externalFallbackActions()}
         {#if itemHref}
-          <a
-            class="btn btn-primary"
-            href={itemHref}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
+          <a class="btn btn-primary" href={itemHref} target="_blank" rel="noopener noreferrer">
             {fallbackCopy.primaryLabel} ↗
           </a>
         {/if}
         {#if discHref && discHref !== itemHref}
-          <a
-            class="btn btn-ghost"
-            href={discHref}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
+          <a class="btn btn-ghost" href={discHref} target="_blank" rel="noopener noreferrer">
             Open Hacker News Discussion ({formatCommentsLabel(item.comment_count)}) ↗
           </a>
         {/if}
@@ -759,9 +748,13 @@
         message={fallbackCopy.message}
         summaryHtml={data.fallback_summary_html}
         bind:summaryEl={fallbackSummaryEl}
-        actions={itemHref || (discHref && discHref !== itemHref) || data.view.fallback_reason === 'fetch_failed'
-          ? externalFallbackActions
-          : undefined}
+        actions={
+          itemHref ||
+          (discHref && discHref !== itemHref) ||
+          data.view.fallback_reason === 'fetch_failed'
+            ? externalFallbackActions
+            : undefined
+        }
       />
     {/if}
   {/if}

@@ -274,7 +274,8 @@
       <div class="ps-trim-head">
         <h4 class="ps-subheading">Intro &amp; Outro Trim</h4>
         <span class="ps-trim-readout">
-          Intro {formatTrimClock(player.activeSkipIntroSecs)} · Outro {formatTrimClock(player.activeSkipEndingSecs)}
+          Intro {formatTrimClock(player.activeSkipIntroSecs)} · Outro
+          {formatTrimClock(player.activeSkipEndingSecs)}
         </span>
       </div>
 
@@ -338,7 +339,8 @@
         </select>
       </div>
       <p class="ps-trim-hint">
-        Synced per podcast. Boost amplification applies on mobile devices; reduction also lowers volume here.
+        Synced per podcast. Boost amplification applies on mobile devices; reduction also lowers
+        volume here.
       </p>
     </div>
   {/if}

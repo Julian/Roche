@@ -1,4 +1,8 @@
-import { chromecast, type CastRemoteMedia, type ChromecastHooks } from '../../cast/chromecast.svelte';
+import {
+  chromecast,
+  type CastRemoteMedia,
+  type ChromecastHooks,
+} from '../../cast/chromecast.svelte';
 import { safeHttpHref } from '../../utils/urlSecurity';
 import { audioQueue } from '../audioQueue.svelte';
 import { toast } from '../toast.svelte';
@@ -102,9 +106,7 @@ export class PlayerCastHandoff {
         const requestedForTrack = this.#connectRequestedForTrack;
         this.#connectRequestedForTrack = false;
         const track = this.#host.getTrack();
-        const hasActiveExisting = Boolean(
-          existingMedia && existingMedia.playerState !== 'IDLE',
-        );
+        const hasActiveExisting = Boolean(existingMedia && existingMedia.playerState !== 'IDLE');
 
         if (hasActiveExisting && existingMedia) {
           if (track && this.matchesTrack(existingMedia, track)) {
@@ -224,7 +226,11 @@ export class PlayerCastHandoff {
   }
 
   syncPlaybackRate(rate: number): void {
-    if (this.#cast.isConnected && this.#ownsActiveCastSession && !this.isExternalMediaBlockingTrack) {
+    if (
+      this.#cast.isConnected &&
+      this.#ownsActiveCastSession &&
+      !this.isExternalMediaBlockingTrack
+    ) {
       this.#cast.setPlaybackRate(clampCastPlaybackRate(rate));
     }
   }
@@ -339,8 +345,7 @@ export class PlayerCastHandoff {
     // If Cast was playing external media unrelated to our local track, do not overwrite local
     // track position or flush external playback time against our local episode.
     if (this.#cast.remoteMedia?.isExternal) return;
-    const resumeTime =
-      Number.isFinite(lastTime) && lastTime > 0 ? lastTime : track.currentTime;
+    const resumeTime = Number.isFinite(lastTime) && lastTime > 0 ? lastTime : track.currentTime;
     const knownDuration = track.duration > 0 ? track.duration : this.#cast.duration;
     track.currentTime = resumeTime;
     if (knownDuration > 0) {

@@ -16,11 +16,7 @@
   } from '../lib/utils/rankModel';
   import { createRankSessionController } from '../lib/utils/rankSessionController.svelte';
   import { safeUsableArtworkUrl } from '../lib/utils/urlSecurity';
-  import {
-    aspectForEntryKind,
-    isPortraitFocalKind,
-    parseEntryKind,
-  } from '../lib/utils/viewMode';
+  import { aspectForEntryKind, isPortraitFocalKind, parseEntryKind } from '../lib/utils/viewMode';
   import CreatorLinks from '../components/CreatorLinks.svelte';
   import FallbackImg from '../components/FallbackImg.svelte';
   import Icons from '../components/Icons.svelte';
@@ -86,7 +82,10 @@
 
 {#if ctrl.errorMsg}
   <div class="rank-studio">
-    <section class="rank-error-card" aria-label={isQueueRoute ? 'Prioritization error' : 'Ranking error'}>
+    <section
+      class="rank-error-card"
+      aria-label={isQueueRoute ? 'Prioritization error' : 'Ranking error'}
+    >
       <h2 class="rank-studio-title mb-sm">{isQueueRoute ? 'Prioritize' : 'Rank'}</h2>
       <div class="notice notice-error" role="alert">{ctrl.errorMsg}</div>
       <div class="flex-row mt-md">
@@ -103,9 +102,7 @@
   {@const collectionTitle = data.collection.title}
   {@const activeKind = data.kind_filter ?? parseEntryKind(ctrl.kindParam)}
   {@const activeKindTitle = activeKind ? entryKindListTitle(activeKind) : null}
-  {@const queueReturnHref = activeKind
-    ? `/queue?kind=${encodeURIComponent(activeKind)}`
-    : '/queue'}
+  {@const queueReturnHref = activeKind ? `/queue?kind=${encodeURIComponent(activeKind)}` : '/queue'}
   {@const listReturnHref = activeKind
     ? `/lists/${encodeURIComponent(listSlug)}?kind=${encodeURIComponent(activeKind)}`
     : `/lists/${encodeURIComponent(listSlug)}`}
@@ -162,7 +159,9 @@
 
         <div class="rank-studio-meta">
           <span>
-            {data.total_rows} works · {data.comparison_count} comparison{data.comparison_count === 1 ? '' : 's'}
+            {data.total_rows} works · {data.comparison_count} comparison{data.comparison_count === 1
+              ? ''
+              : 's'}
           </span>
           {#if provisional}
             <span aria-hidden="true">·</span>
@@ -185,17 +184,13 @@
               skip: undefined,
               k: ctrl.effectivePreferredK !== MAX_K_DEFAULT ? ctrl.effectivePreferredK : undefined,
               undo_comp: ctrl.undoCompParam || undefined,
-              undo_excluded:
-                ctrl.undoExcludedParam !== null ? ctrl.undoExcludedParam : undefined,
+              undo_excluded: ctrl.undoExcludedParam !== null ? ctrl.undoExcludedParam : undefined,
             })}
           >
             Stop Placing
           </a>
         {:else if !data.settled}
-          <a
-            class="btn btn-small btn-ghost"
-            href={data.want ? queueReturnHref : listReturnHref}
-          >
+          <a class="btn btn-small btn-ghost" href={data.want ? queueReturnHref : listReturnHref}>
             Done
           </a>
         {/if}
@@ -252,8 +247,8 @@
             {#if isHeroDuel}
               Use Make #1, Swap (<kbd>w</kbd>), or drag cards to reorder or tie.
             {:else}
-              Drag cards or use <kbd>j</kbd>/<kbd>k</kbd>, <kbd>J</kbd>/<kbd>K</kbd>, <kbd>=</kbd> to tie,
-              <kbd>x</kbd> to exclude, and <kbd>Enter</kbd> to submit.
+              Drag cards or use <kbd>j</kbd>/<kbd>k</kbd>, <kbd>J</kbd>/<kbd>K</kbd>,
+              <kbd>=</kbd> to tie, <kbd>x</kbd> to exclude, and <kbd>Enter</kbd> to submit.
             {/if}
           </p>
         </div>
@@ -272,7 +267,11 @@
               {#each bucket as cardId (cardId)}
                 {@const entry = ctrl.entriesById.get(cardId)}
                 {#if entry}
-                  {@const cardDearrow = dearrow.resolveEntry(entry, data.title_plain, data.title_html)}
+                  {@const cardDearrow = dearrow.resolveEntry(
+                    entry,
+                    data.title_plain,
+                    data.title_html,
+                  )}
                   {@const plainTitle = cardDearrow.title}
                   {@const coverUrl = resolveCardCoverUrl(entry)}
                   {@const coverAspect = aspectForEntryKind(entry.kind)}
@@ -284,7 +283,8 @@
                   {@const tiedWithAbove = isTiedWithAbove(ctrl.board.buckets, cardId)}
                   {@const upEnabled = canMoveUp(ctrl.board.buckets, cardId)}
                   {@const downEnabled = canMoveDown(ctrl.board.buckets, cardId)}
-                  {@const excludeDisabled = cardId === ctrl.board.focusId || ctrl.activeCount <= MIN_K}
+                  {@const excludeDisabled =
+                    cardId === ctrl.board.focusId || ctrl.activeCount <= MIN_K}
                   {@const openUrl = safeHttpHref(data.open_urls[cardId])}
                   {@const openTvLink = smartTube.resolveLink({
                     url: openUrl,
@@ -312,7 +312,11 @@
                       <Icons name="grip" class="rank-grip-icon" />
                     </span>
 
-                    <span class="rank-pos" class:is-leader={bIdx === 0 && !tied} class:is-tied={tied}>
+                    <span
+                      class="rank-pos"
+                      class:is-leader={bIdx === 0 && !tied}
+                      class:is-tied={tied}
+                    >
                       {tied ? `=${rankNum}` : `#${rankNum}`}
                     </span>
 
@@ -365,20 +369,25 @@
                             />
                           {/if}
                           {#if entry.release_year}
-                            {#if entry.creators.length > 0} · {/if}{entry.release_year}
+                            {#if entry.creators.length > 0}·{/if}{entry.release_year}
                           {/if}
                           {#if openUrl}
-                            · <a
+                            ·
+                            <a
                               class="meta-details-link"
                               href={openUrl}
                               target={openTvLink.canCast ? undefined : '_blank'}
                               rel="noopener noreferrer"
                               onclick={openTvLink.onclick}
                             >
-                              {#if openTvLink.canCast}Cast to {openTvLink.deviceName?.trim() || 'TV'}<TvCastMark
+                              {#if openTvLink.canCast}
+                                Cast to {openTvLink.deviceName?.trim() || 'TV'}<TvCastMark
                                   deviceName={openTvLink.deviceName}
                                   decorative
-                                />{:else}Open ↗{/if}
+                                />
+                              {:else}
+                                Open ↗
+                              {/if}
                             </a>
                           {/if}
                         </div>
@@ -406,7 +415,9 @@
                           <button
                             type="button"
                             class="btn btn-small btn-ghost js-card-tie"
-                            aria-label={tiedWithAbove ? `Untie ${plainTitle}` : `Tie ${plainTitle} with above`}
+                            aria-label={
+                              tiedWithAbove ? `Untie ${plainTitle}` : `Tie ${plainTitle} with above`
+                            }
                             aria-pressed={tiedWithAbove}
                             disabled={ctrl.busy || (!tiedWithAbove && bIdx === 0)}
                             title={tiedWithAbove ? 'Untie (=)' : 'Tie with above (=)'}
@@ -462,7 +473,9 @@
                           <button
                             type="button"
                             class="btn btn-small btn-ghost js-card-tie"
-                            aria-label={tiedWithAbove ? `Untie ${plainTitle}` : `Tie ${plainTitle} with above`}
+                            aria-label={
+                              tiedWithAbove ? `Untie ${plainTitle}` : `Tie ${plainTitle} with above`
+                            }
                             aria-pressed={tiedWithAbove}
                             disabled={ctrl.busy || (!tiedWithAbove && bIdx === 0)}
                             title={tiedWithAbove ? 'Untie (=)' : 'Tie with above (=)'}
@@ -505,7 +518,7 @@
                   disabled={ctrl.busy}
                   onclick={ctrl.handleSwapPair}
                 >
-                  <span aria-hidden="true">⇅ </span>Swap
+                  <span aria-hidden="true">⇅</span>Swap
                 </button>
                 <span class="rank-duel-rule" aria-hidden="true"></span>
               </div>
@@ -513,7 +526,10 @@
           {/each}
         </div>
 
-        <div class="rank-excluded-tray js-rank-excluded-tray" hidden={ctrl.excludedList.length === 0}>
+        <div
+          class="rank-excluded-tray js-rank-excluded-tray"
+          hidden={ctrl.excludedList.length === 0}
+        >
           <div class="rank-excluded-head">
             <span class="js-rank-excluded-label">
               {ctrl.hasManualExcluded
@@ -533,7 +549,11 @@
             {#each ctrl.excludedList as [exId] (exId)}
               {@const exEntry = ctrl.entriesById.get(exId)}
               {#if exEntry}
-                {@const exDearrow = dearrow.resolveEntry(exEntry, data.title_plain, data.title_html)}
+                {@const exDearrow = dearrow.resolveEntry(
+                  exEntry,
+                  data.title_plain,
+                  data.title_html,
+                )}
                 <button
                   type="button"
                   class="pill js-rank-restore-chip"
@@ -541,7 +561,9 @@
                   disabled={ctrl.busy}
                   onclick={() => void ctrl.handleRestore(exId)}
                 >
-                  <span aria-hidden="true">+ </span><span class="sr-only">Restore </span>{exDearrow.title}
+                  <span aria-hidden="true">+</span><span class="sr-only">Restore</span>{
+                    exDearrow.title
+                  }
                 </button>
               {/if}
             {/each}
@@ -757,7 +779,10 @@
     border-radius: 6px;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
     cursor: grab;
-    transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+    transition:
+      border-color 140ms ease,
+      box-shadow 140ms ease,
+      transform 140ms ease;
   }
 
   .rank-board.is-hero-duel .rank-card {
@@ -772,7 +797,9 @@
 
   .rank-card.is-selected {
     border-color: var(--accent);
-    box-shadow: 0 0 0 1px var(--accent), 0 4px 12px rgba(0, 0, 0, 0.08);
+    box-shadow:
+      0 0 0 1px var(--accent),
+      0 4px 12px rgba(0, 0, 0, 0.08);
   }
 
   .rank-card.is-focus {

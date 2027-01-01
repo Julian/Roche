@@ -100,9 +100,7 @@ class SmartTubeStore {
   isCheckingBeforeCast = $state(false);
 
   activeDevice = $derived(
-    this.activeDeviceId
-      ? (this.devices.find((d) => d.id === this.activeDeviceId) ?? null)
-      : null,
+    this.activeDeviceId ? (this.devices.find((d) => d.id === this.activeDeviceId) ?? null) : null,
   );
   activeDeviceLabel = $derived(this.activeDevice?.name?.trim() || 'TV');
   isConnected = $derived(this.activeDevice !== null);
@@ -135,10 +133,7 @@ class SmartTubeStore {
         this.activeDeviceId = null;
         this.#persistActiveDeviceId(null);
       }
-      if (
-        this.activePlayback &&
-        !res.devices.some((d) => d.id === this.activePlayback?.deviceId)
-      ) {
+      if (this.activePlayback && !res.devices.some((d) => d.id === this.activePlayback?.deviceId)) {
         this.#closeBar();
       }
       if (this.activeDeviceId) {
@@ -171,8 +166,7 @@ class SmartTubeStore {
 
   disconnectDevice(opts?: { silent?: boolean }): string {
     const deviceName = this.activeDevice?.name?.trim() || 'TV';
-    const wasPlaying =
-      this.activePlayback !== null && this.activePlayback.state !== 'idle';
+    const wasPlaying = this.activePlayback !== null && this.activePlayback.state !== 'idle';
     this.selectDevice(null);
     const msg = wasPlaying
       ? `Disconnected from ${deviceName} — playback continues on TV`
@@ -734,8 +728,7 @@ class SmartTubeStore {
         explicitStart: opts.explicitStart,
         duration: opts.duration ?? null,
         fallbackUrl:
-          opts.fallbackUrl ??
-          `https://www.youtube.com/watch?v=${encodeURIComponent(opts.videoId)}`,
+          opts.fallbackUrl ?? `https://www.youtube.com/watch?v=${encodeURIComponent(opts.videoId)}`,
       },
     };
     return 'conflict';
@@ -754,7 +747,8 @@ class SmartTubeStore {
     const channel = queued?.channel ?? pb.channel?.trim() ?? null;
     const itemId = queued?.itemId ?? pb.item_id ?? null;
     const duration = Number.isFinite(pb.duration) && pb.duration > 0 ? pb.duration : 0;
-    const currentTime = Number.isFinite(pb.current_time) && pb.current_time >= 0 ? pb.current_time : 0;
+    const currentTime =
+      Number.isFinite(pb.current_time) && pb.current_time >= 0 ? pb.current_time : 0;
 
     this.activePlayback = {
       deviceId: device.id,
@@ -964,12 +958,7 @@ class SmartTubeStore {
       origin: nextOrigin,
     };
 
-    if (
-      nextOrigin === 'roche' &&
-      nextItemId &&
-      nextDuration > 0 &&
-      nextTime > 0
-    ) {
+    if (nextOrigin === 'roche' && nextItemId && nextDuration > 0 && nextTime > 0) {
       const clamped = Math.min(MAX_VIDEO_PROGRESS_FRACTION, nextTime / nextDuration);
       this.#progress.reportPeriodic(nextItemId, clamped, false);
     }

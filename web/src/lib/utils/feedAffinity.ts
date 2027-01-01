@@ -55,9 +55,7 @@ function clampNonNegativeInt(value: number): number {
  * backlog pull the rate down. Applies a Beta(0, k) shrinkage prior (`AFFINITY_PRIOR_WEIGHT`) so
  * brand-new feeds need several consumed items before earning a hint.
  */
-export function computeFeedAffinity(
-  feed: FeedAffinityCounts | null | undefined,
-): FeedAffinity {
+export function computeFeedAffinity(feed: FeedAffinityCounts | null | undefined): FeedAffinity {
   if (!feed) return EMPTY_AFFINITY;
 
   const entries = clampNonNegativeInt(feed.entry_count);
@@ -68,8 +66,7 @@ export function computeFeedAffinity(
   const unread = Math.min(clampNonNegativeInt(feed.unread_count), entries);
   const denominator = Math.max(consumed, entries - Math.min(unread, 1));
   const score = consumed / (denominator + AFFINITY_PRIOR_WEIGHT);
-  const rawIntensity =
-    (score - AFFINITY_MIN_SCORE) / (AFFINITY_MAX_SCORE - AFFINITY_MIN_SCORE);
+  const rawIntensity = (score - AFFINITY_MIN_SCORE) / (AFFINITY_MAX_SCORE - AFFINITY_MIN_SCORE);
   const intensity = Math.max(0, Math.min(1, rawIntensity));
 
   let tier: FeedAffinityTier = 'none';
@@ -98,9 +95,7 @@ export function computeFeedAffinity(
 /**
  * Builds a lookup map of feed ID -> FeedAffinity for mixed-inbox views.
  */
-export function buildFeedAffinityMap(
-  feeds: readonly Feed[],
-): Record<string, FeedAffinity> {
+export function buildFeedAffinityMap(feeds: readonly Feed[]): Record<string, FeedAffinity> {
   const map: Record<string, FeedAffinity> = {};
   for (const feed of feeds) {
     const affinity = computeFeedAffinity(feed);

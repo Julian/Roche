@@ -58,9 +58,11 @@ describe('PlayerMediaSession', () => {
     const mockMediaSession = {
       metadata: null as unknown,
       playbackState: 'none' as MediaSessionPlaybackState,
-      setActionHandler: vi.fn((action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
-        handlers.set(action, handler);
-      }),
+      setActionHandler: vi.fn(
+        (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+          handlers.set(action, handler);
+        },
+      ),
       setPositionState,
     };
     vi.stubGlobal('navigator', { mediaSession: mockMediaSession });

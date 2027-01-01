@@ -81,16 +81,14 @@ describeRocheA11y('Roche Web Accessibility — Inline Reader Link Queueing & Pro
       ],
     });
 
-    const resolvedSourceId =
-      syncRes.entries?.find((e) => e.url === sourceUrl)?.id ?? sourceId;
-    const resolvedTargetId =
-      syncRes.entries?.find((e) => e.url === targetUrl)?.id ?? targetId;
+    const resolvedSourceId = syncRes.entries?.find((e) => e.url === sourceUrl)?.id ?? sourceId;
+    const resolvedTargetId = syncRes.entries?.find((e) => e.url === targetUrl)?.id ?? targetId;
 
     await gotoAndAssertOk(
       page,
       baseUrl,
       `/reader/${resolvedSourceId}?return_to=%2F`,
-      `/reader/${resolvedSourceId}`
+      `/reader/${resolvedSourceId}`,
     );
     const prose = page.locator('.reader-prose');
     const inlineLink = prose.locator('a', { hasText: 'this article' });
@@ -101,7 +99,10 @@ describeRocheA11y('Roche Web Accessibility — Inline Reader Link Queueing & Pro
     // Regression guard: hovering/focusing/queuing inline links must NEVER trigger a reader reload.
     let readerReloadCount = 0;
     const onReaderReq = (req: { method: () => string; url: () => string }) => {
-      if (req.method() === 'GET' && req.url().includes(`/api/v1/items/${resolvedSourceId}/reader`)) {
+      if (
+        req.method() === 'GET' &&
+        req.url().includes(`/api/v1/items/${resolvedSourceId}/reader`)
+      ) {
         readerReloadCount += 1;
       }
     };
@@ -110,7 +111,7 @@ describeRocheA11y('Roche Web Accessibility — Inline Reader Link Queueing & Pro
     // 1. Hover an uncached external link -> floating popover opens with "+ Queue" & "Copy" and stays open.
     const [newLookupRes] = await Promise.all([
       page.waitForResponse(
-        (r) => r.request().method() === 'GET' && r.url().includes('/api/v1/items/lookup')
+        (r) => r.request().method() === 'GET' && r.url().includes('/api/v1/items/lookup'),
       ),
       newExternalLink.hover(),
     ]);
@@ -148,7 +149,7 @@ describeRocheA11y('Roche Web Accessibility — Inline Reader Link Queueing & Pro
     // 3. Hover an existing Inbox link ("this article") -> shows "In Inbox", "+ Queue", "Open in Reader".
     const [existingLookupRes] = await Promise.all([
       page.waitForResponse(
-        (r) => r.request().method() === 'GET' && r.url().includes('/api/v1/items/lookup')
+        (r) => r.request().method() === 'GET' && r.url().includes('/api/v1/items/lookup'),
       ),
       inlineLink.hover(),
     ]);
@@ -162,7 +163,8 @@ describeRocheA11y('Roche Web Accessibility — Inline Reader Link Queueing & Pro
     const [attachRes] = await Promise.all([
       page.waitForResponse(
         (r) =>
-          r.request().method() === 'POST' && r.url().includes(`/api/v1/items/${resolvedTargetId}/found-in`)
+          r.request().method() === 'POST' &&
+          r.url().includes(`/api/v1/items/${resolvedTargetId}/found-in`),
       ),
       popover.getByRole('button', { name: '+ Queue' }).click(),
     ]);
@@ -175,7 +177,8 @@ describeRocheA11y('Roche Web Accessibility — Inline Reader Link Queueing & Pro
     // 4. Remove from Queue via popover, then re-queue with Alt+Click and test toast Undo.
     await Promise.all([
       page.waitForResponse(
-        (r) => r.request().method() === 'DELETE' && r.url().includes(`/entries/${resolvedTargetId}`)
+        (r) =>
+          r.request().method() === 'DELETE' && r.url().includes(`/entries/${resolvedTargetId}`),
       ),
       popover.getByRole('button', { name: 'Remove from Queue' }).click(),
     ]);
@@ -186,7 +189,8 @@ describeRocheA11y('Roche Web Accessibility — Inline Reader Link Queueing & Pro
     await Promise.all([
       page.waitForResponse(
         (r) =>
-          r.request().method() === 'POST' && r.url().includes(`/api/v1/items/${resolvedTargetId}/found-in`)
+          r.request().method() === 'POST' &&
+          r.url().includes(`/api/v1/items/${resolvedTargetId}/found-in`),
       ),
       inlineLink.click({ modifiers: ['Alt'] }),
     ]);
@@ -198,7 +202,7 @@ describeRocheA11y('Roche Web Accessibility — Inline Reader Link Queueing & Pro
       page.waitForResponse(
         (r) =>
           r.request().method() === 'POST' &&
-          r.url().includes(`/api/v1/items/${resolvedTargetId}/undo-queue`)
+          r.url().includes(`/api/v1/items/${resolvedTargetId}/undo-queue`),
       ),
       page.locator('#roche-toast-region .roche-toast-undo').last().click(),
     ]);
@@ -206,7 +210,7 @@ describeRocheA11y('Roche Web Accessibility — Inline Reader Link Queueing & Pro
       page.waitForResponse(
         (r) =>
           r.request().method() === 'POST' &&
-          r.url().includes(`/api/v1/items/${resolvedTargetId}/found-in`)
+          r.url().includes(`/api/v1/items/${resolvedTargetId}/found-in`),
       ),
       inlineLink.click({ modifiers: ['Alt'] }),
     ]);
@@ -219,7 +223,7 @@ describeRocheA11y('Roche Web Accessibility — Inline Reader Link Queueing & Pro
           bubbles: true,
           cancelable: true,
           pointerType: 'touch',
-        })
+        }),
       );
       el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     });
@@ -253,7 +257,7 @@ describeRocheA11y('Roche Web Accessibility — Inline Reader Link Queueing & Pro
       page,
       baseUrl,
       `/reader/${resolvedTargetId}?return_to=%2Fqueue`,
-      `/reader/${resolvedTargetId}`
+      `/reader/${resolvedTargetId}`,
     );
     const foundInLink = page.locator('a.reader-found-in-chip', {
       hasText: 'Found in On Systems Typography',

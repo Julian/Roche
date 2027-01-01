@@ -101,9 +101,7 @@
         if (!open || !popoverEl) return;
         const active = typeof document !== 'undefined' ? document.activeElement : null;
         if (active && popoverEl.contains(active)) return;
-        const first = popoverEl.querySelector<HTMLElement>(
-          'a[href], button:not([disabled])',
-        );
+        const first = popoverEl.querySelector<HTMLElement>('a[href], button:not([disabled])');
         first?.focus({ preventScroll: true });
       });
     }
@@ -158,11 +156,7 @@
       <span class="reader-link-popover-status">Checking…</span>
     {:else if libState === 'lookup_error'}
       <span class="reader-link-popover-error" role="status">Lookup failed</span>
-      <button
-        type="button"
-        class="btn btn-small btn-ghost"
-        onclick={handleRetryClick}
-      >
+      <button type="button" class="btn btn-small btn-ghost" onclick={handleRetryClick}>
         Retry
       </button>
     {:else if libState === 'self'}
@@ -180,11 +174,7 @@
     {:else if libState === 'in_queue'}
       <span class="badge badge-started">✓ In Queue</span>
       {#if links.readerHref}
-        <a
-          class="btn btn-small btn-ghost"
-          href={links.readerHref}
-          onclick={() => links.close()}
-        >
+        <a class="btn btn-small btn-ghost" href={links.readerHref} onclick={() => links.close()}>
           Open in Reader
         </a>
       {/if}
@@ -225,11 +215,7 @@
         {queueCtaLabel}
       </button>
       {#if links.readerHref}
-        <a
-          class="btn btn-small btn-ghost"
-          href={links.readerHref}
-          onclick={() => links.close()}
-        >
+        <a class="btn btn-small btn-ghost" href={links.readerHref} onclick={() => links.close()}>
           Open in Reader
         </a>
       {/if}
@@ -238,11 +224,7 @@
         {links.isVideoLink ? '✓ Watched' : '✓ Finished'}
       </span>
       {#if links.readerHref}
-        <a
-          class="btn btn-small btn-ghost"
-          href={links.readerHref}
-          onclick={() => links.close()}
-        >
+        <a class="btn btn-small btn-ghost" href={links.readerHref} onclick={() => links.close()}>
           Open in Reader
         </a>
       {/if}

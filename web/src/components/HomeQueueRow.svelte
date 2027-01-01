@@ -207,9 +207,13 @@
       rel={meta.opensExternally ? 'noopener noreferrer' : undefined}
       onclick={(e) => smartTube.handleYouTubeLinkClick(e, meta.tvCastTarget)}
     >
-      <MathTitle html={dearrowState.titleHtml} text={meta.plainTitle} />{#if meta.canCastTv}<TvCastMark
-        />{:else if meta.opensExternally}<span class="ext-link-mark" aria-hidden="true">↗</span
-        ><span class="sr-only"> (opens in new tab)</span>{/if}
+      <MathTitle html={dearrowState.titleHtml} text={meta.plainTitle} />{#if meta.canCastTv}
+        <TvCastMark />
+      {:else if meta.opensExternally}
+        <span class="ext-link-mark" aria-hidden="true">↗</span><span class="sr-only">
+          (opens in new tab)
+        </span>
+      {/if}
     </a>
     {#if hasSubMeta}
       <div class="home-queue-sub">
@@ -227,7 +231,11 @@
         {#if meta.compactSourceLabel}
           {#if meta.showSourceFavicon}
             <span class="home-queue-source">
-              <FeedFavicon title={meta.compactSourceLabel} candidates={faviconCandidates} size="sm" />
+              <FeedFavicon
+                title={meta.compactSourceLabel}
+                candidates={faviconCandidates}
+                size="sm"
+              />
               <span>{meta.compactSourceLabel}</span>
             </span>
           {:else}
@@ -247,9 +255,9 @@
       class="btn btn-small btn-ghost btn-icon btn-quiet"
       data-queue-action="finish"
       title={meta.isVideo ? 'Mark watched' : 'Mark finished'}
-      aria-label={meta.isVideo
-        ? `Mark ${meta.plainTitle} watched`
-        : `Mark ${meta.plainTitle} finished`}
+      aria-label={
+        meta.isVideo ? `Mark ${meta.plainTitle} watched` : `Mark ${meta.plainTitle} finished`
+      }
       disabled={busy}
       onclick={() => void handleFinish()}
     >
@@ -317,7 +325,7 @@
   }
 
   .home-queue-sub > :global(* + *)::before {
-    content: "·";
+    content: '·';
     margin-right: 0.38rem;
     color: var(--ink-faint);
     pointer-events: none;

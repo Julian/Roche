@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  compareTitlesIgnoringArticles,
-  sortTitleKey,
-  stripLeadingSortArticle,
-} from './sort';
+import { compareTitlesIgnoringArticles, sortTitleKey, stripLeadingSortArticle } from './sort';
 
 describe('stripLeadingSortArticle', () => {
   it('strips a single leading English article and following spaces when remainder is non-empty', () => {

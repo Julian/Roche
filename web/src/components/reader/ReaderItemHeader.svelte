@@ -114,11 +114,13 @@
   isInQueue={Boolean(data.detail.in_want_to_read)}
   queueButtonLabel="+ Queue"
   inQueueButtonLabel="✓ In Queue"
-  queueButtonTitle={meta.isPlayableAudio
-    ? data.detail.in_want_to_read
-      ? 'Remove from Queue (saved backlog)'
-      : 'Add to Queue (saved backlog)'
-    : undefined}
+  queueButtonTitle={
+    meta.isPlayableAudio
+      ? data.detail.in_want_to_read
+        ? 'Remove from Queue (saved backlog)'
+        : 'Add to Queue (saved backlog)'
+      : undefined
+  }
   onToggleQueue={ctrl.toggleQueue}
   isFinished={meta.isFinished}
   isDismissed={meta.isDismissed}
@@ -129,7 +131,9 @@
   onAdjustFont={reader.adjustFont}
   tocItems={reader.tocItems}
   activeTocId={reader.activeTocId}
-  compactToolsExtra={data.feed || meta.canLinkMoreSources || canLinkRebroadcast ? compactToolsExtra : undefined}
+  compactToolsExtra={
+    data.feed || meta.canLinkMoreSources || canLinkRebroadcast ? compactToolsExtra : undefined
+  }
 >
   {#snippet crumbMeta()}
     {#if data.reading_minutes && !meta.isVideo}
@@ -146,12 +150,7 @@
     {#each data.discussions as disc (disc.url)}
       {@const discHref = safeHttpHref(disc.url)}
       {#if discHref}
-        <a
-          class="reader-discussion-link"
-          href={discHref}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
+        <a class="reader-discussion-link" href={discHref} target="_blank" rel="noopener noreferrer">
           {disc.label} ↗
         </a>
       {/if}
@@ -170,7 +169,15 @@
         <MathTitle
           html={dearrow?.titlePlain !== undefined ? dearrow.titleHtml : data.title_html}
           text={dearrow?.titlePlain ?? data.title_plain}
-        />{#if meta.isPrimaryTitleYouTube && cast.canCastYouTube}<span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span class="sr-only"> (casts to {cast.activeTvDeviceName?.trim() || 'TV'})</span>{:else}<span class="title-ext-mark" aria-hidden="true">↗</span>{/if}
+        />{#if meta.isPrimaryTitleYouTube && cast.canCastYouTube}
+          <span class="title-ext-mark" aria-hidden="true"><Icons name="tv" /></span><span
+            class="sr-only"
+          >
+            (casts to {cast.activeTvDeviceName?.trim() || 'TV'})
+          </span>
+        {:else}
+          <span class="title-ext-mark" aria-hidden="true">↗</span>
+        {/if}
       </a>
     {:else}
       <MathTitle
@@ -195,15 +202,8 @@
         onBeforeCast={cast.onBeforeCastLinkedSource}
       />
     {:else if data.feed && meta.feedLabelText}
-      <a
-        class="feed-meta-link"
-        href={feedAllItemsHref(data.feed.id)}
-      >
-        <FeedFavicon
-          title={meta.feedLabelText}
-          candidates={data.favicon_candidates}
-          size="sm"
-        />
+      <a class="feed-meta-link" href={feedAllItemsHref(data.feed.id)}>
+        <FeedFavicon title={meta.feedLabelText} candidates={data.favicon_candidates} size="sm" />
         <span>{meta.feedLabelText}</span>
       </a>
     {/if}
@@ -232,7 +232,7 @@
         >
           <span class="reader-found-in-label">Found in</span>
           <span class="reader-found-in-title">{src.title}</span>
-          <span aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>
+          <span aria-hidden="true">↗</span><span class="sr-only">(opens in new tab)</span>
         </a>
       {:else}
         <span class="reader-found-in-chip" title={chipTitle}>
@@ -290,7 +290,7 @@
         target="_blank"
         rel="noopener noreferrer"
       >
-        Transcript <span aria-hidden="true">↗</span><span class="sr-only"> (opens in new tab)</span>
+        Transcript <span aria-hidden="true">↗</span><span class="sr-only">(opens in new tab)</span>
       </a>
     {/if}
     {#if meta.canFetchFullArticle}

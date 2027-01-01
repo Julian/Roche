@@ -5,11 +5,7 @@ import type {
   PodcastFeedSettingsPatch,
   VolumeBoost,
 } from '../api/types';
-import {
-  clampPlaybackSpeed,
-  clampTrimSeconds,
-  formatSpeedDisplay,
-} from './playbackTrim';
+import { clampPlaybackSpeed, clampTrimSeconds, formatSpeedDisplay } from './playbackTrim';
 
 export const MAX_MIN_DURATION_SECS = 86400;
 export const MAX_PODCAST_FILTER_CHARS = 1024;
@@ -73,9 +69,7 @@ export function normalizeVolumeBoost(value: unknown): VolumeBoost | null {
   }
 }
 
-export function volumeBoostValueToChoice(
-  value: VolumeBoost | null | undefined,
-): VolumeBoostChoice {
+export function volumeBoostValueToChoice(value: VolumeBoost | null | undefined): VolumeBoostChoice {
   return normalizeVolumeBoost(value) ?? 'default';
 }
 
@@ -284,7 +278,8 @@ export function getPodcastFeedBadges(
     badges.push('Auto-DL');
   }
 
-  const intro = typeof feed.skip_intro_secs === 'number' ? clampTrimSeconds(feed.skip_intro_secs) : 0;
+  const intro =
+    typeof feed.skip_intro_secs === 'number' ? clampTrimSeconds(feed.skip_intro_secs) : 0;
   const ending =
     typeof feed.skip_ending_secs === 'number' ? clampTrimSeconds(feed.skip_ending_secs) : 0;
   if (intro > 0 && ending > 0) {

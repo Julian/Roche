@@ -9,10 +9,7 @@
   } from '../lib/utils/streamItem.svelte';
   import type { ArtworkAspect } from '../lib/utils/viewMode';
   import FeedFavicon from './FeedFavicon.svelte';
-  import {
-    rebroadcastBadgeLabel,
-    rebroadcastBadgeTitle,
-  } from '../lib/utils/rebroadcast';
+  import { rebroadcastBadgeLabel, rebroadcastBadgeTitle } from '../lib/utils/rebroadcast';
   import Icons from './Icons.svelte';
   import RowActionMenu from './RowActionMenu.svelte';
   import VisualGridTile from './VisualGridTile.svelte';
@@ -230,9 +227,11 @@
   {galleryAriaLabel}
   data-item-id={item.id}
   data-feed-affinity={ctrl.affinityTier !== 'none' ? ctrl.affinityTier : undefined}
-  style={ctrl.activeAffinity
-    ? `--affinity-strength: ${ctrl.activeAffinity.intensity.toFixed(3)}`
-    : undefined}
+  style={
+    ctrl.activeAffinity
+      ? `--affinity-strength: ${ctrl.activeAffinity.intensity.toFixed(3)}`
+      : undefined
+  }
   artwork={{
     src: ctrl.rowThumbnailUrl,
     fallbackSrc: ctrl.rowThumbnailFallbackUrl,
@@ -276,18 +275,20 @@
         {#if ctrl.linkedBadge}
           <span
             class="badge badge-linked"
-            title={item.linked_count > 0
-              ? `Linked across ${item.linked_count + 1} sources`
-              : undefined}
+            title={
+              item.linked_count > 0 ? `Linked across ${item.linked_count + 1} sources` : undefined
+            }
           >
             {ctrl.linkedBadge}
           </span>
         {/if}
         {#if rebBadge}
           <span
-            class={item.is_updated_rebroadcast
-              ? 'badge badge-rebroadcast-updated'
-              : 'badge badge-rebroadcast'}
+            class={
+              item.is_updated_rebroadcast
+                ? 'badge badge-rebroadcast-updated'
+                : 'badge badge-rebroadcast'
+            }
             title={rebroadcastBadgeTitle(item)}
           >
             {rebBadge}
@@ -316,7 +317,7 @@
       </span>
     {/if}
     {#if dateLabel}
-      <span>{#if !singleFeedMode && ctrl.feedTitleText}· {/if}{dateLabel}</span>
+      <span>{#if !singleFeedMode && ctrl.feedTitleText}·{/if}{dateLabel}</span>
     {/if}
     {#if ctrl.durationText}
       <span>· {ctrl.durationText}</span>
@@ -358,11 +359,7 @@
     .stream-tile.is-gallery.has-feed-affinity:not(.is-selected) .art-mode-gallery.is-fallback
   ) {
     box-shadow: inset 0 0 0 1px
-      color-mix(
-        in srgb,
-        var(--tier-S) calc(22% + var(--affinity-strength, 0) * 40%),
-        var(--rule)
-      );
+      color-mix(in srgb, var(--tier-S) calc(22% + var(--affinity-strength, 0) * 40%), var(--rule));
   }
 
   :global(.stream-tile.is-grid.is-selected .art-mode-grid) {
@@ -440,7 +437,9 @@
     box-shadow: 0 0 0 1.5px rgba(20, 17, 13, 0.78);
     z-index: 2;
     pointer-events: none;
-    transition: opacity 140ms ease, visibility 140ms ease;
+    transition:
+      opacity 140ms ease,
+      visibility 140ms ease;
   }
 
   :global(ul.visual-grid-list[data-tile-density='micro']) .stream-affinity-pip {

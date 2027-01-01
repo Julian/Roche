@@ -207,7 +207,9 @@ describe('Found In provenance rendering', () => {
     expect(body).toContain('Deleted Local PDF');
     expect(body).toContain('Unsafe Source');
     expect(body).not.toContain('javascript:');
-    expect(body).toMatch(/<span class="reader-found-in-chip\b[^"]*"[^>]*>[\s\S]*?Deleted Local PDF/);
+    expect(body).toMatch(
+      /<span class="reader-found-in-chip\b[^"]*"[^>]*>[\s\S]*?Deleted Local PDF/,
+    );
     expect(body).toMatch(/<span class="reader-found-in-chip\b[^"]*"[^>]*>[\s\S]*?Unsafe Source/);
   });
 

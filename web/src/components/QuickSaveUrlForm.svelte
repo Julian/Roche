@@ -103,11 +103,7 @@
   <form class="quick-save-form" onsubmit={handleSubmit}>
     <label for={urlId} class="sr-only">{urlLabel}</label>
     <input id={urlId} type="text" placeholder={urlPlaceholder} bind:value={url} />
-    <button
-      type="submit"
-      class="btn btn-small btn-primary"
-      disabled={submitting || !url.trim()}
-    >
+    <button type="submit" class="btn btn-small btn-primary" disabled={submitting || !url.trim()}>
       {submitLabel}
     </button>
   </form>

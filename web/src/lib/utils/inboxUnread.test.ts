@@ -202,7 +202,12 @@ describe('inboxUnread helpers', () => {
     // Manual saved item (no feed_id) -> decrements neither
     expect(
       computeUnreadRemovalEffect(
-        makeItem({ feed_id: null, status: 'unread', inbox_state: 'none', feed_show_in_inbox: false }),
+        makeItem({
+          feed_id: null,
+          status: 'unread',
+          inbox_state: 'none',
+          feed_show_in_inbox: false,
+        }),
       ),
     ).toEqual({
       decrementGlobal: false,
@@ -258,11 +263,13 @@ describe('inboxUnread helpers', () => {
   });
 
   it('does not trigger background refresh when only show_in_inbox changes', () => {
-    const prev = makeFeed({ show_in_inbox: true, fetch_full_content: false, include_shorts: false });
+    const prev = makeFeed({
+      show_in_inbox: true,
+      fetch_full_content: false,
+      include_shorts: false,
+    });
 
-    expect(
-      shouldRefreshAfterFeedUpdate(prev, { ...prev, show_in_inbox: false }),
-    ).toBe(false);
+    expect(shouldRefreshAfterFeedUpdate(prev, { ...prev, show_in_inbox: false })).toBe(false);
     expect(
       shouldRefreshAfterFeedUpdate(
         { ...prev, show_in_inbox: false },
@@ -274,12 +281,8 @@ describe('inboxUnread helpers', () => {
     expect(
       shouldRefreshAfterFeedUpdate(prev, { ...prev, url: 'https://example.org/atom.xml' }),
     ).toBe(true);
-    expect(
-      shouldRefreshAfterFeedUpdate(prev, { ...prev, include_shorts: true }),
-    ).toBe(true);
-    expect(
-      shouldRefreshAfterFeedUpdate(prev, { ...prev, fetch_full_content: true }),
-    ).toBe(true);
+    expect(shouldRefreshAfterFeedUpdate(prev, { ...prev, include_shorts: true })).toBe(true);
+    expect(shouldRefreshAfterFeedUpdate(prev, { ...prev, fetch_full_content: true })).toBe(true);
     expect(
       shouldRefreshAfterFeedUpdate(prev, { ...prev, fetch_full_content: true, is_active: false }),
     ).toBe(false);

@@ -14,11 +14,7 @@ import { refresh } from '../stores/refresh.svelte';
 import { toast } from '../stores/toast.svelte';
 import { entryKindListTitle, safeHttpHref } from './format';
 import { isInteractiveEnterTarget, shouldIgnoreGlobalShortcut } from './keyboard';
-import {
-  hitTestRankDrop,
-  startPointerReorder,
-  type RankDropZone,
-} from './pointerReorder';
+import { hitTestRankDrop, startPointerReorder, type RankDropZone } from './pointerReorder';
 import {
   MAX_FOCUSED_CUSTOM_ROUNDS,
   MAX_K_DEFAULT,
@@ -392,13 +388,9 @@ export class RankSessionController {
               this.rankAnnouncement = payload.skip_notice;
             }
             this.#abortDrag();
-            const kindTitle = payload.kind_filter
-              ? entryKindListTitle(payload.kind_filter)
-              : null;
+            const kindTitle = payload.kind_filter ? entryKindListTitle(payload.kind_filter) : null;
             if (payload.want) {
-              router.setTitle(
-                kindTitle ? `Prioritize: Queue (${kindTitle})` : 'Prioritize: Queue',
-              );
+              router.setTitle(kindTitle ? `Prioritize: Queue (${kindTitle})` : 'Prioritize: Queue');
             } else {
               router.setTitle(
                 kindTitle
@@ -454,7 +446,8 @@ export class RankSessionController {
           const prevData = this.data;
           const prevById = new Map<string, CatalogEntry>();
           for (const e of prevData.cluster) prevById.set(e.id, e);
-          if (prevData.focus_row) prevById.set(prevData.focus_row.entry.id, prevData.focus_row.entry);
+          if (prevData.focus_row)
+            prevById.set(prevData.focus_row.entry.id, prevData.focus_row.entry);
           for (const nb of prevData.focus_neighbors ?? []) prevById.set(nb.entry.id, nb.entry);
 
           const fetched = await Promise.all(

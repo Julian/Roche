@@ -98,7 +98,9 @@ describe('unsavedChanges helpers', () => {
 
     // Core field edits mark dirty
     expect(isFeedEditDraftDirty(rss, { ...rssDraft, title: 'Renamed' })).toBe(true);
-    expect(isFeedEditDraftDirty(rss, { ...rssDraft, url: 'https://example.com/new.xml' })).toBe(true);
+    expect(isFeedEditDraftDirty(rss, { ...rssDraft, url: 'https://example.com/new.xml' })).toBe(
+      true,
+    );
     expect(isFeedEditDraftDirty(rss, { ...rssDraft, poll_interval: '120' })).toBe(true);
     expect(isFeedEditDraftDirty(rss, { ...rssDraft, poll_interval: '' })).toBe(true);
     expect(isFeedEditDraftDirty(rss, { ...rssDraft, poll_interval: '60abc' })).toBe(true);
@@ -161,7 +163,9 @@ describe('unsavedChanges helpers', () => {
     const legacyHighDraft = createFeedEditDraft(legacyHigh);
     expect(legacyHighDraft.poll_interval).toBe('1440');
     expect(isFeedEditDraftDirty(legacyHigh, legacyHighDraft)).toBe(false);
-    expect(isFeedEditDraftDirty(legacyHigh, { ...legacyHighDraft, poll_interval: '60' })).toBe(true);
+    expect(isFeedEditDraftDirty(legacyHigh, { ...legacyHighDraft, poll_interval: '60' })).toBe(
+      true,
+    );
 
     const legacyLow = makeFeed({ poll_interval: 2 });
     const legacyLowDraft = createFeedEditDraft(legacyLow);
@@ -234,9 +238,9 @@ describe('unsavedChanges helpers', () => {
     expect(isEntryEditDraftDirty(book, { ...clean, releaseYear: 2005 })).toBe(true);
     expect(isEntryEditDraftDirty(book, { ...clean, summary: 'Edited summary' })).toBe(true);
     expect(isEntryEditDraftDirty(book, { ...clean, url: '' })).toBe(true);
-    expect(isEntryEditDraftDirty(book, { ...clean, thumbnailUrl: 'https://cdn.example/cover.jpg' })).toBe(
-      true,
-    );
+    expect(
+      isEntryEditDraftDirty(book, { ...clean, thumbnailUrl: 'https://cdn.example/cover.jpg' }),
+    ).toBe(true);
     expect(isEntryEditDraftDirty(book, { ...clean, doi: '' })).toBe(true);
     expect(isEntryEditDraftDirty(book, { ...clean, arxiv: '2501.00001' })).toBe(true);
     expect(isEntryEditDraftDirty(book, { ...clean, isbn: '' })).toBe(true);
@@ -304,7 +308,13 @@ describe('unsavedChanges helpers', () => {
 
   it('detects quick log (including numeric year), quick save URL, and cast pairing drafts', () => {
     expect(
-      isQuickLogDraftDirty({ title: '', creators: '   ', releaseYear: null, identifier: '', notes: '' }),
+      isQuickLogDraftDirty({
+        title: '',
+        creators: '   ',
+        releaseYear: null,
+        identifier: '',
+        notes: '',
+      }),
     ).toBe(false);
     expect(
       isQuickLogDraftDirty({
@@ -335,7 +345,9 @@ describe('unsavedChanges helpers', () => {
     ).toBe(true);
 
     expect(isQuickSaveUrlDraftDirty({ url: '', title: '', tags: ' ' })).toBe(false);
-    expect(isQuickSaveUrlDraftDirty({ url: 'https://example.org', title: '', tags: '' })).toBe(true);
+    expect(isQuickSaveUrlDraftDirty({ url: 'https://example.org', title: '', tags: '' })).toBe(
+      true,
+    );
     expect(isQuickSaveUrlDraftDirty({ url: '', title: '', tags: 'systems' })).toBe(true);
 
     expect(isCastPairingDraftDirty({ pairingCode: '', deviceName: ' ' })).toBe(false);
@@ -360,7 +372,9 @@ describe('unsavedChanges helpers', () => {
     expect(isBackdropPointerHit(dialog, { target: dialog, clientX: 300, clientY: 500 })).toBe(true);
 
     // Inside bounding box (e.g. scrollbar or border on dialog) -> NOT a backdrop hit
-    expect(isBackdropPointerHit(dialog, { target: dialog, clientX: 495, clientY: 200 })).toBe(false);
+    expect(isBackdropPointerHit(dialog, { target: dialog, clientX: 495, clientY: 200 })).toBe(
+      false,
+    );
     expect(isBackdropPointerHit(dialog, { target: dialog, clientX: 100, clientY: 80 })).toBe(false);
 
     // Child target -> NOT a backdrop hit even if coordinates were outside

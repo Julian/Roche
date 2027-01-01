@@ -115,10 +115,7 @@ export function extractMetadataDurationSeconds(
   if (typeof metadata.duration === 'number' && Number.isFinite(metadata.duration)) {
     return metadata.duration;
   }
-  if (
-    typeof metadata.duration_seconds === 'number' &&
-    Number.isFinite(metadata.duration_seconds)
-  ) {
+  if (typeof metadata.duration_seconds === 'number' && Number.isFinite(metadata.duration_seconds)) {
     return metadata.duration_seconds;
   }
   return null;

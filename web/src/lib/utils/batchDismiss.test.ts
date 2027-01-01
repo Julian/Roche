@@ -183,17 +183,11 @@ describe('batchDismiss helpers', () => {
 
   it('formats empty preview toasts accurately based on protected count and age cutoff', () => {
     expect(
-      formatEmptyBatchDismissToast(
-        { kind: 'inbox', olderThanDays: null },
-        { protected_count: 2 },
-      ),
+      formatEmptyBatchDismissToast({ kind: 'inbox', olderThanDays: null }, { protected_count: 2 }),
     ).toBe('No eligible items to dismiss (2 in-progress or Up Next kept)');
 
     expect(
-      formatEmptyBatchDismissToast(
-        { kind: 'inbox', olderThanDays: 30 },
-        { protected_count: 0 },
-      ),
+      formatEmptyBatchDismissToast({ kind: 'inbox', olderThanDays: 30 }, { protected_count: 0 }),
     ).toBe('No new items older than 30 days');
 
     expect(
