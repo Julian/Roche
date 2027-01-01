@@ -53,7 +53,9 @@ class FinishedPodcastsScreenTest {
 
         composeRule.onNodeWithTag("finished_podcasts_section_header").assertExists()
         composeRule.onNodeWithTag("feed_row_pod-fin-1").assertExists()
-        composeRule.onNodeWithTag("feed_finished_badge_pod-fin-1").assertExists()
+        composeRule
+            .onNodeWithTag("feed_finished_badge_pod-fin-1", useUnmergedTree = true)
+            .assertExists()
 
         // Closing drawer surfaces the "Finished included" active filter chip
         composeRule.onNodeWithTag("feeds_filter_btn").performClick()
@@ -80,7 +82,9 @@ class FinishedPodcastsScreenTest {
 
         composeRule.onNodeWithTag("finished_podcasts_section_header").assertExists()
         composeRule.onNodeWithTag("feed_row_pod-only-fin").assertExists()
-        composeRule.onNodeWithTag("feed_finished_badge_pod-only-fin").assertExists()
+        composeRule
+            .onNodeWithTag("feed_finished_badge_pod-only-fin", useUnmergedTree = true)
+            .assertExists()
     }
 
     @Test
@@ -117,7 +121,9 @@ class FinishedPodcastsScreenTest {
 
         composeRule.onNodeWithTag("finished_podcasts_section_header").assertExists()
         composeRule.onNodeWithTag("feed_row_pod-history").assertExists()
-        composeRule.onNodeWithTag("feed_finished_badge_pod-history").assertExists()
+        composeRule
+            .onNodeWithTag("feed_finished_badge_pod-history", useUnmergedTree = true)
+            .assertExists()
         composeRule.onNodeWithTag("feeds_search_show_finished_btn").assertDoesNotExist()
     }
 
