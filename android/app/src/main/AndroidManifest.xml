@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -396,12 +397,36 @@
             android:permission="android.permission.BIND_JOB_SERVICE"
             android:exported="false" />
 
+        <!--
+            Exported without a custom permission as required for Android Bluetooth/headset
+            ACTION_MEDIA_BUTTON wake broadcasts. RocheMediaButtonReceiver.shouldStartForegroundService
+            gates foreground service launch on an active in-memory episode or non-empty persisted
+            session file to prevent ForegroundServiceDidNotStartInTimeException crashes/DoS.
+        -->
+        <receiver
+            android:name=".playback.RocheMediaButtonReceiver"
+            android:exported="true"
+            tools:ignore="ExportedReceiver">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+
+        <!--
+            Exported without a custom permission as required by Android SystemUI media resumption
+            (MediaLibraryService / MediaBrowserService) and Bluetooth media buttons. External
+            callers are strictly restricted in RocheMediaLibrarySessionCallback (recent-only browse
+            with no URIs, no media item injection, and no trusted custom session actions).
+        -->
         <service
             android:name=".playback.PodcastPlaybackService"
             android:foregroundServiceType="mediaPlayback"
-            android:exported="false">
+            android:exported="true"
+            tools:ignore="ExportedService">
             <intent-filter>
+                <action android:name="androidx.media3.session.MediaLibraryService" />
                 <action android:name="androidx.media3.session.MediaSessionService" />
+                <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
     </application>

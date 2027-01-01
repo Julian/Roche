@@ -5,6 +5,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import com.grayvines.roche.core.runCatchingIgnoring
+import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.boards.BoardPreviewRepository
 import com.grayvines.roche.data.dearrow.DeArrowRepository
@@ -30,10 +31,15 @@ import com.grayvines.roche.media.cleanupLegacyThumbnailCacheDir
 import com.grayvines.roche.media.createRocheImageEngine
 import com.grayvines.roche.playback.FilePlaybackSessionStore
 import com.grayvines.roche.playback.Media3AudioBackend
+import com.grayvines.roche.playback.PLAYBACK_SESSION_FILE_NAME
+import com.grayvines.roche.playback.PlaybackResumptionCollaborator
 import com.grayvines.roche.playback.PlaybackSessionPersistence
 import com.grayvines.roche.playback.PodcastPlaybackOrchestrator
 import com.grayvines.roche.playback.PodcastPlayerController
+import com.grayvines.roche.playback.RESUMPTION_ARTWORK_TIMEOUT_MS
+import com.grayvines.roche.playback.RepositoryPlaybackResumptionCollaborator
 import com.grayvines.roche.playback.cast.CastSessionManager
+import com.grayvines.roche.playback.compressArtworkBytes
 import com.grayvines.roche.playback.createAudioDataSourceFactory
 import com.grayvines.roche.playback.createManagedPlayerController
 import com.grayvines.roche.playback.smarttube.DefaultSmartTubeVideoMetadataResolver
@@ -48,6 +54,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 
 class AppGraph(context: Context) : AutoCloseable {
@@ -171,9 +179,11 @@ class AppGraph(context: Context) : AutoCloseable {
 
     val audioPlayerBackend: Media3AudioBackend by audioPlayerBackendDelegate
 
+    val playbackSessionFile: File by lazy { File(appContext.filesDir, PLAYBACK_SESSION_FILE_NAME) }
+
     val playbackSessionStore: PlaybackSessionPersistence by lazy {
         FilePlaybackSessionStore(
-            file = File(appContext.filesDir, PLAYBACK_SESSION_FILE_NAME),
+            file = playbackSessionFile,
             scope = appScope,
         )
     }
@@ -183,6 +193,15 @@ class AppGraph(context: Context) : AutoCloseable {
             repository = repository,
             settingsRepository = settings,
             sessionPersistence = playbackSessionStore,
+        )
+    }
+
+    val playbackResumptionCollaborator: PlaybackResumptionCollaborator by lazy {
+        RepositoryPlaybackResumptionCollaborator(
+            repository = repository,
+            settingsRepository = settings,
+            sessionPersistence = playbackSessionStore,
+            backgroundScope = appScope,
         )
     }
 
@@ -243,6 +262,33 @@ class AppGraph(context: Context) : AutoCloseable {
     fun createAudioDataSourceFactory(): DataSource.Factory =
         createAudioDataSourceFactory(appContext, baseClient = publicHttpClient)
 
+    fun hasActivePlaybackEpisodeInMemory(): Boolean =
+        playerControllerDelegate.isInitialized() && playerController.state.value.hasActiveEpisode
+
+    suspend fun loadPlaybackArtworkBytes(
+        entryId: String?,
+        artworkUrl: String?,
+        timeoutMs: Long = RESUMPTION_ARTWORK_TIMEOUT_MS,
+    ): ByteArray? {
+        val cleanUrl = artworkUrl?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        if (audioPlayerBackendDelegate.isInitialized()) {
+            audioPlayerBackend.peekCachedArtworkBytes(cleanUrl)?.let {
+                return it
+            }
+        }
+        return withTimeoutOrNull(timeoutMs) {
+            withContext(Dispatchers.Default) {
+                runSuspendCatching {
+                    imageEngine
+                        .loadArtworkBitmap(cleanUrl, offlineItemId = entryId)
+                        ?.let(::compressArtworkBytes)
+                }
+                    .getOrNull()
+                    ?.takeIf { it.isNotEmpty() }
+            }
+        }
+    }
+
     fun persistPlaybackSessionIfInitialized() {
         if (playerControllerDelegate.isInitialized()) {
             playerController.persistSessionSnapshotWithLivePosition()
@@ -288,9 +334,5 @@ class AppGraph(context: Context) : AutoCloseable {
         if (databaseDelegate.isInitialized()) {
             runCatchingIgnoring { database.close() }
         }
-    }
-
-    private companion object {
-        const val PLAYBACK_SESSION_FILE_NAME = "playback_session_v1.json"
     }
 }

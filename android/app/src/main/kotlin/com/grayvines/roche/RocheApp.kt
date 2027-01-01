@@ -10,6 +10,7 @@ import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import com.grayvines.roche.data.sync.PeerSyncHost
+import com.grayvines.roche.playback.PlaybackResumptionCollaborator
 import com.grayvines.roche.playback.PodcastPlaybackHost
 import com.grayvines.roche.playback.PodcastPlaybackService
 import com.grayvines.roche.playback.PodcastPlayerController
@@ -27,6 +28,20 @@ class RocheApp : Application(), PeerSyncHost, PodcastPlaybackHost, SingletonImag
 
     override val playbackController: PodcastPlayerController
         get() = graph.playerController
+
+    override val playbackResumptionCollaborator: PlaybackResumptionCollaborator
+        get() = graph.playbackResumptionCollaborator
+
+    override val playbackSessionFile: File
+        get() = graph.playbackSessionFile
+
+    override fun hasActiveEpisodeInMemory(): Boolean = graph.hasActivePlaybackEpisodeInMemory()
+
+    override suspend fun loadPlaybackArtworkBytes(
+        entryId: String?,
+        artworkUrl: String?,
+        timeoutMs: Long,
+    ): ByteArray? = graph.loadPlaybackArtworkBytes(entryId, artworkUrl, timeoutMs)
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         graph.imageEngine.imageLoader

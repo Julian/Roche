@@ -20,23 +20,26 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionCommands
-import androidx.media3.session.SessionError
-import androidx.media3.session.SessionResult
-import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.model.VolumeBoost
-import com.grayvines.roche.playback.cast.CastAudioSourceResolver
 import com.grayvines.roche.playback.cast.CastBridgeCommand
 import com.grayvines.roche.playback.cast.CastPlaybackBridge
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.guava.future
 
 /**
  * Application-level host contract implemented by `RocheApp` so `playback` never depends on
@@ -47,9 +50,23 @@ interface PodcastPlaybackHost {
 
     val playbackController: PodcastPlayerController
 
+    val playbackResumptionCollaborator: PlaybackResumptionCollaborator
+        get() = NoOpPlaybackResumptionCollaborator
+
+    val playbackSessionFile: File?
+        get() = null
+
+    fun hasActiveEpisodeInMemory(): Boolean = false
+
     fun createOpenPlayerPendingIntent(): PendingIntent
 
     @OptIn(UnstableApi::class) fun createAudioDataSourceFactory(): DataSource.Factory
+
+    suspend fun loadPlaybackArtworkBytes(
+        entryId: String?,
+        artworkUrl: String?,
+        timeoutMs: Long = RESUMPTION_ARTWORK_TIMEOUT_MS,
+    ): ByteArray? = null
 }
 
 internal data class SessionMetadataKey(
@@ -159,7 +176,13 @@ internal fun resolveSafeServiceMediaItems(
             requestedUri != null &&
                 isAllowedServiceMediaUri(isTrustedCaller, requestedUri.toString(), allowedLocalDirs)
         ) {
-            item.buildUpon().setUri(requestedUri).build()
+            val sanitizedRequestMetadata =
+                item.requestMetadata.buildUpon().setMediaUri(null).build()
+            item
+                .buildUpon()
+                .setUri(requestedUri)
+                .setRequestMetadata(sanitizedRequestMetadata)
+                .build()
         } else {
             null
         }
@@ -276,6 +299,12 @@ internal val TRUSTED_CUSTOM_SESSION_ACTIONS: Set<String> =
 internal val PUBLIC_TRANSPORT_SESSION_ACTIONS: Set<String> =
     setOf(PodcastPlaybackService.ACTION_SKIP_TO_NEXT_QUEUED)
 
+internal val RESUMPTION_LIBRARY_COMMAND_CODES: Set<Int> =
+    setOf(
+        SessionCommand.COMMAND_CODE_LIBRARY_GET_LIBRARY_ROOT,
+        SessionCommand.COMMAND_CODE_LIBRARY_GET_CHILDREN,
+    )
+
 internal fun resolveTrustedCustomSessionActions(isTrustedCaller: Boolean): Set<String> =
     if (isTrustedCaller) TRUSTED_CUSTOM_SESSION_ACTIONS else emptySet()
 
@@ -292,11 +321,24 @@ internal fun isCustomSessionActionAllowed(action: String, isTrustedCaller: Boole
 @OptIn(UnstableApi::class)
 internal fun resolveTrustedSessionCommands(isTrustedCaller: Boolean): SessionCommands {
     val commandsBuilder = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+    for (commandCode in RESUMPTION_LIBRARY_COMMAND_CODES) {
+        commandsBuilder.add(commandCode)
+    }
     for (action in resolveAllowedCustomSessionActions(isTrustedCaller)) {
         commandsBuilder.add(SessionCommand(action, Bundle.EMPTY))
     }
     return commandsBuilder.build()
 }
+
+internal fun resolveControllerPlayerCommandSet(
+    baseCommands: Set<Int>,
+    isTrustedCaller: Boolean,
+): Set<Int> =
+    if (isTrustedCaller) {
+        baseCommands
+    } else {
+        baseCommands - EXTERNAL_BLOCKED_PLAYER_CMDS
+    }
 
 @OptIn(UnstableApi::class)
 internal fun resolveControllerPlayerCmds(isTrustedCaller: Boolean): Player.Commands =
@@ -308,14 +350,15 @@ internal fun resolveControllerPlayerCmds(isTrustedCaller: Boolean): Player.Comma
             .build()
     }
 
-class PodcastPlaybackService : MediaSessionService() {
+class PodcastPlaybackService : MediaLibraryService() {
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private var serviceScope: CoroutineScope? = null
     private var exoPlayer: ExoPlayer? = null
     private var volumeBoostEngine: VolumeBoostEngine? = null
     private var audioSessionListener: Player.Listener? = null
     private var castBridge: CastPlaybackBridge? = null
     private var forwardingPlayer: RocheSessionForwardingPlayer? = null
-    private var mediaSession: MediaSession? = null
+    private var mediaSession: MediaLibrarySession? = null
     private var headsetHookTracker: HeadsetHookMultiTapTracker? = null
     private var pendingStopRunnable: Runnable? = null
     private var hasNextQueuedAudio: Boolean = false
@@ -326,8 +369,18 @@ class PodcastPlaybackService : MediaSessionService() {
         ensureSessionCreated()
     }
 
+    private fun activeServiceScope(): CoroutineScope {
+        val current = serviceScope
+        if (current != null && current.coroutineContext[Job]?.isActive == true) {
+            return current
+        }
+        return CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also {
+            serviceScope = it
+        }
+    }
+
     @OptIn(UnstableApi::class)
-    private fun ensureSessionCreated(): MediaSession? {
+    private fun ensureSessionCreated(): MediaLibrarySession? {
         cancelPendingStop()
         return mediaSession ?: (application as? PodcastPlaybackHost)?.let(::createSessionForHost)
     }
@@ -338,7 +391,8 @@ class PodcastPlaybackService : MediaSessionService() {
     }
 
     @OptIn(UnstableApi::class)
-    private fun createSessionForHost(host: PodcastPlaybackHost): MediaSession {
+    private fun createSessionForHost(host: PodcastPlaybackHost): MediaLibrarySession {
+        activeServiceScope()
         val initialState = host.playbackController.state.value
         hasNextQueuedAudio = initialState.hasNextQueuedAudio
         mediaCategory = initialState.mediaCategory
@@ -374,9 +428,8 @@ class PodcastPlaybackService : MediaSessionService() {
         castBridge = bridge
         val initialForwarding = bridge.initialForwardingPlayer()
         forwardingPlayer = initialForwarding
-        return MediaSession.Builder(this, initialForwarding)
+        return MediaLibrarySession.Builder(this, initialForwarding, buildSessionCallback(host))
             .setId("${SESSION_ID}_${sessionSequence.incrementAndGet()}")
-            .setCallback(buildSessionCallback(host))
             .setSessionActivity(host.createOpenPlayerPendingIntent())
             .setMediaButtonPreferences(buildTransportButtons(mediaCategory, hasNextQueuedAudio))
             .build()
@@ -484,75 +537,87 @@ class PodcastPlaybackService : MediaSessionService() {
     }
 
     @OptIn(UnstableApi::class)
-    private fun buildSessionCallback(host: PodcastPlaybackHost): MediaSession.Callback =
-        object : MediaSession.Callback {
-            override fun onConnect(
-                session: MediaSession,
-                controller: MediaSession.ControllerInfo,
-            ): MediaSession.ConnectionResult {
-                val isTrusted = controller.packageName == packageName
-                return MediaSession.ConnectionResult.accept(
-                    resolveTrustedSessionCommands(isTrusted),
-                    resolveControllerPlayerCmds(isTrusted),
-                )
-            }
-
-            override fun onAddMediaItems(
-                mediaSession: MediaSession,
-                controller: MediaSession.ControllerInfo,
-                mediaItems: MutableList<MediaItem>,
-            ): ListenableFuture<MutableList<MediaItem>> {
-                val resolved =
-                    resolveSafeServiceMediaItems(
-                        isTrustedCaller = controller.packageName == packageName,
-                        mediaItems = mediaItems,
-                        allowedLocalDirs = host.allowedLocalAudioDirs,
+    private fun buildSessionCallback(host: PodcastPlaybackHost): MediaLibrarySession.Callback =
+        RocheMediaLibrarySessionCallback(
+            servicePackageName = packageName,
+            host = host,
+            isCastingActive = { castBridge?.isCastingActive == true },
+            onTrustedMediaItemsResolved = ::cancelPendingStop,
+            recordRequestedMediaItem = { item -> castBridge?.recordRequestedMediaItem(item) },
+            onMediaButtonEventRequested = { session, intent ->
+                handleMediaButtonEvent(session, host, intent)
+            },
+            onPublicTransportCommand = { action -> handlePublicTransportCommand(host, action) },
+            onTrustedCustomCommand = ::handleTrustedCustomCommand,
+            onGetChildrenAsync = { session, parentId, page, pageSize, params ->
+                activeServiceScope().future {
+                    resolveLibraryChildrenResult(
+                        host = host,
+                        currentPlayer = session.player,
+                        parentId = parentId,
+                        page = page,
+                        pageSize = pageSize,
+                        params = params,
                     )
-                val first = resolved.firstOrNull()
-                if (first != null) {
-                    if (
-                        castBridge?.isCastingActive == true &&
-                            CastAudioSourceResolver.resolveMediaItemCastUrl(first) == null
-                    ) {
-                        host.playbackController.handleCastPlaybackRejected(
-                            CastPlaybackBridge.NO_PUBLIC_CAST_URL_MESSAGE
-                        )
-                        return Futures.immediateFuture(mutableListOf())
-                    }
-                    castBridge?.recordRequestedMediaItem(first)
                 }
-                return Futures.immediateFuture(resolved.toMutableList())
-            }
+            },
+            onPlaybackResumptionAsync = { session, isForPlayback ->
+                handlePlaybackResumption(session, host, isForPlayback)
+            },
+        )
 
-            override fun onMediaButtonEvent(
-                session: MediaSession,
-                controllerInfo: MediaSession.ControllerInfo,
-                intent: Intent,
-            ): Boolean = handleMediaButtonEvent(session, host, intent)
-
-            override fun onCustomCommand(
-                session: MediaSession,
-                controller: MediaSession.ControllerInfo,
-                customCommand: SessionCommand,
-                args: Bundle,
-            ): ListenableFuture<SessionResult> {
-                val action = customCommand.customAction
-                val isTrusted = controller.packageName == packageName
-                return when {
-                    !isCustomSessionActionAllowed(action, isTrusted) -> {
-                        Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
-                    }
-                    action in PUBLIC_TRANSPORT_SESSION_ACTIONS -> {
-                        handlePublicTransportCommand(host, action)
-                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-                    }
-                    else -> {
-                        handleTrustedCustomCommand(session, action, args)
-                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-                    }
-                }
+    @OptIn(UnstableApi::class)
+    private fun handlePlaybackResumption(
+        session: MediaSession,
+        host: PodcastPlaybackHost,
+        isForPlayback: Boolean,
+    ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        if (isForPlayback) {
+            cancelPendingStop()
+        }
+        return activeServiceScope().future {
+            if (isForPlayback) {
+                resolvePlaybackResumptionForPlayback(
+                    host = host,
+                    currentPlayer = session.player,
+                    isSessionStillActive = { mediaSession === session },
+                    isCastingActive = { castBridge?.isCastingActive == true },
+                    applyServicePlaybackConfig = { plan, mediaItem ->
+                        applyResumedPlaybackConfigOnMain(session, plan, mediaItem)
+                    },
+                )
+            } else {
+                resolvePlaybackResumptionForDisplay(host = host, currentPlayer = session.player)
             }
         }
+    }
+
+    @OptIn(UnstableApi::class)
+    internal fun applyResumedPlaybackConfigOnMain(
+        session: MediaSession,
+        plan: ResumablePlaybackPlan,
+        mediaItem: MediaItem,
+    ) {
+        val clampedSpeed = clampPlaybackSpeed(plan.playbackSpeed)
+        mediaCategory = plan.mediaCategory
+        hasNextQueuedAudio = plan.hasNextQueuedAudio
+        exoPlayer?.setAudioAttributes(
+            buildAudioAttributes(plan.mediaCategory),
+            /* handleAudioFocus = */ true,
+        )
+        exoPlayer?.skipSilenceEnabled = plan.skipSilenceEnabled
+        volumeBoostEngine?.setVolumeBoost(plan.volumeBoost)
+        exoPlayer?.playbackParameters = PlaybackParameters(clampedSpeed)
+        if (castBridge?.isCastingActive == true) {
+            session.player.playbackParameters = PlaybackParameters(clampedSpeed)
+        }
+        castBridge?.recordRequestedSpeed(clampedSpeed)
+        castBridge?.recordRequestedMediaItem(mediaItem)
+        session.setMediaButtonPreferences(
+            buildTransportButtons(plan.mediaCategory, plan.hasNextQueuedAudio)
+        )
+        forwardingPlayer?.notifyAvailableCommandsChanged()
+    }
 
     internal fun handleMediaButtonEvent(
         session: MediaSession,
@@ -658,6 +723,8 @@ class PodcastPlaybackService : MediaSessionService() {
 
     private fun releaseSessionAndPlayer() {
         cancelPendingStop()
+        serviceScope?.cancel()
+        serviceScope = null
         headsetHookTracker?.cancel()
         headsetHookTracker = null
         mediaSession?.let { session ->
@@ -689,7 +756,7 @@ class PodcastPlaybackService : MediaSessionService() {
         stopSelf()
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
         ensureSessionCreated()
 
     private fun persistPlaybackSessionOnTeardown() {

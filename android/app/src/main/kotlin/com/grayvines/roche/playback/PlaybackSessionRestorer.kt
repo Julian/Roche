@@ -197,6 +197,51 @@ internal fun resolveEntryPlaybackSettings(
     }
 }
 
+internal sealed interface HydratedPersistedSession {
+    data object None : HydratedPersistedSession
+
+    data object Stale : HydratedPersistedSession
+
+    data class Ready(
+        val spec: RestoredPausedEntrySpec,
+        val resolvedId: String,
+        val snapshotEntryId: String,
+        val reconciledFromRoom: Boolean,
+    ) : HydratedPersistedSession
+}
+
+internal suspend fun hydratePersistedSessionFromStore(
+    repository: RocheRepository,
+    settingsRepository: SettingsRepository,
+    sessionPersistence: PlaybackSessionPersistence,
+): HydratedPersistedSession {
+    val snapshot = sessionPersistence.load() ?: return HydratedPersistedSession.None
+    val resolvedId = repository.catalog.followMergedId(snapshot.entryId) ?: snapshot.entryId
+    val entry = repository.inbox.loadInboxEntry(resolvedId) ?: return HydratedPersistedSession.Stale
+    val outcome =
+        validateAndReconcileEntry(entry, snapshot) ?: return HydratedPersistedSession.Stale
+    val source =
+        withContext(repository.dispatchers.io) {
+            repository.inbox.resolveAudioPlaybackSource(entry)
+        }
+    if (!isRestorableAudioSource(source)) return HydratedPersistedSession.Stale
+    val spec =
+        buildRestoredPausedEntrySpec(
+            repository = repository,
+            settingsRepository = settingsRepository,
+            entry = entry,
+            snapshot = snapshot,
+            source = source,
+            outcome = outcome,
+        )
+    return HydratedPersistedSession.Ready(
+        spec = spec,
+        resolvedId = resolvedId,
+        snapshotEntryId = snapshot.entryId,
+        reconciledFromRoom = outcome.reconciledFromRoom,
+    )
+}
+
 internal suspend fun hydrateAndRestorePlaybackSession(
     repository: RocheRepository,
     settingsRepository: SettingsRepository,
@@ -205,37 +250,33 @@ internal suspend fun hydrateAndRestorePlaybackSession(
 ): Boolean {
     if (playerController.state.value.hasActiveEpisode) return false
     val expectedGen = playerController.currentSessionGeneration()
-    val snapshot = sessionPersistence.load() ?: return false
-    val resolvedId = repository.catalog.followMergedId(snapshot.entryId) ?: snapshot.entryId
-    val entry = repository.inbox.loadInboxEntry(resolvedId)
-    if (entry == null) {
-        playerController.clearPersistedSessionIfGenerationMatches(expectedGen)
-        return false
-    }
-    val outcome = validateAndReconcileEntry(entry, snapshot)
-    if (outcome == null) {
-        playerController.clearPersistedSessionIfGenerationMatches(expectedGen)
-        return false
-    }
-    val source =
-        withContext(repository.dispatchers.io) {
-            repository.inbox.resolveAudioPlaybackSource(entry)
+    return when (
+        val hydrated =
+            hydratePersistedSessionFromStore(
+                repository = repository,
+                settingsRepository = settingsRepository,
+                sessionPersistence = sessionPersistence,
+            )
+    ) {
+        HydratedPersistedSession.None -> {
+            false
         }
-    if (!isRestorableAudioSource(source)) {
-        playerController.clearPersistedSessionIfGenerationMatches(expectedGen)
-        return false
+        HydratedPersistedSession.Stale -> {
+            playerController.clearPersistedSessionIfGenerationMatches(expectedGen)
+            false
+        }
+        is HydratedPersistedSession.Ready -> {
+            repository.domainStreams.recentEntries.record(listOf(hydrated.spec.entry))
+            val restored = playerController.restorePausedEntry(hydrated.spec, expectedGen)
+            if (
+                restored &&
+                    (hydrated.resolvedId != hydrated.snapshotEntryId || hydrated.reconciledFromRoom)
+            ) {
+                playerController.persistSessionSnapshotNow(preserveTimestampWhenPaused = true)
+            }
+            restored
+        }
     }
-    return applyHydratedRestoreToController(
-        repository = repository,
-        settingsRepository = settingsRepository,
-        playerController = playerController,
-        entry = entry,
-        snapshot = snapshot,
-        resolvedId = resolvedId,
-        source = source,
-        outcome = outcome,
-        expectedGeneration = expectedGen,
-    )
 }
 
 private fun validateAndReconcileEntry(
@@ -247,18 +288,14 @@ private fun validateAndReconcileEntry(
     return reconcileRestoredPositionMs(entry, snapshot) as? RestoredPositionOutcome.Position
 }
 
-@Suppress("LongParameterList")
-private suspend fun applyHydratedRestoreToController(
+private suspend fun buildRestoredPausedEntrySpec(
     repository: RocheRepository,
     settingsRepository: SettingsRepository,
-    playerController: PodcastPlayerController,
     entry: InboxEntry,
     snapshot: PersistedPlaybackSession,
-    resolvedId: String,
     source: String,
     outcome: RestoredPositionOutcome.Position,
-    expectedGeneration: Long,
-): Boolean {
+): RestoredPausedEntrySpec {
     val settings = settingsRepository.latestSettings ?: settingsRepository.settings.first()
     val feedTarget = entry.feedId?.let { repository.feeds.loadFeedPlaybackTarget(it) }
     val queueIds = repository.audioQueue.getQueueEntryIds()
@@ -285,32 +322,25 @@ private suspend fun applyHydratedRestoreToController(
         } else {
             snapshot.savedAtEpochMs
         }
-    repository.domainStreams.recentEntries.record(listOf(entry))
-    val restored =
-        playerController.restorePausedEntry(
-            entry = entry,
-            sourceUriOrPath = source,
-            positionMs = outcome.positionMs,
-            durationMs = outcome.durationMs,
-            speed = config.speed,
-            skipSilenceEnabled = config.skipSilenceEnabled,
-            expectedGeneration = expectedGeneration,
-            hasNextQueuedAudio = hasNext,
-            smartRewindEnabled = settings.smartRewindEnabled,
-            remoteAudioUrl = remoteAudioUrl,
-            skipEndingSecs = config.skipEndingSecs,
-            globalSkipSilenceEnabled = settings.skipSilenceEnabled,
-            volumeBoost = config.volumeBoost,
-            globalVolumeBoost = settings.defaultVolumeBoost,
-            pausedAtEpochMs = restoredPausedAt,
-            wasArchivedAtSave = snapshot.wasArchivedAtSave,
-            lastPersistedRoomProgress = baselineRoomProgress,
-            savedAtEpochMs = restoredSavedAtEpochMs,
-        )
-    if (restored && (resolvedId != snapshot.entryId || outcome.reconciledFromRoom)) {
-        playerController.persistSessionSnapshotNow(preserveTimestampWhenPaused = true)
-    }
-    return restored
+    return RestoredPausedEntrySpec(
+        entry = entry,
+        sourceUriOrPath = source,
+        positionMs = outcome.positionMs,
+        durationMs = outcome.durationMs,
+        speed = config.speed,
+        skipSilenceEnabled = config.skipSilenceEnabled,
+        hasNextQueuedAudio = hasNext,
+        smartRewindEnabled = settings.smartRewindEnabled,
+        remoteAudioUrl = remoteAudioUrl,
+        skipEndingSecs = config.skipEndingSecs,
+        globalSkipSilenceEnabled = settings.skipSilenceEnabled,
+        volumeBoost = config.volumeBoost,
+        globalVolumeBoost = settings.defaultVolumeBoost,
+        pausedAtEpochMs = restoredPausedAt,
+        wasArchivedAtSave = snapshot.wasArchivedAtSave,
+        lastPersistedRoomProgress = baselineRoomProgress,
+        savedAtEpochMs = restoredSavedAtEpochMs,
+    )
 }
 
 internal fun reconcileRestoredPausedSessionAfterSync(
@@ -530,6 +560,30 @@ internal class PlaybackSessionCoordinator(
             sessionMutationSeq.incrementAndGet()
             state.value = prepareAndBuildRestoredPausedState(runtime, spec)
             true
+        }
+
+    fun snapshotActiveForResumption(): ResumablePlaybackPlan? =
+        synchronized(lock) { buildActiveResumptionPlanFromController(state.value, runtime) }
+
+    fun commitServiceResumedEntry(
+        plan: ResumablePlaybackPlan,
+        startPositionMs: Long,
+        expectedGeneration: Long,
+    ): AudioLoadRequest? =
+        synchronized(lock) {
+            if (sessionMutationSeq.get() != expectedGeneration) return null
+            sessionMutationSeq.incrementAndGet()
+            cancelTicker()
+            val (loadRequest, nextState) =
+                prepareAndBuildServiceResumedState(
+                    current = state.value,
+                    runtime = runtime,
+                    plan = plan,
+                    startPositionMs = startPositionMs,
+                    nowEpochMs = clockMs(),
+                )
+            state.value = nextState
+            loadRequest
         }
 
     fun clearRestoredPausedEntryIfMatches(entryId: String, expectedGeneration: Long): Boolean =

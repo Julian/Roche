@@ -162,6 +162,16 @@ interface AudioPlayerBackend {
 
     fun loadAndPlay(request: AudioLoadRequest)
 
+    /**
+     * Attaches the backend to playback initiated directly by `PodcastPlaybackService` (for example
+     * via `MediaSession.Callback.onPlaybackResumption`) without issuing a duplicate `setMediaItem`
+     * or `prepare` call.
+     */
+    fun attachToRunningSession(
+        request: AudioLoadRequest,
+        preloadedArtworkBytes: ByteArray? = null,
+    ) = Unit
+
     fun play()
 
     fun pause()
@@ -380,6 +390,24 @@ class PodcastPlayerController(
         spec: RestoredPausedEntrySpec,
         expectedGeneration: Long,
     ): Boolean = session.restorePausedEntry(spec, expectedGeneration)
+
+    internal fun snapshotActiveForResumption(): ResumablePlaybackPlan? =
+        session.snapshotActiveForResumption()
+
+    internal fun attachServiceResumedEntry(
+        plan: ResumablePlaybackPlan,
+        startPositionMs: Long,
+        artworkBytes: ByteArray?,
+        expectedGeneration: Long,
+    ): Boolean {
+        val loadRequest =
+            session.commitServiceResumedEntry(plan, startPositionMs, expectedGeneration)
+                ?: return false
+        runtime.resumeSleepTimerCountdown(monotonicClockMs())
+        backend.attachToRunningSession(loadRequest, preloadedArtworkBytes = artworkBytes)
+        persistSessionSnapshotNow()
+        return true
+    }
 
     internal fun clearRestoredPausedEntryIfMatches(
         entryId: String,

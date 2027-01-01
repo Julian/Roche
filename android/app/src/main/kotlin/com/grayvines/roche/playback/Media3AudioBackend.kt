@@ -184,6 +184,14 @@ internal class NoOpAudioPlayerBackend : AudioPlayerBackend {
         listener?.onPrepared(durationMs)
     }
 
+    override fun attachToRunningSession(
+        request: AudioLoadRequest,
+        preloadedArtworkBytes: ByteArray?,
+    ) {
+        durationMs = request.fallbackDurationMs.takeIf { it > 0L } ?: DEFAULT_FALLBACK_DURATION_MS
+        positionMs = request.initialPositionMs.coerceIn(0L, durationMs)
+    }
+
     override fun play() = Unit
 
     override fun pause() = Unit
@@ -240,8 +248,7 @@ internal constructor(
     internal var lastVolumeBoost: VolumeBoost = VolumeBoost.DEFAULT_FOR_PODCAST
     internal var lastLoadRequest: AudioLoadRequest? = null
     internal var desiredPlayWhenReady: Boolean = false
-    internal var cachedArtworkUrl: String? = null
-    internal var cachedArtworkBytes: ByteArray? = null
+    @Volatile internal var cachedArtworkEntry: Pair<String, ByteArray>? = null
     internal var loadingArtworkUrl: String? = null
     internal var artworkLoadJob: Job? = null
 
@@ -305,6 +312,22 @@ internal constructor(
         }
 
     override fun loadAndPlay(request: AudioLoadRequest) {
+        enqueueBackendLoad(request) { pending, loadId -> startLoadOnMain(pending, loadId) }
+    }
+
+    override fun attachToRunningSession(
+        request: AudioLoadRequest,
+        preloadedArtworkBytes: ByteArray?,
+    ) {
+        enqueueBackendLoad(request) { pending, loadId ->
+            attachToSessionOnMain(pending, preloadedArtworkBytes, loadId)
+        }
+    }
+
+    private fun enqueueBackendLoad(
+        request: AudioLoadRequest,
+        block: suspend (AudioLoadRequest, Long) -> Unit,
+    ) {
         if (!isSafeAudioPlaybackSource(request.source, allowedLocalDirs)) {
             RocheLog.warn(
                 MEDIA3_LOG_TAG,
@@ -313,43 +336,60 @@ internal constructor(
             listener?.onError("invalid audio URL")
             return
         }
-        val safeFallback =
-            request.fallbackDurationMs.takeIf { it > 0L } ?: DEFAULT_FALLBACK_DURATION_MS
-        val clampedInitial = request.initialPositionMs.coerceIn(0L, safeFallback)
-        val pending =
-            request.copy(
-                source = request.source.trim(),
-                initialPositionMs = clampedInitial,
-                fallbackDurationMs = safeFallback,
-                remoteAudioUrl =
-                    CastAudioSourceResolver.resolvePublicAudioUrl(
-                        remoteAudioUrl = request.remoteAudioUrl,
-                        fallbackSource = request.source,
-                    ),
-                publicArtworkUrl =
-                    CastAudioSourceResolver.resolvePublicArtworkUrl(
-                        request.publicArtworkUrl ?: request.metadata?.artworkUrl
-                    ),
-            )
+        val pending = normalizeAudioLoadRequest(request)
         val loadId: Long
         val targetScope: CoroutineScope
         synchronized(scopeLock) {
             loadId = loadGeneration.incrementAndGet()
-            cachedDurationMs = safeFallback
-            cachedPositionMs = clampedInitial
+            cachedDurationMs = pending.fallbackDurationMs
+            cachedPositionMs = pending.initialPositionMs
             targetScope = activeBackendScopeLocked()
         }
-        targetScope.launch { startLoadOnMain(pending, loadId) }
+        targetScope.launch { block(pending, loadId) }
     }
 
     private suspend fun startLoadOnMain(pending: AudioLoadRequest, loadId: Long) {
-        if (loadGeneration.get() != loadId) return
+        val client =
+            prepareAndConnectClientOnMain(pending, preloadedArtworkBytes = null, loadId) ?: return
+        runCatching { applyMediaItemToClientOnMain(this, client, pending, loadId, uriResolver) }
+            .onFailure { err ->
+                if (loadGeneration.get() == loadId) {
+                    activeLoadId = 0L
+                    failedLoadId = 0L
+                    notifiedReadyLoadId = -1L
+                }
+                RocheLog.warn(MEDIA3_LOG_TAG, "Failed to apply media item for playback", err)
+                listener?.onError()
+            }
+    }
+
+    private suspend fun attachToSessionOnMain(
+        pending: AudioLoadRequest,
+        preloadedArtworkBytes: ByteArray?,
+        loadId: Long,
+    ) {
+        val client = prepareAndConnectClientOnMain(pending, preloadedArtworkBytes, loadId) ?: return
+        syncAttachedBackendClientOnMain(this, client, pending, loadId)
+    }
+
+    private suspend fun prepareAndConnectClientOnMain(
+        pending: AudioLoadRequest,
+        preloadedArtworkBytes: ByteArray?,
+        loadId: Long,
+    ): Media3SessionClient? {
+        if (loadGeneration.get() != loadId) return null
         lastLoadRequest = pending
         desiredPlayWhenReady = pending.playWhenReady
         lastSkipSilenceEnabled = pending.skipSilenceEnabled
         lastVolumeBoost = pending.volumeBoost
         lastHasNextQueuedAudio = pending.hasNextQueuedAudio
         lastMediaCategory = pending.mediaCategory
+        if (preloadedArtworkBytes != null && preloadedArtworkBytes.isNotEmpty()) {
+            val cleanUrl = pending.metadata?.artworkUrl?.trim()?.takeIf { it.isNotBlank() }
+            if (cleanUrl != null) {
+                cachedArtworkEntry = cleanUrl to preloadedArtworkBytes
+            }
+        }
         updateMetadataCacheOnMain(pending.metadata)
         val client = runCatching {
             ensureConnectedClientOnMain()
@@ -362,55 +402,12 @@ internal constructor(
                 }
             }
             .getOrNull()
-        if (loadGeneration.get() != loadId) return
+        if (loadGeneration.get() != loadId) return null
         if (client == null) {
             RocheLog.warn(MEDIA3_LOG_TAG, "Failed to connect Media3 session client for playback")
             listener?.onError()
-            return
         }
-        runCatching { applyMediaItemOnMain(client, pending, loadId) }
-            .onFailure { err ->
-                if (loadGeneration.get() == loadId) {
-                    activeLoadId = 0L
-                    failedLoadId = 0L
-                    notifiedReadyLoadId = -1L
-                }
-                RocheLog.warn(MEDIA3_LOG_TAG, "Failed to apply media item for playback", err)
-                listener?.onError()
-            }
-    }
-
-    private fun applyMediaItemOnMain(
-        client: Media3SessionClient,
-        pending: AudioLoadRequest,
-        loadId: Long,
-    ) {
-        val effective = lastLoadRequest ?: pending
-        activeLoadId = 0L
-        failedLoadId = 0L
-        activeEntryId = effective.metadata?.entryId?.takeIf { it.isNotBlank() }
-        notifiedReadyLoadId = -1L
-        cachedDurationMs = effective.fallbackDurationMs
-        cachedPositionMs = effective.initialPositionMs
-        val mediaItem =
-            buildPlaybackMediaItem(
-                entryId = activeEntryId,
-                uri = uriResolver(effective.source),
-                baseMetadata = latestMedia3Metadata,
-                remoteAudioUrl = effective.remoteAudioUrl,
-                publicArtworkUrl = effective.publicArtworkUrl,
-            )
-        client.sendSkipSilence(lastSkipSilenceEnabled)
-        client.sendVolumeBoost(lastVolumeBoost)
-        client.sendHasNextQueued(lastHasNextQueuedAudio)
-        client.sendMediaCategory(lastMediaCategory)
-        val player = client.player
-        cachedIsRemotePlayback = isRemoteCastPlayer(player)
-        player.playbackParameters = PlaybackParameters(clampPlaybackSpeed(effective.speed))
-        player.setMediaItem(mediaItem, effective.initialPositionMs)
-        player.playWhenReady = desiredPlayWhenReady
-        player.prepare()
-        activeLoadId = loadId
+        return client
     }
 
     internal fun tryRearmFailedLoad(player: Player): Boolean {
@@ -724,9 +721,16 @@ internal constructor(
             latestMedia3Metadata = MediaMetadata.EMPTY
             return
         }
-        val artworkBytes = resolveCachedArtworkBytes(metadata.artworkUrl)
+        val artworkBytes = peekCachedArtworkBytes(metadata.artworkUrl)
         if (artworkBytes == null) {
-            requestArtworkLoadOnMain(entryId = metadata.entryId, artworkUrl = metadata.artworkUrl)
+            requestBackendArtworkLoadOnMain(
+                backend = this,
+                artworkScope = artworkScope,
+                mainDispatcher = mainDispatcher,
+                loader = artworkBitmapLoader,
+                entryId = metadata.entryId,
+                artworkUrl = metadata.artworkUrl,
+            )
         }
         val key = metadata.toMetadataKey(hasArtworkBytes = artworkBytes != null)
         if (key != lastMetadataKey) {
@@ -735,61 +739,10 @@ internal constructor(
         }
     }
 
-    private fun applyMediaMetadataOnPlayer() {
-        val player = connectedClient?.player ?: return
-        // Avoid replacing the MediaItem on RemoteCastPlayer just to attach local notification
-        // artwork bytes — Chromecast uses WebImage(publicArtworkUrl) and replaceMediaItem stutters.
-        if (isRemoteCastPlayer(player)) return
-        if (player.mediaItemCount > 0) {
-            val current = player.getMediaItemAt(0)
-            val castExtras =
-                buildCastExtrasOrNull(
-                    remoteAudioUrl = lastLoadRequest?.remoteAudioUrl,
-                    publicArtworkUrl = lastLoadRequest?.publicArtworkUrl,
-                )
-            val targetMetadata = withCastExtras(latestMedia3Metadata, castExtras)
-            if (current.mediaMetadata != targetMetadata) {
-                player.replaceMediaItem(
-                    0,
-                    current.buildUpon().setMediaMetadata(targetMetadata).build(),
-                )
-            }
-        }
-    }
-
-    private fun resolveCachedArtworkBytes(artworkUrl: String?): ByteArray? {
+    internal fun peekCachedArtworkBytes(artworkUrl: String?): ByteArray? {
         val cleanUrl = artworkUrl?.trim()?.takeIf { it.isNotBlank() } ?: return null
-        return if (cleanUrl == cachedArtworkUrl) cachedArtworkBytes else null
-    }
-
-    private fun requestArtworkLoadOnMain(entryId: String?, artworkUrl: String?) {
-        val loader = artworkBitmapLoader ?: return
-        val cleanUrl = artworkUrl?.trim()?.takeIf { it.isNotBlank() }
-        if (cleanUrl == null) {
-            artworkLoadJob?.cancel()
-            artworkLoadJob = null
-            loadingArtworkUrl = null
-            return
-        }
-        if (loadingArtworkUrl == cleanUrl && artworkLoadJob?.isActive == true) return
-        artworkLoadJob?.cancel()
-        loadingArtworkUrl = cleanUrl
-        artworkLoadJob = artworkScope.launch {
-            val bytes = runSuspendCatching {
-                loader(entryId, cleanUrl)?.let(::compressArtworkBytes)
-            }
-                .getOrNull()
-            withContext(mainDispatcher) {
-                if (bytes != null && bytes.isNotEmpty()) {
-                    cachedArtworkUrl = cleanUrl
-                    cachedArtworkBytes = bytes
-                    applyLoadedArtworkOnMain(cleanUrl, bytes)
-                }
-                if (loadingArtworkUrl == cleanUrl) {
-                    loadingArtworkUrl = null
-                }
-            }
-        }
+        val cached = cachedArtworkEntry ?: return null
+        return if (cached.first == cleanUrl) cached.second else null
     }
 
     internal fun applyLoadedArtworkOnMain(loadedUrl: String, bytes: ByteArray) {
@@ -797,7 +750,7 @@ internal constructor(
         if (metadata.artworkUrl?.trim() != loadedUrl) return
         lastMetadataKey = metadata.toMetadataKey(hasArtworkBytes = true)
         latestMedia3Metadata = buildMedia3Metadata(metadata, bytes)
-        applyMediaMetadataOnPlayer()
+        applyMediaMetadataToBackendPlayer(this, uriResolver)
     }
 
     internal fun syncVolatileStateFromPlayer(player: Player) {
@@ -1104,3 +1057,213 @@ internal fun withCastExtras(metadata: MediaMetadata, extras: Bundle?): MediaMeta
 
 private const val FILE_URI_PREFIX = "file:"
 internal const val DEFAULT_FALLBACK_DURATION_MS = 45L * 60L * 1_000L
+
+internal fun normalizeAudioLoadRequest(request: AudioLoadRequest): AudioLoadRequest {
+    val safeFallback = request.fallbackDurationMs.takeIf { it > 0L } ?: DEFAULT_FALLBACK_DURATION_MS
+    val clampedInitial = request.initialPositionMs.coerceIn(0L, safeFallback)
+    return request.copy(
+        source = request.source.trim(),
+        initialPositionMs = clampedInitial,
+        fallbackDurationMs = safeFallback,
+        remoteAudioUrl =
+            CastAudioSourceResolver.resolvePublicAudioUrl(
+                remoteAudioUrl = request.remoteAudioUrl,
+                fallbackSource = request.source,
+            ),
+        publicArtworkUrl =
+            CastAudioSourceResolver.resolvePublicArtworkUrl(
+                request.publicArtworkUrl ?: request.metadata?.artworkUrl
+            ),
+    )
+}
+
+internal fun syncAttachedBackendClientOnMain(
+    backend: Media3AudioBackend,
+    client: Media3SessionClient,
+    pending: AudioLoadRequest,
+    loadId: Long,
+) {
+    val effective = backend.lastLoadRequest ?: pending
+    backend.failedLoadId = 0L
+    backend.activeEntryId = effective.metadata?.entryId?.takeIf { it.isNotBlank() }
+    backend.notifiedReadyLoadId = -1L
+    backend.cachedDurationMs = effective.fallbackDurationMs
+    backend.cachedPositionMs = effective.initialPositionMs
+    backend.activeLoadId = loadId
+    val player = client.player
+    backend.cachedIsRemotePlayback = isRemoteCastPlayer(player)
+    reconcilePendingServiceCommandsOnAttach(backend, client, pending)
+    if (effective.speed != pending.speed) {
+        player.playbackParameters = PlaybackParameters(clampPlaybackSpeed(effective.speed))
+    }
+    if (player.mediaItemCount == 0 || isStaleMediaItemCallback(player, backend.activeEntryId)) {
+        return
+    }
+    val didSeek = effective.initialPositionMs != pending.initialPositionMs
+    if (didSeek) {
+        player.seekTo(effective.initialPositionMs)
+    }
+    val pausedByReconciliation = !backend.desiredPlayWhenReady && player.playWhenReady
+    if (pausedByReconciliation) {
+        player.pause()
+    }
+    backend.syncVolatileStateFromPlayer(player)
+    if (didSeek) {
+        backend.cachedPositionMs = effective.initialPositionMs
+    }
+    dispatchAttachedPlayerState(backend, player, pausedByReconciliation)
+}
+
+private fun reconcilePendingServiceCommandsOnAttach(
+    backend: Media3AudioBackend,
+    client: Media3SessionClient,
+    pending: AudioLoadRequest,
+) {
+    if (backend.lastSkipSilenceEnabled != pending.skipSilenceEnabled) {
+        client.sendSkipSilence(backend.lastSkipSilenceEnabled)
+    }
+    if (backend.lastVolumeBoost != pending.volumeBoost) {
+        client.sendVolumeBoost(backend.lastVolumeBoost)
+    }
+    if (backend.lastHasNextQueuedAudio != pending.hasNextQueuedAudio) {
+        client.sendHasNextQueued(backend.lastHasNextQueuedAudio)
+    }
+    if (backend.lastMediaCategory != pending.mediaCategory) {
+        client.sendMediaCategory(backend.lastMediaCategory)
+    }
+}
+
+private fun dispatchAttachedPlayerState(
+    backend: Media3AudioBackend,
+    player: Player,
+    pausedByReconciliation: Boolean,
+) {
+    val existingError = runCatching { player.playerError }.getOrNull()
+    when {
+        existingError != null -> {
+            backend.failedLoadId = backend.activeLoadId
+            backend.activeLoadId = 0L
+            backend.notifiedReadyLoadId = -1L
+            backend.listener?.onError(formatMedia3PlaybackErrorDetail(existingError))
+        }
+        player.playbackState == Player.STATE_ENDED -> {
+            backend.handlePlayerEnded()
+        }
+        player.playbackState == Player.STATE_READY -> {
+            backend.handlePlayerReady(player)
+            if (!pausedByReconciliation) {
+                backend.emitPlayState(player)
+            }
+        }
+        player.playbackState == Player.STATE_BUFFERING -> {
+            if (!pausedByReconciliation) {
+                backend.emitPlayState(player)
+            }
+        }
+    }
+}
+
+internal fun applyMediaItemToClientOnMain(
+    backend: Media3AudioBackend,
+    client: Media3SessionClient,
+    pending: AudioLoadRequest,
+    loadId: Long,
+    uriResolver: (String) -> Uri?,
+) {
+    val effective = backend.lastLoadRequest ?: pending
+    backend.activeLoadId = 0L
+    backend.failedLoadId = 0L
+    backend.activeEntryId = effective.metadata?.entryId?.takeIf { it.isNotBlank() }
+    backend.notifiedReadyLoadId = -1L
+    backend.cachedDurationMs = effective.fallbackDurationMs
+    backend.cachedPositionMs = effective.initialPositionMs
+    val mediaItem =
+        buildPlaybackMediaItem(
+            entryId = backend.activeEntryId,
+            uri = uriResolver(effective.source),
+            baseMetadata = backend.latestMedia3Metadata,
+            remoteAudioUrl = effective.remoteAudioUrl,
+            publicArtworkUrl = effective.publicArtworkUrl,
+        )
+    client.sendSkipSilence(backend.lastSkipSilenceEnabled)
+    client.sendVolumeBoost(backend.lastVolumeBoost)
+    client.sendHasNextQueued(backend.lastHasNextQueuedAudio)
+    client.sendMediaCategory(backend.lastMediaCategory)
+    val player = client.player
+    backend.cachedIsRemotePlayback = isRemoteCastPlayer(player)
+    player.playbackParameters = PlaybackParameters(clampPlaybackSpeed(effective.speed))
+    player.setMediaItem(mediaItem, effective.initialPositionMs)
+    player.playWhenReady = backend.desiredPlayWhenReady
+    player.prepare()
+    backend.activeLoadId = loadId
+}
+
+internal fun requestBackendArtworkLoadOnMain(
+    backend: Media3AudioBackend,
+    artworkScope: CoroutineScope,
+    mainDispatcher: CoroutineDispatcher,
+    loader: (suspend (entryId: String?, artworkUrl: String) -> Bitmap?)?,
+    entryId: String?,
+    artworkUrl: String?,
+) {
+    if (loader == null) return
+    val cleanUrl = artworkUrl?.trim()?.takeIf { it.isNotBlank() }
+    if (cleanUrl == null) {
+        backend.artworkLoadJob?.cancel()
+        backend.artworkLoadJob = null
+        backend.loadingArtworkUrl = null
+        return
+    }
+    if (backend.loadingArtworkUrl == cleanUrl && backend.artworkLoadJob?.isActive == true) return
+    backend.artworkLoadJob?.cancel()
+    backend.loadingArtworkUrl = cleanUrl
+    backend.artworkLoadJob = artworkScope.launch {
+        val bytes = runSuspendCatching {
+            loader(entryId, cleanUrl)?.let(::compressArtworkBytes)
+        }
+            .getOrNull()
+        withContext(mainDispatcher) {
+            if (bytes != null && bytes.isNotEmpty()) {
+                backend.cachedArtworkEntry = cleanUrl to bytes
+                backend.applyLoadedArtworkOnMain(cleanUrl, bytes)
+            }
+            if (backend.loadingArtworkUrl == cleanUrl) {
+                backend.loadingArtworkUrl = null
+            }
+        }
+    }
+}
+
+internal fun applyMediaMetadataToBackendPlayer(
+    backend: Media3AudioBackend,
+    uriResolver: (String) -> Uri? = ::defaultPlaybackUri,
+) {
+    val player = backend.connectedClient?.player ?: return
+    // Avoid replacing the MediaItem on RemoteCastPlayer just to attach local notification
+    // artwork bytes — Chromecast uses WebImage(publicArtworkUrl) and replaceMediaItem stutters.
+    if (isRemoteCastPlayer(player)) return
+    if (player.mediaItemCount == 0) return
+    val current = player.getMediaItemAt(0)
+    val lastRequest = backend.lastLoadRequest
+    val castExtras =
+        buildCastExtrasOrNull(
+            remoteAudioUrl = lastRequest?.remoteAudioUrl,
+            publicArtworkUrl = lastRequest?.publicArtworkUrl,
+        )
+    val targetMetadata = withCastExtras(backend.latestMedia3Metadata, castExtras)
+    if (runCatching { current.mediaMetadata == targetMetadata }.getOrDefault(false)) return
+    val resolvedUri = lastRequest?.source?.let(uriResolver)
+    val updatedBuilder = current.buildUpon().setMediaMetadata(targetMetadata)
+    if (resolvedUri != null) {
+        // Re-attach mediaUri transiently in RequestMetadata so MediaController IPC delivers it to
+        // onAddMediaItems -> resolveSafeServiceMediaItems, which validates it and immediately
+        // strips requestMetadata.mediaUri before storing on ExoPlayer.
+        updatedBuilder.setUri(resolvedUri)
+        val reqBuilder = current.requestMetadata.buildUpon().setMediaUri(resolvedUri)
+        if (castExtras != null) {
+            reqBuilder.setExtras(castExtras)
+        }
+        updatedBuilder.setRequestMetadata(reqBuilder.build())
+    }
+    player.replaceMediaItem(0, updatedBuilder.build())
+}
