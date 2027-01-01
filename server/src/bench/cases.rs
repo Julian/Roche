@@ -1,7 +1,7 @@
 //! Tier 1 Rust benchmark case definitions, corpus generators, and Melpomene Worker Protocol v1
 //! registration.
 
-use std::{collections::HashMap, fmt::Write as _, rc::Rc};
+use std::{cell::Cell, collections::HashMap, fmt::Write as _, rc::Rc};
 
 use anyhow::Result;
 use mel_suite::{CaseOpts, InitCtx, RunOut, Suite};
@@ -23,6 +23,7 @@ use super::fixture::FixtureHandles;
 use crate::db::{ContentType, Db, ItemFilter, ItemStatusFilter};
 
 const DEFAULT_TARGET_MS: u64 = 20;
+const EXPLAIN_MAX_CHARS: usize = 512;
 
 /// Metadata describing a registered Rust benchmark case.
 #[derive(Debug, Clone, Copy)]
@@ -333,15 +334,16 @@ fn build_dearrow_corpus() -> (String, String, Vec<(String, String)>) {
 /// Registers metadata for all cases without opening a database or building corpora (for `--list`).
 pub fn register_case_metas(suite: &mut Suite) {
     for meta in ALL_CASES {
-        suite.case_meta(meta.id, base_case_opts(meta));
+        suite.case_meta(meta.id, base_case_opts(meta, None));
     }
 }
 
 /// Registers every selected Tier 1 Rust benchmark case onto `suite`.
 ///
-/// Builds `CoreBenchCorpus` lazily (only when a `core[*]` case is selected), executes pure-CPU
-/// cases synchronously without Tokio `block_on` overhead, and constructs `RunOut` / `extra_info`
-/// JSON strictly once per round outside the timed iteration loop.
+/// Builds `CoreBenchCorpus` lazily (only when a `core[*]` case is selected), collects non-gating
+/// SQLite `EXPLAIN QUERY PLAN` diagnostics for selected DB cases, executes pure-CPU cases
+/// synchronously without Tokio `block_on` overhead, and constructs `RunOut` / `extra_info` JSON
+/// strictly once per round outside the timed iteration loop.
 pub fn register_cases(
     init: &InitCtx,
     suite: &mut Suite,
@@ -351,12 +353,21 @@ pub fn register_cases(
 ) -> Result<()> {
     let needs_core = ALL_CASES.iter().any(|meta| !meta.kind.uses_db() && init.selected(meta.id));
     let corpus = if needs_core { Some(Rc::new(CoreBenchCorpus::build()?)) } else { None };
+    // Tracks read-cache invalidation epochs so warm-cached cases prime once initially (and only
+    // re-prime if a cold case invalidated the read caches in between), rather than running an
+    // unmeasured extra query before every single measured round.
+    let invalidation_epoch = Rc::new(Cell::new(1_u64));
 
     for meta in ALL_CASES {
         if !init.selected(meta.id) {
             continue;
         }
-        let opts = base_case_opts(meta);
+        let explain_diag = if let Some((db, handles)) = db_handles {
+            rt.block_on(collect_explain_for_case(db, handles, meta.kind))?
+        } else {
+            None
+        };
+        let opts = base_case_opts(meta, explain_diag);
         let rt_c = Rc::clone(rt);
         let corpus_c = corpus.as_ref().map(Rc::clone);
         let db_h = db_handles.map(|(db, h)| (Rc::clone(db), Rc::clone(h)));
@@ -381,18 +392,28 @@ pub fn register_cases(
             let db_inv = db_handles
                 .map(|(db, _)| Rc::clone(db))
                 .ok_or_else(|| anyhow::anyhow!("Missing DB handle for case '{}'", meta.id))?;
+            let epoch_inv = Rc::clone(&invalidation_epoch);
             suite.case_timed(meta.id, opts, move |ctx| {
                 ctx.measure_each_try_then(
-                    |_| rt_inv.block_on(invalidate_read_caches(&db_inv)),
+                    |_| {
+                        epoch_inv.set(epoch_inv.get().wrapping_add(1));
+                        rt_inv.block_on(invalidate_read_caches(&db_inv))
+                    },
                     |()| run_outcome(),
                     &to_run_out,
                 )
             });
         } else if meta.kind.is_warm_cached_case() {
+            let epoch_warm = Rc::clone(&invalidation_epoch);
+            let primed_epoch: Cell<Option<u64>> = Cell::new(None);
             suite.case_timed(meta.id, opts, move |ctx| {
-                // Prime the read cache before each timed round so cross-case ordering never leaks
-                // cold cache invalidation into warm-cached cases.
-                let _ = run_outcome()?;
+                let current_epoch = epoch_warm.get();
+                if primed_epoch.get() != Some(current_epoch) {
+                    // Prime the read cache once initially or after a cold case invalidated caches,
+                    // keeping consecutive warm rounds free of unmeasured priming work.
+                    let _ = run_outcome()?;
+                    primed_epoch.set(Some(current_epoch));
+                }
                 ctx.measure_try_then(|_| run_outcome(), &to_run_out)
             });
         } else {
@@ -404,12 +425,96 @@ pub fn register_cases(
     Ok(())
 }
 
-fn base_case_opts(meta: CaseMeta) -> CaseOpts {
+fn base_case_opts(meta: CaseMeta, explain: Option<String>) -> CaseOpts {
     CaseOpts {
         group: Some(meta.group.to_owned()),
         target_ms: Some(DEFAULT_TARGET_MS),
+        diagnostics_json: explain.map(|plan| json!({ "explain": plan }).to_string()),
         ..Default::default()
     }
+}
+
+fn item_filter_for_case(kind: CaseKind, handles: Option<&FixtureHandles>) -> Option<ItemFilter> {
+    match kind {
+        CaseKind::InboxUnreadAll => Some(ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            per_page: Some(50),
+            ..Default::default()
+        }),
+        CaseKind::InboxUnreadArticles => Some(ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            content_type: Some(ContentType::Article),
+            per_page: Some(50),
+            ..Default::default()
+        }),
+        CaseKind::InboxArchivedAll => Some(ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Archived),
+            per_page: Some(50),
+            ..Default::default()
+        }),
+        CaseKind::InboxFeedScoped => handles.map(|h| ItemFilter {
+            inbox_only: Some(true),
+            status: Some(ItemStatusFilter::Unread),
+            feed_id: Some(h.primary_feed_id.clone()),
+            per_page: Some(50),
+            ..Default::default()
+        }),
+        CaseKind::InboxTagScoped => handles.map(|h| ItemFilter {
+            status: Some(ItemStatusFilter::Unread),
+            tag_id: Some(h.primary_tag_id.clone()),
+            per_page: Some(50),
+            ..Default::default()
+        }),
+        _ => None,
+    }
+}
+
+fn format_explain_compact(lines: &[String]) -> Option<String> {
+    if lines.is_empty() {
+        return None;
+    }
+    let joined = lines.join(" | ");
+    if joined.chars().count() <= EXPLAIN_MAX_CHARS {
+        return Some(joined);
+    }
+    let mut out: String = joined.chars().take(EXPLAIN_MAX_CHARS.saturating_sub(3)).collect();
+    out.push_str("...");
+    Some(out)
+}
+
+async fn collect_explain_for_case(
+    db: &Db,
+    handles: &FixtureHandles,
+    kind: CaseKind,
+) -> Result<Option<String>> {
+    if let Some(filter) = item_filter_for_case(kind, Some(handles)) {
+        let lines = db.items().explain_list_filtered_page(&filter).await?;
+        return Ok(format_explain_compact(&lines));
+    }
+    let lines = match kind {
+        CaseKind::InboxCountUnreadCold | CaseKind::InboxCountUnreadWarm => {
+            db.items().explain_count_unread().await?
+        }
+        CaseKind::InboxBatchDismissSummary => {
+            db.items().explain_archive_batch_unbounded(None, None).await?
+        }
+        CaseKind::FeedsListCold | CaseKind::FeedsListWarm => db.feeds().explain_list().await?,
+        CaseKind::TagsListCold | CaseKind::TagsListWarm => db.tags().explain_list().await?,
+        CaseKind::InboxUnreadAll
+        | CaseKind::InboxUnreadArticles
+        | CaseKind::InboxArchivedAll
+        | CaseKind::InboxFeedScoped
+        | CaseKind::InboxTagScoped
+        | CaseKind::HomeConcurrentBootstrap
+        | CaseKind::RankingEpSolve
+        | CaseKind::CoreHtmlParse
+        | CaseKind::CoreMathRuns
+        | CaseKind::CoreDeArrowParse => return Ok(None),
+    };
+    Ok(format_explain_compact(&lines))
 }
 
 fn outcome_to_run_out(
@@ -575,76 +680,16 @@ async fn execute_db_case(
     kind: CaseKind,
 ) -> Result<CaseRunOutcome> {
     let require_db = || db.ok_or_else(|| anyhow::anyhow!("Benchmark case requires DB handle"));
-    let require_handles =
-        || handles.ok_or_else(|| anyhow::anyhow!("Benchmark case requires FixtureHandles"));
     match kind {
-        CaseKind::InboxUnreadAll => {
+        CaseKind::InboxUnreadAll
+        | CaseKind::InboxUnreadArticles
+        | CaseKind::InboxArchivedAll
+        | CaseKind::InboxFeedScoped
+        | CaseKind::InboxTagScoped => {
             let db = require_db()?;
-            let page = db
-                .items()
-                .list_filtered_page(&ItemFilter {
-                    inbox_only: Some(true),
-                    status: Some(ItemStatusFilter::Unread),
-                    per_page: Some(50),
-                    ..Default::default()
-                })
-                .await?;
-            Ok(hash_item_page(&page.items, page.has_more))
-        }
-        CaseKind::InboxUnreadArticles => {
-            let db = require_db()?;
-            let page = db
-                .items()
-                .list_filtered_page(&ItemFilter {
-                    inbox_only: Some(true),
-                    status: Some(ItemStatusFilter::Unread),
-                    content_type: Some(ContentType::Article),
-                    per_page: Some(50),
-                    ..Default::default()
-                })
-                .await?;
-            Ok(hash_item_page(&page.items, page.has_more))
-        }
-        CaseKind::InboxArchivedAll => {
-            let db = require_db()?;
-            let page = db
-                .items()
-                .list_filtered_page(&ItemFilter {
-                    inbox_only: Some(true),
-                    status: Some(ItemStatusFilter::Archived),
-                    per_page: Some(50),
-                    ..Default::default()
-                })
-                .await?;
-            Ok(hash_item_page(&page.items, page.has_more))
-        }
-        CaseKind::InboxFeedScoped => {
-            let db = require_db()?;
-            let handles = require_handles()?;
-            let page = db
-                .items()
-                .list_filtered_page(&ItemFilter {
-                    inbox_only: Some(true),
-                    status: Some(ItemStatusFilter::Unread),
-                    feed_id: Some(handles.primary_feed_id.clone()),
-                    per_page: Some(50),
-                    ..Default::default()
-                })
-                .await?;
-            Ok(hash_item_page(&page.items, page.has_more))
-        }
-        CaseKind::InboxTagScoped => {
-            let db = require_db()?;
-            let handles = require_handles()?;
-            let page = db
-                .items()
-                .list_filtered_page(&ItemFilter {
-                    status: Some(ItemStatusFilter::Unread),
-                    tag_id: Some(handles.primary_tag_id.clone()),
-                    per_page: Some(50),
-                    ..Default::default()
-                })
-                .await?;
+            let filter = item_filter_for_case(kind, handles)
+                .ok_or_else(|| anyhow::anyhow!("Benchmark case requires FixtureHandles"))?;
+            let page = db.items().list_filtered_page(&filter).await?;
             Ok(hash_item_page(&page.items, page.has_more))
         }
         CaseKind::InboxCountUnreadCold | CaseKind::InboxCountUnreadWarm => {

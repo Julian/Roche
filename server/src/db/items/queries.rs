@@ -271,9 +271,8 @@ impl ItemRepo<'_> {
     }
 
     /// Executes `EXPLAIN QUERY PLAN` against the exact production SQL + bindings built by
-    /// [`Self::list_filtered_page`] for non-search filters so query-plan tests cannot drift from
-    /// production code.
-    #[cfg(test)]
+    /// [`Self::list_filtered_page`] for non-search filters so query-plan tests and benchmark
+    /// diagnostics cannot drift from production code.
     pub(crate) async fn explain_list_filtered_page(
         &self,
         filter: &ItemFilter,
@@ -312,7 +311,6 @@ impl ItemRepo<'_> {
 
     /// Executes `EXPLAIN QUERY PLAN` against the exact production SQL built by
     /// [`Self::count_unread`].
-    #[cfg(test)]
     pub(crate) async fn explain_count_unread(&self) -> Result<Vec<String>> {
         let mut qb = build_count_unread_qb("EXPLAIN QUERY PLAN ");
         let rows: Vec<(i64, i64, i64, String)> = qb.build_query_as().fetch_all(self.pool).await?;

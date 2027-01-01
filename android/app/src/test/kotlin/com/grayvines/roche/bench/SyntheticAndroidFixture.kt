@@ -257,28 +257,26 @@ internal fun ensureCachedAndroidFixture(
     val nonce = System.nanoTime()
     val tmpFile = File(cacheDir, ".tmp_${target.name}_${pid}_$nonce.db")
     cleanupSqliteFiles(tmpFile)
-    var succeeded = false
     try {
         initializeEmptyRoomSchemaAndSeedSystem(tmpFile)
         seedAndroidSqliteDirect(tmpFile, scale, seed, analyze)
         moveFixtureIntoPlace(tmpFile, target, rebuild)
-        succeeded = true
     } finally {
-        if (!succeeded) {
-            cleanupSqliteFiles(tmpFile)
-        }
+        // Always remove temp DB (if unmoved on failure/race) and its SQLite/Room sidecars
+        // (`-wal`, `-shm`, `.lck`) so Room 3's exclusive lock file never leaks in cacheDir.
+        cleanupSqliteFiles(tmpFile)
     }
     return target
 }
 
 private fun moveFixtureIntoPlace(tmpFile: File, target: File, rebuild: Boolean) {
-    if (rebuild) {
-        cleanupSqliteFiles(target)
-    }
     if (target.exists() && !rebuild) {
         cleanupSqliteFiles(tmpFile)
         return
     }
+    // Remove any stale sidecars (`-wal`, `-shm`, `.lck`) before atomically replacing `target`,
+    // without unlinking `target` first so concurrent readers never observe a missing cache file.
+    cleanupSqliteSidecars(target)
     try {
         Files.move(
             tmpFile.toPath(),
@@ -287,7 +285,7 @@ private fun moveFixtureIntoPlace(tmpFile: File, target: File, rebuild: Boolean) 
             StandardCopyOption.REPLACE_EXISTING,
         )
     } catch (_: IOException) {
-        if (!target.exists()) {
+        if (rebuild || !target.exists()) {
             Files.move(tmpFile.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
         } else {
             cleanupSqliteFiles(tmpFile)
@@ -295,10 +293,15 @@ private fun moveFixtureIntoPlace(tmpFile: File, target: File, rebuild: Boolean) 
     }
 }
 
-private fun cleanupSqliteFiles(dbFile: File) {
-    dbFile.delete()
+private fun cleanupSqliteSidecars(dbFile: File) {
     File("${dbFile.path}-wal").delete()
     File("${dbFile.path}-shm").delete()
+    File("${dbFile.path}.lck").delete()
+}
+
+private fun cleanupSqliteFiles(dbFile: File) {
+    dbFile.delete()
+    cleanupSqliteSidecars(dbFile)
 }
 
 private fun initializeEmptyRoomSchemaAndSeedSystem(dbFile: File) {

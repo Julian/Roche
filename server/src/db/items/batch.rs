@@ -616,7 +616,6 @@ impl ItemRepo<'_> {
 
     /// Executes `EXPLAIN QUERY PLAN` against the exact single-query production SQL built by
     /// `resolve_unbounded_scope_in_conn`.
-    #[cfg(test)]
     pub(crate) async fn explain_archive_batch_unbounded(
         &self,
         feed_id: Option<&str>,

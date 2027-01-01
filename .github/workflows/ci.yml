@@ -834,6 +834,7 @@ jobs:
         run: >
           ./android/gradlew -p android
           spotlessCheck detekt :app:lintDebug :app:testDebugUnitTest
+          :app:writeHostBenchClasspath
           :app:compileDebugAndroidTestKotlin
           :baselineprofile:compileNonMinifiedReleaseKotlin
           :releasesmoke:compileReleaseKotlin

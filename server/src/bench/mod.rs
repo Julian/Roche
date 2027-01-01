@@ -274,7 +274,7 @@ mod tests {
     use super::{
         BenchCli, BenchCommand,
         cases::{
-            ALL_CASES, CoreBenchCorpus, execute_case_once, invalidate_read_caches,
+            ALL_CASES, CaseKind, CoreBenchCorpus, execute_case_once, invalidate_read_caches,
             register_case_metas, register_cases,
         },
         copy_sqlite_to_scratch,
@@ -418,8 +418,15 @@ mod tests {
         db2.close().await;
         drop(guard2);
 
-        let run_io_case_ids =
-            ["inbox[count_unread_cold]", "inbox[count_unread_warm]", "core[html_parse]"];
+        let run_io_case_ids = [
+            "inbox[unread_all]",
+            "inbox[batch_dismiss_summary]",
+            "inbox[count_unread_cold]",
+            "inbox[count_unread_warm]",
+            "feeds[list_cold]",
+            "tags[list_cold]",
+            "core[html_parse]",
+        ];
         let expected_run_io: Vec<ExpectedRunIo> = ALL_CASES
             .iter()
             .zip(&run1)
@@ -429,12 +436,16 @@ mod tests {
                 parity: out.parity.clone(),
                 result_count: out.result_count,
                 uses_db: meta.kind.uses_db(),
+                expects_explain: meta.kind.uses_db()
+                    && !meta.kind.is_sync()
+                    && meta.kind != CaseKind::HomeConcurrentBootstrap,
             })
             .collect();
         assert_eq!(expected_run_io.len(), run_io_case_ids.len());
         let db_path_for_io = db_path.clone();
         tokio::task::spawn_blocking(move || {
             verify_suite_run_io_end_to_end(&db_path_for_io, &expected_run_io);
+            verify_warm_case_epoch_reuse(&db_path_for_io);
         })
         .await
         .unwrap();
@@ -459,6 +470,78 @@ mod tests {
         parity: String,
         result_count: usize,
         uses_db: bool,
+        expects_explain: bool,
+    }
+
+    fn assert_init_diagnostics(init_cases: &[serde_json::Value], expected: &[ExpectedRunIo]) {
+        for (init_case, exp) in init_cases.iter().zip(expected) {
+            if exp.expects_explain {
+                let plan = init_case["diagnostics"]["explain"].as_str().unwrap_or("");
+                assert!(
+                    !plan.is_empty(),
+                    "expected non-empty diagnostics.explain for {}, got: {init_case}",
+                    exp.id
+                );
+            } else {
+                assert!(
+                    init_case.get("diagnostics").is_none(),
+                    "unexpected diagnostics for case {}: {init_case}",
+                    exp.id
+                );
+            }
+        }
+    }
+
+    fn verify_warm_case_epoch_reuse(source_db_path: &Path) {
+        let (guard, scratch_db) = copy_sqlite_to_scratch(source_db_path).unwrap();
+        let rt =
+            Rc::new(tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap());
+        let db = Rc::new(rt.block_on(Db::connect(&scratch_db)).unwrap());
+        let handles = Rc::new(
+            rt.block_on(inspect_fixture_handles(&scratch_db, BenchScale::SMALL.entries())).unwrap(),
+        );
+
+        let filter = "inbox[count_unread_warm],feeds[list_cold]";
+        let init =
+            InitCtx { mode: InitMode::Bench, filter: Some(filter.to_owned()), jit: false, seed: 1 };
+        let mut suite = Suite::new();
+        let db_handles = (Rc::clone(&db), Rc::clone(&handles));
+        register_cases(&init, &mut suite, &rt, Some(&db_handles), BenchScale::SMALL.entries())
+            .unwrap();
+        drop(db_handles);
+
+        // Two consecutive warm rounds (0: count_unread_warm) must prime once on round 1
+        // (1 miss + 2 hits) and perform ZERO extra priming on round 2 (0 misses + 2 hits).
+        // Then an intervening cold case (1: feeds[list_cold]) invalidates read caches, so
+        // round 3 of count_unread_warm must re-prime once (1 miss + 2 hits).
+        let input = format!(
+            "{{\"cmd\":\"init\",\"mode\":\"bench\",\"filter\":\"{filter}\"}}\n\
+             {{\"cmd\":\"run\",\"idx\":0,\"iters\":2,\"phase\":\"measure\"}}\n\
+             {{\"cmd\":\"run\",\"idx\":0,\"iters\":2,\"phase\":\"measure\"}}\n\
+             {{\"cmd\":\"run\",\"idx\":1,\"iters\":1,\"phase\":\"measure\"}}\n\
+             {{\"cmd\":\"run\",\"idx\":0,\"iters\":2,\"phase\":\"measure\"}}\n\
+             {{\"cmd\":\"quit\"}}\n"
+        );
+        let mut output = Vec::new();
+        suite.run_io(input.as_bytes(), &mut output).unwrap();
+        let reply_str = std::str::from_utf8(&output).unwrap();
+        let lines: Vec<&str> = reply_str.lines().collect();
+        assert_eq!(lines.len(), 5, "expected init + 4 run replies, got:\n{reply_str}");
+        for line in &lines[1..] {
+            let reply: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert!(reply.get("error").is_none(), "unexpected run error: {reply}");
+            assert!(reply["total_ns"].is_u64(), "expected total_ns in reply: {reply}");
+        }
+        // Total across the 3 warm rounds (6 timed iters + 2 primes): 6 hits, 2 misses.
+        assert_eq!(
+            db.read_caches().unread_count.stats(),
+            (6, 2),
+            "expected consecutive warm round to skip redundant priming (6 hits, 2 misses)"
+        );
+
+        let db = Rc::try_unwrap(db).ok().unwrap();
+        rt.block_on(db.close());
+        drop(guard);
     }
 
     fn verify_suite_run_io_end_to_end(source_db_path: &Path, expected: &[ExpectedRunIo]) {
@@ -485,6 +568,13 @@ mod tests {
             writeln!(input, "{{\"cmd\":\"run\",\"idx\":{idx},\"iters\":2,\"phase\":\"measure\"}}")
                 .unwrap();
         }
+        // Re-run warm case after intervening cold cases to exercise re-priming and repeat parity.
+        let warm_idx = expected
+            .iter()
+            .position(|c| c.id == "inbox[count_unread_warm]")
+            .expect("warm case must be present");
+        writeln!(input, "{{\"cmd\":\"run\",\"idx\":{warm_idx},\"iters\":2,\"phase\":\"measure\"}}")
+            .unwrap();
         input.push_str("{\"cmd\":\"quit\"}\n");
 
         let mut output = Vec::new();
@@ -493,23 +583,21 @@ mod tests {
         let lines: Vec<&str> = reply_str.lines().collect();
         assert_eq!(
             lines.len(),
-            1 + expected.len(),
-            "expected init + {} run reply lines, got:\n{reply_str}",
+            1 + expected.len() + 1,
+            "expected init + {} run reply lines + 1 warm repeat, got:\n{reply_str}",
             expected.len()
         );
 
         let init_reply: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
         assert_eq!(init_reply["protocol"], 1);
-        let emitted_ids: Vec<&str> = init_reply["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|case| case["id"].as_str().unwrap())
-            .collect();
+        let init_cases = init_reply["cases"].as_array().unwrap();
+        let emitted_ids: Vec<&str> =
+            init_cases.iter().map(|case| case["id"].as_str().unwrap()).collect();
         let expected_ids: Vec<&str> = expected.iter().map(|c| c.id).collect();
         assert_eq!(emitted_ids, expected_ids);
+        assert_init_diagnostics(init_cases, expected);
 
-        for (line, exp) in lines[1..].iter().zip(expected) {
+        for (line, exp) in lines[1..=expected.len()].iter().zip(expected) {
             let reply: serde_json::Value = serde_json::from_str(line).unwrap();
             assert_eq!(reply["iters"], 2, "unexpected iters for {}", exp.id);
             assert!(
@@ -524,6 +612,7 @@ mod tests {
                 exp.id
             );
             let extra = &reply["extra_info"];
+            assert!(extra.get("explain").is_none(), "explain must never live in extra_info");
             assert_eq!(
                 extra["scale"],
                 BenchScale::SMALL.entries(),
@@ -555,6 +644,9 @@ mod tests {
                 assert!(extra.get("feed_count").is_none(), "unexpected feed_count for {}", exp.id);
             }
         }
+        let warm_repeat: serde_json::Value =
+            serde_json::from_str(lines[1 + expected.len()]).unwrap();
+        assert_eq!(warm_repeat["parity"].as_str(), Some(expected[warm_idx].parity.as_str()));
 
         let db = Rc::try_unwrap(db).ok().unwrap();
         rt.block_on(db.close());

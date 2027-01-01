@@ -255,10 +255,31 @@ class AndroidBenchSmokeTest {
                 assertTrue(!plan.isNullOrBlank(), "Expected EXPLAIN diagnostic for ${kind.id}")
             }
 
-            // Cached fixture DB must remain byte-for-byte immutable with zero -wal/-shm sidecars.
+            // Cached fixture DB must remain byte-for-byte immutable with zero sidecar or temp
+            // leaks.
             assertArrayEquals(cachedBytesBefore, cachedDb.readBytes())
-            assertFalse(File("${cachedDb.path}-wal").exists())
-            assertFalse(File("${cachedDb.path}-shm").exists())
+            assertEquals(
+                listOf(cachedDb.name),
+                cacheDir.listFiles()?.map { it.name }?.sorted().orEmpty(),
+                "Expected only the cached DB file in cacheDir (no .tmp_*, -wal, -shm, or .lck leaks)",
+            )
+            // Rebuilding an existing fixture must clear pre-existing target sidecars (`.lck`) and
+            // leave zero temp or Room lock sidecars behind.
+            val staleTargetLock = File("${cachedDb.path}.lck")
+            staleTargetLock.writeText("")
+            val rebuiltDb =
+                ensureCachedAndroidFixture(
+                    cacheDir = cacheDir,
+                    scale = BenchScale.SMALL,
+                    rebuild = true,
+                )
+            assertEquals(cachedDb, rebuiltDb)
+            assertFalse(staleTargetLock.exists(), "Stale target .lck sidecar was not removed")
+            assertEquals(
+                listOf(cachedDb.name),
+                cacheDir.listFiles()?.map { it.name }?.sorted().orEmpty(),
+                "Expected only the rebuilt DB file in cacheDir (no .tmp_*, -wal, -shm, or .lck leaks)",
+            )
 
             val diaryIdx = run1.caseIds.indexOf(AndroidCaseKind.SEARCH_DIARY_NOTES_LIKE.id)
             val diaryExtra = run1.results[diaryIdx].getValue("extra_info").jsonObject

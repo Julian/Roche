@@ -71,6 +71,7 @@ tasks.register("preflight") {
         "detekt",
         ":app:lintDebug",
         ":app:testDebugUnitTest",
+        ":app:writeHostBenchClasspath",
         ":app:compileDebugAndroidTestKotlin",
         ":baselineprofile:compileNonMinifiedReleaseKotlin",
         ":releasesmoke:compileReleaseKotlin",

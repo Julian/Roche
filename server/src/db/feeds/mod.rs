@@ -1426,7 +1426,6 @@ impl<'a> FeedRepo<'a> {
     }
 
     /// Executes `EXPLAIN QUERY PLAN` against the exact production SQL built by [`Self::list`].
-    #[cfg(test)]
     pub(crate) async fn explain_list(&self) -> Result<Vec<String>> {
         let sql = format!("EXPLAIN QUERY PLAN {}", FEED_SELECT_ALL_SQL.as_str());
         let rows: Vec<(i64, i64, i64, String)> =

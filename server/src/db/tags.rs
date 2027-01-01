@@ -82,12 +82,26 @@ fn push_tag_simulcast_shadow_correlated(qb: &mut QueryBuilder<Sqlite>) {
     qb.push(")");
 }
 
+const TAG_LIST_ORDER_SUFFIX: &str = concat!(
+    "WHERE cs.collection_role = 'tag' AND e.merged_into_id IS NULL ORDER BY ",
+    crate::db::sql_order_by_title!("e.title", "ASC"),
+    ", e.id ASC"
+);
+
 fn build_tag_select_query(suffix: &'static str) -> QueryBuilder<Sqlite> {
+    build_tag_select_query_with_prefix("", suffix)
+}
+
+fn build_tag_select_query_with_prefix(
+    prefix: &'static str,
+    suffix: &'static str,
+) -> QueryBuilder<Sqlite> {
     // Drive explicitly from `collection_specs (collection_role = 'tag')` via `CROSS JOIN` and use
     // correlated index probes + short-circuited `EXISTS(entry_content)` so tag lists (typically
     // dozens of tagged members) never pay the ~22 ms fixed cost of materializing full-DB
     // rebroadcast/merged CTEs.
-    let mut qb = QueryBuilder::new(
+    let mut qb = QueryBuilder::new(prefix);
+    qb.push(
         "SELECT e.id,
        e.title AS name,
        cs.color,
@@ -181,12 +195,16 @@ impl<'a> TagRepo<'a> {
     }
 
     pub(crate) async fn list_in_tx(conn: &mut SqliteConnection) -> Result<Vec<Tag>> {
-        let mut qb = build_tag_select_query(concat!(
-            "WHERE cs.collection_role = 'tag' AND e.merged_into_id IS NULL ORDER BY ",
-            crate::db::sql_order_by_title!("e.title", "ASC"),
-            ", e.id ASC"
-        ));
+        let mut qb = build_tag_select_query(TAG_LIST_ORDER_SUFFIX);
         Ok(qb.build_query_as::<Tag>().fetch_all(conn).await?)
+    }
+
+    /// Executes `EXPLAIN QUERY PLAN` against the exact production SQL built by [`Self::list_shared`].
+    pub(crate) async fn explain_list(&self) -> Result<Vec<String>> {
+        let mut qb =
+            build_tag_select_query_with_prefix("EXPLAIN QUERY PLAN ", TAG_LIST_ORDER_SUFFIX);
+        let rows: Vec<(i64, i64, i64, String)> = qb.build_query_as().fetch_all(self.pool).await?;
+        Ok(rows.into_iter().map(|(_, _, _, detail)| detail).collect())
     }
 
     pub(crate) async fn get_or_create_in_tx(
