@@ -17,13 +17,6 @@ build_cmd = false
 share_caches = true
 warm_worktrees = true
 
-[objectives]
-rope_percent = 1.0
-max_regression_percent = 2.0
-layout_floor_percent = 3.0
-max_memory_regression_pct = 25.0
-blocks = 32
-
 [[benchmarks]]
 id = "rust_suite"
 command = "./target/release/roche-bench run --scale {input} --cache-dir {repo_root}/.cache/benchmarks"
@@ -33,7 +26,6 @@ timeout_seconds = 600
 build_cmd = "cargo build --release --locked --bin roche-bench"
 build_timeout_seconds = 600
 share_paths = ["web/dist"]
-layout_floor_percent = 3.0
 owned_prefixes = [
   "roche_server::",
   "!roche_server::bench::",
