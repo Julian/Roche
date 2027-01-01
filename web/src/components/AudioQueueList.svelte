@@ -106,7 +106,7 @@
     const movedItem = audioQueue.items[fromIdx];
     const movedTitle = movedItem
       ? (audioQueue.titlePlain[movedItem.id] ?? movedItem.title)
-      : 'Episode';
+      : 'Item';
     busy = true;
     try {
       await audioQueue.move(fromIdx, toIdx);
@@ -121,7 +121,7 @@
     const movedTitle =
       audioQueue.titlePlain[entryId] ??
       audioQueue.items.find((i) => i.id === entryId)?.title ??
-      'Episode';
+      'Item';
     busy = true;
     try {
       await audioQueue.moveToTop(entryId);
@@ -136,7 +136,7 @@
     const movedTitle =
       audioQueue.titlePlain[entryId] ??
       audioQueue.items.find((i) => i.id === entryId)?.title ??
-      'Episode';
+      'Item';
     busy = true;
     try {
       await audioQueue.moveToEnd(entryId);
@@ -161,7 +161,7 @@
     const count = audioQueue.count;
     const confirmed = await confirmDialog.ask({
       title: 'Clear Up Next',
-      message: `Remove all ${count} ${count === 1 ? 'episode' : 'episodes'} from Up Next?`,
+      message: `Remove all ${count} ${count === 1 ? 'item' : 'items'} from Up Next?`,
       confirmLabel: 'Clear Queue',
       destructive: true,
       fallbackFocusEl,
@@ -285,7 +285,7 @@
   {:else if audioQueue.count === 0}
     <p class="empty aq-empty">
       Up Next is empty. Use <strong>Play Next</strong> or <strong>Add to Up Next</strong> from any
-      episode’s ⋯ menu.
+      track or episode’s ⋯ menu.
     </p>
   {:else}
     <p class="sr-only" role="status" aria-live="polite">{reorderAnnouncement}</p>

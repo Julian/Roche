@@ -554,7 +554,13 @@ class PodcastPlaybackOrchestrator(
         val currentId = playerController.state.value.currentEntryId
         val nextAudio = resolveNextQueuedAudioEntry(excludeEntryId = currentId)
         if (nextAudio == null) {
-            playerController.emitUiMessage("No next audio episode in Audio Up Next")
+            val emptyQueueMessage =
+                if (playerController.state.value.mediaCategory == AudioMediaCategory.MUSIC) {
+                    "No next track in Audio Up Next"
+                } else {
+                    "No next audio episode in Audio Up Next"
+                }
+            playerController.emitUiMessage(emptyQueueMessage)
             return false
         }
         if (currentId != null) {

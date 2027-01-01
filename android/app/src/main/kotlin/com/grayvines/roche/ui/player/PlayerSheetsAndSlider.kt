@@ -297,8 +297,15 @@ internal fun PlayerContentDrawerSheet(
     activeTab: PlayerDrawerTab,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    visibleTabs: List<PlayerDrawerTab> =
+        resolveVisiblePlayerDrawerTabs(
+            mediaCategory = playerState.mediaCategory,
+            chapterCount = playerState.chapters.size,
+            hasNotes = hasPlayerEntryNotes(entry),
+        ),
 ) {
     val scope = rememberCoroutineScope()
+    val copy = resolvePlayerCopyLabels(playerState.mediaCategory)
     val showNotesScrollState = rememberScrollState()
     val chaptersListState = rememberLazyListState()
     val upNextListState = rememberLazyListState()
@@ -336,6 +343,7 @@ internal fun PlayerContentDrawerSheet(
             PlayerDrawerLinkActionsBody(
                 tappedLink = tappedLink,
                 origin = showNotesLinkOrigin,
+                copy = copy,
                 onBack = { activeTappedLink = null },
                 onAction = onAction,
                 onOpenExternalUrl = onOpenExternalUrl,
@@ -346,6 +354,8 @@ internal fun PlayerContentDrawerSheet(
                 playerState = playerState,
                 upNextAudioEntries = upNextAudioEntries,
                 activeTab = activeTab,
+                visibleTabs = visibleTabs,
+                copy = copy,
                 activeChapterIndex = activeChapterIndex,
                 isUpNextDragTab = isUpNextDragTab,
                 showNotesScrollState = showNotesScrollState,
@@ -387,6 +397,7 @@ private suspend fun scrollPlayerDrawerTabToTop(
 private fun PlayerDrawerLinkActionsBody(
     tappedLink: TappedReaderLink,
     origin: com.grayvines.roche.ui.reader.ReaderLinkOrigin,
+    copy: PlayerCopyLabels,
     onBack: () -> Unit,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -400,7 +411,7 @@ private fun PlayerDrawerLinkActionsBody(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             RocheIconActionButton(
-                contentDescription = "Back to show notes",
+                contentDescription = copy.backToNotesDescription,
                 outlined = false,
                 onClick = onBack,
                 modifier = Modifier.testTag("player_link_actions_back_btn"),
@@ -408,7 +419,7 @@ private fun PlayerDrawerLinkActionsBody(
                 BackArrowIcon(tint = colors.textSecondary, size = 18.dp)
             }
             Text(
-                text = "Show Notes",
+                text = copy.notesTabLabel,
                 color = colors.textSecondary,
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.Medium,
@@ -432,6 +443,8 @@ private fun PlayerDrawerMainTabsBody(
     playerState: PodcastPlayerState,
     upNextAudioEntries: List<InboxEntry>,
     activeTab: PlayerDrawerTab,
+    visibleTabs: List<PlayerDrawerTab>,
+    copy: PlayerCopyLabels,
     activeChapterIndex: Int?,
     isUpNextDragTab: Boolean,
     showNotesScrollState: androidx.compose.foundation.ScrollState,
@@ -462,6 +475,7 @@ private fun PlayerDrawerMainTabsBody(
                     playerState = playerState,
                     upNextCount = upNextAudioEntries.size,
                     activeDrawerTab = activeTab,
+                    visibleTabs = visibleTabs,
                     onSelectTab = { tapped ->
                         if (tapped == activeTab) {
                             onScrollActiveTabTop(tapped)
@@ -520,6 +534,7 @@ private fun PlayerDrawerMainTabsBody(
                     PlayerChaptersTabBody(
                         chapters = playerState.chapters,
                         currentChapterIndex = activeChapterIndex,
+                        emptyMessage = copy.emptyChaptersMessage,
                         listState = chaptersListState,
                         onSelectChapter = { startMs ->
                             onAction(MainAction.SeekPlayerToMs(startMs))
@@ -531,6 +546,8 @@ private fun PlayerDrawerMainTabsBody(
                 PlayerDrawerTab.UP_NEXT -> {
                     PlayerUpNextTabBody(
                         entries = upNextAudioEntries,
+                        emptyTitle = copy.emptyUpNextTitle,
+                        emptySubtitle = copy.emptyUpNextSubtitle,
                         listState = upNextListState,
                         onPlayEntry = { targetId ->
                             onAction(MainAction.PlayAudioEntry(targetId, openFullscreen = true))
@@ -559,6 +576,7 @@ private fun PlayerDrawerMainTabsBody(
 private fun PlayerChaptersTabBody(
     chapters: List<PodcastChapter>,
     currentChapterIndex: Int?,
+    emptyMessage: String,
     listState: LazyListState,
     onSelectChapter: (Long) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -566,7 +584,7 @@ private fun PlayerChaptersTabBody(
     val colors = LocalRocheColors.current
     if (chapters.isEmpty()) {
         Text(
-            text = "No chapters available for this episode.",
+            text = emptyMessage,
             color = colors.textMuted,
             fontSize = 13.5.sp,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp),
@@ -689,6 +707,8 @@ private fun PlayerChapterRow(
 @Composable
 private fun PlayerUpNextTabBody(
     entries: List<InboxEntry>,
+    emptyTitle: String,
+    emptySubtitle: String,
     listState: LazyListState,
     onPlayEntry: (String) -> Unit,
     onMoveToTop: (String) -> Unit,
@@ -703,12 +723,12 @@ private fun PlayerUpNextTabBody(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = "No other episodes in Up Next.",
+                text = emptyTitle,
                 color = colors.textSecondary,
                 fontSize = 13.5.sp,
             )
             Text(
-                text = "Queue podcast episodes via Play Next or Audio Up Next to play them next.",
+                text = emptySubtitle,
                 color = colors.textMuted,
                 fontSize = 12.sp,
             )

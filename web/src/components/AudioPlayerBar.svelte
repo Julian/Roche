@@ -4,8 +4,9 @@
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { player } from '../lib/stores/player.svelte';
   import { toast } from '../lib/stores/toast.svelte';
+  import { resolveAudioPlayerBarPresentation } from '../lib/utils/audioPlayerBarPresentation';
   import { formatRemainingListeningTime } from '../lib/utils/format';
-  import { formatSpeedDisplay, formatTrimClock } from '../lib/utils/playbackTrim';
+  import { formatSpeedDisplay } from '../lib/utils/playbackTrim';
   import { createPopoverHandlers } from '../lib/utils/popover';
   import AudioQueueList from './AudioQueueList.svelte';
   import FallbackImg from './FallbackImg.svelte';
@@ -22,16 +23,16 @@
   let drawerOpen = $state(false);
   let settingsOpen = $state(false);
 
-  let speedButtonTitle = $derived.by(() => {
-    const parts = [`Playback settings · ${formatSpeedDisplay(player.rate)}`];
-    if (player.hasPodcastSpeedOverride) parts.push('podcast speed');
-    if (player.activeSkipIntroSecs > 0 || player.activeSkipEndingSecs > 0) {
-      parts.push(
-        `skip ${formatTrimClock(player.activeSkipIntroSecs)}/${formatTrimClock(player.activeSkipEndingSecs)}`,
-      );
-    }
-    return parts.join(' · ');
-  });
+  let barPresentation = $derived(
+    resolveAudioPlayerBarPresentation({
+      isMusicTrack: player.isMusicTrack,
+      hasNextQueued: player.hasNextQueued,
+      rate: player.rate,
+      hasPodcastSpeedOverride: player.hasPodcastSpeedOverride,
+      activeSkipIntroSecs: player.activeSkipIntroSecs,
+      activeSkipEndingSecs: player.activeSkipEndingSecs,
+    }),
+  );
 
   let trackTitleHtml = $derived(
     player.track
@@ -157,14 +158,26 @@
     </div>
 
     <div class="player-controls">
-      <button
-        type="button"
-        class="btn btn-small btn-ghost"
-        title="Back 15 seconds"
-        onclick={() => player.seekBy(-15)}
-      >
-        -15s
-      </button>
+      {#if barPresentation.leadingButtonKind === 'restart'}
+        <button
+          type="button"
+          class="btn btn-small btn-ghost"
+          title={barPresentation.leadingButtonTitle}
+          aria-label={barPresentation.leadingButtonAriaLabel}
+          onclick={() => player.seekTo(0)}
+        >
+          <span aria-hidden="true">⏮</span> Restart
+        </button>
+      {:else}
+        <button
+          type="button"
+          class="btn btn-small btn-ghost"
+          title={barPresentation.leadingButtonTitle}
+          onclick={() => player.seekBy(-15)}
+        >
+          -15s
+        </button>
+      {/if}
 
       <audio
         id="roche-audio"
@@ -233,20 +246,22 @@
         </div>
       {/if}
 
-      <button
-        type="button"
-        class="btn btn-small btn-ghost"
-        title="Forward 30 seconds"
-        onclick={() => player.seekBy(30)}
-      >
-        +30s
-      </button>
+      {#if barPresentation.showForwardSkipButton}
+        <button
+          type="button"
+          class="btn btn-small btn-ghost"
+          title="Forward 30 seconds"
+          onclick={() => player.seekBy(30)}
+        >
+          +30s
+        </button>
+      {/if}
 
       <button
         type="button"
         class="btn btn-small btn-ghost"
-        title={player.hasNextQueued ? 'Play next queued episode' : 'No next episode in Up Next'}
-        aria-label="Play next queued episode"
+        title={barPresentation.nextButtonTitle}
+        aria-label={barPresentation.nextButtonAriaLabel}
         disabled={!player.hasNextQueued}
         onclick={() => player.skipToNext()}
       >
@@ -274,7 +289,7 @@
         class="btn btn-small btn-ghost speed-toggle-btn"
         class:is-open={settingsOpen}
         class:has-overrides={player.hasActivePodcastOverrides}
-        title={speedButtonTitle}
+        title={barPresentation.speedButtonTitle}
         aria-label={`Playback settings, current speed ${formatSpeedDisplay(player.rate)}`}
         aria-expanded={settingsOpen}
         aria-controls="roche-playback-settings-popover"
@@ -365,7 +380,7 @@
     popover="auto"
     class="up-next-drawer settings-popover"
     tabindex="-1"
-    aria-label="Playback speed and trim settings"
+    aria-label={barPresentation.settingsPopoverAriaLabel}
     onbeforetoggle={settingsPopover.onbeforetoggle}
     ontoggle={settingsPopover.ontoggle}
   >

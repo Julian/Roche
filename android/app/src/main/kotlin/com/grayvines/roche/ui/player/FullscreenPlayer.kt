@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,6 +65,7 @@ import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.media.OfflineDownloadProgress
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.playback.AudioMediaCategory
 import com.grayvines.roche.playback.PlayerDrawerTab
 import com.grayvines.roche.playback.PodcastChapter
 import com.grayvines.roche.playback.PodcastPlayerState
@@ -85,6 +88,7 @@ import com.grayvines.roche.ui.components.RocheSelectMenuItem
 import com.grayvines.roche.ui.components.RocheStarActionButton
 import com.grayvines.roche.ui.components.RocheVerticalRevealVisibility
 import com.grayvines.roche.ui.components.SkipNextIcon
+import com.grayvines.roche.ui.components.SkipPreviousIcon
 import com.grayvines.roche.ui.components.SpeedometerIcon
 import com.grayvines.roche.ui.components.formatCompactDownloadActionLabel
 import com.grayvines.roche.ui.components.horizontalSwipeToDismiss
@@ -212,19 +216,33 @@ private fun DockedMiniPlayerControls(
 ) {
     val colors = LocalRocheColors.current
     val haptic = LocalHapticFeedback.current
+    val isMusic = playerState.mediaCategory == AudioMediaCategory.MUSIC
+    val copy = resolvePlayerCopyLabels(playerState.mediaCategory)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         if (showRewindControl) {
-            RocheIconActionButton(
-                contentDescription = "Rewind 15 seconds",
-                onClick = { onDispatch(MainAction.SkipPlayerBySeconds(-15)) },
-                outlined = false,
-                enabled = isInteractive,
-                modifier = Modifier.testTag("mini_player_rewind_btn"),
-            ) {
-                RewindIcon(tint = colors.textSecondary, size = 16.dp)
+            if (isMusic) {
+                RocheIconActionButton(
+                    contentDescription = copy.restartActionDescription,
+                    onClick = { onDispatch(MainAction.SeekPlayerToMs(0L)) },
+                    outlined = false,
+                    enabled = isInteractive,
+                    modifier = Modifier.testTag("mini_player_restart_btn"),
+                ) {
+                    SkipPreviousIcon(tint = colors.textSecondary, size = 16.dp)
+                }
+            } else {
+                RocheIconActionButton(
+                    contentDescription = "Rewind 15 seconds",
+                    onClick = { onDispatch(MainAction.SkipPlayerBySeconds(-15)) },
+                    outlined = false,
+                    enabled = isInteractive,
+                    modifier = Modifier.testTag("mini_player_rewind_btn"),
+                ) {
+                    RewindIcon(tint = colors.textSecondary, size = 16.dp)
+                }
             }
         }
         Box(
@@ -267,14 +285,41 @@ private fun DockedMiniPlayerControls(
                 }
             }
         }
-        RocheIconActionButton(
-            contentDescription = "Fast-forward 30 seconds",
-            onClick = { onDispatch(MainAction.SkipPlayerBySeconds(30)) },
-            outlined = false,
-            enabled = isInteractive,
-            modifier = Modifier.testTag("mini_player_ff_btn"),
-        ) {
-            FastForwardIcon(tint = colors.textSecondary, size = 16.dp)
+        if (isMusic) {
+            val canSkipNext = playerState.hasNextQueuedAudio
+            RocheIconActionButton(
+                contentDescription = copy.skipNextActionDescription,
+                onClick = { onDispatch(MainAction.SkipToNextQueuedAudio) },
+                outlined = false,
+                enabled = isInteractive && canSkipNext,
+                modifier =
+                    Modifier.semantics {
+                            if (!canSkipNext) {
+                                stateDescription = UP_NEXT_EMPTY_STATE_DESCRIPTION
+                            }
+                        }
+                        .testTag("mini_player_skip_next_btn"),
+            ) {
+                SkipNextIcon(
+                    tint =
+                        if (canSkipNext) {
+                            colors.textSecondary
+                        } else {
+                            colors.textMuted.copy(alpha = 0.45f)
+                        },
+                    size = 16.dp,
+                )
+            }
+        } else {
+            RocheIconActionButton(
+                contentDescription = "Fast-forward 30 seconds",
+                onClick = { onDispatch(MainAction.SkipPlayerBySeconds(30)) },
+                outlined = false,
+                enabled = isInteractive,
+                modifier = Modifier.testTag("mini_player_ff_btn"),
+            ) {
+                FastForwardIcon(tint = colors.textSecondary, size = 16.dp)
+            }
         }
         if (showDismissButton) {
             RocheIconActionButton(
@@ -309,7 +354,14 @@ private fun DockedMiniPlayerSubtitleRow(
         if (!castDeviceName.isNullOrBlank()) {
             "Casting to $castDeviceName"
         } else {
-            remember(entry.feedTitle) { stripInlineMathDelimiters(entry.feedTitle) }
+            remember(entry.feedId, entry.feedTitle, entry.author, playerState.mediaCategory) {
+                resolvePlayerSubtitle(
+                    feedId = entry.feedId,
+                    feedTitle = entry.feedTitle,
+                    author = entry.author,
+                    mediaCategory = playerState.mediaCategory,
+                )
+            }
         }
     val suffix =
         when {
@@ -389,6 +441,25 @@ fun FullscreenPodcastPlayer(
 ) {
     val colors = LocalRocheColors.current
     var pendingDownloadConfirm by rememberSaveable(entry.id) { mutableStateOf<String?>(null) }
+    val hasEntryNotes = remember(entry) { hasPlayerEntryNotes(entry) }
+    val visibleDrawerTabs =
+        remember(playerState.mediaCategory, playerState.chapters.size, hasEntryNotes) {
+            resolveVisiblePlayerDrawerTabs(
+                mediaCategory = playerState.mediaCategory,
+                chapterCount = playerState.chapters.size,
+                hasNotes = hasEntryNotes,
+            )
+        }
+    val effectiveDrawerTab =
+        remember(activeDrawerTab, visibleDrawerTabs) {
+            resolveEffectivePlayerDrawerTab(activeDrawerTab, visibleDrawerTabs)
+        }
+
+    LaunchedEffect(activeDrawerTab, effectiveDrawerTab) {
+        if (activeDrawerTab != null && effectiveDrawerTab != activeDrawerTab) {
+            onAction(MainAction.SelectPlayerDrawerTab(effectiveDrawerTab))
+        }
+    }
 
     Column(
         modifier =
@@ -458,6 +529,7 @@ fun FullscreenPodcastPlayer(
                 ) {
                     FullscreenPlayerMetadata(
                         entry = entry,
+                        mediaCategory = playerState.mediaCategory,
                         currentChapter = playerState.currentChapter,
                         onAction = onAction,
                     )
@@ -488,7 +560,8 @@ fun FullscreenPodcastPlayer(
             FullscreenPlayerDrawerBar(
                 playerState = playerState,
                 upNextCount = upNextAudioEntries.size,
-                activeDrawerTab = activeDrawerTab,
+                activeDrawerTab = effectiveDrawerTab,
+                visibleTabs = visibleDrawerTabs,
                 onSelectTab = { tab -> onAction(MainAction.SelectPlayerDrawerTab(tab)) },
             )
         }
@@ -502,12 +575,13 @@ fun FullscreenPodcastPlayer(
         )
     }
 
-    if (activeDrawerTab != null) {
+    if (effectiveDrawerTab != null) {
         PlayerContentDrawerSheet(
             entry = entry,
             playerState = playerState,
             upNextAudioEntries = upNextAudioEntries,
-            activeTab = activeDrawerTab,
+            activeTab = effectiveDrawerTab,
+            visibleTabs = visibleDrawerTabs,
             onAction = onAction,
             onOpenExternalUrl = onOpenExternalUrl,
         )
@@ -587,6 +661,8 @@ private fun FullscreenPlayerTopBar(
 ) {
     val colors = LocalRocheColors.current
     val isCasting = !castDeviceName.isNullOrBlank()
+    val isMusic = playerState.mediaCategory == AudioMediaCategory.MUSIC
+    val copy = resolvePlayerCopyLabels(playerState.mediaCategory)
 
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -604,11 +680,11 @@ private fun FullscreenPlayerTopBar(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (isMusic) 0.dp else 2.dp),
         ) {
             RocheIconActionButton(
                 contentDescription =
-                    if (isCasting) "Casting to $castDeviceName" else "Cast podcast audio",
+                    if (isCasting) "Casting to $castDeviceName" else copy.castActionDescription,
                 outlined = false,
                 onClick = { onAction(MainAction.OpenCastPicker) },
                 modifier = Modifier.testTag("player_cast_btn"),
@@ -622,11 +698,18 @@ private fun FullscreenPlayerTopBar(
 
             RocheStarActionButton(
                 isStarred = entry.isFavorite,
-                noun = "episode",
+                noun = copy.starNoun,
                 iconSize = 17.dp,
                 onClick = { onAction(MainAction.ToggleStar(entry.id)) },
                 modifier = Modifier.testTag("player_star_btn"),
             )
+
+            if (isMusic) {
+                MusicTopBarSpeedButton(
+                    playbackSpeed = playerState.playbackSpeed,
+                    onClick = { onAction(MainAction.SetPlayerSpeedSheetOpen(true)) },
+                )
+            }
 
             PlayerSleepTimerMenuButton(
                 playerState = playerState,
@@ -644,6 +727,49 @@ private fun FullscreenPlayerTopBar(
                 onShareEntry = onShareEntry,
                 onOpenExternalUrl = onOpenExternalUrl,
             )
+        }
+    }
+}
+
+@Composable
+private fun MusicTopBarSpeedButton(
+    playbackSpeed: Float,
+    onClick: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    val speedLabel = formatPlaybackSpeedLabel(playbackSpeed)
+    val showSpeedBadge = isNonDefaultPlaybackSpeed(playbackSpeed)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .clip(RocheShapes.Small)
+                .clickable(onClick = onClick)
+                .semantics {
+                    role = Role.Button
+                    contentDescription = "Playback speed $speedLabel"
+                }
+                .padding(horizontal = if (showSpeedBadge) 8.dp else 6.dp)
+                .testTag("player_speed_btn"),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.clearAndSetSemantics {},
+        ) {
+            if (showSpeedBadge) {
+                Text(
+                    text = speedLabel,
+                    color = colors.accentBlue,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip,
+                )
+            } else {
+                SpeedometerIcon(tint = colors.textSecondary, size = 17.dp)
+            }
         }
     }
 }
@@ -693,14 +819,15 @@ private fun PlayerSleepTimerMenuButton(
     onSelectMode: (SleepTimerMode) -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val copy = resolvePlayerCopyLabels(playerState.mediaCategory)
     var showSleepMenu by rememberSaveable { mutableStateOf(false) }
-    val badgeLabel = playerState.sleepTimerBadgeLabel
+    val badgeLabel = resolveSleepTimerBadge(playerState)
     val activeMode = playerState.sleepTimerMode
     val activeMins = playerState.sleepTimerRemainingMinutes
 
     Box {
         RocheIconActionButton(
-            contentDescription = playerState.sleepTimerContentDescription,
+            contentDescription = resolveSleepTimerDescription(playerState),
             outlined = false,
             onClick = { showSleepMenu = true },
             modifier = Modifier.testTag("player_sleep_btn"),
@@ -712,7 +839,6 @@ private fun PlayerSleepTimerMenuButton(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
-                    modifier = Modifier.clearAndSetSemantics {},
                 )
             } else {
                 MoonSleepIcon(tint = colors.textSecondary, size = 17.dp)
@@ -751,7 +877,7 @@ private fun PlayerSleepTimerMenuButton(
                 )
             }
             RocheSelectMenuItem(
-                label = "End of episode",
+                label = copy.sleepTimerEndOfItemLabel,
                 selected = activeMode == SleepTimerMode.EndOfEpisode,
                 onClick = {
                     showSleepMenu = false
@@ -775,6 +901,7 @@ private fun PlayerOverflowMenuButton(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val copy = resolvePlayerCopyLabels(playerState.mediaCategory)
     var showOverflowMenu by rememberSaveable { mutableStateOf(false) }
 
     Box {
@@ -795,7 +922,7 @@ private fun PlayerOverflowMenuButton(
                     if (isEntryDownloading) {
                         "Cancel Download (${formatCompactDownloadActionLabel(downloadProgress)})"
                     } else {
-                        "Download Episode"
+                        copy.downloadLabel
                     }
                 DropdownMenuItem(
                     text = {
@@ -832,7 +959,7 @@ private fun PlayerOverflowMenuButton(
                 )
             }
             DropdownMenuItem(
-                text = { Text("Open Full Show Notes in Reader") },
+                text = { Text(copy.openInReaderLabel) },
                 onClick = {
                     showOverflowMenu = false
                     onAction(
@@ -847,7 +974,7 @@ private fun PlayerOverflowMenuButton(
             )
             if (entry.feedId != null) {
                 DropdownMenuItem(
-                    text = { Text("Open Podcast (${stripInlineMathDelimiters(entry.feedTitle)})") },
+                    text = { Text(copy.openFeedLabel(entry.feedTitle)) },
                     onClick = {
                         showOverflowMenu = false
                         onAction(MainAction.CloseFullscreenPlayer)
@@ -878,7 +1005,7 @@ private fun PlayerOverflowMenuButton(
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Finish & Rank Episode") },
+                    text = { Text(copy.finishAndRankLabel) },
                     onClick = {
                         showOverflowMenu = false
                         onAction(MainAction.CloseFullscreenPlayer)
@@ -892,14 +1019,14 @@ private fun PlayerOverflowMenuButton(
                 )
             }
             DropdownMenuItem(
-                text = { Text("Visit Episode Website ↗") },
+                text = { Text(copy.visitWebsiteLabel) },
                 onClick = {
                     showOverflowMenu = false
                     onOpenExternalUrl(entry.url)
                 },
             )
             DropdownMenuItem(
-                text = { Text("Share Episode") },
+                text = { Text(copy.shareLabel) },
                 onClick = {
                     showOverflowMenu = false
                     onShareEntry(entry)
@@ -933,7 +1060,7 @@ private fun PlayerOverflowMenuButton(
                             when {
                                 entry.isDismissed -> "Mark New"
                                 entry.isCachedOffline -> "Dismiss & Delete Download"
-                                else -> "Dismiss Episode"
+                                else -> copy.dismissLabel
                             },
                         color =
                             if (entry.isDismissed) {
@@ -1018,6 +1145,7 @@ private fun FullscreenPlayerArtwork(
 @Composable
 private fun FullscreenPlayerMetadata(
     entry: InboxEntry,
+    mediaCategory: AudioMediaCategory,
     currentChapter: PodcastChapter?,
     onAction: (MainAction) -> Unit,
 ) {
@@ -1042,7 +1170,15 @@ private fun FullscreenPlayerMetadata(
                     .padding(horizontal = 8.dp, vertical = 2.dp),
         ) {
             Text(
-                text = remember(entry.feedTitle) { stripInlineMathDelimiters(entry.feedTitle) },
+                text =
+                    remember(entry.feedId, entry.feedTitle, entry.author, mediaCategory) {
+                        resolvePlayerSubtitle(
+                            feedId = entry.feedId,
+                            feedTitle = entry.feedTitle,
+                            author = entry.author,
+                            mediaCategory = mediaCategory,
+                        )
+                    },
                 color = colors.accentBlue,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.Normal,
@@ -1176,84 +1312,38 @@ private fun FullscreenPlayerTransportRow(
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
+    val isMusic = playerState.mediaCategory == AudioMediaCategory.MUSIC
+    val copy = resolvePlayerCopyLabels(playerState.mediaCategory)
     val speedLabel = formatPlaybackSpeedLabel(playerState.playbackSpeed)
-    val hasPodcastOverride =
-        feed != null &&
-            (feed.customPlaybackSpeed != null ||
-                feed.skipIntroSecs > 0 ||
-                feed.skipEndingSecs > 0 ||
-                feed.skipSilence != null ||
-                feed.volumeBoost != null)
+    val hasPodcastOverride = hasActivePodcastOverride(playerState.mediaCategory, feed)
     val iconTint = if (colors.isDark) Color.White else colors.textPrimary
     val skipTint = if (hasNextQueuedAudio) iconTint else colors.textMuted
 
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val buttonSize = minOf(TRANSPORT_BUTTON_SIZE, maxWidth / 5f)
+        val slotCount = if (isMusic) 3f else 5f
+        val buttonSize = minOf(TRANSPORT_BUTTON_SIZE, maxWidth / slotCount)
         val isCompact = buttonSize < TRANSPORT_COMPACT_BREAKPOINT
         val iconSize = if (isCompact) TRANSPORT_ICON_COMPACT_SIZE else TRANSPORT_ICON_SIZE
         val playIconSize =
             if (isCompact) TRANSPORT_PLAY_ICON_COMPACT_SIZE else TRANSPORT_PLAY_ICON_SIZE
         val iconTopInset = ((buttonSize - iconSize) / 2).coerceAtLeast(0.dp)
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.Top,
-        ) {
-            Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.weight(1f)) {
+        if (isMusic) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.Top,
+            ) {
                 FullscreenPlayerTransportAction(
-                    contentDescription = "Playback speed $speedLabel",
-                    stateDescriptionText =
-                        if (hasPodcastOverride) "Podcast override active" else null,
+                    contentDescription = copy.restartActionDescription,
                     buttonSize = buttonSize,
                     iconTopInset = iconTopInset,
-                    onClick = { onAction(MainAction.SetPlayerSpeedSheetOpen(true)) },
-                    modifier = Modifier.testTag("player_speed_btn"),
-                    icon = { SpeedometerIcon(tint = iconTint, size = iconSize) },
-                    caption = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            modifier = Modifier.clearAndSetSemantics {},
-                        ) {
-                            Text(
-                                text = speedLabel,
-                                color =
-                                    if (hasPodcastOverride) colors.accentBlue else colors.textMuted,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 10.sp,
-                                lineHeight = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (hasPodcastOverride) {
-                                Box(
-                                    modifier =
-                                        Modifier.size(4.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.accentBlue)
-                                            .testTag("player_speed_override_dot")
-                                )
-                            }
-                        }
-                    },
+                    onClick = { onAction(MainAction.SeekPlayerToMs(0L)) },
+                    modifier = Modifier.testTag("player_restart_btn"),
+                    icon = { SkipPreviousIcon(tint = iconTint, size = iconSize) },
+                    caption = null,
                 )
-            }
 
-            Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.weight(1f)) {
-                FullscreenPlayerTransportAction(
-                    contentDescription = "Rewind 15 seconds",
-                    buttonSize = buttonSize,
-                    iconTopInset = iconTopInset,
-                    onClick = { onAction(MainAction.SkipPlayerBySeconds(-15)) },
-                    modifier = Modifier.testTag("player_rewind_btn"),
-                    icon = { RewindIcon(tint = iconTint, size = iconSize) },
-                    caption = { TransportSubtleCaption(text = "15") },
-                )
-            }
-
-            Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.weight(1f)) {
                 FullscreenPlayerPlayButton(
                     isPlaying = playerState.isPlaying,
                     isBuffering = playerState.isBuffering,
@@ -1261,24 +1351,11 @@ private fun FullscreenPlayerTransportRow(
                     iconSize = playIconSize,
                     onClick = { onAction(MainAction.TogglePlayPause) },
                 )
-            }
 
-            Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.weight(1f)) {
                 FullscreenPlayerTransportAction(
-                    contentDescription = "Fast-forward 30 seconds",
-                    buttonSize = buttonSize,
-                    iconTopInset = iconTopInset,
-                    onClick = { onAction(MainAction.SkipPlayerBySeconds(30)) },
-                    modifier = Modifier.testTag("player_ff_btn"),
-                    icon = { FastForwardIcon(tint = iconTint, size = iconSize) },
-                    caption = { TransportSubtleCaption(text = "30") },
-                )
-            }
-
-            Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.weight(1f)) {
-                FullscreenPlayerTransportAction(
-                    contentDescription = "Skip to next episode in Up Next",
-                    stateDescriptionText = if (!hasNextQueuedAudio) "Up Next is empty" else null,
+                    contentDescription = copy.skipNextActionDescription,
+                    stateDescriptionText =
+                        if (!hasNextQueuedAudio) UP_NEXT_EMPTY_STATE_DESCRIPTION else null,
                     buttonSize = buttonSize,
                     iconTopInset = iconTopInset,
                     onClick = { onAction(MainAction.SkipToNextQueuedAudio) },
@@ -1286,6 +1363,105 @@ private fun FullscreenPlayerTransportRow(
                     icon = { SkipNextIcon(tint = skipTint, size = iconSize) },
                     caption = null,
                 )
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.Top,
+            ) {
+                Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.weight(1f)) {
+                    FullscreenPlayerTransportAction(
+                        contentDescription = "Playback speed $speedLabel",
+                        stateDescriptionText =
+                            if (hasPodcastOverride) "Podcast override active" else null,
+                        buttonSize = buttonSize,
+                        iconTopInset = iconTopInset,
+                        onClick = { onAction(MainAction.SetPlayerSpeedSheetOpen(true)) },
+                        modifier = Modifier.testTag("player_speed_btn"),
+                        icon = { SpeedometerIcon(tint = iconTint, size = iconSize) },
+                        caption = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                modifier = Modifier.clearAndSetSemantics {},
+                            ) {
+                                Text(
+                                    text = speedLabel,
+                                    color =
+                                        if (hasPodcastOverride) {
+                                            colors.accentBlue
+                                        } else {
+                                            colors.textMuted
+                                        },
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    lineHeight = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (hasPodcastOverride) {
+                                    Box(
+                                        modifier =
+                                            Modifier.size(4.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.accentBlue)
+                                                .testTag("player_speed_override_dot")
+                                    )
+                                }
+                            }
+                        },
+                    )
+                }
+
+                Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.weight(1f)) {
+                    FullscreenPlayerTransportAction(
+                        contentDescription = "Rewind 15 seconds",
+                        buttonSize = buttonSize,
+                        iconTopInset = iconTopInset,
+                        onClick = { onAction(MainAction.SkipPlayerBySeconds(-15)) },
+                        modifier = Modifier.testTag("player_rewind_btn"),
+                        icon = { RewindIcon(tint = iconTint, size = iconSize) },
+                        caption = { TransportSubtleCaption(text = "15") },
+                    )
+                }
+
+                Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.weight(1f)) {
+                    FullscreenPlayerPlayButton(
+                        isPlaying = playerState.isPlaying,
+                        isBuffering = playerState.isBuffering,
+                        buttonSize = buttonSize,
+                        iconSize = playIconSize,
+                        onClick = { onAction(MainAction.TogglePlayPause) },
+                    )
+                }
+
+                Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.weight(1f)) {
+                    FullscreenPlayerTransportAction(
+                        contentDescription = "Fast-forward 30 seconds",
+                        buttonSize = buttonSize,
+                        iconTopInset = iconTopInset,
+                        onClick = { onAction(MainAction.SkipPlayerBySeconds(30)) },
+                        modifier = Modifier.testTag("player_ff_btn"),
+                        icon = { FastForwardIcon(tint = iconTint, size = iconSize) },
+                        caption = { TransportSubtleCaption(text = "30") },
+                    )
+                }
+
+                Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.weight(1f)) {
+                    FullscreenPlayerTransportAction(
+                        contentDescription = copy.skipNextActionDescription,
+                        stateDescriptionText =
+                            if (!hasNextQueuedAudio) UP_NEXT_EMPTY_STATE_DESCRIPTION else null,
+                        buttonSize = buttonSize,
+                        iconTopInset = iconTopInset,
+                        onClick = { onAction(MainAction.SkipToNextQueuedAudio) },
+                        modifier = Modifier.testTag("player_skip_next_btn"),
+                        icon = { SkipNextIcon(tint = skipTint, size = iconSize) },
+                        caption = null,
+                    )
+                }
             }
         }
     }
@@ -1395,10 +1571,15 @@ internal fun FullscreenPlayerDrawerBar(
     upNextCount: Int,
     activeDrawerTab: PlayerDrawerTab?,
     onSelectTab: (PlayerDrawerTab) -> Unit,
+    visibleTabs: List<PlayerDrawerTab> =
+        resolveVisiblePlayerDrawerTabs(
+            mediaCategory = playerState.mediaCategory,
+            chapterCount = playerState.chapters.size,
+            hasNotes = true,
+        ),
 ) {
     val colors = LocalRocheColors.current
     val shape = RocheShapes.Control
-    val upNextLabel = if (upNextCount > 0) "Up Next ($upNextCount)" else "Up Next"
     Row(
         modifier =
             Modifier.fillMaxWidth()
@@ -1408,24 +1589,26 @@ internal fun FullscreenPlayerDrawerBar(
                 .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        PlayerDrawerSegmentTab(
-            label = "Show Notes",
-            selected = activeDrawerTab == PlayerDrawerTab.SHOW_NOTES,
-            onClick = { onSelectTab(PlayerDrawerTab.SHOW_NOTES) },
-            modifier = Modifier.weight(1f).testTag("player_drawer_shownotes"),
-        )
-        PlayerDrawerSegmentTab(
-            label = "Chapters (${playerState.chapters.size})",
-            selected = activeDrawerTab == PlayerDrawerTab.CHAPTERS,
-            onClick = { onSelectTab(PlayerDrawerTab.CHAPTERS) },
-            modifier = Modifier.weight(1f).testTag("player_drawer_chapters"),
-        )
-        PlayerDrawerSegmentTab(
-            label = upNextLabel,
-            selected = activeDrawerTab == PlayerDrawerTab.UP_NEXT,
-            onClick = { onSelectTab(PlayerDrawerTab.UP_NEXT) },
-            modifier = Modifier.weight(1f).testTag("player_drawer_up_next"),
-        )
+        visibleTabs.forEach { tab ->
+            val tabTag =
+                when (tab) {
+                    PlayerDrawerTab.SHOW_NOTES -> "player_drawer_shownotes"
+                    PlayerDrawerTab.CHAPTERS -> "player_drawer_chapters"
+                    PlayerDrawerTab.UP_NEXT -> "player_drawer_up_next"
+                }
+            PlayerDrawerSegmentTab(
+                label =
+                    formatPlayerDrawerTabLabel(
+                        tab = tab,
+                        mediaCategory = playerState.mediaCategory,
+                        chapterCount = playerState.chapters.size,
+                        upNextCount = upNextCount,
+                    ),
+                selected = activeDrawerTab == tab,
+                onClick = { onSelectTab(tab) },
+                modifier = Modifier.weight(1f).testTag(tabTag),
+            )
+        }
     }
 }
 

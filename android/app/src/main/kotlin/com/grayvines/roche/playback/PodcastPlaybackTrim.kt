@@ -306,11 +306,16 @@ internal fun shouldPauseForEndOfChapter(
     return currentIndex > armedChapterIndex
 }
 
-internal fun formatSleepTimerBadge(mode: SleepTimerMode, remainingMinutes: Int?): String? =
+internal fun formatSleepTimerBadge(
+    mode: SleepTimerMode,
+    remainingMinutes: Int?,
+    mediaCategory: AudioMediaCategory = AudioMediaCategory.SPOKEN_WORD,
+): String? =
     when (mode) {
         SleepTimerMode.Off -> null
         is SleepTimerMode.Countdown -> remainingMinutes?.let { "${it}m" }
-        SleepTimerMode.EndOfEpisode -> "EoE"
+        SleepTimerMode.EndOfEpisode ->
+            if (mediaCategory == AudioMediaCategory.MUSIC) "EoT" else "EoE"
         SleepTimerMode.EndOfChapter -> "Ch"
     }
 
@@ -323,11 +328,19 @@ internal fun formatSleepTimerDescription(mode: SleepTimerMode, remainingMinutes:
         SleepTimerMode.EndOfChapter -> "Sleep timer, pause at end of chapter"
     }
 
-internal fun formatSleepTimerToast(mode: SleepTimerMode): String =
+internal fun formatSleepTimerToast(
+    mode: SleepTimerMode,
+    mediaCategory: AudioMediaCategory = AudioMediaCategory.SPOKEN_WORD,
+): String =
     when (mode) {
         SleepTimerMode.Off -> "Sleep timer off"
         is SleepTimerMode.Countdown -> formatCountdownSleepToast(mode.remainingSec)
-        SleepTimerMode.EndOfEpisode -> "Sleep timer: pause at end of episode"
+        SleepTimerMode.EndOfEpisode ->
+            if (mediaCategory == AudioMediaCategory.MUSIC) {
+                "Sleep timer: pause at end of track"
+            } else {
+                "Sleep timer: pause at end of episode"
+            }
         SleepTimerMode.EndOfChapter -> "Sleep timer: pause at end of chapter"
     }
 

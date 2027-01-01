@@ -331,7 +331,12 @@ internal class PlaybackFeatureController(
 
     private fun performSetSleepTimerMode(mode: SleepTimerMode) {
         playerController.setSleepTimerMode(mode)
-        callbacks.onShowStatusMessage(formatSleepTimerToast(mode))
+        callbacks.onShowStatusMessage(
+            formatSleepTimerToast(
+                mode = mode,
+                mediaCategory = playerController.state.value.mediaCategory,
+            )
+        )
     }
 
     private suspend fun performSetRememberPodcastSpeed(feedId: String, enabled: Boolean) {

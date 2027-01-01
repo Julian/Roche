@@ -168,6 +168,16 @@ fun PlayPauseIcon(
     RocheVectorIcon(drawableRes = drawableRes, tint = tint, modifier = modifier, size = size)
 }
 
+/** Skip to Previous / Restart Track (`⏮`) icon with a vertical bar and backward triangle. */
+@Composable
+internal fun SkipPreviousIcon(
+    tint: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 18.dp,
+) {
+    RocheVectorIcon(R.drawable.ic_skip_previous, tint = tint, modifier = modifier, size = size)
+}
+
 /** Skip to Next Episode (`⏭`) icon with a forward triangle and vertical bar. */
 @Composable
 fun SkipNextIcon(

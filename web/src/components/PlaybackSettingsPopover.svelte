@@ -3,6 +3,7 @@
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
   import { player } from '../lib/stores/player.svelte';
   import { toast } from '../lib/stores/toast.svelte';
+  import { resolveOpenNotesLinkLabel } from '../lib/utils/audioPlayerBarPresentation';
   import {
     formatSpeedDisplay,
     formatTrimClock,
@@ -84,6 +85,7 @@
   });
   let hasTrim = $derived(player.activeSkipIntroSecs > 0 || player.activeSkipEndingSecs > 0);
   let volumeBoostChoice = $derived(volumeBoostValueToChoice(player.activeVolumeBoost));
+  let openNotesLinkLabel = $derived(resolveOpenNotesLinkLabel(player.isMusicTrack));
 
   async function handleVolumeBoostChange(
     e: Event & { currentTarget: HTMLSelectElement },
@@ -356,7 +358,7 @@
         href={`/reader/${encodeURIComponent(player.track.itemId)}?edition=exact`}
         onclick={() => onNavigate?.()}
       >
-        Open episode notes →
+        {openNotesLinkLabel}
       </a>
     </div>
   {/if}
