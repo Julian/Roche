@@ -874,6 +874,7 @@ describe('ReaderController', () => {
       src: '/api/v1/items/pod-1/audio',
       audioUrl: null,
       artworkUrl: null,
+      mediaCategory: 'spoken_word',
       currentTime: 10,
       duration: 600,
       rate: 1,

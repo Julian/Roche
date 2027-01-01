@@ -109,7 +109,8 @@
   $effect(() => {
     void player.hasActiveTrack;
     void player.hasNextQueued;
-    player.syncMediaSessionNextTrack();
+    void player.track?.mediaCategory;
+    player.syncMediaSessionTransport();
   });
 </script>
 

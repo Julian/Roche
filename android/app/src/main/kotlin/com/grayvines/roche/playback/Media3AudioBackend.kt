@@ -92,6 +92,8 @@ internal interface Media3SessionClient {
 
     fun sendHasNextQueued(hasNext: Boolean)
 
+    fun sendMediaCategory(category: AudioMediaCategory) = Unit
+
     fun sendCastBridgeCommand(command: CastBridgeCommand): ListenableFuture<*>? = null
 
     fun sendStopAndRelease()
@@ -125,6 +127,16 @@ private class RealMediaControllerClient(
         val args = Bundle().apply { putBoolean(PodcastPlaybackService.EXTRA_HAS_NEXT, hasNext) }
         runCatchingIgnoring {
             controller.sendCustomCommand(PodcastPlaybackService.COMMAND_SET_HAS_NEXT, args)
+        }
+    }
+
+    override fun sendMediaCategory(category: AudioMediaCategory) {
+        val args =
+            Bundle().apply {
+                putString(PodcastPlaybackService.EXTRA_MEDIA_CATEGORY, category.wireValue)
+            }
+        runCatchingIgnoring {
+            controller.sendCustomCommand(PodcastPlaybackService.COMMAND_SET_MEDIA_CATEGORY, args)
         }
     }
 
@@ -222,6 +234,7 @@ internal constructor(
     internal var latestMedia3Metadata: MediaMetadata = MediaMetadata.EMPTY
     internal var lastMetadataKey: SessionMetadataKey? = null
     internal var lastHasNextQueuedAudio: Boolean = false
+    internal var lastMediaCategory: AudioMediaCategory = AudioMediaCategory.SPOKEN_WORD
     internal var lastSkipSilenceEnabled: Boolean = false
     internal var lastVolumeBoost: VolumeBoost = VolumeBoost.DEFAULT_FOR_PODCAST
     internal var lastLoadRequest: AudioLoadRequest? = null
@@ -334,6 +347,7 @@ internal constructor(
         lastSkipSilenceEnabled = pending.skipSilenceEnabled
         lastVolumeBoost = pending.volumeBoost
         lastHasNextQueuedAudio = pending.hasNextQueuedAudio
+        lastMediaCategory = pending.mediaCategory
         updateMetadataCacheOnMain(pending.metadata)
         val client = runCatching {
             ensureConnectedClientOnMain()
@@ -385,6 +399,7 @@ internal constructor(
         client.sendSkipSilence(lastSkipSilenceEnabled)
         client.sendVolumeBoost(lastVolumeBoost)
         client.sendHasNextQueued(lastHasNextQueuedAudio)
+        client.sendMediaCategory(lastMediaCategory)
         val player = client.player
         player.playbackParameters = PlaybackParameters(clampPlaybackSpeed(effective.speed))
         player.setMediaItem(mediaItem, effective.initialPositionMs)
@@ -486,6 +501,20 @@ internal constructor(
         }
     }
 
+    override fun updateMediaCategory(category: AudioMediaCategory) {
+        activeBackendScope().launch {
+            lastMediaCategory = category
+            lastLoadRequest = lastLoadRequest?.let { req ->
+                req.copy(
+                    mediaCategory = category,
+                    metadata = req.metadata?.copy(mediaCategory = category),
+                )
+            }
+            latestMetadata = latestMetadata?.copy(mediaCategory = category)
+            connectedClient?.sendMediaCategory(category)
+        }
+    }
+
     override suspend fun sendCastBridgeCommand(command: CastBridgeCommand) {
         withContext(mainDispatcher) {
             val client =
@@ -551,6 +580,7 @@ internal constructor(
         latestMetadata = null
         latestMedia3Metadata = MediaMetadata.EMPTY
         lastMetadataKey = null
+        lastMediaCategory = AudioMediaCategory.SPOKEN_WORD
         artworkLoadJob?.cancel()
         artworkLoadJob = null
         loadingArtworkUrl = null

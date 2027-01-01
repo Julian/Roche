@@ -1,5 +1,6 @@
 import { endpoints } from '../api/endpoints';
 import type {
+  EntryKind,
   ItemDetail,
   ItemReaderPayload,
   PdfMode,
@@ -92,6 +93,7 @@ export interface VideoPodcastPlaybackPrefs {
 export interface ReaderAudioPlayPayload {
   itemId: string;
   feedId: string | null;
+  entryKind: EntryKind;
   title: string;
   titleHtml: string | null;
   feed: string | null;
@@ -612,10 +614,14 @@ export function buildAudioPlayPayload(params: {
       ? meta.effectiveProgress
       : (audioSource?.read_progress ?? data.detail.read_progress);
   const targetDuration = audioSource?.duration ?? data.detail.duration;
+  const targetEntryKind =
+    data.linked_sources.find((s) => s.entry_id === targetItemId)?.entry_kind ??
+    data.detail.entry_kind;
 
   return {
     itemId: targetItemId,
     feedId: meta.audioFeedId,
+    entryKind: targetEntryKind,
     title: titleOverride?.trim() || data.title_plain,
     titleHtml: titleHtmlOverride !== undefined ? titleHtmlOverride : data.title_html,
     feed: targetFeed,

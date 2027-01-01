@@ -16,6 +16,7 @@ function makeTrack(overrides: Partial<AudioTrack> = {}): AudioTrack {
     audioUrl: 'https://cdn.example/ep1.mp3',
     artworkUrl: '/api/v1/media/local-art',
     artworkFallbackUrl: 'https://cdn.example/art.jpg',
+    mediaCategory: 'spoken_word',
     currentTime: 30,
     duration: 1800,
     rate: 2.5,

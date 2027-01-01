@@ -3,6 +3,7 @@ package com.grayvines.roche.ui.player
 import com.grayvines.roche.data.FeedRepository
 import com.grayvines.roche.data.settings.SettingsRepository
 import com.grayvines.roche.model.VolumeBoost
+import com.grayvines.roche.playback.AudioMediaCategory
 import com.grayvines.roche.playback.PodcastPlaybackOrchestrator
 import com.grayvines.roche.playback.PodcastPlayerController
 import com.grayvines.roche.playback.SleepTimerMode
@@ -302,6 +303,7 @@ internal class PlaybackFeatureController(
     }
 
     private suspend fun performSetRememberPodcastSpeed(feedId: String, enabled: Boolean) {
+        if (playerController.state.value.mediaCategory == AudioMediaCategory.MUSIC) return
         val currentSpeed = playerController.state.value.playbackSpeed
         feedsRepository
             .setFeedPlaybackSpeed(

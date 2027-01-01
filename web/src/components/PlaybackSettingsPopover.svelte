@@ -189,7 +189,9 @@
   <div class="ps-header">
     <div class="ps-header-left">
       <h3 class="ps-heading">Playback Settings</h3>
-      {#if feedId}
+      {#if player.isMusicTrack}
+        <span class="badge">Session speed</span>
+      {:else if feedId}
         <span class="badge">
           {player.hasPodcastSpeedOverride ? 'Podcast override' : 'Global default'}
         </span>
@@ -246,7 +248,9 @@
       {/each}
     </div>
 
-    {#if feedId}
+    {#if player.isMusicTrack}
+      <p class="ps-scope-note">Speed changes apply to this track only.</p>
+    {:else if feedId}
       <div class="field field-check ps-remember-row">
         <input
           id="roche-player-remember-speed"
@@ -269,7 +273,7 @@
     {/if}
   </div>
 
-  {#if feedId}
+  {#if feedId && !player.isMusicTrack}
     <div class="ps-section ps-trim-section">
       <div class="ps-trim-head">
         <h4 class="ps-subheading">Intro &amp; Outro Trim</h4>

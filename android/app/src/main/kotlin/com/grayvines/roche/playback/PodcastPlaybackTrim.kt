@@ -202,9 +202,14 @@ internal fun computeSmartRewindTargetMs(
     smartRewindEnabled: Boolean,
     nowEpochMs: Long,
     currentPositionMs: Long,
+    mediaCategory: AudioMediaCategory = AudioMediaCategory.SPOKEN_WORD,
 ): Long? {
     val rewindMs =
-        if (pausedAtEpochMs == null || !smartRewindEnabled) {
+        if (
+            pausedAtEpochMs == null ||
+                !smartRewindEnabled ||
+                mediaCategory == AudioMediaCategory.MUSIC
+        ) {
             0L
         } else {
             val pausedDurationMs = (nowEpochMs - pausedAtEpochMs).coerceAtLeast(0L)
@@ -354,6 +359,7 @@ internal fun buildPlayEntryState(
         currentPodcastTitle = stripInlineMathDelimiters(entry.feedTitle),
         currentArtworkUrl = resolvedArtworkUrl,
         currentRemoteAudioUrl = resolvedRemoteAudioUrl,
+        mediaCategory = AudioMediaCategory.fromEntryKind(entry.entryKind),
         hasNextQueuedAudio = hasNextQueuedAudio,
         isPlaying = true,
         isBuffering = true,
@@ -383,6 +389,7 @@ internal fun buildPlaybackLoadRequest(
     skipSilenceEnabled: Boolean,
     hasNextQueuedAudio: Boolean,
     volumeBoost: VolumeBoost = VolumeBoost.DEFAULT_FOR_PODCAST,
+    mediaCategory: AudioMediaCategory = AudioMediaCategory.SPOKEN_WORD,
 ): AudioLoadRequest =
     AudioLoadRequest(
         source = source,
@@ -392,6 +399,7 @@ internal fun buildPlaybackLoadRequest(
         skipSilenceEnabled = skipSilenceEnabled,
         volumeBoost = volumeBoost,
         hasNextQueuedAudio = hasNextQueuedAudio,
+        mediaCategory = mediaCategory,
         metadata =
             AudioPlaybackMetadata(
                 entryId = entryId,
@@ -399,6 +407,7 @@ internal fun buildPlaybackLoadRequest(
                 podcastTitle = stripInlineMathDelimiters(podcastTitle),
                 artworkUrl = artworkUrl,
                 durationMs = durationMs,
+                mediaCategory = mediaCategory,
             ),
         playWhenReady = true,
         remoteAudioUrl = remoteAudioUrl,
@@ -426,6 +435,7 @@ internal fun buildRetryLoadRequest(
         skipSilenceEnabled = state.skipSilenceEnabled,
         hasNextQueuedAudio = state.hasNextQueuedAudio,
         volumeBoost = state.volumeBoost,
+        mediaCategory = state.mediaCategory,
     )
 
 internal fun shouldEmitTickState(

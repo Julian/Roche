@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PLAYBACK_SPEED_MAX } from '../../utils/playbackTrim';
 import {
+  audioMediaCategoryForEntryKind,
   clearPersistedTrack,
   GLOBAL_RATE_KEY,
   loadSavedGlobalRate,
@@ -62,6 +63,7 @@ describe('player storage helpers', () => {
       audioUrl: 'https://cdn.example/ep1.mp3',
       artworkUrl: 'javascript:alert(1)',
       artworkFallbackUrl: 'https://cdn.example/show.jpg',
+      mediaCategory: 'music',
       currentTime: 42,
       duration: 1200,
       rate: 1.5,
@@ -76,6 +78,39 @@ describe('player storage helpers', () => {
       artworkUrl: null,
       artworkFallbackUrl: 'https://cdn.example/show.jpg',
     });
+
+    // Legacy persisted payloads without mediaCategory default to 'spoken_word' and use fallbackRate
+    sess.set(
+      STORAGE_KEY,
+      JSON.stringify({
+        itemId: 'ep-legacy',
+        src: '/api/v1/items/ep-legacy/audio',
+        title: 'Legacy Episode',
+      }),
+    );
+    const legacyRestored = loadSavedTrack(1.75);
+    expect(legacyRestored?.mediaCategory).toBe('spoken_word');
+    expect(legacyRestored?.rate).toBe(1.75);
+
+    // Persisted music track with missing/invalid rate falls back to 1x rather than podcast globalRate
+    sess.set(
+      STORAGE_KEY,
+      JSON.stringify({
+        itemId: 'song-missing-rate',
+        src: '/api/v1/items/song-missing-rate/audio',
+        title: 'Song Without Rate',
+        mediaCategory: 'music',
+      }),
+    );
+    const musicRestored = loadSavedTrack(1.75);
+    expect(musicRestored?.mediaCategory).toBe('music');
+    expect(musicRestored?.rate).toBe(1);
+
+    expect(audioMediaCategoryForEntryKind('song')).toBe('music');
+    expect(audioMediaCategoryForEntryKind('podcast_episode')).toBe('spoken_word');
+    expect(audioMediaCategoryForEntryKind('article')).toBe('spoken_word');
+    expect(audioMediaCategoryForEntryKind(null)).toBe('spoken_word');
+    expect(audioMediaCategoryForEntryKind(undefined)).toBe('spoken_word');
 
     // Rejects tampered non-API src paths
     sess.set(

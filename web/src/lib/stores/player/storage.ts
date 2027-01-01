@@ -1,8 +1,19 @@
+import type { EntryKind } from '../../api/types';
 import { clampPlaybackSpeed } from '../../utils/playbackTrim';
 import { safeHttpHref, safeImageSrc } from '../../utils/urlSecurity';
 
 export const STORAGE_KEY = 'roche_active_audio_v1';
 export const GLOBAL_RATE_KEY = 'roche_audio_default_rate_v1';
+
+export type AudioMediaCategory = 'spoken_word' | 'music';
+
+export function audioMediaCategoryForEntryKind(kind?: EntryKind | null): AudioMediaCategory {
+  return kind === 'song' ? 'music' : 'spoken_word';
+}
+
+export function normalizeAudioMediaCategory(raw: unknown): AudioMediaCategory {
+  return raw === 'music' ? 'music' : 'spoken_word';
+}
 
 export interface AudioTrack {
   itemId: string;
@@ -15,6 +26,7 @@ export interface AudioTrack {
   audioUrl: string | null;
   artworkUrl: string | null;
   artworkFallbackUrl?: string | null;
+  mediaCategory: AudioMediaCategory;
   currentTime: number;
   duration: number;
   rate: number;
@@ -58,10 +70,13 @@ export function loadSavedTrack(fallbackRate: number): AudioTrack | null {
     ) {
       return null;
     }
+    const mediaCategory = normalizeAudioMediaCategory(parsed.mediaCategory);
     const restoredRate =
       typeof parsed.rate === 'number' && Number.isFinite(parsed.rate)
         ? clampPlaybackSpeed(parsed.rate)
-        : fallbackRate;
+        : mediaCategory === 'music'
+          ? 1
+          : fallbackRate;
     return {
       itemId: parsed.itemId,
       feedId: typeof parsed.feedId === 'string' && parsed.feedId ? parsed.feedId : null,
@@ -71,6 +86,7 @@ export function loadSavedTrack(fallbackRate: number): AudioTrack | null {
       audioUrl: safeHttpHref(parsed.audioUrl),
       artworkUrl: safeImageSrc(parsed.artworkUrl),
       artworkFallbackUrl: safeImageSrc(parsed.artworkFallbackUrl),
+      mediaCategory,
       currentTime: Number(parsed.currentTime ?? 0) || 0,
       duration: Number(parsed.duration ?? 0) || 0,
       rate: restoredRate,

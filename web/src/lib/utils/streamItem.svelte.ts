@@ -459,6 +459,7 @@ export function createStreamItemController(props: StreamItemControllerProps) {
       player.playOrToggle({
         itemId: item.id,
         feedId: item.feed_id,
+        entryKind: item.entry_kind,
         title: this.plainTitle,
         titleHtml: this.displayTitleHtml ?? null,
         feed: this.feedTitleText || null,

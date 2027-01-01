@@ -10,6 +10,7 @@ const SAMPLE_TRACK: AudioTrack = {
   src: '/api/v1/items/ep-1/audio',
   audioUrl: 'https://cdn.example/ep1.mp3',
   artworkUrl: 'https://cdn.example/art.jpg',
+  mediaCategory: 'spoken_word',
   currentTime: 120,
   duration: 1200,
   rate: 2.5,
@@ -97,8 +98,69 @@ describe('PlayerMediaSession', () => {
     expect(actions.onSeekBy).toHaveBeenLastCalledWith(45);
     handlers.get('seekto')?.({ action: 'seekto', seekTime: 300 });
     expect(actions.onSeekTo).toHaveBeenCalledWith(300);
+
+    // Spoken word maps nexttrack -> +30s and previoustrack -> -15s even when queue is empty
+    handlers.get('nexttrack')?.({ action: 'nexttrack' });
+    expect(actions.onSeekBy).toHaveBeenLastCalledWith(30);
+    handlers.get('previoustrack')?.({ action: 'previoustrack' });
+    expect(actions.onSeekBy).toHaveBeenLastCalledWith(-15);
+    expect(actions.onNextTrack).not.toHaveBeenCalled();
+
+    ms.syncTransportHandlers(true, 'spoken_word', false, actions);
+    expect(typeof handlers.get('nexttrack')).toBe('function');
+    expect(typeof handlers.get('previoustrack')).toBe('function');
+
+    // Music maps previoustrack -> seekTo(0), nexttrack -> onNextTrack (if queued), clears seek +/-
+    const musicTrack: AudioTrack = { ...SAMPLE_TRACK, itemId: 'song-1', mediaCategory: 'music' };
+    ms.syncMetadata({
+      track: musicTrack,
+      isPlaying: true,
+      hasNextQueued: true,
+      positionInput: {
+        track: musicTrack,
+        isCasting: false,
+        castDuration: 0,
+        audioEl: null,
+        rate: 1,
+      },
+      actions,
+    });
+    expect(handlers.get('seekbackward')).toBeNull();
+    expect(handlers.get('seekforward')).toBeNull();
     handlers.get('nexttrack')?.({ action: 'nexttrack' });
     expect(actions.onNextTrack).toHaveBeenCalledTimes(1);
+    handlers.get('previoustrack')?.({ action: 'previoustrack' });
+    expect(actions.onSeekTo).toHaveBeenLastCalledWith(0);
+
+    // Music with empty queue clears nexttrack to null while keeping previoustrack -> restart
+    ms.syncTransportHandlers(true, 'music', false, actions);
+    expect(handlers.get('nexttrack')).toBeNull();
+    expect(typeof handlers.get('previoustrack')).toBe('function');
+
+    // Switching back from music -> spoken_word restores seekbackward/seekforward & skip seeks
+    ms.syncMetadata({
+      track: SAMPLE_TRACK,
+      isPlaying: true,
+      hasNextQueued: false,
+      positionInput: {
+        track: SAMPLE_TRACK,
+        isCasting: false,
+        castDuration: 0,
+        audioEl: null,
+        rate: 1.25,
+      },
+      actions,
+    });
+    expect(typeof handlers.get('seekbackward')).toBe('function');
+    expect(typeof handlers.get('seekforward')).toBe('function');
+    handlers.get('seekbackward')?.({ action: 'seekbackward' });
+    expect(actions.onSeekBy).toHaveBeenLastCalledWith(-15);
+    handlers.get('seekforward')?.({ action: 'seekforward' });
+    expect(actions.onSeekBy).toHaveBeenLastCalledWith(30);
+    handlers.get('nexttrack')?.({ action: 'nexttrack' });
+    expect(actions.onSeekBy).toHaveBeenLastCalledWith(30);
+    handlers.get('previoustrack')?.({ action: 'previoustrack' });
+    expect(actions.onSeekBy).toHaveBeenLastCalledWith(-15);
 
     ms.syncMetadata({
       track: null,
@@ -117,6 +179,9 @@ describe('PlayerMediaSession', () => {
     expect(mockMediaSession.playbackState).toBe('none');
     expect(handlers.get('play')).toBeNull();
     expect(handlers.get('nexttrack')).toBeNull();
+    expect(handlers.get('previoustrack')).toBeNull();
+    expect(handlers.get('seekforward')).toBeNull();
+    expect(handlers.get('seekbackward')).toBeNull();
   });
 
   it('strips HTML tags, entities, and math delimiters from MediaMetadata fields', () => {

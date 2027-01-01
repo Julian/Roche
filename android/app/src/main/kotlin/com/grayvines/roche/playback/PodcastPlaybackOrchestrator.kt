@@ -54,60 +54,25 @@ class PodcastPlaybackOrchestrator(
                     )
                 playerController.updateHasNextQueuedAudio(hasNext)
             }
-            val activeEntry = currentEntryId?.let { id ->
-                fallbackEntries?.firstOrNull { it.id == id }
-                    ?: cachedAudio?.entries?.firstOrNull { it.id == id }
-            }
+            val activeEntry =
+                findActiveEntryForSync(currentEntryId, fallbackEntries, cachedAudio?.entries)
+            val previousCategory = playerController.state.value.mediaCategory
+            val activeCategory = resolveAndSyncActiveMediaCategory(playerController, activeEntry)
+            val categoryFlipped = activeEntry != null && activeCategory != previousCategory
             val activeFeed =
                 activeEntry?.feedId?.let { fid -> effectiveFeeds?.firstOrNull { it.id == fid } }
             val canSyncOverrides =
-                currentEntryId == null ||
-                    activeEntry != null &&
-                        (activeEntry.feedId == null || activeFeed != null || fallbackFeeds != null)
+                canSyncActiveOverrides(currentEntryId, activeEntry, activeFeed, fallbackFeeds)
             applySyncedSettingsToController(
                 playerController = playerController,
                 latestSettings = latestSettings,
+                activeCategory = activeCategory,
+                categoryFlipped = categoryFlipped,
                 activeFeed = activeFeed,
                 canSyncOverrides = canSyncOverrides,
                 fallbackSmartRewind = fallbackSmartRewind,
                 fallbackSkipSilence = fallbackSkipSilence,
                 fallbackVolumeBoost = fallbackVolumeBoost,
-            )
-        }
-    }
-
-    private fun applySyncedSettingsToController(
-        playerController: PodcastPlayerController,
-        latestSettings: Settings?,
-        activeFeed: FeedItem?,
-        canSyncOverrides: Boolean,
-        fallbackSmartRewind: Boolean?,
-        fallbackSkipSilence: Boolean?,
-        fallbackVolumeBoost: VolumeBoost?,
-    ) {
-        (latestSettings?.smartRewindEnabled ?: fallbackSmartRewind)?.let(
-            playerController::updateSmartRewindEnabled
-        )
-        (latestSettings?.skipSilenceEnabled ?: fallbackSkipSilence)?.let { globalSkipSilence ->
-            playerController.updateGlobalSkipSilenceEnabled(globalSkipSilence)
-            if (canSyncOverrides) {
-                playerController.syncSkipSilenceFromSettings(
-                    resolveEffectiveSkipSilence(activeFeed?.skipSilence, globalSkipSilence)
-                )
-            }
-        }
-        (latestSettings?.defaultVolumeBoost ?: fallbackVolumeBoost)?.let { globalVolumeBoost ->
-            playerController.updateGlobalVolumeBoost(globalVolumeBoost)
-            if (canSyncOverrides) {
-                playerController.syncVolumeBoostFromSettings(
-                    resolveEffectiveVolumeBoost(activeFeed?.volumeBoost, globalVolumeBoost)
-                )
-            }
-        }
-        if (activeFeed != null) {
-            playerController.updateSkipTrimSettings(
-                skipIntroSecs = activeFeed.skipIntroSecs,
-                skipEndingSecs = activeFeed.skipEndingSecs,
             )
         }
     }
@@ -122,21 +87,35 @@ class PodcastPlaybackOrchestrator(
         if (activeEntry.feedId != feedId) return
         val latestSettings =
             settingsRepository.latestSettings ?: settingsRepository.settings.first()
+        val isMusic =
+            AudioMediaCategory.fromEntryKind(activeEntry.entryKind) == AudioMediaCategory.MUSIC
         val effectiveSpeed = settings.customPlaybackSpeed ?: latestSettings.defaultPlaybackSpeed
         synchronized(playerController.settingsSyncLock) {
-            playerController.setPlaybackSpeed(effectiveSpeed)
             playerController.updateGlobalSkipSilenceEnabled(latestSettings.skipSilenceEnabled)
             playerController.updateGlobalVolumeBoost(latestSettings.defaultVolumeBoost)
-            playerController.updateSkipTrimSettings(
-                skipIntroSecs = settings.skipIntroSecs,
-                skipEndingSecs = settings.skipEndingSecs,
-            )
-            playerController.syncSkipSilenceFromSettings(
-                resolveEffectiveSkipSilence(settings.skipSilence, latestSettings.skipSilenceEnabled)
-            )
-            playerController.syncVolumeBoostFromSettings(
-                resolveEffectiveVolumeBoost(settings.volumeBoost, latestSettings.defaultVolumeBoost)
-            )
+            if (isMusic) {
+                playerController.updateSkipTrimSettings(skipIntroSecs = 0, skipEndingSecs = 0)
+                playerController.syncSkipSilenceFromSettings(false)
+                playerController.syncVolumeBoostFromSettings(VolumeBoost.OFF)
+            } else {
+                playerController.setPlaybackSpeed(effectiveSpeed)
+                playerController.updateSkipTrimSettings(
+                    skipIntroSecs = settings.skipIntroSecs,
+                    skipEndingSecs = settings.skipEndingSecs,
+                )
+                playerController.syncSkipSilenceFromSettings(
+                    resolveEffectiveSkipSilence(
+                        settings.skipSilence,
+                        latestSettings.skipSilenceEnabled,
+                    )
+                )
+                playerController.syncVolumeBoostFromSettings(
+                    resolveEffectiveVolumeBoost(
+                        settings.volumeBoost,
+                        latestSettings.defaultVolumeBoost,
+                    )
+                )
+            }
         }
     }
 
@@ -180,6 +159,7 @@ class PodcastPlaybackOrchestrator(
                 smartRewindEnabled = latestSettings.smartRewindEnabled,
             )
         val reloadDurationMs = if (sameEntry) currentState.durationMs.takeIf { it > 0L } else null
+        val sameEntrySpeedOverride = if (sameEntry) currentState.playbackSpeed else null
         loadAndStartAudioEntry(
             playerController = playerController,
             entry = entry,
@@ -188,6 +168,7 @@ class PodcastPlaybackOrchestrator(
             announceIntroSkip = announceIntroSkip && !sameEntry,
             initialPositionMsOverride = reloadPositionMs,
             durationMsOverride = reloadDurationMs,
+            sameEntrySpeedOverride = sameEntrySpeedOverride,
             onPlaybackStarted = onPlaybackStarted,
         )
         return true
@@ -228,6 +209,7 @@ class PodcastPlaybackOrchestrator(
         announceIntroSkip: Boolean,
         initialPositionMsOverride: Long?,
         durationMsOverride: Long?,
+        sameEntrySpeedOverride: Float? = null,
         onPlaybackStarted: (() -> Unit)?,
     ) {
         val entryId = entry.id
@@ -249,6 +231,7 @@ class PodcastPlaybackOrchestrator(
             announceIntroSkip = announceIntroSkip,
             initialPositionMsOverride = initialPositionMsOverride,
             durationMsOverride = durationMsOverride,
+            sameEntrySpeedOverride = sameEntrySpeedOverride,
         )
         onPlaybackStarted?.invoke()
         if (shouldEnqueueTop) {
@@ -268,12 +251,27 @@ class PodcastPlaybackOrchestrator(
         announceIntroSkip: Boolean,
         initialPositionMsOverride: Long? = null,
         durationMsOverride: Long? = null,
+        sameEntrySpeedOverride: Float? = null,
     ) {
-        val effectiveSpeed = feedTarget?.customPlaybackSpeed ?: settings.defaultPlaybackSpeed
+        val isMusic = AudioMediaCategory.fromEntryKind(entry.entryKind) == AudioMediaCategory.MUSIC
+        val effectiveSpeed =
+            if (isMusic) {
+                sameEntrySpeedOverride ?: Settings.DEFAULT_PLAYBACK_SPEED
+            } else {
+                feedTarget?.customPlaybackSpeed ?: settings.defaultPlaybackSpeed
+            }
         val effectiveSkipSilence =
-            resolveEffectiveSkipSilence(feedTarget?.skipSilence, settings.skipSilenceEnabled)
+            if (isMusic) {
+                false
+            } else {
+                resolveEffectiveSkipSilence(feedTarget?.skipSilence, settings.skipSilenceEnabled)
+            }
         val effectiveVolumeBoost =
-            resolveEffectiveVolumeBoost(feedTarget?.volumeBoost, settings.defaultVolumeBoost)
+            if (isMusic) {
+                VolumeBoost.OFF
+            } else {
+                resolveEffectiveVolumeBoost(feedTarget?.volumeBoost, settings.defaultVolumeBoost)
+            }
         playerController.playEntry(
             entry = entry,
             sourceUriOrPath = source,
@@ -282,8 +280,8 @@ class PodcastPlaybackOrchestrator(
             hasNextQueuedAudio = hasNextAudio,
             smartRewindEnabled = settings.smartRewindEnabled,
             remoteAudioUrl = repository.inbox.resolveRemoteAudioUrl(entry),
-            skipIntroSecs = feedTarget?.skipIntroSecs ?: 0,
-            skipEndingSecs = feedTarget?.skipEndingSecs ?: 0,
+            skipIntroSecs = if (isMusic) 0 else feedTarget?.skipIntroSecs ?: 0,
+            skipEndingSecs = if (isMusic) 0 else feedTarget?.skipEndingSecs ?: 0,
             globalSkipSilenceEnabled = settings.skipSilenceEnabled,
             announceIntroSkip = announceIntroSkip,
             volumeBoost = effectiveVolumeBoost,
@@ -514,15 +512,34 @@ class PodcastPlaybackOrchestrator(
         applyToCurrentPodcast: Boolean?,
     ) {
         val clamped = clampPlaybackSpeed(speed)
-        playerController.setPlaybackSpeed(clamped)
         val currentEntryId = playerController.state.value.currentEntryId
         val activeEntry = currentEntryId?.let { repository.inbox.loadInboxEntry(it) }
-        val activeFeed = activeEntry?.feedId?.let { repository.feeds.loadFeedPlaybackTarget(it) }
-        val rememberForFeed = applyToCurrentPodcast ?: (activeFeed?.customPlaybackSpeed != null)
-        if (rememberForFeed && activeFeed != null) {
-            repository.feeds.setFeedPlaybackSpeed(feedId = activeFeed.feedId, speed = clamped)
-        } else {
-            settingsRepository.update { it.copy(defaultPlaybackSpeed = clamped) }
+        val isMusic =
+            activeEntry?.let {
+                AudioMediaCategory.fromEntryKind(it.entryKind) == AudioMediaCategory.MUSIC
+            } ?: (playerController.state.value.mediaCategory == AudioMediaCategory.MUSIC)
+        when {
+            isMusic && applyToCurrentPodcast == false -> {
+                settingsRepository.update { it.copy(defaultPlaybackSpeed = clamped) }
+            }
+            isMusic -> {
+                playerController.setPlaybackSpeed(clamped)
+            }
+            else -> {
+                playerController.setPlaybackSpeed(clamped)
+                val activeFeed =
+                    activeEntry?.feedId?.let { repository.feeds.loadFeedPlaybackTarget(it) }
+                val rememberForFeed =
+                    applyToCurrentPodcast ?: (activeFeed?.customPlaybackSpeed != null)
+                if (rememberForFeed && activeFeed != null) {
+                    repository.feeds.setFeedPlaybackSpeed(
+                        feedId = activeFeed.feedId,
+                        speed = clamped,
+                    )
+                } else {
+                    settingsRepository.update { it.copy(defaultPlaybackSpeed = clamped) }
+                }
+            }
         }
     }
 }
@@ -601,6 +618,123 @@ private fun buildProgressSaveHandler(
                 fromAudioPlayback = true,
             )
         }
+    }
+}
+
+internal fun findActiveEntryForSync(
+    currentEntryId: String?,
+    fallbackEntries: List<InboxEntry>?,
+    cachedEntries: List<InboxEntry>?,
+): InboxEntry? = currentEntryId?.let { id ->
+    fallbackEntries?.firstOrNull { it.id == id } ?: cachedEntries?.firstOrNull { it.id == id }
+}
+
+internal fun resolveAndSyncActiveMediaCategory(
+    playerController: PodcastPlayerController,
+    activeEntry: InboxEntry?,
+): AudioMediaCategory {
+    if (activeEntry == null) return playerController.state.value.mediaCategory
+    val category = AudioMediaCategory.fromEntryKind(activeEntry.entryKind)
+    playerController.updateMediaCategory(category)
+    return category
+}
+
+internal fun canSyncActiveOverrides(
+    currentEntryId: String?,
+    activeEntry: InboxEntry?,
+    activeFeed: FeedItem?,
+    fallbackFeeds: List<FeedItem>?,
+): Boolean =
+    currentEntryId == null ||
+        activeEntry != null &&
+            (activeEntry.feedId == null || activeFeed != null || fallbackFeeds != null)
+
+internal fun applySyncedSettingsToController(
+    playerController: PodcastPlayerController,
+    latestSettings: Settings?,
+    activeCategory: AudioMediaCategory,
+    categoryFlipped: Boolean,
+    activeFeed: FeedItem?,
+    canSyncOverrides: Boolean,
+    fallbackSmartRewind: Boolean?,
+    fallbackSkipSilence: Boolean?,
+    fallbackVolumeBoost: VolumeBoost?,
+) {
+    val isMusic = activeCategory == AudioMediaCategory.MUSIC
+    if (categoryFlipped) {
+        applyCategoryFlippedSpeed(playerController, isMusic, activeFeed, latestSettings)
+    }
+    (latestSettings?.smartRewindEnabled ?: fallbackSmartRewind)?.let(
+        playerController::updateSmartRewindEnabled
+    )
+    (latestSettings?.skipSilenceEnabled ?: fallbackSkipSilence)?.let { globalSkipSilence ->
+        playerController.updateGlobalSkipSilenceEnabled(globalSkipSilence)
+        if (canSyncOverrides) {
+            playerController.syncSkipSilenceFromSettings(
+                resolveSyncedSkipSilence(isMusic, activeFeed, globalSkipSilence)
+            )
+        }
+    }
+    (latestSettings?.defaultVolumeBoost ?: fallbackVolumeBoost)?.let { globalVolumeBoost ->
+        playerController.updateGlobalVolumeBoost(globalVolumeBoost)
+        if (canSyncOverrides) {
+            playerController.syncVolumeBoostFromSettings(
+                resolveSyncedVolumeBoost(isMusic, activeFeed, globalVolumeBoost)
+            )
+        }
+    }
+    applySyncedTrimSettings(playerController, isMusic, activeFeed)
+}
+
+private fun applyCategoryFlippedSpeed(
+    playerController: PodcastPlayerController,
+    isMusic: Boolean,
+    activeFeed: FeedItem?,
+    latestSettings: Settings?,
+) {
+    val flippedSpeed =
+        if (isMusic) {
+            Settings.DEFAULT_PLAYBACK_SPEED
+        } else {
+            activeFeed?.customPlaybackSpeed ?: latestSettings?.defaultPlaybackSpeed
+        }
+    flippedSpeed?.let(playerController::setPlaybackSpeed)
+}
+
+private fun resolveSyncedSkipSilence(
+    isMusic: Boolean,
+    activeFeed: FeedItem?,
+    globalSkipSilence: Boolean,
+): Boolean =
+    if (isMusic) {
+        false
+    } else {
+        resolveEffectiveSkipSilence(activeFeed?.skipSilence, globalSkipSilence)
+    }
+
+private fun resolveSyncedVolumeBoost(
+    isMusic: Boolean,
+    activeFeed: FeedItem?,
+    globalVolumeBoost: VolumeBoost,
+): VolumeBoost =
+    if (isMusic) {
+        VolumeBoost.OFF
+    } else {
+        resolveEffectiveVolumeBoost(activeFeed?.volumeBoost, globalVolumeBoost)
+    }
+
+private fun applySyncedTrimSettings(
+    playerController: PodcastPlayerController,
+    isMusic: Boolean,
+    activeFeed: FeedItem?,
+) {
+    if (isMusic) {
+        playerController.updateSkipTrimSettings(skipIntroSecs = 0, skipEndingSecs = 0)
+    } else if (activeFeed != null) {
+        playerController.updateSkipTrimSettings(
+            skipIntroSecs = activeFeed.skipIntroSecs,
+            skipEndingSecs = activeFeed.skipEndingSecs,
+        )
     }
 }
 

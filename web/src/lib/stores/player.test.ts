@@ -595,13 +595,31 @@ describe('AudioPlayerStore chapter seek via playOrToggle(startTimeSeconds)', () 
     handlers.get('seekto')?.({ action: 'seekto', seekTime: 400 });
     expect(audio.currentTime).toBe(400);
 
-    // Media Session nexttrack advances queue and refreshes metadata
+    // Media Session nexttrack/previoustrack fast-forward +30s / rewind -15s for podcast episodes
     handlers.get('nexttrack')?.({ action: 'nexttrack' });
-    expect(player.track?.itemId).toBe('ep-ms-2');
+    expect(audio.currentTime).toBe(430);
+    expect(player.track?.itemId).toBe('ep-ms-1');
+    handlers.get('previoustrack')?.({ action: 'previoustrack' });
+    expect(audio.currentTime).toBe(415);
+
+    // For a song, nexttrack advances the queue and previoustrack restarts at 0
+    const song1: Item = {
+      ...makeQueuedEpisode('song-ms-1', 'Media Session Song 1', 210),
+      entry_kind: 'song',
+      thumbnail_url: 'https://cdn.example/song1.jpg',
+    };
+    player.playItem(song1);
+    audio.currentTime = 95;
+    expect(handlers.get('seekforward')).toBeNull();
+    expect(handlers.get('seekbackward')).toBeNull();
+    handlers.get('previoustrack')?.({ action: 'previoustrack' });
+    expect(audio.currentTime).toBe(0);
+    handlers.get('nexttrack')?.({ action: 'nexttrack' });
+    expect(player.track?.itemId).toBe('ep-ms-1');
     expect(mockMediaSession.metadata).toEqual({
-      title: 'Media Session Ep 2',
+      title: 'Media Session Ep 1',
       artist: 'Podcast Show',
-      artwork: [],
+      artwork: [{ src: 'https://cdn.example/art1.jpg' }],
     });
 
     // Closing player clears metadata, state, and action handlers
@@ -611,6 +629,7 @@ describe('AudioPlayerStore chapter seek via playOrToggle(startTimeSeconds)', () 
     expect(handlers.get('play')).toBeNull();
     expect(handlers.get('pause')).toBeNull();
     expect(handlers.get('nexttrack')).toBeNull();
+    expect(handlers.get('previoustrack')).toBeNull();
   });
 
   it('clears Media Session position state on unknown duration, guards NaN positions, clamps Chromecast rate, and wires nexttrack dynamically', async () => {
@@ -631,13 +650,14 @@ describe('AudioPlayerStore chapter seek via playOrToggle(startTimeSeconds)', () 
     const audio = createMockAudio(1200, 1);
     player.bindAudioElement(audio as unknown as HTMLAudioElement);
 
-    // 1. With an empty queue, nexttrack is cleared (null) rather than a no-op button
+    // 1. For spoken word with an empty queue, nexttrack & previoustrack stay bound (+30s / -15s)
     player.playOrToggle({
       itemId: 'ep-solo',
       title: 'Solo Episode',
       durationSeconds: 1200,
     });
-    expect(handlers.get('nexttrack')).toBeNull();
+    expect(typeof handlers.get('nexttrack')).toBe('function');
+    expect(typeof handlers.get('previoustrack')).toBe('function');
     expect(setPositionState).toHaveBeenLastCalledWith({
       duration: 1200,
       playbackRate: 1,
@@ -721,15 +741,26 @@ describe('AudioPlayerStore chapter seek via playOrToggle(startTimeSeconds)', () 
       position: 15,
     });
 
-    // 5. Loading Up Next dynamically enables nexttrack; resetting queue clears it back to null
+    // 5. For a music track, empty queue clears nexttrack; loading Up Next enables it; resetting clears it
+    chromecast.isConnected = false;
+    player.playOrToggle({
+      itemId: 'song-solo',
+      entryKind: 'song',
+      title: 'Solo Song',
+      durationSeconds: 240,
+      skipAutoEnqueue: true,
+    });
+    expect(handlers.get('nexttrack')).toBeNull();
+    expect(typeof handlers.get('previoustrack')).toBe('function');
+
     const queued = makeQueuedEpisode('ep-next-up', 'Next Up', 900);
     vi.spyOn(api, 'get').mockResolvedValueOnce(queueRes([queued]));
     await audioQueue.load(true);
-    player.syncMediaSessionNextTrack();
+    player.syncMediaSessionTransport();
     expect(typeof handlers.get('nexttrack')).toBe('function');
 
     audioQueue.reset();
-    player.syncMediaSessionNextTrack();
+    player.syncMediaSessionTransport();
     expect(handlers.get('nexttrack')).toBeNull();
   });
 
@@ -1042,5 +1073,155 @@ describe('AudioPlayerStore chapter seek via playOrToggle(startTimeSeconds)', () 
     player.playItem(rssArticleAudio, { skipAutoEnqueue: true });
     expect(player.track?.artworkUrl).toBeNull();
     expect(player.track?.artworkFallbackUrl).toBeNull();
+  });
+
+  it('applies music-safe defaults for songs and isolates song speed from globalRate and feed prefs', async () => {
+    feedPrefs.syncFromFeeds([
+      makePodcastFeed('feed-pod', {
+        custom_playback_speed: 1.75,
+        skip_intro_secs: 45,
+        skip_ending_secs: 30,
+        volume_boost: 'light_reduction',
+      }),
+    ]);
+
+    const audio = createMockAudio(240, 0);
+    audio.volume = 0.8;
+    player.bindAudioElement(audio as unknown as HTMLAudioElement);
+    player.setSpeed(1.5, { rememberForPodcast: false });
+    expect(player.globalRate).toBe(1.5);
+
+    const song: Item = {
+      ...makeQueuedEpisode('song-safe-1', 'Ambient Track', 240),
+      entry_kind: 'song',
+      feed_id: 'feed-pod',
+    };
+    player.playItem(song, { skipAutoEnqueue: true });
+
+    expect(player.track?.mediaCategory).toBe('music');
+    expect(player.isMusicTrack).toBe(true);
+    expect(player.rate).toBe(1);
+    expect(audio.playbackRate).toBe(1);
+    expect(player.activeSkipIntroSecs).toBe(0);
+    expect(player.activeSkipEndingSecs).toBe(0);
+    expect(player.activeVolumeBoost).toBeNull();
+    expect(audio.volume).toBeCloseTo(0.8);
+
+    // Metadata load does not apply skip_intro_secs; playing into outro does not auto-finish
+    audio.readyState = 1;
+    player.handleLoadedMetadata();
+    expect(audio.currentTime).toBe(0);
+    audio.currentTime = 225;
+    player.handleTimeUpdate();
+    expect(audio.paused).toBe(false);
+    expect(player.track?.itemId).toBe('song-safe-1');
+
+    // syncVolumeBoostSetting, syncSkipEndingSetting, and setRememberSpeedForPodcast are no-ops on music
+    player.syncVolumeBoostSetting('feed-pod', 'heavy_reduction');
+    expect(audio.volume).toBeCloseTo(0.8);
+    player.syncSkipEndingSetting('feed-pod', 60);
+    audio.currentTime = 230;
+    player.handleTimeUpdate();
+    expect(audio.paused).toBe(false);
+
+    const patchSpy = vi.spyOn(api, 'patch');
+    patchSpy.mockClear();
+    await expect(player.setRememberSpeedForPodcast(true)).resolves.toBe(false);
+    expect(patchSpy).not.toHaveBeenCalled();
+
+    // Adjusting speed during a song does not overwrite globalRate or podcast feed overrides
+    player.setSpeed(1.25, { rememberForPodcast: true });
+    expect(player.rate).toBe(1.25);
+    expect(player.globalRate).toBe(1.5);
+    expect(patchSpy).not.toHaveBeenCalled();
+
+    // Same-track category flip (music -> spoken_word -> music) updates volumeBoost immediately
+    player.playOrToggle({
+      itemId: 'song-safe-1',
+      feedId: 'feed-pod',
+      entryKind: 'podcast_episode',
+      title: 'Ambient Track',
+      durationSeconds: 240,
+      skipAutoEnqueue: true,
+    });
+    expect(player.track?.mediaCategory).toBe('spoken_word');
+    expect(audio.volume).toBeCloseTo(0.4);
+
+    player.playOrToggle({
+      itemId: 'song-safe-1',
+      feedId: 'feed-pod',
+      entryKind: 'song',
+      title: 'Ambient Track',
+      durationSeconds: 240,
+      skipAutoEnqueue: true,
+    });
+    expect(player.track?.mediaCategory).toBe('music');
+    expect(audio.volume).toBeCloseTo(0.8);
+
+    // Switching back to a podcast restores podcast speed, trim, and volume boost
+    const podEp: Item = {
+      ...makeQueuedEpisode('pod-after-song', 'Back To Podcast', 1200),
+      entry_kind: 'podcast_episode',
+      feed_id: 'feed-pod',
+    };
+    player.playItem(podEp, { skipAutoEnqueue: true });
+    expect(player.track?.mediaCategory).toBe('spoken_word');
+    expect(player.rate).toBe(1.75);
+    expect(player.activeSkipIntroSecs).toBe(45);
+    expect(player.activeSkipEndingSecs).toBe(30);
+    expect(player.activeVolumeBoost).toBe('light_reduction');
+    expect(audio.volume).toBeCloseTo(0.4);
+  });
+
+  it('restores persisted music tracks without applying feed volume boost, outro trim, or globalRate fallback', () => {
+    feedPrefs.syncFromFeeds([
+      makePodcastFeed('feed-restore-music', {
+        custom_playback_speed: 1.75,
+        skip_ending_secs: 30,
+        volume_boost: 'light_reduction',
+      }),
+    ]);
+
+    const storeMap = new Map<string, string>();
+    storeMap.set(
+      'roche_active_audio_v1',
+      JSON.stringify({
+        itemId: 'song-restored-1',
+        feedId: 'feed-restore-music',
+        title: 'Restored Song',
+        feed: 'Album',
+        src: '/api/v1/items/song-restored-1/audio',
+        audioUrl: 'https://cdn.example/song-restored.mp3',
+        artworkUrl: null,
+        mediaCategory: 'music',
+        currentTime: 225,
+        duration: 240,
+      }),
+    );
+    vi.stubGlobal('sessionStorage', {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => storeMap.set(k, v),
+      removeItem: (k: string) => storeMap.delete(k),
+    });
+
+    const audio = createMockAudio(240, 1);
+    audio.volume = 0.8;
+    player.setSpeed(1.6, { rememberForPodcast: false });
+    player.bindAudioElement(audio as unknown as HTMLAudioElement);
+    player.restore();
+
+    expect(player.track?.mediaCategory).toBe('music');
+    expect(player.rate).toBe(1);
+    expect(audio.playbackRate).toBe(1);
+    expect(audio.volume).toBeCloseTo(0.8);
+    expect(player.activeVolumeBoost).toBeNull();
+    expect(player.activeSkipEndingSecs).toBe(0);
+
+    // Playing inside feed's outro window does not auto-finish the restored song
+    audio.paused = false;
+    audio.currentTime = 226;
+    player.handleTimeUpdate();
+    expect(audio.paused).toBe(false);
+    expect(toast.items.some((t) => t.message.includes('Skipped'))).toBe(false);
   });
 });

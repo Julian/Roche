@@ -37,6 +37,7 @@ data class AudioPlaybackMetadata(
     val podcastTitle: String,
     val artworkUrl: String?,
     val durationMs: Long,
+    val mediaCategory: AudioMediaCategory = AudioMediaCategory.SPOKEN_WORD,
 )
 
 data class AudioLoadRequest(
@@ -47,6 +48,7 @@ data class AudioLoadRequest(
     val skipSilenceEnabled: Boolean = false,
     val volumeBoost: VolumeBoost = VolumeBoost.DEFAULT_FOR_PODCAST,
     val hasNextQueuedAudio: Boolean = false,
+    val mediaCategory: AudioMediaCategory = AudioMediaCategory.SPOKEN_WORD,
     val metadata: AudioPlaybackMetadata? = null,
     val playWhenReady: Boolean = true,
     val remoteAudioUrl: String? = null,
@@ -82,6 +84,7 @@ data class PodcastPlayerState(
     val currentPodcastTitle: String = "",
     val currentArtworkUrl: String? = null,
     val currentRemoteAudioUrl: String? = null,
+    val mediaCategory: AudioMediaCategory = AudioMediaCategory.SPOKEN_WORD,
     val hasNextQueuedAudio: Boolean = false,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
@@ -162,6 +165,8 @@ interface AudioPlayerBackend {
     fun setVolumeBoost(boost: VolumeBoost) = Unit
 
     fun updateHasNextQueuedAudio(hasNext: Boolean) = Unit
+
+    fun updateMediaCategory(category: AudioMediaCategory) = Unit
 
     suspend fun syncPositionFromPlayer(): Long = currentPositionMs()
 
@@ -442,41 +447,29 @@ class PodcastPlayerController(
         skipEndingSecs: Int,
         bypassCurrentOutro: Boolean = false,
     ) {
-        val nextEndingMs = clampSkipTrimMs(skipEndingSecs)
-        val endingChanged = nextEndingMs != runtime.activeSkipEndingMs
-        runtime.activeSkipEndingMs = nextEndingMs
-        if (endingChanged || bypassCurrentOutro) {
-            val current = _state.value
-            runtime.skipEndingBypassed =
-                resolveSkipEndingBypass(
-                    hasActiveEpisode = current.hasActiveEpisode,
-                    positionMs = current.positionMs,
-                    durationMs = current.durationMs,
-                    nextEndingMs = nextEndingMs,
-                    bypassCurrentOutro = bypassCurrentOutro,
-                )
-        }
-        if (runtime.pendingSkipIntroMs > 0L) {
-            runtime.pendingSkipIntroMs = clampSkipTrimMs(skipIntroSecs)
-        }
+        runtime.updateSkipTrimSettings(
+            state = _state.value,
+            skipIntroSecs = skipIntroSecs,
+            skipEndingSecs = skipEndingSecs,
+            bypassCurrentOutro = bypassCurrentOutro,
+        )
     }
 
-    internal fun consumeLastSkippedOutroSecs(): Int? {
-        val value = runtime.lastSkippedOutroSecs
-        runtime.lastSkippedOutroSecs = null
-        return value
-    }
+    internal fun consumeLastSkippedOutroSecs(): Int? = runtime.consumeLastSkippedOutroSecs()
 
-    internal fun consumePauseAfterCompletion(): Boolean {
-        val value = runtime.pauseAfterCompletion
-        runtime.pauseAfterCompletion = false
-        return value
-    }
+    internal fun consumePauseAfterCompletion(): Boolean = runtime.consumePauseAfterCompletion()
 
     fun updateHasNextQueuedAudio(hasNext: Boolean) {
         if (_state.value.hasNextQueuedAudio != hasNext) {
             backend.updateHasNextQueuedAudio(hasNext)
             _state.update { it.copy(hasNextQueuedAudio = hasNext) }
+        }
+    }
+
+    fun updateMediaCategory(category: AudioMediaCategory) {
+        if (_state.value.mediaCategory != category) {
+            backend.updateMediaCategory(category)
+            _state.update { it.copy(mediaCategory = category) }
         }
     }
 
@@ -551,11 +544,13 @@ class PodcastPlayerController(
     ): Long? {
         val pausedAt = runtime.pausedAtEpochMs
         runtime.pausedAtEpochMs = null
+        val snapshot = _state.value
         return computeSmartRewindTargetMs(
             pausedAtEpochMs = pausedAt,
             smartRewindEnabled = smartRewindEnabled,
             nowEpochMs = nowEpochMs,
-            currentPositionMs = _state.value.positionMs,
+            currentPositionMs = snapshot.positionMs,
+            mediaCategory = snapshot.mediaCategory,
         )
     }
 
@@ -921,6 +916,38 @@ internal class PlaybackSessionRuntime {
         pendingResumeProgress = null
         pendingSkipIntroMs = 0L
         skipEndingBypassed = false
+    }
+
+    fun updateSkipTrimSettings(
+        state: PodcastPlayerState,
+        skipIntroSecs: Int,
+        skipEndingSecs: Int,
+        bypassCurrentOutro: Boolean,
+    ) {
+        val nextEndingMs = clampSkipTrimMs(skipEndingSecs)
+        val endingChanged = nextEndingMs != activeSkipEndingMs
+        activeSkipEndingMs = nextEndingMs
+        if (endingChanged || bypassCurrentOutro) {
+            skipEndingBypassed =
+                resolveSkipEndingBypass(
+                    hasActiveEpisode = state.hasActiveEpisode,
+                    positionMs = state.positionMs,
+                    durationMs = state.durationMs,
+                    nextEndingMs = nextEndingMs,
+                    bypassCurrentOutro = bypassCurrentOutro,
+                )
+        }
+        if (pendingSkipIntroMs > 0L) {
+            pendingSkipIntroMs = clampSkipTrimMs(skipIntroSecs)
+        }
+    }
+
+    fun consumeLastSkippedOutroSecs(): Int? = lastSkippedOutroSecs.also {
+        lastSkippedOutroSecs = null
+    }
+
+    fun consumePauseAfterCompletion(): Boolean = pauseAfterCompletion.also {
+        pauseAfterCompletion = false
     }
 
     fun shouldPersistPeriodic(entryId: String, progress: Double, minDelta: Double): Boolean =

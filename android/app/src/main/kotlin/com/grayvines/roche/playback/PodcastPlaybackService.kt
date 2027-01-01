@@ -6,9 +6,10 @@ import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.KeyEvent
+import android.view.ViewConfiguration
 import androidx.annotation.OptIn
 import androidx.core.graphics.scale
-import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
@@ -19,7 +20,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
@@ -58,6 +58,7 @@ internal data class SessionMetadataKey(
     val podcastTitle: String,
     val artworkUrl: String?,
     val durationMs: Long,
+    val mediaCategory: AudioMediaCategory = AudioMediaCategory.SPOKEN_WORD,
     val hasArtworkBytes: Boolean = false,
 )
 
@@ -70,46 +71,29 @@ internal fun AudioPlaybackMetadata.toMetadataKey(
         podcastTitle = podcastTitle,
         artworkUrl = artworkUrl,
         durationMs = durationMs,
+        mediaCategory = mediaCategory,
         hasArtworkBytes = hasArtworkBytes,
     )
-
-@OptIn(UnstableApi::class)
-internal fun buildTransportButtons(hasNextQueuedAudio: Boolean): List<CommandButton> = buildList {
-    add(
-        CommandButton.Builder(CommandButton.ICON_SKIP_BACK_15)
-            .setDisplayName("Rewind 15s")
-            .setPlayerCommand(Player.COMMAND_SEEK_BACK)
-            .build()
-    )
-    add(
-        CommandButton.Builder(CommandButton.ICON_SKIP_FORWARD_30)
-            .setDisplayName("Fast-forward 30s")
-            .setPlayerCommand(Player.COMMAND_SEEK_FORWARD)
-            .build()
-    )
-    if (hasNextQueuedAudio) {
-        add(
-            CommandButton.Builder(CommandButton.ICON_NEXT)
-                .setDisplayName("Next episode")
-                .setPlayerCommand(Player.COMMAND_SEEK_TO_NEXT)
-                .build()
-        )
-    }
-}
 
 internal fun buildMedia3Metadata(
     metadata: AudioPlaybackMetadata,
     artworkBytes: ByteArray?,
 ): MediaMetadata {
-    val title = stripInlineMathDelimiters(metadata.episodeTitle).ifBlank { "Podcast Episode" }
-    val podcast = stripInlineMathDelimiters(metadata.podcastTitle).ifBlank { "Roche Podcasts" }
+    val isMusic = metadata.mediaCategory == AudioMediaCategory.MUSIC
+    val fallbackTitle = if (isMusic) "Track" else "Podcast Episode"
+    val fallbackSubtitle = if (isMusic) "Roche" else "Roche Podcasts"
+    val mediaType =
+        if (isMusic) MediaMetadata.MEDIA_TYPE_MUSIC else MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE
+    val title = stripInlineMathDelimiters(metadata.episodeTitle).ifBlank { fallbackTitle }
+    val subtitle = stripInlineMathDelimiters(metadata.podcastTitle).ifBlank { fallbackSubtitle }
     val builder =
         MediaMetadata.Builder()
             .setTitle(title)
             .setDisplayTitle(title)
-            .setArtist(podcast)
-            .setAlbumTitle(podcast)
-            .setSubtitle(podcast)
+            .setArtist(subtitle)
+            .setAlbumTitle(subtitle)
+            .setSubtitle(subtitle)
+            .setMediaType(mediaType)
             .setIsBrowsable(false)
             .setIsPlayable(true)
     // Intentionally omit setArtworkUri so Media3/SystemUI never performs unvalidated or
@@ -186,6 +170,9 @@ internal fun resolveSafeServiceMediaItems(
 internal class RocheSessionForwardingPlayer(
     player: Player,
     private val hasNextProvider: () -> Boolean,
+    private val mediaCategoryProvider: () -> AudioMediaCategory = {
+        AudioMediaCategory.SPOKEN_WORD
+    },
     private val consumeSmartRewindTargetMs: () -> Long?,
     private val onSkipToNextRequested: () -> Unit,
     private val onStopRequested: () -> Unit,
@@ -212,21 +199,12 @@ internal class RocheSessionForwardingPlayer(
     }
 
     override fun getAvailableCommands(): Player.Commands {
-        val builder =
-            super.getAvailableCommands()
-                .buildUpon()
-                .add(COMMAND_PLAY_PAUSE)
-                .add(COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
-                .add(COMMAND_SEEK_BACK)
-                .add(COMMAND_SEEK_FORWARD)
-                .add(COMMAND_SET_SPEED_AND_PITCH)
-                .add(COMMAND_STOP)
-                .remove(COMMAND_SEEK_TO_PREVIOUS)
-                .remove(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-        if (hasNextProvider()) {
-            builder.add(COMMAND_SEEK_TO_NEXT).add(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+        val builder = super.getAvailableCommands().buildUpon()
+        SESSION_ALWAYS_AVAILABLE_PLAYER_COMMANDS.forEach(builder::add)
+        if (shouldExposeSeekToNextCommand(mediaCategoryProvider(), hasNextProvider())) {
+            SESSION_SEEK_TO_NEXT_PLAYER_COMMANDS.forEach(builder::add)
         } else {
-            builder.remove(COMMAND_SEEK_TO_NEXT).remove(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            SESSION_SEEK_TO_NEXT_PLAYER_COMMANDS.forEach(builder::remove)
         }
         return builder.build()
     }
@@ -240,21 +218,31 @@ internal class RocheSessionForwardingPlayer(
     }
 
     override fun seekToPrevious() {
-        super.seekBack()
+        dispatchTransportSkip(SkipDirection.PREVIOUS)
     }
 
     override fun seekToPreviousMediaItem() {
-        super.seekBack()
+        dispatchTransportSkip(SkipDirection.PREVIOUS)
     }
 
     override fun seekToNext() {
-        if (hasNextProvider()) {
-            onSkipToNextRequested()
-        }
+        dispatchTransportSkip(SkipDirection.NEXT)
     }
 
     override fun seekToNextMediaItem() {
-        seekToNext()
+        dispatchTransportSkip(SkipDirection.NEXT)
+    }
+
+    private fun dispatchTransportSkip(direction: SkipDirection) {
+        when (resolveTransportSkipAction(mediaCategoryProvider(), direction, hasNextProvider())) {
+            MediaButtonDispatchAction.SEEK_FORWARD -> super.seekForward()
+            MediaButtonDispatchAction.SEEK_BACK -> super.seekBack()
+            MediaButtonDispatchAction.SKIP_TO_NEXT -> onSkipToNextRequested()
+            MediaButtonDispatchAction.RESTART_TRACK -> super.seekTo(0L)
+            MediaButtonDispatchAction.TOGGLE_PLAY_PAUSE,
+            MediaButtonDispatchAction.CONSUME_NO_OP,
+            MediaButtonDispatchAction.PASS_THROUGH -> Unit
+        }
     }
 
     override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
@@ -280,17 +268,31 @@ internal val TRUSTED_CUSTOM_SESSION_ACTIONS: Set<String> =
         PodcastPlaybackService.ACTION_SET_SKIP_SILENCE,
         PodcastPlaybackService.ACTION_SET_VOLUME_BOOST,
         PodcastPlaybackService.ACTION_SET_HAS_NEXT,
+        PodcastPlaybackService.ACTION_SET_MEDIA_CATEGORY,
         PodcastPlaybackService.ACTION_STOP_AND_RELEASE,
         PodcastPlaybackService.ACTION_CAST_BRIDGE_COMMAND,
     )
 
+internal val PUBLIC_TRANSPORT_SESSION_ACTIONS: Set<String> =
+    setOf(PodcastPlaybackService.ACTION_SKIP_TO_NEXT_QUEUED)
+
 internal fun resolveTrustedCustomSessionActions(isTrustedCaller: Boolean): Set<String> =
     if (isTrustedCaller) TRUSTED_CUSTOM_SESSION_ACTIONS else emptySet()
+
+internal fun resolveAllowedCustomSessionActions(isTrustedCaller: Boolean): Set<String> =
+    if (isTrustedCaller) {
+        TRUSTED_CUSTOM_SESSION_ACTIONS + PUBLIC_TRANSPORT_SESSION_ACTIONS
+    } else {
+        PUBLIC_TRANSPORT_SESSION_ACTIONS
+    }
+
+internal fun isCustomSessionActionAllowed(action: String, isTrustedCaller: Boolean): Boolean =
+    action in resolveAllowedCustomSessionActions(isTrustedCaller)
 
 @OptIn(UnstableApi::class)
 internal fun resolveTrustedSessionCommands(isTrustedCaller: Boolean): SessionCommands {
     val commandsBuilder = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
-    for (action in resolveTrustedCustomSessionActions(isTrustedCaller)) {
+    for (action in resolveAllowedCustomSessionActions(isTrustedCaller)) {
         commandsBuilder.add(SessionCommand(action, Bundle.EMPTY))
     }
     return commandsBuilder.build()
@@ -314,7 +316,10 @@ class PodcastPlaybackService : MediaSessionService() {
     private var castBridge: CastPlaybackBridge? = null
     private var forwardingPlayer: RocheSessionForwardingPlayer? = null
     private var mediaSession: MediaSession? = null
+    private var headsetHookTracker: HeadsetHookMultiTapTracker? = null
+    private var pendingStopRunnable: Runnable? = null
     private var hasNextQueuedAudio: Boolean = false
+    private var mediaCategory: AudioMediaCategory = AudioMediaCategory.SPOKEN_WORD
 
     override fun onCreate() {
         super.onCreate()
@@ -323,16 +328,25 @@ class PodcastPlaybackService : MediaSessionService() {
 
     @OptIn(UnstableApi::class)
     private fun ensureSessionCreated(): MediaSession? {
-        mainHandler.removeCallbacksAndMessages(null)
+        cancelPendingStop()
         return mediaSession ?: (application as? PodcastPlaybackHost)?.let(::createSessionForHost)
+    }
+
+    private fun cancelPendingStop() {
+        pendingStopRunnable?.let(mainHandler::removeCallbacks)
+        pendingStopRunnable = null
     }
 
     @OptIn(UnstableApi::class)
     private fun createSessionForHost(host: PodcastPlaybackHost): MediaSession {
-        val player = buildExoPlayer(host)
+        val initialState = host.playbackController.state.value
+        hasNextQueuedAudio = initialState.hasNextQueuedAudio
+        mediaCategory = initialState.mediaCategory
+        val player = buildExoPlayer(host, mediaCategory)
         exoPlayer = player
-        attachVolumeBoostEngine(player, host.playbackController.state.value.volumeBoost)
-        hasNextQueuedAudio = host.playbackController.state.value.hasNextQueuedAudio
+        attachVolumeBoostEngine(player, initialState.volumeBoost)
+        headsetHookTracker?.cancel()
+        headsetHookTracker = buildHeadsetHookTracker(host)
         val onStop = {
             host.playbackController.flushCurrentProgressIfNeeded()
             host.playbackController.clearStateAfterExternalStop()
@@ -344,6 +358,7 @@ class PodcastPlaybackService : MediaSessionService() {
                 player = player,
                 host = host,
                 hasNextProvider = { hasNextQueuedAudio },
+                mediaCategoryProvider = { mediaCategory },
                 onStopRequested = onStop,
                 clampCastSpeed = false,
                 onRequestedSpeedChanged = onSpeedChanged,
@@ -363,13 +378,36 @@ class PodcastPlaybackService : MediaSessionService() {
             .setId("${SESSION_ID}_${sessionSequence.incrementAndGet()}")
             .setCallback(buildSessionCallback(host))
             .setSessionActivity(host.createOpenPlayerPendingIntent())
-            .setMediaButtonPreferences(buildTransportButtons(hasNextQueuedAudio))
+            .setMediaButtonPreferences(buildTransportButtons(mediaCategory, hasNextQueuedAudio))
             .build()
             .also { session ->
                 mediaSession = session
                 bridge.attachMediaSession(session)
             }
     }
+
+    private fun buildHeadsetHookTracker(host: PodcastPlaybackHost): HeadsetHookMultiTapTracker =
+        HeadsetHookMultiTapTracker(
+            scheduler =
+                DelayedTaskScheduler { delayMs, task ->
+                    mainHandler.postDelayed(task, delayMs)
+                    CancellableTask { mainHandler.removeCallbacks(task) }
+                },
+            categoryProvider = { mediaCategory },
+            hasNextProvider = { hasNextQueuedAudio },
+            onAction = { action ->
+                mediaSession?.let { session ->
+                    if (session.player.mediaItemCount > 0) {
+                        executeMediaButtonDispatchAction(
+                            action = action,
+                            player = session.player,
+                            onSkipToNextRequested = { host.playbackController.requestSkipToNext() },
+                        )
+                    }
+                }
+            },
+            timeoutMs = ViewConfiguration.getDoubleTapTimeout().toLong(),
+        )
 
     @OptIn(UnstableApi::class)
     private fun buildCastPlaybackBridge(
@@ -388,6 +426,7 @@ class PodcastPlaybackService : MediaSessionService() {
                     player = castPlayer,
                     host = host,
                     hasNextProvider = { hasNextQueuedAudio },
+                    mediaCategoryProvider = { mediaCategory },
                     onStopRequested = onStop,
                     clampCastSpeed = true,
                     onRequestedSpeedChanged = onSpeedChanged,
@@ -424,17 +463,17 @@ class PodcastPlaybackService : MediaSessionService() {
     }
 
     @OptIn(UnstableApi::class)
-    private fun buildExoPlayer(host: PodcastPlaybackHost): ExoPlayer {
+    private fun buildExoPlayer(
+        host: PodcastPlaybackHost,
+        initialCategory: AudioMediaCategory,
+    ): ExoPlayer {
         val audioDataSourceFactory = host.createAudioDataSourceFactory()
         return ExoPlayer.Builder(this)
             .setMediaSourceFactory(
                 DefaultMediaSourceFactory(this).setDataSourceFactory(audioDataSourceFactory)
             )
             .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
-                    .build(),
+                buildAudioAttributes(initialCategory),
                 /* handleAudioFocus = */ true,
             )
             .setHandleAudioBecomingNoisy(true)
@@ -485,21 +524,67 @@ class PodcastPlaybackService : MediaSessionService() {
                 return Futures.immediateFuture(resolved.toMutableList())
             }
 
+            override fun onMediaButtonEvent(
+                session: MediaSession,
+                controllerInfo: MediaSession.ControllerInfo,
+                intent: Intent,
+            ): Boolean = handleMediaButtonEvent(session, host, intent)
+
             override fun onCustomCommand(
                 session: MediaSession,
                 controller: MediaSession.ControllerInfo,
                 customCommand: SessionCommand,
                 args: Bundle,
             ): ListenableFuture<SessionResult> {
-                if (controller.packageName != packageName) {
-                    return Futures.immediateFuture(
-                        SessionResult(SessionError.ERROR_PERMISSION_DENIED)
-                    )
+                val action = customCommand.customAction
+                val isTrusted = controller.packageName == packageName
+                return when {
+                    !isCustomSessionActionAllowed(action, isTrusted) -> {
+                        Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
+                    }
+                    action in PUBLIC_TRANSPORT_SESSION_ACTIONS -> {
+                        handlePublicTransportCommand(host, action)
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
+                    else -> {
+                        handleTrustedCustomCommand(session, action, args)
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
                 }
-                handleTrustedCustomCommand(session, customCommand.customAction, args)
-                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
         }
+
+    internal fun handleMediaButtonEvent(
+        session: MediaSession,
+        host: PodcastPlaybackHost,
+        intent: Intent,
+    ): Boolean {
+        if (intent.action != Intent.ACTION_MEDIA_BUTTON) return false
+        if (session.player.mediaItemCount == 0) {
+            headsetHookTracker?.cancel()
+            return false
+        }
+        val keyEvent =
+            intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java) ?: return false
+        return dispatchMediaButtonKeyEvent(
+            intentAction = intent.action,
+            keyCode = keyEvent.keyCode,
+            keyAction = keyEvent.action,
+            repeatCount = keyEvent.repeatCount,
+            isCanceled = keyEvent.isCanceled,
+            player = session.player,
+            category = mediaCategory,
+            hasNextQueuedAudio = hasNextQueuedAudio,
+            headsetHookTracker = headsetHookTracker,
+            onSkipToNextRequested = { host.playbackController.requestSkipToNext() },
+        )
+    }
+
+    internal fun handlePublicTransportCommand(host: PodcastPlaybackHost, action: String) {
+        if (action == ACTION_SKIP_TO_NEXT_QUEUED && hasNextQueuedAudio) {
+            host.playbackController.requestSkipToNext()
+        }
+    }
 
     @OptIn(UnstableApi::class)
     internal fun handleTrustedCustomCommand(
@@ -519,7 +604,22 @@ class PodcastPlaybackService : MediaSessionService() {
                 val hasNext = args.getBoolean(EXTRA_HAS_NEXT, false)
                 if (hasNextQueuedAudio != hasNext) {
                     hasNextQueuedAudio = hasNext
-                    session.setMediaButtonPreferences(buildTransportButtons(hasNext))
+                    session.setMediaButtonPreferences(buildTransportButtons(mediaCategory, hasNext))
+                    forwardingPlayer?.notifyAvailableCommandsChanged()
+                }
+            }
+            ACTION_SET_MEDIA_CATEGORY -> {
+                val next =
+                    AudioMediaCategory.fromWireValueOrDefault(args.getString(EXTRA_MEDIA_CATEGORY))
+                if (mediaCategory != next) {
+                    mediaCategory = next
+                    exoPlayer?.setAudioAttributes(
+                        buildAudioAttributes(next),
+                        /* handleAudioFocus = */ true,
+                    )
+                    session.setMediaButtonPreferences(
+                        buildTransportButtons(next, hasNextQueuedAudio)
+                    )
                     forwardingPlayer?.notifyAvailableCommandsChanged()
                 }
             }
@@ -539,20 +639,27 @@ class PodcastPlaybackService : MediaSessionService() {
     }
 
     private fun scheduleStopAndRelease() {
+        cancelPendingStop()
         val targetSession = mediaSession
         castBridge?.stopAllPlayers()
             ?: exoPlayer?.let { player ->
                 player.stop()
                 player.clearMediaItems()
             }
-        mainHandler.post {
+        val stopTask = Runnable {
+            pendingStopRunnable = null
             if (mediaSession === targetSession) {
                 stopAndReleaseService()
             }
         }
+        pendingStopRunnable = stopTask
+        mainHandler.post(stopTask)
     }
 
     private fun releaseSessionAndPlayer() {
+        cancelPendingStop()
+        headsetHookTracker?.cancel()
+        headsetHookTracker = null
         mediaSession?.let { session ->
             if (isSessionAdded(session)) {
                 removeSession(session)
@@ -561,6 +668,8 @@ class PodcastPlaybackService : MediaSessionService() {
         }
         mediaSession = null
         forwardingPlayer = null
+        hasNextQueuedAudio = false
+        mediaCategory = AudioMediaCategory.SPOKEN_WORD
         castBridge?.release()
         castBridge = null
         audioSessionListener?.let { listener -> exoPlayer?.removeListener(listener) }
@@ -591,8 +700,9 @@ class PodcastPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
-        mainHandler.removeCallbacksAndMessages(null)
+        cancelPendingStop()
         releaseSessionAndPlayer()
+        mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
@@ -607,12 +717,17 @@ class PodcastPlaybackService : MediaSessionService() {
         internal const val ACTION_SET_SKIP_SILENCE = "com.grayvines.roche.session.SET_SKIP_SILENCE"
         internal const val ACTION_SET_VOLUME_BOOST = "com.grayvines.roche.session.SET_VOLUME_BOOST"
         internal const val ACTION_SET_HAS_NEXT = "com.grayvines.roche.session.SET_HAS_NEXT"
+        internal const val ACTION_SET_MEDIA_CATEGORY =
+            "com.grayvines.roche.session.SET_MEDIA_CATEGORY"
+        internal const val ACTION_SKIP_TO_NEXT_QUEUED =
+            "com.grayvines.roche.session.SKIP_TO_NEXT_QUEUED"
         internal const val ACTION_STOP_AND_RELEASE = "com.grayvines.roche.session.STOP_AND_RELEASE"
         internal const val ACTION_CAST_BRIDGE_COMMAND =
             "com.grayvines.roche.session.CAST_BRIDGE_COMMAND"
         internal const val EXTRA_SKIP_SILENCE = "extra_skip_silence"
         internal const val EXTRA_VOLUME_BOOST = "extra_volume_boost"
         internal const val EXTRA_HAS_NEXT = "extra_has_next"
+        internal const val EXTRA_MEDIA_CATEGORY = "extra_media_category"
         internal const val EXTRA_CAST_BRIDGE_COMMAND = "extra_cast_bridge_command"
 
         internal val COMMAND_SET_SKIP_SILENCE =
@@ -620,6 +735,10 @@ class PodcastPlaybackService : MediaSessionService() {
         internal val COMMAND_SET_VOLUME_BOOST =
             SessionCommand(ACTION_SET_VOLUME_BOOST, Bundle.EMPTY)
         internal val COMMAND_SET_HAS_NEXT = SessionCommand(ACTION_SET_HAS_NEXT, Bundle.EMPTY)
+        internal val COMMAND_SET_MEDIA_CATEGORY =
+            SessionCommand(ACTION_SET_MEDIA_CATEGORY, Bundle.EMPTY)
+        internal val COMMAND_SKIP_TO_NEXT_QUEUED =
+            SessionCommand(ACTION_SKIP_TO_NEXT_QUEUED, Bundle.EMPTY)
         internal val COMMAND_STOP_AND_RELEASE =
             SessionCommand(ACTION_STOP_AND_RELEASE, Bundle.EMPTY)
         internal val COMMAND_CAST_BRIDGE_COMMAND =
@@ -635,6 +754,7 @@ internal fun createForwardingPlayer(
     player: Player,
     host: PodcastPlaybackHost,
     hasNextProvider: () -> Boolean,
+    mediaCategoryProvider: () -> AudioMediaCategory,
     onStopRequested: () -> Unit,
     clampCastSpeed: Boolean,
     onRequestedSpeedChanged: (Float) -> Unit,
@@ -642,6 +762,7 @@ internal fun createForwardingPlayer(
     RocheSessionForwardingPlayer(
         player = player,
         hasNextProvider = hasNextProvider,
+        mediaCategoryProvider = mediaCategoryProvider,
         consumeSmartRewindTargetMs = { host.playbackController.consumeSmartRewindTargetMs() },
         onSkipToNextRequested = { host.playbackController.requestSkipToNext() },
         onStopRequested = onStopRequested,

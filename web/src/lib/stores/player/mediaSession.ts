@@ -1,17 +1,18 @@
 import { clampCastPlaybackRate } from './playbackPlan';
-import type { AudioTrack } from './storage';
+import type { AudioMediaCategory, AudioTrack } from './storage';
 
-const MEDIA_SESSION_CORE_ACTIONS: readonly MediaSessionAction[] = [
-  'play',
-  'pause',
+const MEDIA_SESSION_CORE_ACTIONS: readonly MediaSessionAction[] = ['play', 'pause', 'seekto'];
+
+const MEDIA_SESSION_TRANSPORT_ACTIONS = [
   'seekbackward',
   'seekforward',
-  'seekto',
-];
+  'nexttrack',
+  'previoustrack',
+] as const;
 
 const MEDIA_SESSION_ALL_ACTIONS: readonly MediaSessionAction[] = [
   ...MEDIA_SESSION_CORE_ACTIONS,
-  'nexttrack',
+  ...MEDIA_SESSION_TRANSPORT_ACTIONS,
 ];
 
 export interface MediaSessionPlayerActions {
@@ -78,24 +79,6 @@ export class PlayerMediaSession {
     const handlers: Partial<Record<MediaSessionAction, MediaSessionActionHandler>> = {
       play: () => actions.onPlay(),
       pause: () => actions.onPause(),
-      seekbackward: (details) => {
-        const offset =
-          typeof details?.seekOffset === 'number' &&
-          Number.isFinite(details.seekOffset) &&
-          details.seekOffset > 0
-            ? details.seekOffset
-            : 15;
-        actions.onSeekBy(-offset);
-      },
-      seekforward: (details) => {
-        const offset =
-          typeof details?.seekOffset === 'number' &&
-          Number.isFinite(details.seekOffset) &&
-          details.seekOffset > 0
-            ? details.seekOffset
-            : 30;
-        actions.onSeekBy(offset);
-      },
       seekto: (details) => {
         if (typeof details?.seekTime === 'number' && Number.isFinite(details.seekTime)) {
           actions.onSeekTo(details.seekTime);
@@ -127,20 +110,62 @@ export class PlayerMediaSession {
     this.#handlersBound = false;
   }
 
-  syncNextTrack(hasTrack: boolean, hasNextQueued: boolean, onNext: () => void): void {
+  syncTransportHandlers(
+    hasTrack: boolean,
+    category: AudioMediaCategory,
+    hasNextQueued: boolean,
+    actions: MediaSessionPlayerActions,
+  ): void {
     if (!this.#handlersBound && !hasTrack) return;
     const ms = getMediaSession();
     if (!ms || typeof ms.setActionHandler !== 'function') return;
-    const handler: MediaSessionActionHandler | null =
-      hasTrack && hasNextQueued
-        ? () => {
-            onNext();
+
+    const handlers: Record<
+      (typeof MEDIA_SESSION_TRANSPORT_ACTIONS)[number],
+      MediaSessionActionHandler | null
+    > = !hasTrack
+      ? {
+          seekbackward: null,
+          seekforward: null,
+          nexttrack: null,
+          previoustrack: null,
+        }
+      : category === 'music'
+        ? {
+            seekbackward: null,
+            seekforward: null,
+            nexttrack: hasNextQueued ? () => actions.onNextTrack() : null,
+            previoustrack: () => actions.onSeekTo(0),
           }
-        : null;
-    try {
-      ms.setActionHandler('nexttrack', handler);
-    } catch {
-      // Ignore unsupported action names on older browsers
+        : {
+            seekbackward: (details) => {
+              const offset =
+                typeof details?.seekOffset === 'number' &&
+                Number.isFinite(details.seekOffset) &&
+                details.seekOffset > 0
+                  ? details.seekOffset
+                  : 15;
+              actions.onSeekBy(-offset);
+            },
+            seekforward: (details) => {
+              const offset =
+                typeof details?.seekOffset === 'number' &&
+                Number.isFinite(details.seekOffset) &&
+                details.seekOffset > 0
+                  ? details.seekOffset
+                  : 30;
+              actions.onSeekBy(offset);
+            },
+            nexttrack: () => actions.onSeekBy(30),
+            previoustrack: () => actions.onSeekBy(-15),
+          };
+
+    for (const action of MEDIA_SESSION_TRANSPORT_ACTIONS) {
+      try {
+        ms.setActionHandler(action, handlers[action]);
+      } catch {
+        // Ignore unsupported action names on older browsers
+      }
     }
   }
 
@@ -186,7 +211,7 @@ export class PlayerMediaSession {
       return;
     }
     this.bindHandlers(opts.actions);
-    this.syncNextTrack(true, opts.hasNextQueued, opts.actions.onNextTrack);
+    this.syncTransportHandlers(true, opts.track.mediaCategory, opts.hasNextQueued, opts.actions);
     if (typeof MediaMetadata === 'function') {
       const artwork: MediaImage[] = [];
       if (opts.track.artworkUrl) {

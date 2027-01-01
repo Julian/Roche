@@ -1,5 +1,10 @@
 import { endpoints } from '../api/endpoints';
-import { READER_AUTO_READ_THRESHOLD, type Item, type VolumeBoost } from '../api/types';
+import {
+  READER_AUTO_READ_THRESHOLD,
+  type EntryKind,
+  type Item,
+  type VolumeBoost,
+} from '../api/types';
 import { chromecast } from '../cast/chromecast.svelte';
 import { clampExcerpt } from '../utils/format';
 import {
@@ -28,12 +33,14 @@ import {
   undoAutoFinishedPodcastEpisode,
 } from './player/trimLifecycle';
 import {
+  audioMediaCategoryForEntryKind,
   clearPersistedTrack,
   loadSavedGlobalRate,
   loadSavedTrack,
   persistTrack,
   saveGlobalRate as persistGlobalRate,
   syncAudioElementSource,
+  type AudioMediaCategory,
   type AudioTrack,
 } from './player/storage';
 import { PlayerVolumeBoostController } from './player/volumeBoost';
@@ -44,6 +51,7 @@ type FinishListener = (itemId: string) => void;
 type PlayOrToggleOpts = {
   itemId: string;
   feedId?: string | null;
+  entryKind?: EntryKind | null;
   title: string;
   titleHtml?: string | null;
   feed?: string | null;
@@ -79,11 +87,20 @@ class AudioPlayerStore {
     const next = audioQueue.nextAfter(currentId);
     return next !== null && next.id !== currentId;
   });
-  activeFeedPref = $derived(feedPrefs.get(this.track?.feedId));
-  hasPodcastSpeedOverride = $derived(this.activeFeedPref?.custom_playback_speed != null);
-  activeSkipIntroSecs = $derived(this.activeFeedPref?.skip_intro_secs ?? 0);
-  activeSkipEndingSecs = $derived(this.activeFeedPref?.skip_ending_secs ?? 0);
-  activeVolumeBoost = $derived(this.activeFeedPref?.volume_boost ?? null);
+  isMusicTrack = $derived(this.track?.mediaCategory === 'music');
+  activeFeedPref = $derived(this.isMusicTrack ? null : feedPrefs.get(this.track?.feedId));
+  hasPodcastSpeedOverride = $derived(
+    !this.isMusicTrack && this.activeFeedPref?.custom_playback_speed != null,
+  );
+  activeSkipIntroSecs = $derived(
+    this.isMusicTrack ? 0 : (this.activeFeedPref?.skip_intro_secs ?? 0),
+  );
+  activeSkipEndingSecs = $derived(
+    this.isMusicTrack ? 0 : (this.activeFeedPref?.skip_ending_secs ?? 0),
+  );
+  activeVolumeBoost = $derived(
+    this.isMusicTrack ? null : (this.activeFeedPref?.volume_boost ?? null),
+  );
   hasActivePodcastOverrides = $derived(
     this.hasPodcastSpeedOverride ||
       this.activeSkipIntroSecs > 0 ||
@@ -210,17 +227,18 @@ class AudioPlayerStore {
 
     this.track = restored;
     this.rate = restored.rate;
-    const restoredPref = feedPrefs.get(restored.feedId);
+    const isMusic = restored.mediaCategory === 'music';
+    const restoredPref = isMusic ? null : feedPrefs.get(restored.feedId);
     this.#seek.resetForRestore(
       restored.currentTime,
       restored.duration,
-      restoredPref ? restoredPref.skip_ending_secs : null,
+      isMusic ? 0 : restoredPref ? restoredPref.skip_ending_secs : null,
     );
     if (this.#audioEl) {
       syncAudioElementSource(this.#audioEl, restored, this.rate);
-      this.#volumeBoost.apply(this.#audioEl, restoredPref?.volume_boost ?? null);
+      this.#volumeBoost.apply(this.#audioEl, isMusic ? null : (restoredPref?.volume_boost ?? null));
     }
-    if (restored.feedId && !feedPrefs.loaded && typeof fetch === 'function') {
+    if (!isMusic && restored.feedId && !feedPrefs.loaded && typeof fetch === 'function') {
       void this.#hydrateRestoredOutroBypass(restored.itemId, restored.feedId);
     }
     this.#syncMediaSessionMetadata();
@@ -231,7 +249,7 @@ class AudioPlayerStore {
     this.#volumeBoost.bind(el);
     if (el && this.track) {
       syncAudioElementSource(el, this.track, this.rate);
-      this.#volumeBoost.apply(el, this.activeFeedPref?.volume_boost ?? null);
+      this.#volumeBoost.apply(el, this.activeVolumeBoost);
     }
   }
 
@@ -254,6 +272,7 @@ class AudioPlayerStore {
     this.playOrToggle({
       itemId: item.id,
       feedId: item.feed_id,
+      entryKind: item.entry_kind,
       title: opts?.titlePlain ?? audioQueue.titlePlain[item.id] ?? item.title,
       titleHtml: opts?.titleHtml ?? audioQueue.titleHtml[item.id] ?? null,
       feed: item.feed_title,
@@ -278,6 +297,8 @@ class AudioPlayerStore {
     const validArtworkFallbackUrl =
       rawFallbackArtwork && rawFallbackArtwork !== validArtworkUrl ? rawFallbackArtwork : null;
     const feedId = opts.feedId?.trim() || null;
+    const mediaCategory = audioMediaCategoryForEntryKind(opts.entryKind);
+    const hasExplicitEntryKind = opts.entryKind != null;
     const resolvedTitleHtml = opts.titleHtml ?? audioQueue.titleHtml[opts.itemId] ?? null;
     const explicitStartSec = normalizeExplicitStartSeconds(opts.startTimeSeconds);
 
@@ -289,6 +310,7 @@ class AudioPlayerStore {
       !opts.forceReplaceCast &&
       this.#handleSameTrackAction({
         feedId,
+        mediaCategory: hasExplicitEntryKind ? mediaCategory : null,
         titleHtml: resolvedTitleHtml,
         validAudioUrl,
         validArtworkUrl,
@@ -317,6 +339,7 @@ class AudioPlayerStore {
           opts,
           src,
           feedId,
+          mediaCategory,
           resolvedTitleHtml,
           validAudioUrl,
           validArtworkUrl,
@@ -363,6 +386,7 @@ class AudioPlayerStore {
       this.track?.itemId === opts.itemId &&
       this.#handleSameTrackAction({
         feedId,
+        mediaCategory: hasExplicitEntryKind ? mediaCategory : null,
         titleHtml: resolvedTitleHtml,
         validAudioUrl,
         validArtworkUrl,
@@ -396,8 +420,11 @@ class AudioPlayerStore {
     this.#progress.reset(opts.progress ?? 0);
     this.#userAdjustedRateForTrack = false;
 
-    const pref = feedPrefs.get(feedId);
-    const effectiveRate = clampPlaybackSpeed(pref?.custom_playback_speed ?? this.globalRate);
+    const isMusic = mediaCategory === 'music';
+    const pref = isMusic ? null : feedPrefs.get(feedId);
+    const effectiveRate = isMusic
+      ? 1
+      : clampPlaybackSpeed(pref?.custom_playback_speed ?? this.globalRate);
     this.rate = effectiveRate;
 
     const estDuration = opts.durationSeconds ?? 0;
@@ -405,8 +432,8 @@ class AudioPlayerStore {
       explicitStartSec,
       progress: opts.progress,
       estDuration,
-      skipIntroSecs: pref?.skip_intro_secs ?? 0,
-      skipEndingSecs: pref?.skip_ending_secs ?? 0,
+      skipIntroSecs: isMusic ? 0 : (pref?.skip_intro_secs ?? 0),
+      skipEndingSecs: isMusic ? 0 : (pref?.skip_ending_secs ?? 0),
       isCasting: chromecast.isConnected,
     });
 
@@ -420,6 +447,7 @@ class AudioPlayerStore {
       audioUrl: validAudioUrl,
       artworkUrl: validArtworkUrl,
       artworkFallbackUrl: validArtworkFallbackUrl,
+      mediaCategory,
       currentTime: startSec,
       duration: estDuration,
       rate: effectiveRate,
@@ -435,7 +463,7 @@ class AudioPlayerStore {
       void this.#autoEnqueueAtTopIfNeeded(opts.itemId);
     }
 
-    if (feedId && !feedPrefs.loaded && typeof fetch === 'function') {
+    if (!isMusic && feedId && !feedPrefs.loaded && typeof fetch === 'function') {
       void this.#hydrateFeedPrefsForTrack(opts.itemId, feedId);
     }
 
@@ -444,7 +472,7 @@ class AudioPlayerStore {
       if (this.#audioEl) {
         this.#audioEl.src = src;
         this.#audioEl.playbackRate = this.rate;
-        this.#volumeBoost.apply(this.#audioEl, pref?.volume_boost ?? null);
+        this.#volumeBoost.apply(this.#audioEl, isMusic ? null : (pref?.volume_boost ?? null));
       }
       if (castImmediateIntroSkip !== null) {
         this.#notifyIntroSkipped(opts.itemId, castImmediateIntroSkip);
@@ -461,7 +489,7 @@ class AudioPlayerStore {
     if (this.#audioEl) {
       this.#audioEl.src = src;
       this.#audioEl.playbackRate = this.rate;
-      this.#volumeBoost.apply(this.#audioEl, pref?.volume_boost ?? null);
+      this.#volumeBoost.apply(this.#audioEl, isMusic ? null : (pref?.volume_boost ?? null));
       this.#audioEl.play().catch(() => {
         this.errorMessage = 'Tap Play on the audio controls to start listening.';
       });
@@ -520,7 +548,9 @@ class AudioPlayerStore {
     nextSkipEndingSecs: number,
     opts?: { bypassCurrent?: boolean },
   ): void {
-    if (!this.track || this.track.feedId !== feedId) return;
+    if (!this.track || this.track.feedId !== feedId || this.track.mediaCategory === 'music') {
+      return;
+    }
     const ct = this.isCastingCurrentTrack
       ? this.track.currentTime
       : (this.#audioEl?.currentTime ?? this.track.currentTime);
@@ -540,7 +570,9 @@ class AudioPlayerStore {
   }
 
   syncVolumeBoostSetting(feedId: string, nextVolumeBoost: VolumeBoost | null): void {
-    if (!this.track || this.track.feedId !== feedId) return;
+    if (!this.track || this.track.feedId !== feedId || this.track.mediaCategory === 'music') {
+      return;
+    }
     this.#volumeBoost.apply(this.#audioEl, nextVolumeBoost);
   }
 
@@ -548,6 +580,10 @@ class AudioPlayerStore {
     const clamped = clampPlaybackSpeed(speed);
     this.#userAdjustedRateForTrack = true;
     this.#applyRateLocally(clamped);
+
+    if (this.track?.mediaCategory === 'music') {
+      return;
+    }
 
     const feedId = this.track?.feedId ?? null;
     const shouldRemember =
@@ -561,6 +597,7 @@ class AudioPlayerStore {
   }
 
   async setRememberSpeedForPodcast(remember: boolean): Promise<boolean> {
+    if (this.isMusicTrack) return false;
     const feedId = this.track?.feedId ?? null;
     if (!feedId) return false;
 
@@ -750,11 +787,12 @@ class AudioPlayerStore {
     this.#progress.flush(this.track.itemId, frac, keepalive);
   }
 
-  syncMediaSessionNextTrack(): void {
-    this.#mediaSession.syncNextTrack(
+  syncMediaSessionTransport(): void {
+    this.#mediaSession.syncTransportHandlers(
       this.track !== null,
+      this.track?.mediaCategory ?? 'spoken_word',
       this.hasNextQueued,
-      this.#mediaSessionActions.onNextTrack,
+      this.#mediaSessionActions,
     );
   }
 
@@ -770,7 +808,7 @@ class AudioPlayerStore {
 
   async #hydrateRestoredOutroBypass(expectedItemId: string, feedId: string): Promise<void> {
     await feedPrefs.load();
-    if (this.track?.itemId !== expectedItemId) return;
+    if (this.track?.itemId !== expectedItemId || this.track.mediaCategory === 'music') return;
     const pref = feedPrefs.get(feedId);
     if (!pref) return;
     this.#volumeBoost.apply(this.#audioEl, pref.volume_boost);
@@ -825,6 +863,7 @@ class AudioPlayerStore {
     opts: PlayOrToggleOpts;
     src: string;
     feedId: string | null;
+    mediaCategory: AudioMediaCategory;
     resolvedTitleHtml: string | null;
     validAudioUrl: string;
     validArtworkUrl: string | null;
@@ -838,8 +877,11 @@ class AudioPlayerStore {
     if (this.track && this.track.itemId !== opts.itemId) {
       this.flushProgress(true);
     }
-    const pref = feedPrefs.get(params.feedId);
-    const effectiveRate = clampPlaybackSpeed(pref?.custom_playback_speed ?? this.globalRate);
+    const isMusic = params.mediaCategory === 'music';
+    const pref = isMusic ? null : feedPrefs.get(params.feedId);
+    const effectiveRate = isMusic
+      ? 1
+      : clampPlaybackSpeed(pref?.custom_playback_speed ?? this.globalRate);
     this.rate = effectiveRate;
     this.#returnFocusEl = opts.triggerEl ?? null;
     this.errorMessage = null;
@@ -863,6 +905,7 @@ class AudioPlayerStore {
       audioUrl: params.validAudioUrl,
       artworkUrl: params.validArtworkUrl,
       artworkFallbackUrl: params.validArtworkFallbackUrl,
+      mediaCategory: params.mediaCategory,
       currentTime: livePos,
       duration: estDuration,
       rate: effectiveRate,
@@ -881,6 +924,7 @@ class AudioPlayerStore {
 
   #handleSameTrackAction(opts: {
     feedId: string | null;
+    mediaCategory: AudioMediaCategory | null;
     titleHtml: string | null;
     validAudioUrl: string | null;
     validArtworkUrl: string | null;
@@ -888,6 +932,14 @@ class AudioPlayerStore {
     explicitStartSec: number | null;
   }): boolean {
     if (!this.track) return false;
+    if (opts.mediaCategory && this.track.mediaCategory !== opts.mediaCategory) {
+      this.track.mediaCategory = opts.mediaCategory;
+      if (this.#audioEl) {
+        this.#volumeBoost.apply(this.#audioEl, this.activeVolumeBoost);
+      }
+      persistTrack(this.track);
+      this.#syncMediaSessionMetadata();
+    }
     if (opts.feedId && !this.track.feedId) {
       this.track.feedId = opts.feedId;
       persistTrack(this.track);
@@ -953,7 +1005,7 @@ class AudioPlayerStore {
 
   async #hydrateFeedPrefsForTrack(expectedItemId: string, feedId: string): Promise<void> {
     await feedPrefs.load();
-    if (this.track?.itemId !== expectedItemId) return;
+    if (this.track?.itemId !== expectedItemId || this.track.mediaCategory === 'music') return;
     const pref = feedPrefs.get(feedId);
     if (!pref) return;
 

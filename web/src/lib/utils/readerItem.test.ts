@@ -595,9 +595,51 @@ describe('readerItem payload and media helpers', () => {
       startTimeSeconds: 90,
     });
     expect(audioPayload.itemId).toBe('item-1');
+    expect(audioPayload.entryKind).toBe('article');
     expect(audioPayload.feed).toBe('Editorial Essays');
     expect(audioPayload.startTimeSeconds).toBe(90);
     expect(audioPayload.triggerEl).toBe(triggerEl);
+
+    // Linked song audio_source resolves entryKind from matching linked_sources entry
+    const linkedSongPayload = makePayload({
+      detail: makeDetail({ id: 'vid-song', entry_kind: 'video', content_type: 'video' }),
+      linked_sources: [
+        {
+          entry_id: 'song-linked',
+          feed_id: null,
+          feed_title: 'Label',
+          feed_type: null,
+          url: 'https://music.example/song-1',
+          title: 'Track 1',
+          entry_kind: 'song',
+          content_type: 'audio',
+          thumbnail_url: null,
+          feed_thumbnail_url: null,
+          favicon_candidates: [],
+          duration: 210,
+          is_current: false,
+          link_origin: 'manual',
+        },
+      ],
+      audio_source: {
+        entry_id: 'song-linked',
+        feed_id: null,
+        feed_title: 'Label',
+        audio_url: 'https://cdn.example/song-1.mp3',
+        audio_media_id: null,
+        artwork_url: null,
+        duration: 210,
+        read_progress: 0,
+        in_audio_queue: false,
+      },
+    });
+    const linkedSongAudio = buildAudioPlayPayload({
+      data: linkedSongPayload,
+      meta: deriveReaderItemMeta(linkedSongPayload),
+      triggerEl,
+    });
+    expect(linkedSongAudio.itemId).toBe('song-linked');
+    expect(linkedSongAudio.entryKind).toBe('song');
   });
 });
 

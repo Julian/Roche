@@ -167,6 +167,7 @@ describe('createStreamItemController', () => {
     expect(playSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         itemId: 'item-1',
+        entryKind: 'article',
         artworkUrl: 'https://cdn.example/feed-art.jpg',
         audioUrl: 'https://cdn.example/ep.mp3',
       }),

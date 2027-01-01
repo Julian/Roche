@@ -66,6 +66,7 @@ import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
+import com.grayvines.roche.playback.AudioMediaCategory
 import com.grayvines.roche.playback.PlayerDrawerTab
 import com.grayvines.roche.playback.PodcastChapter
 import com.grayvines.roche.playback.PodcastPlayerState
@@ -117,13 +118,14 @@ fun PlaybackSpeedAndPodcastSheet(
             clampPlaybackSpeed(Settings.MIN_PLAYBACK_SPEED + frac * speedRange)
         } ?: currentSpeed
     val speedFormatted = formatPlaybackSpeedLabel(displayedSpeed)
-    val rememberSpeedForPodcast = feed?.customPlaybackSpeed != null
+    val isMusic = playerState.mediaCategory == AudioMediaCategory.MUSIC
+    val rememberSpeedForPodcast = !isMusic && feed?.customPlaybackSpeed != null
     val cleanFeedTitle = remember(feed?.title) { feed?.title?.let(::stripInlineMathDelimiters) }
     val scopeLabel =
-        if (feed?.customPlaybackSpeed != null) {
-            "Podcast override · ${cleanFeedTitle.orEmpty()}"
-        } else {
-            "Global default"
+        when {
+            isMusic -> "Session speed"
+            feed?.customPlaybackSpeed != null -> "Podcast override · ${cleanFeedTitle.orEmpty()}"
+            else -> "Global default"
         }
     val autoDownloadEpisodes = feed?.autoDownloadEpisodes == true
 
@@ -226,56 +228,59 @@ fun PlaybackSpeedAndPodcastSheet(
                 chipTestTagPrefix = "speed_preset_",
             )
 
-            HorizontalDivider(color = colors.border, thickness = 1.dp)
-
-            if (feed != null) {
-                val feedLabel = cleanFeedTitle.orEmpty()
-                SettingToggleRow(
-                    title = "Remember speed for $feedLabel",
-                    subtitle = "Override global default speed for episodes from $feedLabel",
-                    checked = rememberSpeedForPodcast,
-                    onCheckedChange = { enabled ->
-                        onAction(MainAction.SetRememberPodcastSpeed(feed.id, enabled))
-                    },
-                )
+            if (!isMusic) {
                 HorizontalDivider(color = colors.border, thickness = 1.dp)
-                PlayerPodcastTrimSection(
+
+                if (feed != null) {
+                    val feedLabel = cleanFeedTitle.orEmpty()
+                    SettingToggleRow(
+                        title = "Remember speed for $feedLabel",
+                        subtitle = "Override global default speed for episodes from $feedLabel",
+                        checked = rememberSpeedForPodcast,
+                        onCheckedChange = { enabled ->
+                            onAction(MainAction.SetRememberPodcastSpeed(feed.id, enabled))
+                        },
+                    )
+                    HorizontalDivider(color = colors.border, thickness = 1.dp)
+                    PlayerPodcastTrimSection(
+                        feed = feed,
+                        playerState = playerState,
+                        onAction = onAction,
+                    )
+                    HorizontalDivider(color = colors.border, thickness = 1.dp)
+                }
+
+                PlayerSkipSilenceSection(
                     feed = feed,
                     playerState = playerState,
                     onAction = onAction,
                 )
-                HorizontalDivider(color = colors.border, thickness = 1.dp)
-            }
 
-            PlayerSkipSilenceSection(
-                feed = feed,
-                playerState = playerState,
-                onAction = onAction,
-            )
-
-            PlayerVolumeBoostSection(
-                feed = feed,
-                playerState = playerState,
-                onAction = onAction,
-            )
-
-            SettingToggleRow(
-                title = "Smart Rewind",
-                subtitle = "Rewind a few seconds automatically after pausing",
-                checked = playerState.smartRewindEnabled,
-                onCheckedChange = { enabled -> onAction(MainAction.SetSmartRewind(enabled)) },
-            )
-
-            if (feed != null) {
-                val feedLabel = cleanFeedTitle.orEmpty()
-                SettingToggleRow(
-                    title = "Always download new episodes",
-                    subtitle = "Automatically cache new episodes from $feedLabel on this device",
-                    checked = autoDownloadEpisodes,
-                    onCheckedChange = { enabled ->
-                        onAction(MainAction.SetFeedAutoDownload(feed.id, enabled))
-                    },
+                PlayerVolumeBoostSection(
+                    feed = feed,
+                    playerState = playerState,
+                    onAction = onAction,
                 )
+
+                SettingToggleRow(
+                    title = "Smart Rewind",
+                    subtitle = "Rewind a few seconds automatically after pausing",
+                    checked = playerState.smartRewindEnabled,
+                    onCheckedChange = { enabled -> onAction(MainAction.SetSmartRewind(enabled)) },
+                )
+
+                if (feed != null) {
+                    val feedLabel = cleanFeedTitle.orEmpty()
+                    SettingToggleRow(
+                        title = "Always download new episodes",
+                        subtitle =
+                            "Automatically cache new episodes from $feedLabel on this device",
+                        checked = autoDownloadEpisodes,
+                        onCheckedChange = { enabled ->
+                            onAction(MainAction.SetFeedAutoDownload(feed.id, enabled))
+                        },
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
