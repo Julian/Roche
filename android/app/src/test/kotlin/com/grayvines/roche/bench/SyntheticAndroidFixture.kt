@@ -31,7 +31,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 
 internal const val DEFAULT_BENCH_SEED: Long = 0x524F4348455F4245L
-internal const val COMPILED_ROOM_SCHEMA_VERSION: Int = 29
+internal const val COMPILED_ROOM_SCHEMA_VERSION: Int = 30
 private const val FIXTURE_LAYOUT_TAG = "f1"
 private const val BASE_EPOCH_SECS = 1_640_995_200L
 private const val SPAN_SECS = 134_000_000L

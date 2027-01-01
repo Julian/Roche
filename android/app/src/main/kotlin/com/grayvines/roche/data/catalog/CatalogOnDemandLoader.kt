@@ -735,6 +735,18 @@ private suspend fun loadSmallRankPoolSnapshot(
         recentConsumedIds
             .filter { it in memberIdSet && it !in comparedIdSet }
             .take(RECENT_UNCOMPARED_LIMIT)
+    val familiaritySignals =
+        if (!isPriorityScope) {
+            val knownKinds = inferKnownCollectionKindsForFamiliarity(spec, kindFilter)
+            loadFamiliaritySignalsForCollection(
+                dao = dao,
+                memberIds = memberIds,
+                knownKinds = knownKinds,
+                writeLock = epScoreCache?.writeLock,
+            )
+        } else {
+            emptyMap()
+        }
     return RankCandidatePoolSnapshot(
         memberIds = memberIds,
         scores = memberScores,
@@ -742,7 +754,18 @@ private suspend fun loadSmallRankPoolSnapshot(
         isPriorityScope = isPriorityScope,
         recentUncomparedIds = recentUncomparedIds,
         resolvedFocusId = resolvedFocusId,
+        familiaritySignals = familiaritySignals,
     )
+}
+
+private fun inferKnownCollectionKindsForFamiliarity(
+    spec: CollectionSpecEntity,
+    kindFilter: EntryKind?,
+): List<EntryKind> {
+    if (kindFilter != null) return listOf(kindFilter)
+    if (!spec.isDynamic) return emptyList()
+    return parseDynamicCollectionRule(spec.ruleJson)?.let(::extractRuleTargetKinds)?.toList()
+        ?: emptyList()
 }
 
 private suspend fun loadSmallMemberIds(
@@ -877,6 +900,8 @@ internal fun selectClusterIdsFromSnapshot(
                 minConfusability = query.minConfusability,
                 excludedIds = query.excludedOpponentIds.toList(),
                 recentUncomparedIds = snapshot.recentUncomparedIds,
+                familiaritySignals = snapshot.familiaritySignals,
+                nowMs = System.currentTimeMillis(),
                 focused = focusedContext,
             ),
         random = random,

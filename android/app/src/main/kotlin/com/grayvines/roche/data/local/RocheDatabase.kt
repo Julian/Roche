@@ -33,6 +33,8 @@ import kotlin.coroutines.CoroutineContext
             LocalSyncFlagEntity::class,
             TableRevisionEntity::class,
             EpComponentCacheEntity::class,
+            EntryFamiliarityCacheEntity::class,
+            EntryFamiliarityCacheMetaEntity::class,
             BoardEntity::class,
             BoardItemEntity::class,
             BoardItemStateEntity::class,
@@ -41,7 +43,7 @@ import kotlin.coroutines.CoroutineContext
             RebroadcastLinkEntity::class,
             RebroadcastCueEntity::class,
         ],
-    version = 29,
+    version = 30,
     exportSchema = true,
 )
 abstract class RocheDatabase : RoomDatabase() {
@@ -72,6 +74,8 @@ abstract class RocheDatabase : RoomDatabase() {
     abstract fun simulcastDao(): SimulcastDao
 
     abstract fun rebroadcastDao(): RebroadcastDao
+
+    abstract fun familiarityDao(): FamiliarityDao
 
     internal suspend fun <T> inWriteTx(block: suspend () -> T): T =
         writeLock.withWriteTx(syncDao(), block = block)
@@ -121,6 +125,7 @@ abstract class RocheDatabase : RoomDatabase() {
                     MIGRATION_26_27,
                     MIGRATION_27_28,
                     MIGRATION_28_29,
+                    MIGRATION_29_30,
                 )
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
@@ -159,7 +164,8 @@ private class CompositeRocheDao(private val db: RocheDatabase) :
     BoardDao by db.boardDao(),
     ListStatusDao by db.listStatusDao(),
     SimulcastDao by db.simulcastDao(),
-    RebroadcastDao by db.rebroadcastDao() {
+    RebroadcastDao by db.rebroadcastDao(),
+    FamiliarityDao by db.familiarityDao() {
     override suspend fun <T> executeInReadTransaction(block: suspend () -> T): T =
         db.inReadTx(block)
 }

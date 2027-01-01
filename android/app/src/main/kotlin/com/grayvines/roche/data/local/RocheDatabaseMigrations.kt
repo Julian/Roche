@@ -15,6 +15,7 @@ private const val SCHEMA_VERSION_26 = 26
 private const val SCHEMA_VERSION_27 = 27
 private const val SCHEMA_VERSION_28 = 28
 private const val SCHEMA_VERSION_29 = 29
+private const val SCHEMA_VERSION_30 = 30
 private const val COL_IS_LOCAL_DIRTY = "isLocalDirty"
 private const val COL_HLC = "hlc"
 
@@ -152,6 +153,45 @@ internal val MIGRATION_28_29: Migration =
             reinstallSchemaTriggers(connection)
         }
     }
+
+internal val MIGRATION_29_30: Migration =
+    object : Migration(SCHEMA_VERSION_29, SCHEMA_VERSION_30) {
+        override suspend fun migrate(connection: SQLiteConnection) {
+            createFamiliarityCacheTablesV30(connection)
+            reinstallSchemaTriggers(connection)
+        }
+    }
+
+internal fun createFamiliarityCacheTablesV30(connection: SQLiteConnection) {
+    connection.execSQL(
+        "CREATE TABLE IF NOT EXISTS `entry_familiarity_cache` (" +
+            "`entryId` TEXT NOT NULL, " +
+            "`entryKind` TEXT NOT NULL, " +
+            "`playCount` INTEGER NOT NULL, " +
+            "`lastConsumedMs` INTEGER, " +
+            "PRIMARY KEY(`entryId`))"
+    )
+    connection.execSQL(
+        "CREATE INDEX IF NOT EXISTS " +
+            "`index_entry_familiarity_cache_entryKind_playCount_lastConsumedMs_entryId` " +
+            "ON `entry_familiarity_cache` " +
+            "(`entryKind` ASC, `playCount` DESC, `lastConsumedMs` DESC, `entryId` ASC)"
+    )
+    connection.execSQL(
+        "CREATE INDEX IF NOT EXISTS " +
+            "`index_entry_familiarity_cache_entryKind_lastConsumedMs_entryId` " +
+            "ON `entry_familiarity_cache` " +
+            "(`entryKind` ASC, `lastConsumedMs` DESC, `entryId` ASC)"
+    )
+    connection.execSQL(
+        "CREATE TABLE IF NOT EXISTS `entry_familiarity_cache_meta` (" +
+            "`cacheScope` TEXT NOT NULL, " +
+            "`cacheVersion` INTEGER NOT NULL, " +
+            "`sourceRevision` TEXT NOT NULL, " +
+            "`updatedAt` INTEGER NOT NULL, " +
+            "PRIMARY KEY(`cacheScope`))"
+    )
+}
 
 internal fun createRebroadcastTablesV27(connection: SQLiteConnection) {
     createRebroadcastLinksTableV27(connection)

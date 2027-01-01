@@ -13,6 +13,7 @@ import com.grayvines.roche.data.local.FEED_STATS_SQL
 import com.grayvines.roche.data.local.IN_PROGRESS_READER_ENTRY_IDS_SQL
 import com.grayvines.roche.data.local.MIGRATION_27_28
 import com.grayvines.roche.data.local.MIGRATION_28_29
+import com.grayvines.roche.data.local.MIGRATION_29_30
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.VISIBLE_RECENT_INBOX_IDS_SQL
 import com.grayvines.roche.data.local.VISIBLE_UNREAD_BATCH_DISMISS_SUMMARY_SQL
@@ -50,7 +51,7 @@ class RocheDatabaseV28MigrationTest {
                 Room.databaseBuilder<RocheDatabase>(name = dbFile.absolutePath)
                     .setDriver(ConfiguredBundledSQLiteDriver())
                     .setQueryCoroutineContext(roomScope.coroutineContext)
-                    .addMigrations(MIGRATION_27_28, MIGRATION_28_29)
+                    .addMigrations(MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30)
                     .addCallback(RocheDatabase.schemaCallback())
                     .build()
             try {

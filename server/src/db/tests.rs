@@ -579,7 +579,12 @@ async fn test_v012_strict_tables_enforced_and_migration_preserves_fks_and_fts() 
     .fetch_all(db.pool())
     .await
     .unwrap();
-    assert_eq!(regular_tables.len(), 28, "Expected all 28 regular tables in schema");
+    assert_eq!(regular_tables.len(), 30, "Expected all 30 regular tables in schema");
+    assert!(
+        regular_tables.iter().any(|(name, _)| name == "entry_familiarity_cache")
+            && regular_tables.iter().any(|(name, _)| name == "entry_familiarity_cache_meta"),
+        "048 migration must create STRICT entry_familiarity_cache tables"
+    );
     assert!(
         regular_tables.iter().any(|(name, _)| name == "feed_links")
             && regular_tables.iter().any(|(name, _)| name == "entry_links"),

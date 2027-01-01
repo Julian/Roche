@@ -519,3 +519,86 @@ async fn test_periodic_backup_skips_when_recent_and_runs_when_due() {
     db.pool().close().await;
     let _ = tokio::fs::remove_dir_all(&root).await;
 }
+
+#[tokio::test]
+async fn test_backup_strips_familiarity_derived_cache_tables() {
+    let root = std::env::temp_dir().join(format!("roche-fam-bk-{}", uuid::Uuid::new_v4()));
+    let db_path = root.join("roche.db");
+    let backup_dir = root.join("backups");
+    let media_dir = root.join("media");
+    let restored_path = root.join("restored.db");
+
+    let db = Db::connect(&db_path).await.unwrap();
+    let repo = db.catalog();
+    let song = repo
+        .upsert_entry(&crate::db::UpsertEntryInput {
+            kind: Some(crate::domain::EntryKind::Song),
+            title: "Cached Familiarity Track".to_owned(),
+            ..crate::db::UpsertEntryInput::default()
+        })
+        .await
+        .unwrap();
+    repo.log_consumption(
+        &song.id,
+        crate::domain::ConsumptionStatus::Consumed,
+        None,
+        Some(now_utc()),
+    )
+    .await
+    .unwrap();
+    let _ = repo
+        .load_familiarity_signals_for_collection(
+            std::slice::from_ref(&song.id),
+            &[crate::domain::EntryKind::Song],
+        )
+        .await
+        .unwrap();
+
+    let live_cache_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM entry_familiarity_cache")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(live_cache_rows, 1);
+
+    let opts = BackupOptions {
+        backup_dir: backup_dir.clone(),
+        explicit_output: None,
+        compress: false,
+        compression_level: 3,
+        prune: false,
+        retention: RetentionPolicy { keep_daily: 3, keep_weekly: 1, keep_monthly: 1 },
+        include_media: false,
+        media_dir,
+    };
+    let outcome = create_backup_from_db(&db, &opts).await.unwrap();
+    db.pool().close().await;
+
+    let _ = restore_backup_file(&outcome.path, &restored_path, true).await.unwrap();
+    let restored = Db::connect(&restored_path).await.unwrap();
+    let restored_cache_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM entry_familiarity_cache")
+            .fetch_one(restored.pool())
+            .await
+            .unwrap();
+    let restored_meta_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM entry_familiarity_cache_meta")
+            .fetch_one(restored.pool())
+            .await
+            .unwrap();
+    assert_eq!(restored_cache_rows, 0, "backup must strip entry_familiarity_cache rows");
+    assert_eq!(restored_meta_rows, 0, "backup must strip entry_familiarity_cache_meta rows");
+
+    // Rebuilding after restore recovers exact familiarity from consumption_log.
+    let rebuilt = restored
+        .catalog()
+        .load_familiarity_signals_for_collection(
+            std::slice::from_ref(&song.id),
+            &[crate::domain::EntryKind::Song],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rebuilt[&song.id].play_count, 1);
+
+    restored.pool().close().await;
+    let _ = tokio::fs::remove_dir_all(&root).await;
+}

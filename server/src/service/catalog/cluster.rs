@@ -11,13 +11,14 @@ use crate::{
     db::{CatalogEntry, CollectionSummary},
     domain::{EntryKind, ListStatusFilter, default_list_status_filter},
     ranking::{
-        ClusterRng, FocusedSessionContext, FocusedSettlementReason, MAX_K_DEFAULT,
-        MIN_CONFUSABILITY, MIN_K, N_QUANTILES, RANDOM_SEED_EVERY, RankClusterRequest, Score,
-        SelectedCluster, cmp_title_id_ascii, focused_safety_round_cap, rescale_to_quantiles,
-        rescale_to_quantiles_with_uncompared, select_rank_cluster, sort_by_score_with_ties,
-        split_compared_bands_around_zero_by, tier_label,
+        ClusterRng, EntryFamiliarity, FocusedSessionContext, FocusedSettlementReason,
+        MAX_K_DEFAULT, MIN_CONFUSABILITY, MIN_K, N_QUANTILES, RANDOM_SEED_EVERY,
+        RankClusterRequest, Score, SelectedCluster, cmp_title_id_ascii, focused_safety_round_cap,
+        rescale_to_quantiles, rescale_to_quantiles_with_uncompared, select_rank_cluster,
+        sort_by_score_with_ties, split_compared_bands_around_zero_by, tier_label,
     },
     service::AppError,
+    util::clock::now_utc,
 };
 
 const MAX_COVERED_CLUSTER_RETRIES: usize = 4;
@@ -136,6 +137,8 @@ struct ClusterPickRequest<'a> {
     seed_pool: Option<&'a [String]>,
     excluded_ids: &'a HashSet<String>,
     recent_uncompared_ids: &'a [String],
+    familiarity_signals: &'a HashMap<String, EntryFamiliarity>,
+    now_ms: i64,
     focused: Option<FocusedPickParams<'a>>,
     max_covered_retries: usize,
 }
@@ -149,6 +152,7 @@ struct ClusterPickResult {
 struct RankSessionClusterContext<'a> {
     req: &'a RankSessionRequest<'a>,
     collection: &'a CollectionSummary,
+    kind_filter: Option<EntryKind>,
     effective_k: usize,
     effective_max_rounds: usize,
     is_priority_scope: bool,
@@ -176,6 +180,7 @@ struct SessionFocusRowContext<'a> {
 struct FilteredClusterSelectionRequest<'a> {
     collection: &'a CollectionSummary,
     is_priority_scope: bool,
+    effective_kind: Option<EntryKind>,
     member_ids: &'a [String],
     scope: &'a ScopeOrderingsSnapshot,
     filter: &'a ClusterSelectFilter,
@@ -206,20 +211,20 @@ impl CatalogService<'_> {
         is_priority: bool,
         effective_kind: Option<EntryKind>,
         member_ids: &[String],
-    ) -> Result<(), AppError> {
+    ) -> Result<Option<EntryKind>, AppError> {
         if collection.id == roche_core::identity::STARRED_COLLECTION_ID {
             return Err(AppError::bad_request("Starred cannot be ranked"));
         }
-        if !is_priority
-            && effective_kind.is_none()
-            && !collection.is_dynamic()
-            && self.repo.has_multiple_distinct_kinds(member_ids).await?
-        {
-            return Err(AppError::bad_request(
-                "Mixed-kind lists cannot be ranked across types; specify a kind filter.",
-            ));
+        if !is_priority && effective_kind.is_none() && !collection.is_dynamic() {
+            return match self.repo.resolve_single_or_multiple_kinds(member_ids).await? {
+                crate::db::DistinctEntryKinds::Multiple => Err(AppError::bad_request(
+                    "Mixed-kind lists cannot be ranked across types; specify a kind filter.",
+                )),
+                crate::db::DistinctEntryKinds::Single(kind) => Ok(Some(kind)),
+                crate::db::DistinctEntryKinds::Empty => Ok(None),
+            };
         }
-        Ok(())
+        Ok(effective_kind)
     }
 
     /// Prepares one interactive ranking session round without hydrating thousands of unselected
@@ -253,13 +258,14 @@ impl CatalogService<'_> {
                 &mut inputs.member_ids,
             )
             .await?;
-        self.ensure_rankable_collection_and_kinds(
-            &inputs.collection,
-            is_priority,
-            effective_kind,
-            &inputs.member_ids,
-        )
-        .await?;
+        let resolved_kind = self
+            .ensure_rankable_collection_and_kinds(
+                &inputs.collection,
+                is_priority,
+                effective_kind,
+                &inputs.member_ids,
+            )
+            .await?;
         inputs.collection.member_count = inputs.member_ids.len();
         let focus_clean = canonical_focus.as_deref();
         let total_rows = inputs.member_ids.len();
@@ -327,6 +333,7 @@ impl CatalogService<'_> {
                     &RankSessionClusterContext {
                         req,
                         collection: &inputs.collection,
+                        kind_filter: resolved_kind,
                         effective_k,
                         effective_max_rounds,
                         is_priority_scope: is_priority,
@@ -503,17 +510,28 @@ impl CatalogService<'_> {
                 .collect(),
             _ => Vec::new(),
         };
-        let recent_uncompared_ids = if ctx.focus_seed.is_none() && !ctx.is_priority_scope {
-            self.repo
-                .load_recent_consumed_entry_ids_for_collection(
-                    &ctx.collection.id,
-                    ctx.collection.rule_json.as_deref(),
-                    RECENT_UNCOMPARED_LIMIT,
-                )
-                .await?
-        } else {
-            Vec::new()
-        };
+        let familiarity_signals = self
+            .load_collection_familiarity(
+                ctx.collection,
+                ctx.is_priority_scope,
+                ctx.kind_filter,
+                ctx.member_ids,
+            )
+            .await?;
+        let recent_uncompared_ids =
+            if ctx.focus_seed.is_none() && !ctx.is_priority_scope && familiarity_signals.is_empty()
+            {
+                self.repo
+                    .load_recent_consumed_entry_ids_for_collection(
+                        &ctx.collection.id,
+                        ctx.collection.rule_json.as_deref(),
+                        RECENT_UNCOMPARED_LIMIT,
+                    )
+                    .await?
+            } else {
+                Vec::new()
+            };
+        let now_ms = now_utc().timestamp_millis();
         let round_index = if req.random {
             RANDOM_SEED_EVERY.saturating_add(req.skip_count)
         } else {
@@ -540,6 +558,8 @@ impl CatalogService<'_> {
                 seed_pool: None,
                 excluded_ids: &excluded_ids,
                 recent_uncompared_ids: &recent_uncompared_ids,
+                familiarity_signals: &familiarity_signals,
+                now_ms,
                 focused,
                 max_covered_retries: MAX_COVERED_CLUSTER_RETRIES,
             },
@@ -826,17 +846,29 @@ impl CatalogService<'_> {
         let seed_pool = self.resolve_cluster_seed_pool(filter, &ranked.collection).await?;
         let excluded_ids = self.resolve_cluster_excluded_ids(filter).await?;
         let session_faced_ids = self.resolve_cluster_session_faced_ids(filter).await?;
-        let recent_uncompared_ids = self
-            .load_filter_recent_uncompared(
+        let (focused, unfocused_seed_pool) =
+            split_filter_focus_and_seed_pool(filter, seed_pool.as_deref(), &session_faced_ids);
+        let all_member_ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
+        let familiarity_signals = self
+            .load_collection_familiarity(
+                &ranked.collection,
+                ranked.is_priority_scope,
+                filter.kind,
+                &all_member_ids,
+            )
+            .await?;
+        let recent_uncompared_ids = if familiarity_signals.is_empty() {
+            self.load_filter_recent_uncompared(
                 filter,
                 &ranked.collection,
                 ranked.is_priority_scope,
                 seed_pool.is_some(),
             )
-            .await?;
-        let (focused, unfocused_seed_pool) =
-            split_filter_focus_and_seed_pool(filter, seed_pool.as_deref(), &session_faced_ids);
-        let all_member_ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
+            .await?
+        } else {
+            Vec::new()
+        };
+        let now_ms = now_utc().timestamp_millis();
         let mut by_id: HashMap<String, CatalogEntry> =
             members.into_iter().map(|e| (e.id.clone(), e)).collect();
         let selected = pick_uncovered_cluster(
@@ -852,6 +884,8 @@ impl CatalogService<'_> {
                 seed_pool: unfocused_seed_pool,
                 excluded_ids: &excluded_ids,
                 recent_uncompared_ids: &recent_uncompared_ids,
+                familiarity_signals: &familiarity_signals,
+                now_ms,
                 focused,
                 max_covered_retries: MAX_COVERED_CLUSTER_RETRIES,
             },
@@ -960,19 +994,21 @@ impl CatalogService<'_> {
             member_ids.retain(|id| child_ids.contains(id));
         }
 
-        self.ensure_rankable_collection_and_kinds(
-            &inputs.collection,
-            is_priority,
-            effective_kind,
-            &member_ids,
-        )
-        .await?;
+        let resolved_kind = self
+            .ensure_rankable_collection_and_kinds(
+                &inputs.collection,
+                is_priority,
+                effective_kind,
+                &member_ids,
+            )
+            .await?;
 
         let (selected, scores) = self
             .run_filtered_cluster_selection(
                 &FilteredClusterSelectionRequest {
                     collection: &inputs.collection,
                     is_priority_scope: is_priority,
+                    effective_kind: resolved_kind,
                     member_ids: &member_ids,
                     scope: &scope,
                     filter,
@@ -1042,13 +1078,14 @@ impl CatalogService<'_> {
 
         let members = self.filter_cluster_members(inputs.members, filter).await?;
         let filtered_ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
-        self.ensure_rankable_collection_and_kinds(
-            &inputs.collection,
-            is_priority,
-            effective_kind,
-            &filtered_ids,
-        )
-        .await?;
+        let resolved_kind = self
+            .ensure_rankable_collection_and_kinds(
+                &inputs.collection,
+                is_priority,
+                effective_kind,
+                &filtered_ids,
+            )
+            .await?;
         let mut by_id: HashMap<String, CatalogEntry> =
             members.into_iter().map(|e| (e.id.clone(), e)).collect();
         let (picked, scores) = self
@@ -1056,6 +1093,7 @@ impl CatalogService<'_> {
                 &FilteredClusterSelectionRequest {
                     collection: &inputs.collection,
                     is_priority_scope: is_priority,
+                    effective_kind: resolved_kind,
                     member_ids: &filtered_ids,
                     scope: &scope,
                     filter,
@@ -1090,14 +1128,26 @@ impl CatalogService<'_> {
         let scope_scores = self.infer_scores_for_targets(req.scope, &compared_in_filtered).await?;
         let excluded_ids = self.resolve_cluster_excluded_ids(req.filter).await?;
         let session_faced_ids = self.resolve_cluster_session_faced_ids(req.filter).await?;
-        let recent_uncompared_ids = self
-            .load_filter_recent_uncompared(
+        let familiarity_signals = self
+            .load_collection_familiarity(
+                req.collection,
+                req.is_priority_scope,
+                req.effective_kind,
+                req.member_ids,
+            )
+            .await?;
+        let recent_uncompared_ids = if familiarity_signals.is_empty() {
+            self.load_filter_recent_uncompared(
                 req.filter,
                 req.collection,
                 req.is_priority_scope,
                 req.seed_pool.is_some(),
             )
-            .await?;
+            .await?
+        } else {
+            Vec::new()
+        };
+        let now_ms = now_utc().timestamp_millis();
         let (focused, unfocused_seed_pool) =
             split_filter_focus_and_seed_pool(req.filter, req.seed_pool, &session_faced_ids);
         let picked = pick_uncovered_cluster(
@@ -1113,6 +1163,8 @@ impl CatalogService<'_> {
                 seed_pool: unfocused_seed_pool,
                 excluded_ids: &excluded_ids,
                 recent_uncompared_ids: &recent_uncompared_ids,
+                familiarity_signals: &familiarity_signals,
+                now_ms,
                 focused,
                 max_covered_retries: req.max_covered_retries,
             },
@@ -1212,6 +1264,31 @@ impl CatalogService<'_> {
             Ok(Vec::new())
         }
     }
+
+    async fn load_collection_familiarity(
+        &self,
+        collection: &CollectionSummary,
+        is_priority_scope: bool,
+        kind_filter: Option<EntryKind>,
+        member_ids: &[String],
+    ) -> Result<HashMap<String, EntryFamiliarity>, AppError> {
+        if is_priority_scope || member_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let known_kinds = infer_known_collection_kinds(collection, kind_filter);
+        Ok(self.repo.load_familiarity_signals_for_collection(member_ids, &known_kinds).await?)
+    }
+}
+
+fn infer_known_collection_kinds(
+    collection: &CollectionSummary,
+    kind_filter: Option<EntryKind>,
+) -> Vec<EntryKind> {
+    if let Some(kind) = kind_filter {
+        return vec![kind];
+    }
+    roche_core::domain::parse_dynamic_collection_rule(collection.rule_json.as_deref())
+        .map_or_else(Vec::new, |rule| rule.resolved_kinds())
 }
 
 pub(super) fn resolve_effective_rank_kind(
@@ -1396,6 +1473,8 @@ fn build_focused_cluster_req(
             .cloned()
             .collect(),
         recent_uncompared_ids: Vec::new(),
+        familiarity_signals: req.familiarity_signals.clone(),
+        now_ms: Some(req.now_ms),
         focused: Some(FocusedSessionContext {
             focus_id: focused.focus_id.to_owned(),
             session_round: focused.session_round,
@@ -1425,6 +1504,8 @@ fn build_unfocused_cluster_req(
         seed_pool: req.seed_pool.map(<[String]>::to_vec),
         excluded_ids: base_excluded.iter().cloned().collect(),
         recent_uncompared_ids: req.recent_uncompared_ids.to_vec(),
+        familiarity_signals: req.familiarity_signals.clone(),
+        now_ms: Some(req.now_ms),
         focused: None,
     }
 }
@@ -1823,16 +1904,23 @@ where
         }
     }
 
+    if drop_ids.is_empty() {
+        return None;
+    }
+
+    let mut partial_req =
+        build_focused_cluster_req(ctx.req, ctx.focused, ctx.base_excluded, ctx.max_k);
+    partial_req.min_confusability = 0.0;
+    if let Some(focused_ctx) = partial_req.focused.as_mut() {
+        focused_ctx.bypass_settlement = true;
+        focused_ctx.session_round = 0;
+        focused_ctx.session_faced_ids.clear();
+    }
+    let base_excluded_len = partial_req.excluded_ids.len();
+
     for drop_id in drop_ids {
-        let mut partial_req =
-            build_focused_cluster_req(ctx.req, ctx.focused, ctx.base_excluded, ctx.max_k);
+        partial_req.excluded_ids.truncate(base_excluded_len);
         partial_req.excluded_ids.push(drop_id.to_owned());
-        partial_req.min_confusability = 0.0;
-        if let Some(focused_ctx) = partial_req.focused.as_mut() {
-            focused_ctx.bypass_settlement = true;
-            focused_ctx.session_round = 0;
-            focused_ctx.session_faced_ids.clear();
-        }
         let cand = {
             let mut rng = ClusterRng::from_seed(rand::random());
             select_rank_cluster(&partial_req, &mut rng)
@@ -1990,15 +2078,26 @@ where
     F: Fn(&[String]) -> bool,
 {
     let mut seen_drops: HashSet<&str> = HashSet::new();
-    for drop_id in state.covered_ids.iter().take(MAX_PARTIAL_SWAP_PROBES) {
-        if base_excluded.contains(drop_id.as_str()) || !seen_drops.insert(drop_id.as_str()) {
-            continue;
-        }
-        let mut partial_req = build_unfocused_cluster_req(req, base_excluded, max_k);
-        partial_req.excluded_ids.push(drop_id.clone());
-        partial_req.force_random_seed = true;
-        partial_req.unrestricted_random_seed = true;
-        partial_req.min_confusability = 0.0;
+    let drop_ids: Vec<&str> = state
+        .covered_ids
+        .iter()
+        .take(MAX_PARTIAL_SWAP_PROBES)
+        .map(String::as_str)
+        .filter(|id| !base_excluded.contains(*id) && seen_drops.insert(*id))
+        .collect();
+    if drop_ids.is_empty() {
+        return None;
+    }
+
+    let mut partial_req = build_unfocused_cluster_req(req, base_excluded, max_k);
+    partial_req.force_random_seed = true;
+    partial_req.unrestricted_random_seed = true;
+    partial_req.min_confusability = 0.0;
+    let base_excluded_len = partial_req.excluded_ids.len();
+
+    for drop_id in drop_ids {
+        partial_req.excluded_ids.truncate(base_excluded_len);
+        partial_req.excluded_ids.push(drop_id.to_owned());
         let cand = {
             let mut rng = ClusterRng::from_seed(rand::random());
             select_rank_cluster(&partial_req, &mut rng)

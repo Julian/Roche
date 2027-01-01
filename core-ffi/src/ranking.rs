@@ -3,15 +3,21 @@
 
 use std::collections::HashMap;
 
-use roche_core::ranking::{
-    EpComponent, FOCUSED_REFINE_EXTENSION_ROUNDS, FOCUSED_REFINE_MIN_EXTRA_ROUNDS,
-    FocusedSessionContext, MAX_FOCUSED_CUSTOM_ROUNDS, RankBoard, RankBoardRow, RankClusterRequest,
-    RankDropZone, RankableItemRef, Score, SelectedCluster, SplitBandIndices,
-    decode_ep_component_scores, encode_ep_component_scores, ep_component_digest,
-    extract_ep_components, focused_safety_round_cap, infer_scores, partition_ep_lpt_buckets,
-    rescale_to_quantiles, rescale_to_quantiles_with_uncompared, select_rank_cluster_with_seed,
-    should_offload_ep_components, solve_ep_component, sort_item_indices_by_score_and_title,
-    split_compared_band_indices, validate_ordering,
+use roche_core::{
+    album_completion::{
+        AlbumCompletionConfig, AlbumTrackPlay, AlbumTracklistSpec, InferredAlbumCompletion,
+        infer_album_completions,
+    },
+    ranking::{
+        EntryFamiliarity, EpComponent, FAMILIARITY_CACHE_VERSION, FOCUSED_REFINE_EXTENSION_ROUNDS,
+        FOCUSED_REFINE_MIN_EXTRA_ROUNDS, FocusedSessionContext, MAX_FOCUSED_CUSTOM_ROUNDS,
+        RankBoard, RankBoardRow, RankClusterRequest, RankDropZone, RankableItemRef, Score,
+        SelectedCluster, SplitBandIndices, decode_ep_component_scores, encode_ep_component_scores,
+        ep_component_digest, extract_ep_components, focused_safety_round_cap, infer_scores,
+        partition_ep_lpt_buckets, rescale_to_quantiles, rescale_to_quantiles_with_uncompared,
+        select_rank_cluster_with_seed, should_offload_ep_components, solve_ep_component,
+        sort_item_indices_by_score_and_title, split_compared_band_indices, validate_ordering,
+    },
 };
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -252,6 +258,8 @@ pub struct FfiRankClusterRequest {
     pub seed_pool: Option<Vec<String>>,
     pub excluded_ids: Vec<String>,
     pub recent_uncompared_ids: Vec<String>,
+    pub familiarity_signals: HashMap<String, EntryFamiliarity>,
+    pub now_ms: Option<i64>,
     pub focused: Option<FfiFocusedSessionContext>,
 }
 
@@ -283,9 +291,62 @@ impl From<FfiRankClusterRequest> for RankClusterRequest {
             seed_pool: req.seed_pool,
             excluded_ids: req.excluded_ids,
             recent_uncompared_ids: req.recent_uncompared_ids,
+            familiarity_signals: req.familiarity_signals,
+            now_ms: req.now_ms,
             focused: req.focused.map(FocusedSessionContext::from),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiAlbumCompletionInput {
+    pub album_id: String,
+    pub title: String,
+    pub metadata_json: String,
+    pub linked_child_song_count: u32,
+    pub track_plays: Vec<AlbumTrackPlay>,
+    pub direct_completion_ts_ms: Vec<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiAlbumConsumptionSummary {
+    pub album_id: String,
+    pub completion_count: u32,
+    pub last_completion_ms: Option<i64>,
+    pub completions: Vec<InferredAlbumCompletion>,
+}
+
+#[uniffi::export]
+#[must_use]
+pub const fn ranking_familiarity_cache_version() -> i64 {
+    FAMILIARITY_CACHE_VERSION
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn album_infer_completions(input: FfiAlbumCompletionInput) -> FfiAlbumConsumptionSummary {
+    let cfg = AlbumCompletionConfig::default();
+    let spec = AlbumTracklistSpec::from_entry_metadata(
+        &input.title,
+        &input.metadata_json,
+        to_usize_saturating(input.linked_child_song_count),
+    );
+    let summary =
+        infer_album_completions(&spec, &input.track_plays, &input.direct_completion_ts_ms, &cfg);
+    FfiAlbumConsumptionSummary {
+        album_id: input.album_id,
+        completion_count: summary.completion_count,
+        last_completion_ms: summary.last_completion_ms,
+        completions: summary.completions,
+    }
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn album_infer_completions_batch(
+    inputs: Vec<FfiAlbumCompletionInput>,
+) -> Vec<FfiAlbumConsumptionSummary> {
+    inputs.into_iter().map(album_infer_completions).collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
@@ -530,6 +591,8 @@ mod tests {
             seed_pool: None,
             excluded_ids: Vec::new(),
             recent_uncompared_ids: Vec::new(),
+            familiarity_signals: HashMap::new(),
+            now_ms: None,
             focused: None,
         };
         let cluster_a = ranking_select_rank_cluster(req.clone(), Some(42));
@@ -551,6 +614,8 @@ mod tests {
             seed_pool: None,
             excluded_ids: Vec::new(),
             recent_uncompared_ids: Vec::new(),
+            familiarity_signals: HashMap::new(),
+            now_ms: None,
             focused: Some(FfiFocusedSessionContext {
                 focus_id: s("a"),
                 session_round: 12,
@@ -586,9 +651,81 @@ mod tests {
             seed_pool: None,
             excluded_ids: Vec::new(),
             recent_uncompared_ids: Vec::new(),
+            familiarity_signals: HashMap::new(),
+            now_ms: None,
             focused: None,
         };
         let extreme = ranking_select_rank_cluster(extreme_req, Some(7));
         assert_eq!(extreme.ordered_ids.len(), 3);
+    }
+
+    #[test]
+    fn ffi_album_infer_completions_batch_and_cache_version() {
+        assert_eq!(ranking_familiarity_cache_version(), FAMILIARITY_CACHE_VERSION);
+        let batch = album_infer_completions_batch(vec![FfiAlbumCompletionInput {
+            album_id: s("alb-1"),
+            title: s("Test Album"),
+            metadata_json: s(
+                r#"{"tracks":[{"title":"1"},{"title":"2"},{"title":"3"},{"title":"4"}]}"#,
+            ),
+            linked_child_song_count: 4,
+            track_plays: vec![
+                AlbumTrackPlay { track_id: s("t1"), ts_ms: 1_000 },
+                AlbumTrackPlay { track_id: s("t2"), ts_ms: 2_000 },
+                AlbumTrackPlay { track_id: s("t3"), ts_ms: 3_000 },
+            ],
+            direct_completion_ts_ms: Vec::new(),
+        }]);
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].album_id, "alb-1");
+        assert_eq!(batch[0].completion_count, 1);
+        assert_eq!(batch[0].last_completion_ms, Some(3_000));
+
+        // Direct single-album call with direct completion, malformed metadata, and u32::MAX count.
+        let single = album_infer_completions(FfiAlbumCompletionInput {
+            album_id: s("alb-2"),
+            title: s("Broken Meta"),
+            metadata_json: s("{invalid"),
+            linked_child_song_count: u32::MAX,
+            track_plays: Vec::new(),
+            direct_completion_ts_ms: vec![5_000],
+        });
+        assert_eq!(single.completion_count, 1);
+        assert_eq!(single.last_completion_ms, Some(5_000));
+        assert!(single.completions[0].is_direct_log);
+
+        // FFI rank cluster with non-empty familiarity signals and extreme play_count.
+        let fam_req = FfiRankClusterRequest {
+            item_ids: vec![s("fav"), s("obscure"), s("peer")],
+            scores: HashMap::from([
+                (s("fav"), Score { mean: 0.2, variance: 0.8 }),
+                (s("obscure"), Score { mean: 0.2, variance: 0.8 }),
+                (s("peer"), Score { mean: 0.1, variance: 0.5 }),
+            ]),
+            orderings: vec![
+                vec![vec![s("fav")], vec![s("peer")]],
+                vec![vec![s("obscure")], vec![s("peer")]],
+            ],
+            max_k: 2,
+            round_index: 0,
+            is_priority_scope: false,
+            force_random_seed: false,
+            unrestricted_random_seed: false,
+            min_confusability: 0.15,
+            seed_pool: None,
+            excluded_ids: Vec::new(),
+            recent_uncompared_ids: Vec::new(),
+            familiarity_signals: HashMap::from([(
+                s("fav"),
+                EntryFamiliarity {
+                    play_count: u32::MAX,
+                    last_consumed_ms: Some(1_700_000_000_000),
+                },
+            )]),
+            now_ms: Some(1_700_000_100_000),
+            focused: None,
+        };
+        let fam_sel = ranking_select_rank_cluster(fam_req, Some(13));
+        assert_eq!(fam_sel.priority_ids.first().map(String::as_str), Some("fav"));
     }
 }

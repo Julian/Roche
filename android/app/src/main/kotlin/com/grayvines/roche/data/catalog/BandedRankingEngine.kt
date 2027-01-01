@@ -75,6 +75,12 @@ internal interface BandedSourceAdapter {
 
     suspend fun filterRecentMemberIds(recentConsumedIds: List<String>): List<String>
 
+    suspend fun loadTopFamiliarUncompared(
+        comparedIds: Set<String>,
+        limit: Int,
+        writeLock: com.grayvines.roche.data.local.DbWriteLock?,
+    ): Pair<List<String>, FamiliarityScopeRefreshResult>
+
     suspend fun containsFocusEntry(focusEntryId: String): Boolean
 }
 
@@ -276,6 +282,23 @@ internal class DynamicKindBandedSource(
             }
         }
         return recentConsumedIds.filter { it in matching }.take(RECENT_UNCOMPARED_LIMIT)
+    }
+
+    override suspend fun loadTopFamiliarUncompared(
+        comparedIds: Set<String>,
+        limit: Int,
+        writeLock: com.grayvines.roche.data.local.DbWriteLock?,
+    ): Pair<List<String>, FamiliarityScopeRefreshResult> {
+        val excludeJson = encodeOptionalSqlJsonArray(comparedIds.toList())
+        return loadTopFamiliarUncomparedForKind(
+            dao = dao,
+            kind = kind,
+            statusMode = poolStatusWire,
+            comparedIds = comparedIds,
+            comparedJson = excludeJson,
+            limit = limit,
+            writeLock = writeLock,
+        )
     }
 
     override suspend fun containsFocusEntry(focusEntryId: String): Boolean {
@@ -486,6 +509,25 @@ internal class ManualCollectionBandedSource(
             }
         }
         return recentConsumedIds.filter { it in matching }.take(RECENT_UNCOMPARED_LIMIT)
+    }
+
+    override suspend fun loadTopFamiliarUncompared(
+        comparedIds: Set<String>,
+        limit: Int,
+        writeLock: com.grayvines.roche.data.local.DbWriteLock?,
+    ): Pair<List<String>, FamiliarityScopeRefreshResult> {
+        val kinds = descriptor.kindCounts.map { it.first }
+        val excludeJson = encodeOptionalSqlJsonArray(comparedIds.toList())
+        return loadTopFamiliarUncomparedForManualCollection(
+            dao = dao,
+            collectionId = collectionId,
+            kinds = kinds,
+            statusMode = poolStatusWire,
+            comparedIds = comparedIds,
+            comparedJson = excludeJson,
+            limit = limit,
+            writeLock = writeLock,
+        )
     }
 
     override suspend fun containsFocusEntry(focusEntryId: String): Boolean {
@@ -1376,6 +1418,7 @@ internal data class RankCandidatePoolSnapshot(
     val isPriorityScope: Boolean,
     val recentUncomparedIds: List<String>,
     val resolvedFocusId: String?,
+    val familiaritySignals: Map<String, EpRankingEngine.EntryFamiliarity> = emptyMap(),
 ) {
     val memberIdSet: Set<String> = memberIds.toHashSet()
 }
@@ -1471,10 +1514,55 @@ internal suspend fun loadBandedRankPoolSnapshot(
         }
     val sampleLimit = LARGE_RANK_UNCOMPARED_SAMPLE_SIZE + excludedSamplePadding.coerceAtLeast(0)
     val sampleIds = source.sampleRandomEntries(sampleLimit).map { it.id }
-    val capHint = comparedMemberIds.size + recentUncomparedIds.size + sampleIds.size + 1
+    val familiarLimit =
+        if (resolvedFocusId != null && comparedMemberIds.size >= EpRankingEngine.MAX_K_DEFAULT) {
+            0
+        } else {
+            sampleLimit
+        }
+    val familiarResult =
+        if (isPriorityScope) {
+            null
+        } else {
+            source.loadTopFamiliarUncompared(comparedSet, familiarLimit, epScoreCache?.writeLock)
+        }
+    val finalMemberIds =
+        collectBandedPoolMemberIds(
+            source = source,
+            comparedMemberIds = comparedMemberIds,
+            recentUncomparedIds = recentUncomparedIds,
+            topFamiliarIds = familiarResult?.first.orEmpty(),
+            sampleIds = sampleIds,
+            resolvedFocusId = resolvedFocusId,
+        )
+    val familiaritySignals =
+        familiarResult?.let { readFamiliaritySignalsForMembers(dao, finalMemberIds, it.second) }
+            ?: emptyMap()
+    return RankCandidatePoolSnapshot(
+        memberIds = finalMemberIds,
+        scores = targetScores,
+        orderings = scope.orderings,
+        isPriorityScope = isPriorityScope,
+        recentUncomparedIds = recentUncomparedIds,
+        resolvedFocusId = resolvedFocusId,
+        familiaritySignals = familiaritySignals,
+    )
+}
+
+private suspend fun collectBandedPoolMemberIds(
+    source: BandedSourceAdapter,
+    comparedMemberIds: List<String>,
+    recentUncomparedIds: List<String>,
+    topFamiliarIds: List<String>,
+    sampleIds: List<String>,
+    resolvedFocusId: String?,
+): List<String> {
+    val capHint =
+        comparedMemberIds.size + recentUncomparedIds.size + topFamiliarIds.size + sampleIds.size + 1
     val memberIds = LinkedHashSet<String>(capHint)
     memberIds.addAll(comparedMemberIds)
     memberIds.addAll(recentUncomparedIds)
+    memberIds.addAll(topFamiliarIds)
     memberIds.addAll(sampleIds)
     if (
         resolvedFocusId != null &&
@@ -1483,12 +1571,5 @@ internal suspend fun loadBandedRankPoolSnapshot(
     ) {
         memberIds.add(resolvedFocusId)
     }
-    return RankCandidatePoolSnapshot(
-        memberIds = memberIds.toList(),
-        scores = targetScores,
-        orderings = scope.orderings,
-        isPriorityScope = isPriorityScope,
-        recentUncomparedIds = recentUncomparedIds,
-        resolvedFocusId = resolvedFocusId,
-    )
+    return memberIds.toList()
 }

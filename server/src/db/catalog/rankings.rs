@@ -28,6 +28,13 @@ use crate::{
     util::clock::now_utc,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DistinctEntryKinds {
+    Empty,
+    Single(EntryKind),
+    Multiple,
+}
+
 impl CatalogRepo<'_> {
     pub async fn append_comparison(
         &self,
@@ -223,29 +230,50 @@ impl CatalogRepo<'_> {
         Ok(CollectionRankableIds { collection: summary, is_priority_scope, member_ids })
     }
 
-    /// Returns `true` when the live entries identified by `entry_ids` span more than one distinct
-    /// [`EntryKind`].
-    pub async fn has_multiple_distinct_kinds(&self, entry_ids: &[String]) -> DbResult<bool> {
-        if entry_ids.len() < 2 {
-            return Ok(false);
+    /// Summarizes whether the given live entry IDs contain zero, one, or multiple distinct kinds
+    /// in a single chunked pass so callers can validate single-kind ranking and reuse the
+    /// discovered kind without rescanning `entries`.
+    pub async fn resolve_single_or_multiple_kinds(
+        &self,
+        entry_ids: &[String],
+    ) -> DbResult<DistinctEntryKinds> {
+        if entry_ids.is_empty() {
+            return Ok(DistinctEntryKinds::Empty);
         }
         let mut conn = self.pool.acquire().await?;
-        let mut seen: HashSet<EntryKind> = HashSet::with_capacity(2);
+        let mut first_kind: Option<EntryKind> = None;
         for chunk in entry_ids.chunks(crate::db::query_util::SQLITE_BIND_CHUNK) {
             let mut qb = QueryBuilder::<Sqlite>::new(
                 "SELECT DISTINCT kind FROM entries WHERE merged_into_id IS NULL AND id IN (",
             );
             crate::db::query_util::push_bound_id_list(&mut qb, chunk);
             qb.push(") LIMIT 2");
-            let kinds: Vec<EntryKind> = qb.build_query_scalar().fetch_all(&mut *conn).await?;
+            let kinds: Vec<EntryKind> = qb
+                .build_query_scalar()
+                .persistent(chunk.len() == crate::db::query_util::SQLITE_BIND_CHUNK)
+                .fetch_all(&mut *conn)
+                .await?;
             for k in kinds {
-                seen.insert(k);
-                if seen.len() > 1 {
-                    return Ok(true);
+                match first_kind {
+                    None => first_kind = Some(k),
+                    Some(existing) if existing != k => return Ok(DistinctEntryKinds::Multiple),
+                    Some(_) => {}
                 }
             }
         }
-        Ok(false)
+        Ok(first_kind.map_or(DistinctEntryKinds::Empty, DistinctEntryKinds::Single))
+    }
+
+    /// Returns `true` when the live entries identified by `entry_ids` span more than one distinct
+    /// [`EntryKind`].
+    pub async fn has_multiple_distinct_kinds(&self, entry_ids: &[String]) -> DbResult<bool> {
+        if entry_ids.len() < 2 {
+            return Ok(false);
+        }
+        Ok(matches!(
+            self.resolve_single_or_multiple_kinds(entry_ids).await?,
+            DistinctEntryKinds::Multiple
+        ))
     }
 
     /// Hydrates ONLY the requested entry IDs in a single read snapshot, deduplicating input IDs

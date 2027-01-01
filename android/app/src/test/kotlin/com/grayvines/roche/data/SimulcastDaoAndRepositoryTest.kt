@@ -16,6 +16,7 @@ import com.grayvines.roche.data.local.MIGRATION_25_26
 import com.grayvines.roche.data.local.MIGRATION_26_27
 import com.grayvines.roche.data.local.MIGRATION_27_28
 import com.grayvines.roche.data.local.MIGRATION_28_29
+import com.grayvines.roche.data.local.MIGRATION_29_30
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.deleteFeedPreservingHistory
@@ -71,6 +72,7 @@ class SimulcastDaoAndRepositoryTest {
                         MIGRATION_26_27,
                         MIGRATION_27_28,
                         MIGRATION_28_29,
+                        MIGRATION_29_30,
                     )
                     .addCallback(RocheDatabase.schemaCallback())
                     .build()

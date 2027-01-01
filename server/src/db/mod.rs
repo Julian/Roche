@@ -73,7 +73,9 @@ pub use catalog::{
     derive_manual_collection_slug_and_id, matches_dynamic_collection_rule,
     parse_dynamic_collection_rule,
 };
-pub use catalog::{CollectionBandQuery, SyncedConsumptionLog, UpsertEntryTxOptions};
+pub use catalog::{
+    CollectionBandQuery, DistinctEntryKinds, SyncedConsumptionLog, UpsertEntryTxOptions,
+};
 pub use error::{DbError, DbResult};
 pub use feeds::{
     BackfillVideoCandidate, CreateFeedParams, Feed, FeedRepo, NewFeedRow, PollBatch,

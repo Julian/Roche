@@ -279,9 +279,9 @@ async fn validate_output_against_database(target_path: &Path, database_path: &Pa
     Ok(())
 }
 
-/// Clears local-only derived caches (like `ep_component_cache`) from the staged backup snapshot
-/// before compression so backups do not bloat with uncompressible floating-point blobs that are
-/// transparently rebuilt on restore.
+/// Clears local-only derived caches (`ep_component_cache`, `entry_familiarity_cache`, and
+/// `entry_familiarity_cache_meta`) from the staged backup snapshot before compression so backups
+/// stay lean and caches are transparently rebuilt on restore.
 async fn strip_derived_caches_from_snapshot(staging_db: &Path) -> Result<()> {
     let connect_opts = SqliteConnectOptions::new()
         .filename(staging_db)
@@ -290,23 +290,34 @@ async fn strip_derived_caches_from_snapshot(staging_db: &Path) -> Result<()> {
         .busy_timeout(Duration::from_secs(10));
     let pool = SqlitePoolOptions::new().max_connections(1).connect_with(connect_opts).await?;
     let res: Result<()> = async {
-        let exists: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'ep_component_cache'",
-        )
-        .fetch_one(&pool)
-        .await?;
-        if exists > 0 {
-            let deleted = sqlx::query("DELETE FROM ep_component_cache").execute(&pool).await?;
-            if deleted.rows_affected() > 0 {
-                // Under `auto_vacuum = INCREMENTAL (2)`, reclaim the few freed cache pages in
-                // milliseconds instead of rewriting the entire snapshot with a second `VACUUM`.
-                let auto_vacuum: i64 =
-                    sqlx::query_scalar("PRAGMA auto_vacuum").fetch_one(&pool).await?;
-                if auto_vacuum == 2 {
-                    sqlx::query("PRAGMA incremental_vacuum").execute(&pool).await?;
-                } else {
-                    sqlx::query("VACUUM").execute(&pool).await?;
+        let mut deleted_any = false;
+        for (cache_table, delete_sql) in [
+            ("ep_component_cache", "DELETE FROM ep_component_cache"),
+            ("entry_familiarity_cache", "DELETE FROM entry_familiarity_cache"),
+            ("entry_familiarity_cache_meta", "DELETE FROM entry_familiarity_cache_meta"),
+        ] {
+            let exists: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+            )
+            .bind(cache_table)
+            .fetch_one(&pool)
+            .await?;
+            if exists > 0 {
+                let deleted = sqlx::query(delete_sql).execute(&pool).await?;
+                if deleted.rows_affected() > 0 {
+                    deleted_any = true;
                 }
+            }
+        }
+        if deleted_any {
+            // Under `auto_vacuum = INCREMENTAL (2)`, reclaim the few freed cache pages in
+            // milliseconds instead of rewriting the entire snapshot with a second `VACUUM`.
+            let auto_vacuum: i64 =
+                sqlx::query_scalar("PRAGMA auto_vacuum").fetch_one(&pool).await?;
+            if auto_vacuum == 2 {
+                sqlx::query("PRAGMA incremental_vacuum").execute(&pool).await?;
+            } else {
+                sqlx::query("VACUUM").execute(&pool).await?;
             }
         }
         Ok(())

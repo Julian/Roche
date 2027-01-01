@@ -214,7 +214,7 @@ internal class EpScopeCacheSlot {
 
 internal class EpScoreCache(
     maxCachedComponents: Int = MAX_CACHED_EP_COMPONENTS,
-    writeLock: DbWriteLock? = null,
+    internal val writeLock: DbWriteLock? = null,
     solveComponentFn: (EpRankingEngine.EpComponent) -> List<EpRankingEngine.Score>? =
         EpRankingEngine::solveEpComponent,
 ) {

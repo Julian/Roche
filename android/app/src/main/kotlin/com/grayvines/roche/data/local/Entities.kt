@@ -394,6 +394,35 @@ data class EpComponentCacheEntity(
 }
 
 @Entity(
+    tableName = "entry_familiarity_cache",
+    indices =
+        [
+            Index(
+                value = ["entryKind", "playCount", "lastConsumedMs", "entryId"],
+                orders = [Index.Order.ASC, Index.Order.DESC, Index.Order.DESC, Index.Order.ASC],
+            ),
+            Index(
+                value = ["entryKind", "lastConsumedMs", "entryId"],
+                orders = [Index.Order.ASC, Index.Order.DESC, Index.Order.ASC],
+            ),
+        ],
+)
+data class EntryFamiliarityCacheEntity(
+    @PrimaryKey val entryId: String,
+    val entryKind: String,
+    val playCount: Int,
+    val lastConsumedMs: Long? = null,
+)
+
+@Entity(tableName = "entry_familiarity_cache_meta")
+data class EntryFamiliarityCacheMetaEntity(
+    @PrimaryKey val cacheScope: String,
+    val cacheVersion: Long,
+    val sourceRevision: String,
+    val updatedAt: Long,
+)
+
+@Entity(
     tableName = "boards",
     indices =
         [

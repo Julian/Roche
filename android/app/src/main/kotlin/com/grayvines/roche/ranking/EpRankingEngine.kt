@@ -3,6 +3,7 @@
 package com.grayvines.roche.ranking
 
 import kotlin.random.Random
+import uniffi.roche_core.EntryFamiliarity as CoreEntryFamiliarity
 import uniffi.roche_core.FocusedSettlementReason as CoreFocusedSettlementReason
 import uniffi.roche_core.Score as CoreScore
 import uniffi.roche_core_ffi.FfiEpComponent
@@ -12,6 +13,7 @@ import uniffi.roche_core_ffi.FfiFocusedSessionContext
 import uniffi.roche_core_ffi.FfiRankClusterRequest
 import uniffi.roche_core_ffi.RankingException
 import uniffi.roche_core_ffi.rankingExtractEpComponents
+import uniffi.roche_core_ffi.rankingFamiliarityCacheVersion
 import uniffi.roche_core_ffi.rankingFocusedConstants
 import uniffi.roche_core_ffi.rankingFocusedSafetyRoundCap
 import uniffi.roche_core_ffi.rankingInferScores
@@ -42,6 +44,14 @@ object EpRankingEngine {
 
     val MAX_FOCUSED_CUSTOM_ROUNDS: Int
         get() = focusedConstants.maxCustomRounds.toInt()
+
+    val FAMILIARITY_CACHE_VERSION: Long
+        get() = rankingFamiliarityCacheVersion()
+
+    data class EntryFamiliarity(
+        val playCount: Int = 0,
+        val lastConsumedMs: Long? = null,
+    )
 
     enum class FocusedSettlementReason {
         SAFETY_CAP,
@@ -78,6 +88,8 @@ object EpRankingEngine {
         val seedPool: List<String>? = null,
         val excludedIds: List<String> = emptyList(),
         val recentUncomparedIds: List<String> = emptyList(),
+        val familiaritySignals: Map<String, EntryFamiliarity> = emptyMap(),
+        val nowMs: Long? = null,
         val focused: FocusedSessionContext? = null,
     )
 
@@ -237,6 +249,14 @@ object EpRankingEngine {
             seedPool = seedPool,
             excludedIds = excludedIds,
             recentUncomparedIds = recentUncomparedIds,
+            familiaritySignals =
+                familiaritySignals.mapValues { (_, sig) ->
+                    CoreEntryFamiliarity(
+                        playCount = sig.playCount.coerceAtLeast(0).toUInt(),
+                        lastConsumedMs = sig.lastConsumedMs,
+                    )
+                },
+            nowMs = nowMs,
             focused = focused?.toFfi(),
         )
 

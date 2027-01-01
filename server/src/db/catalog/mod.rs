@@ -6,6 +6,7 @@ mod batch;
 mod collections;
 mod consumption;
 mod entries;
+mod familiarity;
 mod generators;
 mod merge;
 mod models;
@@ -34,7 +35,7 @@ pub use models::{
     BatchCollectionMemberInput, BatchComparisonInput, BatchEntryInput, BatchGeneratorInput,
     BatchLogInput, ConsumptionLogRow,
 };
-pub use rankings::{CollectionBandQuery, CollectionSearchFilter};
+pub use rankings::{CollectionBandQuery, CollectionSearchFilter, DistinctEntryKinds};
 pub use roche_core::identity_norm::{
     normalize_identifier_scheme, normalize_identifier_value, strip_album_edition_suffix,
 };

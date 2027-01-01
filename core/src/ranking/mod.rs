@@ -7,6 +7,7 @@ mod board;
 mod cache;
 mod cluster;
 mod ep;
+mod familiarity;
 mod history;
 mod math;
 mod quantiles;
@@ -29,6 +30,7 @@ pub use self::{
         SelectedCluster, select_rank_cluster, select_rank_cluster_with_seed,
     },
     ep::{EpComponent, extract_ep_components, infer_scores, solve_ep_component, validate_ordering},
+    familiarity::{EntryFamiliarity, FAMILIARITY_CACHE_VERSION},
     quantiles::{
         QuantilesWithUncompared, rescale_to_quantiles, rescale_to_quantiles_with_uncompared,
         sort_by_score_with_ties,

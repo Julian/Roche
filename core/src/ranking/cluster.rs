@@ -6,7 +6,13 @@ use std::{
 
 use super::{
     COLD_START_VARIANCE, MAX_COMPARISON_WIDTH, MAX_K_DEFAULT, MIN_CONFUSABILITY, MIN_K,
-    RANDOM_SEED_EVERY, Score, focused_safety_round_cap,
+    RANDOM_SEED_EVERY, Score,
+    familiarity::{
+        EntryFamiliarity, FAMILIAR_BOOTSTRAP_WINDOW, FAMILIAR_EXPLORATION_PROB,
+        FAMILIAR_FRECENCY_WINDOW, FAMILIAR_RECENT_FULL_SHARE_THRESHOLD, FAMILIAR_RECENT_POOL_PROB,
+        FAMILIAR_RECENT_WINDOW, FamiliarityModel,
+    },
+    focused_safety_round_cap,
     history::{FocusedSessionHistory, RankingHistory},
     math::{SQRT2, inv_norm},
     sanitize_score, usize_to_f64,
@@ -26,6 +32,7 @@ const RERANK_SPREAD_SD_MULT: f64 = 1.4;
 const RERANK_MIN_SD: f64 = 0.5;
 const SWEEP_BIAS_SD_MULT: f64 = 0.35;
 const SWEEP_UPSET_MIN_SD: f64 = 0.35;
+const TARGET_MEAN_FAMILIARITY_NUDGE_SD: f64 = 0.12;
 
 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn round_to_usize(value: f64) -> usize {
@@ -146,6 +153,12 @@ pub struct RankClusterRequest {
     pub seed_pool: Option<Vec<String>>,
     pub excluded_ids: Vec<String>,
     pub recent_uncompared_ids: Vec<String>,
+    /// Optional per-item consumption familiarity (`play_count`, `last_consumed_ms`). Ignored when
+    /// `is_priority_scope` is `true` or when empty.
+    pub familiarity_signals: HashMap<String, EntryFamiliarity>,
+    /// Reference "now" timestamp (Unix ms) for recency decay when `familiarity_signals` is
+    /// populated (`None` falls back to system wall-clock time).
+    pub now_ms: Option<i64>,
     pub focused: Option<FocusedSessionContext>,
 }
 
@@ -164,6 +177,8 @@ impl Default for RankClusterRequest {
             seed_pool: None,
             excluded_ids: Vec::new(),
             recent_uncompared_ids: Vec::new(),
+            familiarity_signals: HashMap::new(),
+            now_ms: None,
             focused: None,
         }
     }
@@ -210,15 +225,32 @@ const fn sanitize_min_confusability(value: f64) -> f64 {
     if value.is_finite() { value.max(0.0) } else { MIN_CONFUSABILITY }
 }
 
+fn current_unix_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
 /// Selects a comparison cluster using the unified focused/unfocused ranking planner.
 #[must_use]
 pub fn select_rank_cluster(req: &RankClusterRequest, rng: &mut ClusterRng) -> SelectedCluster {
     let min_conf = sanitize_min_confusability(req.min_confusability);
     let focus_id = req.focused.as_ref().map(|ctx| ctx.focus_id.as_str());
     let history = RankingHistory::analyze(&req.item_ids, &req.scores, &req.orderings, focus_id);
+    let now_ms = if req.is_priority_scope || req.familiarity_signals.is_empty() {
+        0
+    } else {
+        req.now_ms.unwrap_or_else(current_unix_millis)
+    };
+    let familiarity = FamiliarityModel::build(
+        &req.item_ids,
+        &req.familiarity_signals,
+        now_ms,
+        req.is_priority_scope,
+    );
     match &req.focused {
-        Some(ctx) => select_focused_cluster(req, ctx, min_conf, &history, rng),
-        None => select_unfocused_cluster(req, min_conf, &history, rng),
+        Some(ctx) => select_focused_cluster(req, ctx, min_conf, &history, &familiarity, rng),
+        None => select_unfocused_cluster(req, min_conf, &history, &familiarity, rng),
     }
 }
 
@@ -252,6 +284,7 @@ fn revisit_priority(
     id: &str,
     scores: &HashMap<String, Score>,
     history: &RankingHistory<'_>,
+    familiarity: &FamiliarityModel<'_>,
     rng: &mut ClusterRng,
 ) -> f64 {
     let var = score_of(scores, id).variance;
@@ -268,11 +301,16 @@ fn revisit_priority(
     } else {
         0.0
     };
-    REVISIT_WEIGHT_VAR * norm_var
+    let base_info = REVISIT_WEIGHT_VAR * norm_var
         + REVISIT_WEIGHT_DISAGREEMENT * norm_disagreement
-        + REVISIT_WEIGHT_STALENESS * staleness
-        + REVISIT_WEIGHT_ISLAND * island_bonus
-        + REVISIT_WEIGHT_JITTER * rng.next_f64()
+        + REVISIT_WEIGHT_STALENESS * staleness;
+    let island_term = REVISIT_WEIGHT_ISLAND * island_bonus;
+    let jitter = REVISIT_WEIGHT_JITTER * rng.next_f64();
+    if !familiarity.is_active() {
+        return base_info + island_term + jitter;
+    }
+    let mult = familiarity.revisit_multiplier(id);
+    (base_info + jitter) * mult + island_term
 }
 
 /// Rank distance between a calibrated opponent at `opp_idx` and `focus` inserted at `pos_asc`.
@@ -283,13 +321,15 @@ const fn rank_distance(opp_idx: usize, pos_asc: usize) -> usize {
     if opp_idx >= pos_asc { opp_idx - pos_asc + 1 } else { pos_asc - opp_idx }
 }
 
-/// Picks `count` items spread across evenly-spaced quantile bands of `sorted_asc`, favoring
-/// higher revisit priority within each small band. Returns `(index_in_sorted_asc, id)`.
+/// Picks `count` items spread across evenly-spaced quantile bands of `sorted_asc`. When
+/// familiarity signals are active, prefers familiar, well-calibrated (low-variance) landmarks
+/// within each band; otherwise favors higher `revisit_priority`. Returns `(index_in_sorted_asc, id)`.
 fn pick_spread_quantile_bands<'a>(
     sorted_asc: &[&'a str],
     count: usize,
     scores: &HashMap<String, Score>,
     history: &RankingHistory<'_>,
+    familiarity: &FamiliarityModel<'_>,
     rng: &mut ClusterRng,
 ) -> Vec<(usize, &'a str)> {
     let n = sorted_asc.len();
@@ -301,7 +341,12 @@ fn pick_spread_quantile_bands<'a>(
         return sorted_asc.iter().copied().enumerate().collect();
     }
 
-    let radius = (n / 20).clamp(0, 2);
+    let radius = if familiarity.is_active() {
+        let max_non_overlapping = (n / (m_take + 1)).saturating_sub(1) / 2;
+        (n / 15).clamp(0, 4).min(max_non_overlapping)
+    } else {
+        (n / 20).clamp(0, 2)
+    };
     let max_idx = n.saturating_sub(1);
     let mut used = vec![false; n];
     let mut picked = Vec::with_capacity(m_take);
@@ -317,7 +362,17 @@ fn pick_spread_quantile_bands<'a>(
             if used[idx] {
                 continue;
             }
-            let prio = revisit_priority(sorted_asc[idx], scores, history, rng);
+            let cand = sorted_asc[idx];
+            let prio = if familiarity.is_active() {
+                familiarity.anchor_score(
+                    cand,
+                    score_of(scores, cand).variance,
+                    history.staleness(cand),
+                    rng.next_f64(),
+                )
+            } else {
+                revisit_priority(cand, scores, history, familiarity, rng)
+            };
             if best.is_none_or(|(b_prio, _)| prio.total_cmp(&b_prio).is_gt()) {
                 best = Some((prio, idx));
             }
@@ -361,6 +416,8 @@ fn pick_nearest_to_target_means<'a>(
     pool: &[&'a str],
     targets: &[f64],
     scores: &HashMap<String, Score>,
+    familiarity: &FamiliarityModel<'_>,
+    familiarity_nudge: f64,
     rng: &mut ClusterRng,
 ) -> Vec<&'a str> {
     let n = pool.len();
@@ -368,6 +425,11 @@ fn pick_nearest_to_target_means<'a>(
     if m_take == 0 {
         return Vec::new();
     }
+    let eff_nudge = if familiarity.is_active() && familiarity_nudge.is_finite() {
+        familiarity_nudge.max(0.0)
+    } else {
+        0.0
+    };
     let mut used = vec![false; n];
     let mut picked = Vec::with_capacity(m_take);
 
@@ -377,7 +439,8 @@ fn pick_nearest_to_target_means<'a>(
             if used[idx] {
                 continue;
             }
-            let dist = (score_of(scores, id).mean - target_mean).abs();
+            let dist = (score_of(scores, id).mean - target_mean).abs()
+                - eff_nudge * familiarity.raw_score(id);
             let tie = rng.next_f64();
             let is_better = best.is_none_or(|(b_dist, b_tie, _)| {
                 dist.total_cmp(&b_dist).then_with(|| tie.total_cmp(&b_tie)).is_lt()
@@ -431,6 +494,29 @@ fn insert_top_k_desc<'a>(
     }
     let is_greater = |a: &(f64, f64, &str), b: &(f64, f64, &str)| {
         a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)).is_gt()
+    };
+    if buf.len() == limit && !is_greater(&entry, &buf[limit - 1]) {
+        return;
+    }
+    let pos = buf.partition_point(|x| !is_greater(&entry, x));
+    if pos < limit {
+        if buf.len() == limit {
+            buf.pop();
+        }
+        buf.insert(pos, entry);
+    }
+}
+
+fn insert_top_k_ts_desc<'a>(
+    buf: &mut Vec<(i64, f64, &'a str)>,
+    limit: usize,
+    entry: (i64, f64, &'a str),
+) {
+    if limit == 0 {
+        return;
+    }
+    let is_greater = |a: &(i64, f64, &str), b: &(i64, f64, &str)| {
+        a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)).is_gt()
     };
     if buf.len() == limit && !is_greater(&entry, &buf[limit - 1]) {
         return;
@@ -722,6 +808,7 @@ impl<'a> FocusedState<'a> {
         req: &RankClusterRequest,
         ctx: &FocusedSessionContext,
         history: &RankingHistory<'a>,
+        familiarity: &FamiliarityModel<'a>,
         rng: &mut ClusterRng,
     ) -> Result<Vec<&'a str>, FocusedSettlementReason> {
         let extending_refinement = is_extending_refinement(ctx);
@@ -732,13 +819,13 @@ impl<'a> FocusedState<'a> {
 
         let is_cold_start = ctx.session_round == 0 && self.session.total_prior_comparisons == 0;
         let mut picked = if is_cold_start {
-            self.select_cold_start_opponents(&avail, req, history, rng)
+            self.select_cold_start_opponents(&avail, req, history, familiarity, rng)
         } else if ctx.session_round == 0 {
-            self.select_rerank_round0_opponents(&avail, req, ctx, rng)?
+            self.select_rerank_round0_opponents(&avail, req, ctx, familiarity, rng)?
         } else if self.is_unbracketed() {
             self.select_open_tail_opponents(&avail)
         } else {
-            self.select_bracketed_opponents(&avail, req, ctx, rng)?
+            self.select_bracketed_opponents(&avail, req, ctx, familiarity, rng)?
         };
 
         // Top up from uncompared pool ONLY when fewer than `cap - 1` calibrated items exist.
@@ -755,7 +842,16 @@ impl<'a> FocusedState<'a> {
                     })
                     .collect()
             };
-            picked.extend(sample_without_replacement(&uncomp_pool, remaining, rng));
+            if familiarity.is_active() {
+                picked.extend(sample_familiar_uncompared_without_replacement(
+                    &uncomp_pool,
+                    remaining,
+                    familiarity,
+                    rng,
+                ));
+            } else {
+                picked.extend(sample_without_replacement(&uncomp_pool, remaining, rng));
+            }
 
             if extending_refinement && picked.len() < self.n_need {
                 let picked_set: HashSet<&'a str> = picked.iter().copied().collect();
@@ -765,11 +861,20 @@ impl<'a> FocusedState<'a> {
                     .copied()
                     .filter(|&id| !history.is_compared(id) && !picked_set.contains(id))
                     .collect();
-                picked.extend(sample_without_replacement(
-                    &refill_uncomp,
-                    self.n_need - picked.len(),
-                    rng,
-                ));
+                if familiarity.is_active() {
+                    picked.extend(sample_familiar_uncompared_without_replacement(
+                        &refill_uncomp,
+                        self.n_need - picked.len(),
+                        familiarity,
+                        rng,
+                    ));
+                } else {
+                    picked.extend(sample_without_replacement(
+                        &refill_uncomp,
+                        self.n_need - picked.len(),
+                        rng,
+                    ));
+                }
             }
         }
 
@@ -794,9 +899,10 @@ impl<'a> FocusedState<'a> {
         avail: &[&'a str],
         req: &RankClusterRequest,
         history: &RankingHistory<'a>,
+        familiarity: &FamiliarityModel<'a>,
         rng: &mut ClusterRng,
     ) -> Vec<&'a str> {
-        pick_spread_quantile_bands(avail, self.n_need, &req.scores, history, rng)
+        pick_spread_quantile_bands(avail, self.n_need, &req.scores, history, familiarity, rng)
             .into_iter()
             .map(|(_, id)| id)
             .collect()
@@ -807,6 +913,7 @@ impl<'a> FocusedState<'a> {
         avail: &[&'a str],
         req: &RankClusterRequest,
         ctx: &FocusedSessionContext,
+        familiarity: &FamiliarityModel<'a>,
         rng: &mut ClusterRng,
     ) -> Result<Vec<&'a str>, FocusedSettlementReason> {
         let pool = self.filter_confusable_pool(avail, req, ctx)?;
@@ -819,7 +926,14 @@ impl<'a> FocusedState<'a> {
                 self.focus_score.mean + spread * inv_norm(p)
             })
             .collect();
-        Ok(pick_nearest_to_target_means(&pool, &targets, &req.scores, rng))
+        Ok(pick_nearest_to_target_means(
+            &pool,
+            &targets,
+            &req.scores,
+            familiarity,
+            TARGET_MEAN_FAMILIARITY_NUDGE_SD * focus_sd,
+            rng,
+        ))
     }
 
     fn select_open_tail_opponents(&self, avail: &[&'a str]) -> Vec<&'a str> {
@@ -904,6 +1018,7 @@ impl<'a> FocusedState<'a> {
         avail: &[&'a str],
         req: &RankClusterRequest,
         ctx: &FocusedSessionContext,
+        familiarity: &FamiliarityModel<'a>,
         rng: &mut ClusterRng,
     ) -> Result<Vec<&'a str>, FocusedSettlementReason> {
         let pool = self.filter_confusable_pool(avail, req, ctx)?;
@@ -927,7 +1042,14 @@ impl<'a> FocusedState<'a> {
                     self.focus_score.mean + sweep_shift + focus_sd * inv_norm(p)
                 })
                 .collect();
-            return Ok(pick_nearest_to_target_means(&pool, &targets, &req.scores, rng));
+            return Ok(pick_nearest_to_target_means(
+                &pool,
+                &targets,
+                &req.scores,
+                familiarity,
+                TARGET_MEAN_FAMILIARITY_NUDGE_SD * focus_sd,
+                rng,
+            ));
         }
 
         // Landed inside cluster (or `cap == 2`): interleave immediate closest unfaced neighbors
@@ -1059,6 +1181,7 @@ fn select_focused_cluster(
     ctx: &FocusedSessionContext,
     min_conf: f64,
     history: &RankingHistory<'_>,
+    familiarity: &FamiliarityModel<'_>,
     rng: &mut ClusterRng,
 ) -> SelectedCluster {
     let state = match FocusedState::build(req, ctx, min_conf, history) {
@@ -1070,7 +1193,7 @@ fn select_focused_cluster(
         return SelectedCluster::empty(Some(reason));
     }
 
-    let mut opponents = match state.select_opponents(req, ctx, history, rng) {
+    let mut opponents = match state.select_opponents(req, ctx, history, familiarity, rng) {
         Ok(opps) => opps,
         Err(reason) => return SelectedCluster::empty(Some(reason)),
     };
@@ -1120,16 +1243,162 @@ fn pick_recent_biased_uncompared<'a>(
     uncompared[pick]
 }
 
+fn weighted_pick<'a>(items: &[(&'a str, f64)], rng: &mut ClusterRng) -> Option<&'a str> {
+    let total_weight: f64 = items.iter().map(|&(_, w)| w).sum();
+    if !total_weight.is_finite() || total_weight <= 0.0 || items.is_empty() {
+        return None;
+    }
+    let mut draw = rng.next_f64() * total_weight;
+    for &(id, w) in items {
+        draw -= w;
+        if draw <= 0.0 {
+            return Some(id);
+        }
+    }
+    Some(items[items.len() - 1].0)
+}
+
+fn pick_familiar_biased_uncompared<'a>(
+    uncompared: &[&'a str],
+    recent_uncompared_ids: &[String],
+    familiarity: &FamiliarityModel<'_>,
+    rng: &mut ClusterRng,
+) -> &'a str {
+    if uncompared.len() <= 1 {
+        return uncompared[0];
+    }
+
+    // Single O(N) pass maintaining bounded top-8 recent and top-16 frecency buffers.
+    let mut top_recent: Vec<(i64, f64, &'a str)> = Vec::with_capacity(FAMILIAR_RECENT_WINDOW);
+    let mut top_frecency: Vec<(f64, f64, &'a str)> = Vec::with_capacity(FAMILIAR_FRECENCY_WINDOW);
+    for &id in uncompared {
+        if let Some(ts) = familiarity.recency_sort_ms(id) {
+            insert_top_k_ts_desc(&mut top_recent, FAMILIAR_RECENT_WINDOW, (ts, rng.next_f64(), id));
+        }
+        let raw = familiarity.raw_score(id);
+        if raw > 0.0 {
+            insert_top_k_desc(
+                &mut top_frecency,
+                FAMILIAR_FRECENCY_WINDOW,
+                (raw, rng.next_f64(), id),
+            );
+        }
+    }
+
+    if top_recent.is_empty() && top_frecency.is_empty() {
+        return pick_recent_biased_uncompared(uncompared, recent_uncompared_ids, rng);
+    }
+
+    // Explicit 3-way mixture regardless of pool size:
+    // - 15% uniform exploration across all uncompared entries
+    // - Up to 25% linear-recency-weighted draw from the top-8 most recently consumed uncompared
+    //   entries (tapering smoothly toward 0% when even the newest uncompared item is multi-year
+    //   ancient so forgotten 1-plays neither dilute fresh listens nor steal share from classics)
+    // - Remaining ~60%–85% sharp `raw^4` weighted draw from the top-16 frecency pool.
+    let max_recency = top_recent.first().map_or(0.0, |&(_, _, id)| familiarity.recency_score(id));
+    let effective_recent_prob = FAMILIAR_RECENT_POOL_PROB
+        * (max_recency / FAMILIAR_RECENT_FULL_SHARE_THRESHOLD).clamp(0.0, 1.0);
+
+    let u = rng.next_f64();
+    if u < FAMILIAR_EXPLORATION_PROB {
+        return uncompared[rng.next_index(uncompared.len())];
+    }
+    if u < FAMILIAR_EXPLORATION_PROB + effective_recent_prob && !top_recent.is_empty() {
+        let recent_weighted: Vec<(&'a str, f64)> = top_recent
+            .iter()
+            .filter_map(|&(_, _, id)| {
+                let w = familiarity.recency_score(id);
+                (w > 0.0).then_some((id, w))
+            })
+            .collect();
+        if let Some(chosen) = weighted_pick(&recent_weighted, rng) {
+            return chosen;
+        }
+    }
+
+    let weighted: Vec<(&'a str, f64)> = top_frecency
+        .iter()
+        .filter_map(|&(_, _, id)| {
+            let w = familiarity.backlog_weight(id);
+            (w > 0.0).then_some((id, w))
+        })
+        .collect();
+    if let Some(chosen) = weighted_pick(&weighted, rng) {
+        return chosen;
+    }
+    uncompared[rng.next_index(uncompared.len())]
+}
+
+/// Stochastically samples up to `count` uncompared opponents without replacement, preferring
+/// familiar candidates (`raw_score > 0`) via `backlog_weight` before falling back to uniform
+/// draws from any remaining unplayed candidates.
+fn sample_familiar_uncompared_without_replacement<'a>(
+    pool: &[&'a str],
+    count: usize,
+    familiarity: &FamiliarityModel<'_>,
+    rng: &mut ClusterRng,
+) -> Vec<&'a str> {
+    let m_take = count.min(pool.len());
+    if m_take == 0 {
+        return Vec::new();
+    }
+
+    let top_cap = FAMILIAR_BOOTSTRAP_WINDOW.max(m_take);
+    let mut top_fam: Vec<(f64, f64, &'a str)> = Vec::with_capacity(top_cap);
+    for &id in pool {
+        let raw = familiarity.raw_score(id);
+        if raw > 0.0 {
+            insert_top_k_desc(&mut top_fam, top_cap, (raw, rng.next_f64(), id));
+        }
+    }
+
+    let mut weighted: Vec<(&'a str, f64)> = top_fam
+        .into_iter()
+        .filter_map(|(_, _, id)| {
+            let w = familiarity.backlog_weight(id);
+            (w > 0.0).then_some((id, w))
+        })
+        .collect();
+
+    let mut picked: Vec<&'a str> = Vec::with_capacity(m_take);
+    while picked.len() < m_take && !weighted.is_empty() {
+        let total: f64 = weighted.iter().map(|&(_, w)| w).sum();
+        if !total.is_finite() || total <= 0.0 {
+            break;
+        }
+        let mut draw = rng.next_f64() * total;
+        let mut chosen_idx = weighted.len() - 1;
+        for (idx, &(_, w)) in weighted.iter().enumerate() {
+            draw -= w;
+            if draw <= 0.0 {
+                chosen_idx = idx;
+                break;
+            }
+        }
+        picked.push(weighted.swap_remove(chosen_idx).0);
+    }
+
+    if picked.len() < m_take {
+        let picked_set: HashSet<&'a str> = picked.iter().copied().collect();
+        let rest: Vec<&'a str> =
+            pool.iter().copied().filter(|id| !picked_set.contains(id)).collect();
+        picked.extend(sample_without_replacement(&rest, m_take - picked.len(), rng));
+    }
+    picked
+}
+
 fn select_spread_anchors_from_median<'a>(
     anchor_pool: &[&'a str],
     count: usize,
     scores: &HashMap<String, Score>,
     history: &RankingHistory<'_>,
+    familiarity: &FamiliarityModel<'_>,
     rng: &mut ClusterRng,
 ) -> Vec<&'a str> {
     let mut sorted_asc = anchor_pool.to_vec();
     sort_ids_asc_by_mean(&mut sorted_asc, scores);
-    let mut picked = pick_spread_quantile_bands(&sorted_asc, count, scores, history, rng);
+    let mut picked =
+        pick_spread_quantile_bands(&sorted_asc, count, scores, history, familiarity, rng);
     if sorted_asc.is_empty() {
         return Vec::new();
     }
@@ -1142,38 +1411,6 @@ fn select_spread_anchors_from_median<'a>(
         da.total_cmp(&db).then_with(|| cb.total_cmp(&ca)).then_with(|| id_a.cmp(id_b))
     });
     picked.into_iter().map(|(_, id)| id).collect()
-}
-
-fn pick_calibrated_confusable_opponents<'a>(
-    seed_id: &'a str,
-    candidates: &[&'a str],
-    needed: usize,
-    scores: &HashMap<String, Score>,
-    min_conf: f64,
-    history: &RankingHistory<'_>,
-    rng: &mut ClusterRng,
-) -> Vec<&'a str> {
-    let limit = needed.min(candidates.len());
-    if limit == 0 {
-        return Vec::new();
-    }
-    let seed_score = score_of(scores, seed_id);
-    let recent_opps = history.recent_opponents_of(seed_id);
-    let mut top: Vec<(f64, f64, &'a str)> = Vec::with_capacity(limit);
-
-    for &cand in candidates {
-        if cand == seed_id {
-            continue;
-        }
-        let conf = confusability(seed_score, score_of(scores, cand));
-        if conf < min_conf {
-            continue;
-        }
-        let freshness = if recent_opps.contains(cand) { 1.0 } else { FRESHNESS_MULTIPLIER };
-        let sel_score = conf * freshness;
-        insert_top_k_desc(&mut top, limit, (sel_score, rng.next_f64(), cand));
-    }
-    top.into_iter().map(|(_, _, id)| id).collect()
 }
 
 fn select_preferred_anchor_pool<'a>(
@@ -1200,10 +1437,12 @@ fn build_uncompared_anchored_cluster<'a>(
     n_need: usize,
     scores: &HashMap<String, Score>,
     history: &RankingHistory<'_>,
+    familiarity: &FamiliarityModel<'_>,
     rng: &mut ClusterRng,
 ) -> SelectedCluster {
     let anchor_pool = select_preferred_anchor_pool(compared, None, n_need, history);
-    let anchors = select_spread_anchors_from_median(&anchor_pool, n_need, scores, history, rng);
+    let anchors =
+        select_spread_anchors_from_median(&anchor_pool, n_need, scores, history, familiarity, rng);
     let mut priority_ids = Vec::with_capacity(1 + anchors.len());
     priority_ids.push(seed_id.to_owned());
     priority_ids.extend(anchors.into_iter().map(ToOwned::to_owned));
@@ -1214,11 +1453,12 @@ fn pick_highest_revisit_priority<'a>(
     candidates: &[&'a str],
     scores: &HashMap<String, Score>,
     history: &RankingHistory<'_>,
+    familiarity: &FamiliarityModel<'_>,
     rng: &mut ClusterRng,
 ) -> &'a str {
     let mut best: Option<(f64, &'a str)> = None;
     for &id in candidates {
-        let prio = revisit_priority(id, scores, history, rng);
+        let prio = revisit_priority(id, scores, history, familiarity, rng);
         if best.is_none_or(|(b_prio, _)| prio.total_cmp(&b_prio).is_gt()) {
             best = Some((prio, id));
         }
@@ -1235,6 +1475,7 @@ struct UnfocusedPlanner<'a> {
     compared: Vec<&'a str>,
     uncompared: Vec<&'a str>,
     history: &'a RankingHistory<'a>,
+    familiarity: &'a FamiliarityModel<'a>,
 }
 
 impl<'a> UnfocusedPlanner<'a> {
@@ -1242,6 +1483,7 @@ impl<'a> UnfocusedPlanner<'a> {
         req: &'a RankClusterRequest,
         min_conf: f64,
         history: &'a RankingHistory<'a>,
+        familiarity: &'a FamiliarityModel<'a>,
     ) -> Option<Self> {
         let cap = req.max_k.clamp(MIN_K, MAX_COMPARISON_WIDTH);
         let n_need = cap - 1;
@@ -1264,12 +1506,29 @@ impl<'a> UnfocusedPlanner<'a> {
             }
         }
 
-        Some(Self { req, cap, n_need, min_conf, eligible, compared, uncompared, history })
+        Some(Self {
+            req,
+            cap,
+            n_need,
+            min_conf,
+            eligible,
+            compared,
+            uncompared,
+            history,
+            familiarity,
+        })
     }
 
     fn pick_uncompared_seed(&self, uniform_random: bool, rng: &mut ClusterRng) -> &'a str {
         if uniform_random {
             self.uncompared[rng.next_index(self.uncompared.len())]
+        } else if self.familiarity.is_active() {
+            pick_familiar_biased_uncompared(
+                &self.uncompared,
+                &self.req.recent_uncompared_ids,
+                self.familiarity,
+                rng,
+            )
         } else {
             pick_recent_biased_uncompared(&self.uncompared, &self.req.recent_uncompared_ids, rng)
         }
@@ -1282,6 +1541,7 @@ impl<'a> UnfocusedPlanner<'a> {
             self.n_need,
             &self.req.scores,
             self.history,
+            self.familiarity,
             rng,
         )
     }
@@ -1327,7 +1587,13 @@ impl<'a> UnfocusedPlanner<'a> {
         let seed_id = if use_random_seed {
             self.compared[rng.next_index(self.compared.len())]
         } else {
-            pick_highest_revisit_priority(&self.compared, &self.req.scores, self.history, rng)
+            pick_highest_revisit_priority(
+                &self.compared,
+                &self.req.scores,
+                self.history,
+                self.familiarity,
+                rng,
+            )
         };
 
         self.refine_calibrated_or_fallback_backlog(seed_id, use_random_seed, rng)
@@ -1368,7 +1634,13 @@ impl<'a> UnfocusedPlanner<'a> {
                 let alt_seed = if use_random_seed {
                     valid_seeds[rng.next_index(valid_seeds.len())]
                 } else {
-                    pick_highest_revisit_priority(&valid_seeds, &self.req.scores, self.history, rng)
+                    pick_highest_revisit_priority(
+                        &valid_seeds,
+                        &self.req.scores,
+                        self.history,
+                        self.familiarity,
+                        rng,
+                    )
                 };
                 let alt_cluster = self.select_calibrated_refinement_around_seed(alt_seed, rng);
                 if alt_cluster.ordered_ids.len() >= MIN_K {
@@ -1462,6 +1734,36 @@ impl<'a> UnfocusedPlanner<'a> {
         valid
     }
 
+    fn pick_calibrated_confusable_opponents(
+        &self,
+        seed_id: &'a str,
+        candidates: &[&'a str],
+        needed: usize,
+        rng: &mut ClusterRng,
+    ) -> Vec<&'a str> {
+        let limit = needed.min(candidates.len());
+        if limit == 0 {
+            return Vec::new();
+        }
+        let seed_score = score_of(&self.req.scores, seed_id);
+        let recent_opps = self.history.recent_opponents_of(seed_id);
+        let mut top: Vec<(f64, f64, &'a str)> = Vec::with_capacity(limit);
+
+        for &cand in candidates {
+            if cand == seed_id {
+                continue;
+            }
+            let conf = confusability(seed_score, score_of(&self.req.scores, cand));
+            if conf < self.min_conf {
+                continue;
+            }
+            let freshness = if recent_opps.contains(cand) { 1.0 } else { FRESHNESS_MULTIPLIER };
+            let sel_score = conf * freshness * self.familiarity.opponent_multiplier(cand);
+            insert_top_k_desc(&mut top, limit, (sel_score, rng.next_f64(), cand));
+        }
+        top.into_iter().map(|(_, _, id)| id).collect()
+    }
+
     fn select_calibrated_refinement_around_seed(
         &self,
         seed_id: &'a str,
@@ -1484,6 +1786,7 @@ impl<'a> UnfocusedPlanner<'a> {
                 self.n_need,
                 &self.req.scores,
                 self.history,
+                self.familiarity,
                 rng,
             );
             let mid = usize_to_f64(sorted_main.len().saturating_sub(1)) * 0.5;
@@ -1500,15 +1803,8 @@ impl<'a> UnfocusedPlanner<'a> {
             return SelectedCluster::from_priority(priority_ids, &self.req.scores);
         }
 
-        let opponents = pick_calibrated_confusable_opponents(
-            seed_id,
-            &self.compared,
-            self.n_need,
-            &self.req.scores,
-            self.min_conf,
-            self.history,
-            rng,
-        );
+        let opponents =
+            self.pick_calibrated_confusable_opponents(seed_id, &self.compared, self.n_need, rng);
         if opponents.is_empty() && self.min_conf > 0.0 {
             return SelectedCluster::single(seed_id);
         }
@@ -1536,10 +1832,12 @@ impl<'a> UnfocusedPlanner<'a> {
             let mut best: Option<(f64, &'a str)> = None;
             for &id in &eligible_pool {
                 let score = if self.history.is_compared(id) {
-                    revisit_priority(id, &self.req.scores, self.history, rng)
+                    revisit_priority(id, &self.req.scores, self.history, self.familiarity, rng)
                 } else {
-                    // Uncompared items carry maximum cold-start variance.
-                    1.0 + REVISIT_WEIGHT_JITTER * rng.next_f64()
+                    // Uncompared items carry maximum cold-start variance, gently tilted toward
+                    // higher familiarity when signals are present.
+                    1.0 + 0.25 * self.familiarity.raw_score(id)
+                        + REVISIT_WEIGHT_JITTER * rng.next_f64()
                 };
                 if best.is_none_or(|(b_score, _)| score.total_cmp(&b_score).is_gt()) {
                     best = Some((score, id));
@@ -1560,13 +1858,10 @@ impl<'a> UnfocusedPlanner<'a> {
             let mut priority_ids = base.priority_ids;
             let remaining = (1 + self.n_need).saturating_sub(priority_ids.len());
             if remaining > 0 {
-                let extra = pick_calibrated_confusable_opponents(
+                let extra = self.pick_calibrated_confusable_opponents(
                     seed_id,
                     &self.uncompared,
                     remaining,
-                    &self.req.scores,
-                    self.min_conf,
-                    self.history,
                     rng,
                 );
                 priority_ids.extend(extra.into_iter().map(ToOwned::to_owned));
@@ -1590,7 +1885,13 @@ impl<'a> UnfocusedPlanner<'a> {
         } else if !self.uncompared.is_empty() {
             self.pick_uncompared_seed(false, rng)
         } else {
-            pick_highest_revisit_priority(&self.compared, &self.req.scores, self.history, rng)
+            pick_highest_revisit_priority(
+                &self.compared,
+                &self.req.scores,
+                self.history,
+                self.familiarity,
+                rng,
+            )
         };
 
         self.fill_bootstrap_opponents(seed_id, rng)
@@ -1613,25 +1914,45 @@ impl<'a> UnfocusedPlanner<'a> {
             if seed_is_compared && conf < self.min_conf {
                 continue;
             }
-            insert_top_k_desc(&mut comp_cands, comp_limit, (conf, rng.next_f64(), id));
+            let score = conf * self.familiarity.opponent_multiplier(id);
+            insert_top_k_desc(&mut comp_cands, comp_limit, (score, rng.next_f64(), id));
         }
         opponents.extend(comp_cands.into_iter().map(|(_, _, id)| id));
 
         let remaining = self.n_need.saturating_sub(opponents.len());
         let uncomp_limit = remaining.min(self.uncompared.len());
         if uncomp_limit > 0 {
-            let mut uncomp_cands: Vec<(f64, f64, &'a str)> = Vec::with_capacity(uncomp_limit);
-            for &id in &self.uncompared {
-                if id == seed_id {
-                    continue;
+            if self.familiarity.is_active() && !self.req.force_random_seed {
+                let eligible_uncomp: Vec<&'a str> = self
+                    .uncompared
+                    .iter()
+                    .copied()
+                    .filter(|&id| {
+                        id != seed_id
+                            && confusability(seed_score, score_of(&self.req.scores, id))
+                                >= self.min_conf
+                    })
+                    .collect();
+                opponents.extend(sample_familiar_uncompared_without_replacement(
+                    &eligible_uncomp,
+                    uncomp_limit,
+                    self.familiarity,
+                    rng,
+                ));
+            } else {
+                let mut uncomp_cands: Vec<(f64, f64, &'a str)> = Vec::with_capacity(uncomp_limit);
+                for &id in &self.uncompared {
+                    if id == seed_id {
+                        continue;
+                    }
+                    let conf = confusability(seed_score, score_of(&self.req.scores, id));
+                    if conf < self.min_conf {
+                        continue;
+                    }
+                    insert_top_k_desc(&mut uncomp_cands, uncomp_limit, (conf, rng.next_f64(), id));
                 }
-                let conf = confusability(seed_score, score_of(&self.req.scores, id));
-                if conf < self.min_conf {
-                    continue;
-                }
-                insert_top_k_desc(&mut uncomp_cands, uncomp_limit, (conf, rng.next_f64(), id));
+                opponents.extend(uncomp_cands.into_iter().map(|(_, _, id)| id));
             }
-            opponents.extend(uncomp_cands.into_iter().map(|(_, _, id)| id));
         }
 
         if opponents.is_empty() && self.min_conf > 0.0 {
@@ -1649,9 +1970,10 @@ fn select_unfocused_cluster(
     req: &RankClusterRequest,
     min_conf: f64,
     history: &RankingHistory<'_>,
+    familiarity: &FamiliarityModel<'_>,
     rng: &mut ClusterRng,
 ) -> SelectedCluster {
-    let Some(planner) = UnfocusedPlanner::build(req, min_conf, history) else {
+    let Some(planner) = UnfocusedPlanner::build(req, min_conf, history, familiarity) else {
         return SelectedCluster::empty(None);
     };
     planner.select(rng)
@@ -3106,16 +3428,28 @@ mod tests {
         let ids_owned: Vec<String> = (0..10).map(|i| format!("q{i}")).collect();
         let ids: Vec<&str> = ids_owned.iter().map(String::as_str).collect();
         let empty_scores = HashMap::new();
+        let empty_signals = HashMap::new();
         let history = RankingHistory::analyze(&ids_owned, &empty_scores, &[], None);
-        assert_eq!(pick_spread_quantile_bands(&[], 4, &empty_scores, &history, &mut rng), vec![]);
+        let inactive_fam = FamiliarityModel::build(&ids_owned, &empty_signals, 0, false);
         assert_eq!(
-            pick_spread_quantile_bands(&ids[..1], 4, &empty_scores, &history, &mut rng),
+            pick_spread_quantile_bands(&[], 4, &empty_scores, &history, &inactive_fam, &mut rng),
+            vec![]
+        );
+        assert_eq!(
+            pick_spread_quantile_bands(
+                &ids[..1],
+                4,
+                &empty_scores,
+                &history,
+                &inactive_fam,
+                &mut rng
+            ),
             vec![(0, "q0")]
         );
         // With n=10, radius = 10/20 = 0, so picked indices are exact rounded quantile targets:
         // round(0.2*9)=2, round(0.4*9)=4, round(0.6*9)=5, round(0.8*9)=7.
         let picked_indices: Vec<usize> =
-            pick_spread_quantile_bands(&ids, 4, &empty_scores, &history, &mut rng)
+            pick_spread_quantile_bands(&ids, 4, &empty_scores, &history, &inactive_fam, &mut rng)
                 .into_iter()
                 .map(|(idx, _)| idx)
                 .collect();
@@ -3436,6 +3770,668 @@ mod tests {
         assert!(
             final_rank <= 10,
             "heavy misplaced item failed to climb into top third: final_rank={final_rank} (rounds={rounds}, reason={reason:?})"
+        );
+    }
+
+    #[test]
+    fn familiarity_backlog_selects_high_play_classics_and_recent_listens_with_exploration_floor() {
+        const DAY_MS: i64 = 86_400_000;
+        const NOW_MS: i64 = 1_800_000_000_000;
+
+        let (ranked, orderings) = build_calibrated_ladder(20);
+        let mut items = ranked;
+        let mut signals: HashMap<String, EntryFamiliarity> = HashMap::new();
+
+        // 4 heavily played classics from 2 years ago, 4 recent 1-play listens from this week,
+        // and 500 forgotten 1-play items from 3 years ago.
+        let mut classics = HashSet::new();
+        let mut recents = HashSet::new();
+        let mut forgotten = HashSet::new();
+        for i in 0..4usize {
+            let id = format!("u_classic_{i}");
+            items.push(id.clone());
+            classics.insert(id.clone());
+            signals.insert(
+                id,
+                EntryFamiliarity { play_count: 30, last_consumed_ms: Some(NOW_MS - 730 * DAY_MS) },
+            );
+        }
+        for i in 0..4usize {
+            let id = format!("u_recent_{i}");
+            items.push(id.clone());
+            recents.insert(id.clone());
+            signals.insert(
+                id,
+                EntryFamiliarity {
+                    play_count: 1,
+                    last_consumed_ms: Some(NOW_MS - i64::try_from(i + 1).unwrap() * DAY_MS),
+                },
+            );
+        }
+        for i in 0..500usize {
+            let id = format!("u_old_{i:03}");
+            items.push(id.clone());
+            forgotten.insert(id.clone());
+            signals.insert(
+                id,
+                EntryFamiliarity { play_count: 1, last_consumed_ms: Some(NOW_MS - 1_100 * DAY_MS) },
+            );
+        }
+
+        let scores = infer_scores(&items, &orderings);
+        let mut rng = ClusterRng::from_seed(2027);
+        let mut classic_hits = 0usize;
+        let mut recent_hits = 0usize;
+        let mut forgotten_hits = 0usize;
+
+        for trial in 0..300usize {
+            // `round_index = 2 + 3 * trial` hits backlog rounds every time.
+            let req = RankClusterRequest {
+                item_ids: items.clone(),
+                scores: scores.clone(),
+                orderings: orderings.clone(),
+                max_k: 5,
+                round_index: 2 + 3 * trial,
+                is_priority_scope: false,
+                familiarity_signals: signals.clone(),
+                now_ms: Some(NOW_MS),
+                ..Default::default()
+            };
+            let sel = select_rank_cluster(&req, &mut rng);
+            let seed = &sel.priority_ids[0];
+            if classics.contains(seed) {
+                classic_hits += 1;
+            } else if recents.contains(seed) {
+                recent_hits += 1;
+            } else if forgotten.contains(seed) {
+                forgotten_hits += 1;
+            }
+        }
+
+        // Despite 500 forgotten items outnumbering the 8 familiar items 62:1, ~85% of backlog
+        // rounds should pick classics or recents, BOTH classics and recents should be well
+        // represented, and the ~15% exploration floor should still surface some forgotten items.
+        assert!(
+            classic_hits + recent_hits >= 220,
+            "expected familiar seeds to dominate backlog (>=220/300), got classic={classic_hits} recent={recent_hits} forgotten={forgotten_hits}"
+        );
+        assert!(classic_hits >= 60, "expected classics to be sampled heavily, got {classic_hits}");
+        assert!(
+            recent_hits >= 60,
+            "expected recent listens to be sampled heavily, got {recent_hits}"
+        );
+        assert!(
+            forgotten_hits >= 15,
+            "expected 15% exploration floor to sample forgotten items, got {forgotten_hits}"
+        );
+    }
+
+    #[test]
+    fn familiarity_favors_iconic_landmarks_as_focused_cold_start_anchors() {
+        const DAY_MS: i64 = 86_400_000;
+        const NOW_MS: i64 = 1_800_000_000_000;
+
+        let (ranked, orderings) = build_calibrated_ladder(40);
+        let mut items = ranked.clone();
+        items.push(s("new_album"));
+        let scores = infer_scores(&items, &orderings);
+
+        let mut sorted_cal = ranked;
+        sorted_cal.sort_by(|a, b| scores[a].mean.total_cmp(&scores[b].mean).then_with(|| a.cmp(b)));
+        let landmark_indices = [8usize, 16, 24, 32];
+        let landmarks: HashSet<String> =
+            landmark_indices.iter().map(|&idx| sorted_cal[idx].clone()).collect();
+        let mut signals: HashMap<String, EntryFamiliarity> = HashMap::new();
+        for id in &sorted_cal {
+            let sig = if landmarks.contains(id) {
+                EntryFamiliarity { play_count: 40, last_consumed_ms: Some(NOW_MS - 5 * DAY_MS) }
+            } else {
+                EntryFamiliarity { play_count: 1, last_consumed_ms: Some(NOW_MS - 1_000 * DAY_MS) }
+            };
+            signals.insert(id.clone(), sig);
+        }
+
+        let focused_sel = select_rank_cluster_with_seed(
+            &RankClusterRequest {
+                item_ids: items,
+                scores,
+                orderings,
+                max_k: 5,
+                familiarity_signals: signals,
+                now_ms: Some(NOW_MS),
+                focused: Some(FocusedSessionContext {
+                    focus_id: s("new_album"),
+                    session_round: 0,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            Some(99),
+        );
+        let landmark_hits =
+            focused_sel.priority_ids[1..].iter().filter(|id| landmarks.contains(*id)).count();
+        assert!(
+            landmark_hits >= 3,
+            "expected familiar landmarks as focused cold-start anchors, got {:?} (landmarks={landmarks:?})",
+            &focused_sel.priority_ids[1..]
+        );
+    }
+
+    #[test]
+    fn familiarity_boosts_refinement_seeds_on_global_scope_and_is_ignored_on_priority_scope() {
+        const DAY_MS: i64 = 86_400_000;
+        const NOW_MS: i64 = 1_800_000_000_000;
+
+        let pair_items = vec![s("fam"), s("obscure"), s("peer")];
+        let pair_orderings =
+            vec![vec![vec![s("fam")], vec![s("peer")]], vec![vec![s("obscure")], vec![s("peer")]]];
+        let pair_scores = HashMap::from([
+            (s("fam"), Score { mean: 0.2, variance: 0.8 }),
+            (s("obscure"), Score { mean: 0.2, variance: 0.8 }),
+            (s("peer"), Score { mean: 0.1, variance: 0.5 }),
+        ]);
+        let pair_signals = HashMap::from([
+            (
+                s("fam"),
+                EntryFamiliarity { play_count: 50, last_consumed_ms: Some(NOW_MS - DAY_MS) },
+            ),
+            (
+                s("obscure"),
+                EntryFamiliarity { play_count: 1, last_consumed_ms: Some(NOW_MS - 900 * DAY_MS) },
+            ),
+        ]);
+        let mut fam_wins = 0usize;
+        let mut rng = ClusterRng::from_seed(77);
+        for _ in 0..40 {
+            let sel = select_rank_cluster(
+                &RankClusterRequest {
+                    item_ids: pair_items.clone(),
+                    scores: pair_scores.clone(),
+                    orderings: pair_orderings.clone(),
+                    max_k: 2,
+                    round_index: 0,
+                    is_priority_scope: false,
+                    familiarity_signals: pair_signals.clone(),
+                    now_ms: Some(NOW_MS),
+                    ..Default::default()
+                },
+                &mut rng,
+            );
+            if sel.priority_ids.first().map(String::as_str) == Some("fam") {
+                fam_wins += 1;
+            }
+        }
+        assert_eq!(
+            fam_wins, 40,
+            "familiar uncertain item should dominate calibrated refinement seed"
+        );
+
+        let with_sig = select_rank_cluster_with_seed(
+            &RankClusterRequest {
+                item_ids: pair_items.clone(),
+                scores: pair_scores.clone(),
+                orderings: pair_orderings.clone(),
+                max_k: 2,
+                round_index: 0,
+                is_priority_scope: true,
+                familiarity_signals: pair_signals,
+                now_ms: Some(NOW_MS),
+                ..Default::default()
+            },
+            Some(555),
+        );
+        let without_sig = select_rank_cluster_with_seed(
+            &RankClusterRequest {
+                item_ids: pair_items,
+                scores: pair_scores,
+                orderings: pair_orderings,
+                max_k: 2,
+                round_index: 0,
+                is_priority_scope: true,
+                ..Default::default()
+            },
+            Some(555),
+        );
+        assert_eq!(with_sig, without_sig);
+    }
+
+    #[test]
+    fn bootstrap_cluster_prefers_familiar_uncompared_items_on_cold_list() {
+        const DAY_MS: i64 = 86_400_000;
+        const NOW_MS: i64 = 1_800_000_000_000;
+
+        let mut items = Vec::new();
+        let mut signals = HashMap::new();
+        let mut familiar = HashSet::new();
+        for i in 0..8usize {
+            let id = format!("fav_{i}");
+            items.push(id.clone());
+            familiar.insert(id.clone());
+            signals.insert(
+                id,
+                EntryFamiliarity { play_count: 25, last_consumed_ms: Some(NOW_MS - 3 * DAY_MS) },
+            );
+        }
+        for i in 0..200usize {
+            items.push(format!("obscure_{i:03}"));
+        }
+
+        let sel = select_rank_cluster_with_seed(
+            &RankClusterRequest {
+                item_ids: items,
+                max_k: 5,
+                familiarity_signals: signals,
+                now_ms: Some(NOW_MS),
+                ..Default::default()
+            },
+            Some(1234),
+        );
+        assert_eq!(sel.ordered_ids.len(), 5);
+        let fam_count = sel.ordered_ids.iter().filter(|id| familiar.contains(*id)).count();
+        assert_eq!(
+            fam_count, 5,
+            "cold bootstrap cluster should pick 5 familiar items out of 208, got {:?}",
+            sel.ordered_ids
+        );
+    }
+
+    #[test]
+    fn small_list_preserves_exploration_floor_and_recent_pool_share() {
+        const DAY_MS: i64 = 86_400_000;
+        const NOW_MS: i64 = 1_800_000_000_000;
+
+        // 20 uncompared items (<= 24 window): 1 fresh + 19 old 1-plays -> old items must still
+        // receive the ~15% uniform exploration floor.
+        let mut items = vec![s("cal0"), s("cal1"), s("cal2"), s("cal3"), s("cal4"), s("fresh")];
+        let mut signals = HashMap::from([(
+            s("fresh"),
+            EntryFamiliarity { play_count: 1, last_consumed_ms: Some(NOW_MS - DAY_MS) },
+        )]);
+        let mut old_ids = HashSet::new();
+        for i in 0..19usize {
+            let id = format!("old_{i:02}");
+            items.push(id.clone());
+            old_ids.insert(id.clone());
+            signals.insert(
+                id,
+                EntryFamiliarity { play_count: 1, last_consumed_ms: Some(NOW_MS - 730 * DAY_MS) },
+            );
+        }
+        let orderings = vec![vec![
+            vec![s("cal0")],
+            vec![s("cal1")],
+            vec![s("cal2")],
+            vec![s("cal3")],
+            vec![s("cal4")],
+        ]];
+        let scores = infer_scores(&items, &orderings);
+        let mut old_hits = 0usize;
+        let mut rng = ClusterRng::from_seed(31415);
+        for round in 0..300usize {
+            let sel = select_rank_cluster(
+                &RankClusterRequest {
+                    item_ids: items.clone(),
+                    scores: scores.clone(),
+                    orderings: orderings.clone(),
+                    max_k: 5,
+                    round_index: 2 + round * 3,
+                    familiarity_signals: signals.clone(),
+                    now_ms: Some(NOW_MS),
+                    ..Default::default()
+                },
+                &mut rng,
+            );
+            if sel.priority_ids.first().is_some_and(|id| old_ids.contains(id)) {
+                old_hits += 1;
+            }
+        }
+        assert!(
+            old_hits >= 25,
+            "small list (<=24) must still explore old items via 15% floor, got {old_hits}/300"
+        );
+
+        // 20 high-play classics vs 4 modestly recent 1-play items (45 days old): explicit 25%
+        // recent-pool share keeps recent items well-sampled instead of crushed by raw^4.
+        let mut mix_items = vec![s("cal0"), s("cal1"), s("cal2"), s("cal3"), s("cal4")];
+        let mut mix_signals = HashMap::new();
+        let mut recent_set = HashSet::new();
+        for i in 0..20usize {
+            let id = format!("cls_{i:02}");
+            mix_items.push(id.clone());
+            mix_signals.insert(
+                id,
+                EntryFamiliarity { play_count: 100, last_consumed_ms: Some(NOW_MS - 500 * DAY_MS) },
+            );
+        }
+        for i in 0..4usize {
+            let id = format!("rec_{i}");
+            mix_items.push(id.clone());
+            recent_set.insert(id.clone());
+            mix_signals.insert(
+                id,
+                EntryFamiliarity { play_count: 1, last_consumed_ms: Some(NOW_MS - 45 * DAY_MS) },
+            );
+        }
+        let mix_scores = infer_scores(&mix_items, &orderings);
+        let mut rec_hits = 0usize;
+        for round in 0..300usize {
+            let sel = select_rank_cluster(
+                &RankClusterRequest {
+                    item_ids: mix_items.clone(),
+                    scores: mix_scores.clone(),
+                    orderings: orderings.clone(),
+                    max_k: 5,
+                    round_index: 2 + round * 3,
+                    familiarity_signals: mix_signals.clone(),
+                    now_ms: Some(NOW_MS),
+                    ..Default::default()
+                },
+                &mut rng,
+            );
+            if sel.priority_ids.first().is_some_and(|id| recent_set.contains(id)) {
+                rec_hits += 1;
+            }
+        }
+        assert!(
+            rec_hits >= 40,
+            "recent 1-play items should keep a meaningful share against 100-play classics, got {rec_hits}/300"
+        );
+    }
+
+    #[test]
+    fn recent_pool_avoids_ancient_filler_dilution_and_tapers_on_all_ancient_pools() {
+        const DAY_MS: i64 = 86_400_000;
+        const NOW_MS: i64 = 1_800_000_000_000;
+
+        let orderings = vec![vec![
+            vec![s("cal0")],
+            vec![s("cal1")],
+            vec![s("cal2")],
+            vec![s("cal3")],
+            vec![s("cal4")],
+        ]];
+        let mut rng = ClusterRng::from_seed(31415);
+
+        // 1 fresh listen (1d) + 20 classics (3y, 30 plays) + 200 forgotten 1-plays (2y):
+        // linear recency weighting prevents the 7 ancient filler slots in `top_recent` from
+        // diluting the single fresh listen or inflating forgotten draws.
+        let mut dilute_items =
+            vec![s("cal0"), s("cal1"), s("cal2"), s("cal3"), s("cal4"), s("fresh_1d")];
+        let mut dilute_signals = HashMap::from([(
+            s("fresh_1d"),
+            EntryFamiliarity { play_count: 1, last_consumed_ms: Some(NOW_MS - DAY_MS) },
+        )]);
+        let mut classics_3y = HashSet::new();
+        let mut forgotten_2y = HashSet::new();
+        for i in 0..20usize {
+            let id = format!("cls3y_{i:02}");
+            dilute_items.push(id.clone());
+            classics_3y.insert(id.clone());
+            dilute_signals.insert(
+                id,
+                EntryFamiliarity {
+                    play_count: 30,
+                    last_consumed_ms: Some(NOW_MS - 1_095 * DAY_MS),
+                },
+            );
+        }
+        for i in 0..200usize {
+            let id = format!("fg2y_{i:03}");
+            dilute_items.push(id.clone());
+            forgotten_2y.insert(id.clone());
+            dilute_signals.insert(
+                id,
+                EntryFamiliarity { play_count: 1, last_consumed_ms: Some(NOW_MS - 730 * DAY_MS) },
+            );
+        }
+        let dilute_scores = infer_scores(&dilute_items, &orderings);
+        let (mut fresh_hits, mut fg_hits) = (0usize, 0usize);
+        for round in 0..300usize {
+            let sel = select_rank_cluster(
+                &RankClusterRequest {
+                    item_ids: dilute_items.clone(),
+                    scores: dilute_scores.clone(),
+                    orderings: orderings.clone(),
+                    max_k: 5,
+                    round_index: 2 + round * 3,
+                    familiarity_signals: dilute_signals.clone(),
+                    now_ms: Some(NOW_MS),
+                    ..Default::default()
+                },
+                &mut rng,
+            );
+            let seed = sel.priority_ids[0].as_str();
+            if seed == "fresh_1d" {
+                fresh_hits += 1;
+            } else if forgotten_2y.contains(seed) {
+                fg_hits += 1;
+            }
+        }
+        assert!(
+            fresh_hits >= 45,
+            "single fresh item should not be diluted by 7 ancient filler slots, got {fresh_hits}/300"
+        );
+        assert!(
+            fg_hits <= 90,
+            "ancient 2y filler should stay near the ~15% exploration rate, got {fg_hits}/300"
+        );
+
+        // All-ancient uncompared pool (20 classics from 3y ago + 200 forgotten 1-plays from 2y ago):
+        // tapering recent-pool probability ensures 3y classics dominate (~75%+) instead of losing
+        // 25% to 2y forgotten 1-plays.
+        let ancient_items: Vec<String> =
+            dilute_items.into_iter().filter(|id| id != "fresh_1d").collect();
+        dilute_signals.remove("fresh_1d");
+        let ancient_scores = infer_scores(&ancient_items, &orderings);
+        let mut classic_ancient_hits = 0usize;
+        for round in 0..300usize {
+            let sel = select_rank_cluster(
+                &RankClusterRequest {
+                    item_ids: ancient_items.clone(),
+                    scores: ancient_scores.clone(),
+                    orderings: orderings.clone(),
+                    max_k: 5,
+                    round_index: 2 + round * 3,
+                    familiarity_signals: dilute_signals.clone(),
+                    now_ms: Some(NOW_MS),
+                    ..Default::default()
+                },
+                &mut rng,
+            );
+            if classics_3y.contains(&sel.priority_ids[0]) {
+                classic_ancient_hits += 1;
+            }
+        }
+        assert!(
+            classic_ancient_hits >= 200,
+            "all-ancient pool should taper recent share so 3y classics dominate (>=200/300), got {classic_ancient_hits}/300"
+        );
+    }
+
+    #[test]
+    fn anchors_rotate_across_rounds_and_cold_skip_varies_opponents() {
+        const DAY_MS: i64 = 86_400_000;
+        const NOW_MS: i64 = 1_800_000_000_000;
+
+        // 1. Anchor rotation: two equally familiar landmarks in each band must rotate once one is
+        //    used in the latest comparison instead of locking onto the exact same 4 items forever.
+        let (ranked, mut orderings) = build_calibrated_ladder(40);
+        let mut items = ranked.clone();
+        items.push(s("new_1"));
+        items.push(s("new_2"));
+        let mut signals = HashMap::new();
+        for id in &ranked {
+            signals.insert(
+                id.clone(),
+                EntryFamiliarity { play_count: 25, last_consumed_ms: Some(NOW_MS - 10 * DAY_MS) },
+            );
+        }
+        let scores1 = infer_scores(&items, &orderings);
+        let first = select_rank_cluster_with_seed(
+            &RankClusterRequest {
+                item_ids: items.clone(),
+                scores: scores1,
+                orderings: orderings.clone(),
+                max_k: 5,
+                familiarity_signals: signals.clone(),
+                now_ms: Some(NOW_MS),
+                focused: Some(FocusedSessionContext {
+                    focus_id: s("new_1"),
+                    session_round: 0,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            Some(42),
+        );
+        // Record that round so the chosen anchors become fresh (staleness = 0).
+        orderings.push(first.ordered_ids.iter().map(|id| vec![id.clone()]).collect());
+        let scores2 = infer_scores(&items, &orderings);
+        let second = select_rank_cluster_with_seed(
+            &RankClusterRequest {
+                item_ids: items,
+                scores: scores2,
+                orderings,
+                max_k: 5,
+                familiarity_signals: signals,
+                now_ms: Some(NOW_MS),
+                focused: Some(FocusedSessionContext {
+                    focus_id: s("new_2"),
+                    session_round: 0,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            Some(42),
+        );
+        let first_anchors: HashSet<&String> = first.priority_ids[1..].iter().collect();
+        let second_anchors: HashSet<&String> = second.priority_ids[1..].iter().collect();
+        assert_ne!(
+            first_anchors, second_anchors,
+            "anchors should rotate after being used in the prior round"
+        );
+
+        // 2. Cold-list Skip (`force_random_seed = true`) must not freeze the top 4 familiar items.
+        let mut cold_items = Vec::new();
+        let mut cold_signals = HashMap::new();
+        for i in 0..80usize {
+            let id = format!("cold_{i:02}");
+            cold_items.push(id.clone());
+            cold_signals.insert(
+                id,
+                EntryFamiliarity {
+                    play_count: u32::try_from(100 - i).unwrap_or(1),
+                    last_consumed_ms: Some(NOW_MS - i64::try_from(i).unwrap_or(0) * DAY_MS),
+                },
+            );
+        }
+        let mut skip_opponents: HashSet<String> = HashSet::new();
+        for seed in 1..=10u64 {
+            let sel = select_rank_cluster_with_seed(
+                &RankClusterRequest {
+                    item_ids: cold_items.clone(),
+                    max_k: 5,
+                    force_random_seed: true,
+                    familiarity_signals: cold_signals.clone(),
+                    now_ms: Some(NOW_MS),
+                    ..Default::default()
+                },
+                Some(seed),
+            );
+            for opp in &sel.priority_ids[1..] {
+                skip_opponents.insert(opp.clone());
+            }
+        }
+        assert!(
+            skip_opponents.len() >= 15,
+            "cold-list Skip should vary opponents broadly, got only {} distinct opponents",
+            skip_opponents.len()
+        );
+    }
+
+    #[test]
+    fn familiarity_falls_back_to_recent_uncompared_ids_and_guides_focused_cold_list() {
+        const DAY_MS: i64 = 86_400_000;
+        const NOW_MS: i64 = 1_800_000_000_000;
+
+        // Compared items have signals (activating FamiliarityModel), while uncompared items have
+        // no familiarity signals yet but DO appear in `recent_uncompared_ids`.
+        let mut items = vec![s("c0"), s("c1"), s("c2"), s("c3"), s("c4"), s("recent_uncomp")];
+        for i in 0..100usize {
+            items.push(format!("other_{i:03}"));
+        }
+        let orderings =
+            vec![vec![vec![s("c0")], vec![s("c1")], vec![s("c2")], vec![s("c3")], vec![s("c4")]]];
+        let scores = infer_scores(&items, &orderings);
+        let signals = HashMap::from([(
+            s("c0"),
+            EntryFamiliarity { play_count: 10, last_consumed_ms: Some(NOW_MS - DAY_MS) },
+        )]);
+
+        let mut recent_hits = 0usize;
+        let mut rng = ClusterRng::from_seed(9001);
+        for r in 0..100usize {
+            let sel = select_rank_cluster(
+                &RankClusterRequest {
+                    item_ids: items.clone(),
+                    scores: scores.clone(),
+                    orderings: orderings.clone(),
+                    max_k: 5,
+                    round_index: 2 + r * 3,
+                    recent_uncompared_ids: vec![s("recent_uncomp")],
+                    familiarity_signals: signals.clone(),
+                    now_ms: Some(NOW_MS),
+                    ..Default::default()
+                },
+                &mut rng,
+            );
+            if sel.priority_ids.first().map(String::as_str) == Some("recent_uncomp") {
+                recent_hits += 1;
+            }
+        }
+        assert!(
+            recent_hits >= 60,
+            "when no uncompared items have familiarity signals, must fall back to recent_uncompared_ids, got {recent_hits}/100"
+        );
+
+        // Focused cold-list fallback prefers familiar uncompared opponents over obscure ones.
+        let mut cold_items = vec![s("focus")];
+        let mut cold_signals = HashMap::new();
+        let mut fam_set = HashSet::new();
+        for i in 0..8usize {
+            let id = format!("fam_{i}");
+            cold_items.push(id.clone());
+            fam_set.insert(id.clone());
+            cold_signals.insert(
+                id,
+                EntryFamiliarity { play_count: 20, last_consumed_ms: Some(NOW_MS - 2 * DAY_MS) },
+            );
+        }
+        for i in 0..150usize {
+            cold_items.push(format!("obs_{i:03}"));
+        }
+        let focused_cold = select_rank_cluster_with_seed(
+            &RankClusterRequest {
+                item_ids: cold_items,
+                max_k: 5,
+                familiarity_signals: cold_signals,
+                now_ms: Some(NOW_MS),
+                focused: Some(FocusedSessionContext {
+                    focus_id: s("focus"),
+                    session_round: 0,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            Some(77),
+        );
+        let fam_opps =
+            focused_cold.priority_ids[1..].iter().filter(|id| fam_set.contains(*id)).count();
+        assert_eq!(
+            fam_opps,
+            4,
+            "focused cold-list fallback should fill with familiar opponents, got {:?}",
+            &focused_cold.priority_ids[1..]
         );
     }
 }
