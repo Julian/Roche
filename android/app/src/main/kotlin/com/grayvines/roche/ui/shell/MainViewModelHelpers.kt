@@ -127,19 +127,6 @@ internal fun applyFeedLinksFeedbackToTransientState(
     }
 }
 
-internal fun MainViewModel.showFeedLinksFeedback(
-    message: String,
-    isError: Boolean = false,
-) {
-    updateTransient { current ->
-        applyFeedLinksFeedbackToTransientState(
-            current = current,
-            message = message,
-            isError = isError,
-        )
-    }
-}
-
 internal fun MainViewModel.showStatusMessageReturningSeq(message: String): Long {
     var seq = 0L
     updateTransient { current ->

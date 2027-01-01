@@ -29,17 +29,66 @@ internal suspend fun executeSimulcastFeedAction(
     }
 }
 
+private data class FeedLinksOutcomeFeedback(
+    val message: String,
+    val isError: Boolean = false,
+)
+
+private fun tryAcquireFeedLinksBusy(
+    host: MainViewModel,
+    setBusy: (TransientUiState) -> TransientUiState,
+): Boolean {
+    var acquired = false
+    host.updateTransient { current ->
+        if (current.isFeedLinksBusy) {
+            acquired = false
+            current
+        } else {
+            acquired = true
+            setBusy(current)
+        }
+    }
+    return acquired
+}
+
+private suspend fun runExclusiveFeedLinksOp(
+    host: MainViewModel,
+    setBusy: (TransientUiState) -> TransientUiState,
+    clearBusy: (TransientUiState) -> TransientUiState,
+    block: suspend () -> FeedLinksOutcomeFeedback,
+) {
+    if (!tryAcquireFeedLinksBusy(host, setBusy)) return
+    var completed = false
+    try {
+        val feedback = block()
+        // Clear the busy flag and emit completion feedback in a single atomic state transition so
+        // observers (UI and tests) never see completion feedback while `isFeedLinksBusy` is still
+        // true and immediately-dispatched follow-up actions are never dropped.
+        host.updateTransient { current ->
+            applyFeedLinksFeedbackToTransientState(
+                current = clearBusy(current),
+                message = feedback.message,
+                isError = feedback.isError,
+            )
+        }
+        completed = true
+    } finally {
+        if (!completed) {
+            host.updateTransient(clearBusy)
+        }
+    }
+}
+
 private suspend fun runExclusiveFeedLinkMutation(
     host: MainViewModel,
-    block: suspend () -> Unit,
+    block: suspend () -> FeedLinksOutcomeFeedback,
 ) {
-    if (host.currentTransientState().isFeedLinksBusy) return
-    host.updateTransient { it.copy(isMutatingFeedLinks = true) }
-    try {
-        block()
-    } finally {
-        host.updateTransient { it.copy(isMutatingFeedLinks = false) }
-    }
+    runExclusiveFeedLinksOp(
+        host = host,
+        setBusy = { it.copy(isMutatingFeedLinks = true) },
+        clearBusy = { it.copy(isMutatingFeedLinks = false) },
+        block = block,
+    )
 }
 
 internal suspend fun performLinkFeeds(
@@ -50,24 +99,28 @@ internal suspend fun performLinkFeeds(
 ) {
     runExclusiveFeedLinkMutation(host) {
         runSuspendCatching {
-            host.repository.simulcast.linkFeeds(
-                feedAId = feedAId,
-                feedBId = feedBId,
-                origin = FeedLinkOrigin.MANUAL,
-                staticVideoFeedId = staticVideoFeedId,
-            )
-        }
-            .onSuccess { view ->
-                val titleA = stripInlineMathDelimiters(view.feedATitle).take(FEED_LINK_TITLE_LIMIT)
-                val titleB = stripInlineMathDelimiters(view.feedBTitle).take(FEED_LINK_TITLE_LIMIT)
-                host.showFeedLinksFeedback("""Linked "$titleA" and "$titleB"""")
-            }
-            .onFailure { error ->
-                host.showFeedLinksFeedback(
-                    "Could not link feeds (${formatSimulcastError(error)})",
-                    isError = true,
+                host.repository.simulcast.linkFeeds(
+                    feedAId = feedAId,
+                    feedBId = feedBId,
+                    origin = FeedLinkOrigin.MANUAL,
+                    staticVideoFeedId = staticVideoFeedId,
                 )
             }
+            .fold(
+                onSuccess = { view ->
+                    val titleA =
+                        stripInlineMathDelimiters(view.feedATitle).take(FEED_LINK_TITLE_LIMIT)
+                    val titleB =
+                        stripInlineMathDelimiters(view.feedBTitle).take(FEED_LINK_TITLE_LIMIT)
+                    FeedLinksOutcomeFeedback("""Linked "$titleA" and "$titleB"""")
+                },
+                onFailure = { error ->
+                    FeedLinksOutcomeFeedback(
+                        message = "Could not link feeds (${formatSimulcastError(error)})",
+                        isError = true,
+                    )
+                },
+            )
     }
 }
 
@@ -79,27 +132,29 @@ internal suspend fun performUpdateFeedLinkStaticVideo(
 ) {
     runExclusiveFeedLinkMutation(host) {
         runSuspendCatching {
-            host.repository.simulcast.updateFeedLink(
-                feedAId = feedAId,
-                feedBId = feedBId,
-                staticVideoFeedId = staticVideoFeedId,
-            )
-        }
-            .onSuccess { view ->
-                val msg =
-                    if (view.staticVideoFeedId != null) {
-                        "Marked video feed as static image"
-                    } else {
-                        "Restored full video preview"
-                    }
-                host.showFeedLinksFeedback(msg)
-            }
-            .onFailure { error ->
-                host.showFeedLinksFeedback(
-                    "Could not update feed link (${formatSimulcastError(error)})",
-                    isError = true,
+                host.repository.simulcast.updateFeedLink(
+                    feedAId = feedAId,
+                    feedBId = feedBId,
+                    staticVideoFeedId = staticVideoFeedId,
                 )
             }
+            .fold(
+                onSuccess = { view ->
+                    val msg =
+                        if (view.staticVideoFeedId != null) {
+                            "Marked video feed as static image"
+                        } else {
+                            "Restored full video preview"
+                        }
+                    FeedLinksOutcomeFeedback(msg)
+                },
+                onFailure = { error ->
+                    FeedLinksOutcomeFeedback(
+                        message = "Could not update feed link (${formatSimulcastError(error)})",
+                        isError = true,
+                    )
+                },
+            )
     }
 }
 
@@ -111,62 +166,68 @@ internal suspend fun performUnlinkFeeds(
 ) {
     runExclusiveFeedLinkMutation(host) {
         runSuspendCatching { host.repository.simulcast.unlinkFeeds(feedAId, feedBId) }
-            .onSuccess {
-                val msg =
-                    if (isDismissingSuggestion) {
-                        "Dismissed feed link suggestion"
-                    } else {
-                        "Unlinked feeds"
-                    }
-                host.showFeedLinksFeedback(msg)
-            }
-            .onFailure { error ->
-                host.showFeedLinksFeedback(
-                    "Could not update feed link (${formatSimulcastError(error)})",
-                    isError = true,
-                )
-            }
+            .fold(
+                onSuccess = {
+                    val msg =
+                        if (isDismissingSuggestion) {
+                            "Dismissed feed link suggestion"
+                        } else {
+                            "Unlinked feeds"
+                        }
+                    FeedLinksOutcomeFeedback(msg)
+                },
+                onFailure = { error ->
+                    FeedLinksOutcomeFeedback(
+                        message = "Could not update feed link (${formatSimulcastError(error)})",
+                        isError = true,
+                    )
+                },
+            )
     }
 }
 
 internal suspend fun performScanSimulcasts(host: MainViewModel) {
-    if (host.currentTransientState().isFeedLinksBusy) return
-    host.updateTransient { it.copy(isScanningSimulcasts = true) }
-    try {
+    runExclusiveFeedLinksOp(
+        host = host,
+        setBusy = { it.copy(isScanningSimulcasts = true) },
+        clearBusy = { it.copy(isScanningSimulcasts = false) },
+    ) {
         runSuspendCatching { host.repository.simulcast.scanSimulcasts() }
-            .onSuccess { outcome ->
-                host.showFeedLinksFeedback(formatSimulcastScanMessage(outcome))
-            }
-            .onFailure { error ->
-                host.showFeedLinksFeedback(
-                    "Simulcast scan failed (${formatSimulcastError(error)})",
-                    isError = true,
-                )
-            }
-    } finally {
-        host.updateTransient { it.copy(isScanningSimulcasts = false) }
+            .fold(
+                onSuccess = { outcome ->
+                    FeedLinksOutcomeFeedback(formatSimulcastScanMessage(outcome))
+                },
+                onFailure = { error ->
+                    FeedLinksOutcomeFeedback(
+                        message = "Simulcast scan failed (${formatSimulcastError(error)})",
+                        isError = true,
+                    )
+                },
+            )
     }
 }
 
 internal suspend fun performScanRebroadcasts(host: MainViewModel) {
-    if (host.currentTransientState().isFeedLinksBusy) return
-    host.updateTransient { it.copy(isScanningRebroadcasts = true) }
-    try {
+    runExclusiveFeedLinksOp(
+        host = host,
+        setBusy = { it.copy(isScanningRebroadcasts = true) },
+        clearBusy = { it.copy(isScanningRebroadcasts = false) },
+    ) {
         runSuspendCatching { host.repository.rebroadcast.scanRebroadcasts() }
-            .onSuccess { outcome ->
-                host.showFeedLinksFeedback(
-                    formatRebroadcastScanMessage(outcome),
-                    isError = !outcome.usedServer,
-                )
-            }
-            .onFailure { error ->
-                host.showFeedLinksFeedback(
-                    "Rebroadcast scan failed (${formatSimulcastError(error)})",
-                    isError = true,
-                )
-            }
-    } finally {
-        host.updateTransient { it.copy(isScanningRebroadcasts = false) }
+            .fold(
+                onSuccess = { outcome ->
+                    FeedLinksOutcomeFeedback(
+                        message = formatRebroadcastScanMessage(outcome),
+                        isError = !outcome.usedServer,
+                    )
+                },
+                onFailure = { error ->
+                    FeedLinksOutcomeFeedback(
+                        message = "Rebroadcast scan failed (${formatSimulcastError(error)})",
+                        isError = true,
+                    )
+                },
+            )
     }
 }
 

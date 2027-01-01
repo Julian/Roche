@@ -139,6 +139,7 @@ class FeedsModalFeedbackAndLifecycleTest {
                     ?.feedback
             assertNotNull(linkedFb)
             assertFalse(requireNotNull(linkedFb).isError)
+            assertFalse(vm.currentTransientState().isFeedLinksBusy)
             assertNull(vm.shellState.value.statusBanner)
 
             // 2. UpdateFeedLinkStaticVideo -> inline update feedback
@@ -160,6 +161,7 @@ class FeedsModalFeedbackAndLifecycleTest {
                     ?.feedback
             assertNotNull(staticFb)
             assertFalse(requireNotNull(staticFb).isError)
+            assertFalse(vm.currentTransientState().isFeedLinksBusy)
 
             // 3. UnlinkFeeds -> inline unlink feedback
             vm.dispatch(MainAction.UnlinkFeeds("feed-pod", "feed-yt"))
@@ -170,6 +172,7 @@ class FeedsModalFeedbackAndLifecycleTest {
                     .feedLinks
                     ?.feedback
             assertNotNull(unlinkedFb)
+            assertFalse(vm.currentTransientState().isFeedLinksBusy)
 
             // 4. ScanSimulcasts -> inline scan feedback
             vm.dispatch(MainAction.ScanSimulcasts)
@@ -183,6 +186,7 @@ class FeedsModalFeedbackAndLifecycleTest {
                     .feedLinks
                     ?.feedback
             assertNotNull(simulcastFb)
+            assertFalse(vm.currentTransientState().isFeedLinksBusy)
 
             // 5. ScanRebroadcasts (unpaired -> error tone inline)
             vm.dispatch(MainAction.ScanRebroadcasts)
@@ -193,6 +197,7 @@ class FeedsModalFeedbackAndLifecycleTest {
                     .feedLinks
                     ?.feedback
             assertNotNull(rebroadcastFb)
+            assertFalse(vm.currentTransientState().isFeedLinksBusy)
             assertNull(vm.shellState.value.statusBanner)
 
             // ClearFeedLinksFeedback dismisses banner cleanly
@@ -205,6 +210,7 @@ class FeedsModalFeedbackAndLifecycleTest {
             vm.dispatch(MainAction.LinkFeeds("feed-pod", "feed-yt", staticVideoFeedId = null))
             val banner = vm.shellState.first { it.statusBanner?.startsWith("Linked") == true }
             assertNotNull(banner.statusBanner)
+            assertFalse(vm.currentTransientState().isFeedLinksBusy)
 
             modalJob.cancel()
             shellJob.cancel()
