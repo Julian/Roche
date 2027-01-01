@@ -209,7 +209,7 @@
   }
 
   let sortedActiveFeeds = $derived.by(() =>
-    [...feeds]
+    feeds
       .filter((f) => f.is_active)
       .sort(
         (a, b) =>
@@ -219,7 +219,7 @@
   );
 
   let sortedTags = $derived(
-    [...tags].sort((a, b) => compareTitlesIgnoringArticles(a.name, b.name)),
+    tags.toSorted((a, b) => compareTitlesIgnoringArticles(a.name, b.name)),
   );
 
   let hasNarrowingFilters = $derived(Boolean(kindParam || tagParam || qParam));
@@ -471,6 +471,7 @@
             loadedFilterKey = '';
           }
           hasLoadedStreamOnce = true;
+          return undefined;
         },
       },
     );
@@ -814,14 +815,14 @@
       feedUrl: feed.url,
       includeShorts: Boolean(feed.include_shorts),
       onSuccess: async (response, addedToFeed) => {
-        if (addedToFeed <= 0) return;
+        if (addedToFeed <= 0) return undefined;
         if (streamFetch.destroyed) {
           const unreadDelta = computeBackfillUnreadDelta(feed, response.inserted);
           if (unreadDelta > 0) {
             refresh.adjustUnread(unreadDelta);
           }
           refresh.invalidateData();
-          return;
+          return undefined;
         }
         const viewingBackfilledStream =
           feedParam === feed.id &&
@@ -857,7 +858,7 @@
             loadHomeWidgets(),
             loadFeedsAndTags(),
           ]);
-          if (streamFetch.destroyed || currentFilterKey !== filterKeyAtStart) return;
+          if (streamFetch.destroyed || currentFilterKey !== filterKeyAtStart) return undefined;
           const visibleAdded = Math.max(0, visibleStreamItems.length - visibleBefore);
           if (options.silent && visibleAdded > 0 && !usedTailAppend) {
             announceBackfill(`Loaded ${visibleAdded} older video${visibleAdded === 1 ? '' : 's'}.`);
@@ -882,6 +883,7 @@
           }
           void loadFeedsAndTags();
         }
+        return undefined;
       },
     });
   }

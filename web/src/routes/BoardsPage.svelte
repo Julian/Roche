@@ -897,7 +897,7 @@
               id="mobile-board-select"
               value={effectiveBoardId ?? ''}
               onchange={(e) => {
-                const nextId = (e.currentTarget as HTMLSelectElement).value;
+                const nextId = e.currentTarget.value;
                 if (nextId) router.navigate(`/boards/${encodeURIComponent(nextId)}`);
               }}
             >

@@ -76,7 +76,7 @@ class RefreshStore {
     if (this.#baselineUnread === null) {
       this.#baselineUnread = baselineUnread ?? this.unreadCount;
     }
-    this.schedulePoll(1_200);
+    this.#schedulePoll(1_200);
   }
 
   async triggerRefreshAll(): Promise<void> {
@@ -84,7 +84,7 @@ class RefreshStore {
     try {
       await endpoints.refresh.all();
     } catch (err) {
-      this.stopPolling();
+      this.#stopPolling();
       toast.show(apiErrorMessage(err, 'Unable to start refresh.'), {
         isError: true,
       });
@@ -95,7 +95,7 @@ class RefreshStore {
     this.pendingReloadDelta = null;
   }
 
-  private stopPolling(): void {
+  #stopPolling(): void {
     this.#pollGen += 1;
     if (this.#timer !== null) {
       clearTimeout(this.#timer);
@@ -108,22 +108,22 @@ class RefreshStore {
   }
 
   reset(): void {
-    this.stopPolling();
+    this.#stopPolling();
     this.#unreadSyncGen += 1;
     this.unreadCount = 0;
     this.pendingReloadDelta = null;
   }
 
-  private schedulePoll(delayMs: number): void {
+  #schedulePoll(delayMs: number): void {
     if (this.#timer !== null) {
       clearTimeout(this.#timer);
     }
     this.#timer = setTimeout(() => {
-      void this.pollOnce();
+      void this.#pollOnce();
     }, delayMs);
   }
 
-  private async pollOnce(): Promise<void> {
+  async #pollOnce(): Promise<void> {
     this.#timer = null;
     const pollGen = this.#pollGen;
     const unreadGen = ++this.#unreadSyncGen;
@@ -138,13 +138,13 @@ class RefreshStore {
       this.activeCount = status.active_refresh_count;
       if (status.is_refreshing) {
         this.isRefreshing = true;
-        this.schedulePoll(1_500);
+        this.#schedulePoll(1_500);
       } else {
         const currentUnread = this.unreadCount;
         const delta = Math.max(0, currentUnread - (this.#baselineUnread ?? currentUnread));
         this.isRefreshing = false;
         this.#baselineUnread = null;
-        if (this.hasDirtyFormOrOpenDetails()) {
+        if (this.#hasDirtyFormOrOpenDetails()) {
           this.pendingReloadDelta = delta;
         } else {
           for (const cb of this.#listeners) {
@@ -156,14 +156,14 @@ class RefreshStore {
       if (pollGen !== this.#pollGen) return;
       this.#errorCount += 1;
       if (this.#errorCount >= MAX_POLL_ERRORS) {
-        this.stopPolling();
+        this.#stopPolling();
       } else {
-        this.schedulePoll(1_500 * Math.pow(2, this.#errorCount - 1));
+        this.#schedulePoll(1_500 * 2 ** (this.#errorCount - 1));
       }
     }
   }
 
-  private hasDirtyFormOrOpenDetails(): boolean {
+  #hasDirtyFormOrOpenDetails(): boolean {
     if (typeof document === 'undefined') return false;
     const main = document.getElementById('roche-main');
     if (!main) return false;

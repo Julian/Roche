@@ -81,7 +81,7 @@
           class="w-full"
           value={kindParam}
           onchange={(e) => {
-            const val = (e.currentTarget as HTMLSelectElement).value;
+            const val = e.currentTarget.value;
             router.navigate(buildHref({ kind: val || null }));
           }}
         >
@@ -100,7 +100,7 @@
             class="w-full"
             value={feedParam}
             onchange={(e) => {
-              const val = (e.currentTarget as HTMLSelectElement).value;
+              const val = e.currentTarget.value;
               router.navigate(buildHref({ feed: val || null }));
             }}
           >
@@ -122,7 +122,7 @@
             class="w-full"
             value={tagParam}
             onchange={(e) => {
-              const val = (e.currentTarget as HTMLSelectElement).value;
+              const val = e.currentTarget.value;
               router.navigate(buildHref({ tag: val || null }));
             }}
           >

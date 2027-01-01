@@ -364,7 +364,7 @@
       type="button"
       class="reader-rail-link reader-rail-link-btn"
       disabled={ctrl.linkBusy}
-      onclick={(e) => openLinkModal(e.currentTarget as HTMLElement, 'simulcast')}
+      onclick={(e) => openLinkModal(e.currentTarget, 'simulcast')}
     >
       {meta.hasLinkedSources ? 'Link another source…' : 'Link counterpart…'}
     </button>
@@ -374,7 +374,7 @@
       type="button"
       class="reader-rail-link reader-rail-link-btn"
       disabled={ctrl.linkBusy}
-      onclick={(e) => openRebroadcastLinkModal(e.currentTarget as HTMLElement)}
+      onclick={(e) => openRebroadcastLinkModal(e.currentTarget)}
     >
       Link rebroadcast…
     </button>
@@ -532,7 +532,7 @@
               type="button"
               class="btn btn-primary"
               aria-pressed={isPlayingAudio}
-              onclick={(e) => playCurrentAudio(e.currentTarget as HTMLElement)}
+              onclick={(e) => playCurrentAudio(e.currentTarget)}
             >
               <span aria-hidden="true">{isPlayingAudio ? '❚❚' : '▶'}</span>
               {isPlayingAudio ? 'Pause Episode' : 'Play Episode'}

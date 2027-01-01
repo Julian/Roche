@@ -87,7 +87,7 @@
       type="button"
       class="btn btn-small btn-ghost"
       disabled={ctrl.linkBusy}
-      onclick={(e) => onOpenLinkModal(e.currentTarget as HTMLElement)}
+      onclick={(e) => onOpenLinkModal(e.currentTarget)}
     >
       {meta.hasLinkedSources ? 'Link another…' : 'Link counterpart…'}
     </button>
@@ -97,7 +97,7 @@
       type="button"
       class="btn btn-small btn-ghost"
       disabled={ctrl.linkBusy}
-      onclick={(e) => onOpenRebroadcastLinkModal(e.currentTarget as HTMLElement)}
+      onclick={(e) => onOpenRebroadcastLinkModal(e.currentTarget)}
     >
       Link rebroadcast…
     </button>
@@ -249,7 +249,7 @@
         type="button"
         class="btn btn-small btn-primary"
         aria-pressed={audio.isPlaying}
-        onclick={(e) => audio.onPlay(e.currentTarget as HTMLElement)}
+        onclick={(e) => audio.onPlay(e.currentTarget)}
       >
         <span aria-hidden="true">{audio.isPlaying ? '❚❚' : '▶'}</span>
         {audio.isPlaying ? 'Pause' : 'Listen'}

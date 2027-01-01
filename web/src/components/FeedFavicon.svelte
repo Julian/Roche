@@ -55,7 +55,7 @@
     expectedSrc: string,
   ): void {
     if (candidatesKey !== expectedKey || activeIndex !== expectedIndex) return;
-    const img = e.currentTarget as HTMLImageElement | null;
+    const img = e.currentTarget instanceof HTMLImageElement ? e.currentTarget : null;
     const hasDimensions = Boolean(img && img.naturalWidth > 0 && img.naturalHeight > 0);
     // Firefox fires `onload` with 0x0 natural dimensions for valid `viewBox`-only SVG favicons
     // lacking root width/height attributes (broken SVGs fire `onerror`, not `onload`).

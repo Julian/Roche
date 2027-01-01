@@ -7,22 +7,6 @@ import {
   type LazyRouteKey,
 } from './routeLoader';
 
-interface Deferred<T> {
-  promise: Promise<T>;
-  resolve: (value: T) => void;
-  reject: (reason?: unknown) => void;
-}
-
-function createDeferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
 describe('routeLoader registry', () => {
   it('starts uncached for all 11 lazy secondary routes', () => {
     const lazyRoutes: readonly LazyRouteKey[] = [
@@ -63,7 +47,7 @@ describe('createRouteLoader', () => {
   });
 
   it('deduplicates concurrent in-flight loads for the same route key', async () => {
-    const deferred = createDeferred<{ default: { name: string } }>();
+    const deferred = Promise.withResolvers<{ default: { name: string } }>();
     const boardsImporter = vi.fn(() => deferred.promise);
     const feedsImporter = vi.fn(() => Promise.resolve({ default: { name: 'FeedsPage' } }));
     const loader = createRouteLoader({
@@ -93,7 +77,7 @@ describe('createRouteLoader', () => {
 
   it('clears failed in-flight promises so retrying re-invokes the dynamic importer', async () => {
     const FakeRank = { name: 'RankPage' };
-    const firstAttempt = createDeferred<{ default: typeof FakeRank }>();
+    const firstAttempt = Promise.withResolvers<{ default: typeof FakeRank }>();
     let calls = 0;
     const rankImporter = vi.fn(() => {
       calls += 1;
@@ -149,8 +133,8 @@ describe('createRouteLoader', () => {
   });
 
   it('does not populate cache with stale results when clear() runs mid-flight', async () => {
-    const d1 = createDeferred<{ default: { version: number } }>();
-    const d2 = createDeferred<{ default: { version: number } }>();
+    const d1 = Promise.withResolvers<{ default: { version: number } }>();
+    const d2 = Promise.withResolvers<{ default: { version: number } }>();
     let call = 0;
     const importer = vi.fn(() => {
       call += 1;

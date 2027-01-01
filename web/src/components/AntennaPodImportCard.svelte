@@ -72,8 +72,8 @@
     | { ok: true; report: AntennaPodImportReport }
     | { ok: false; error: string };
 
-  async function handleFileChange(e: Event): Promise<void> {
-    const input = e.currentTarget as HTMLInputElement;
+  async function handleFileChange(e: Event & { currentTarget: HTMLInputElement }): Promise<void> {
+    const input = e.currentTarget;
     const file = input.files?.[0] ?? null;
 
     previewFetch.reset();

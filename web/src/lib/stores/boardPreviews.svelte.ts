@@ -56,8 +56,7 @@ class BoardPreviewsStore {
       const failedKeys = new Set<string>(res.failed_urls ?? []);
       for (const url of chunk) {
         const hasExplicitPreview =
-          res.previews !== undefined &&
-          Object.prototype.hasOwnProperty.call(res.previews, url);
+          res.previews !== undefined && Object.hasOwn(res.previews, url);
         const validThumb = hasExplicitPreview ? safeUsableArtworkUrl(res.previews[url]) : null;
         if (validThumb) {
           hits.set(url, validThumb);

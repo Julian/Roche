@@ -336,6 +336,7 @@
           toast.show(msg, { isError: true });
           return false;
         }
+        return undefined;
       },
       onFinally: () => {
         loadingSort = false;
@@ -573,7 +574,7 @@
                   id="queue-kind"
                   value={selectedKind}
                   onchange={(e) => {
-                    selectedKind = (e.currentTarget as HTMLSelectElement).value;
+                    selectedKind = e.currentTarget.value;
                     syncUrl({ resetViewParams: true });
                   }}
                 >
@@ -592,7 +593,7 @@
                   id="queue-sort"
                   value={sort}
                   onchange={(e) => {
-                    const next = (e.currentTarget as HTMLSelectElement).value as QueueSortOption;
+                    const next = e.currentTarget.value as QueueSortOption;
                     sort = next;
                     syncUrl();
                     void loadQueues(next, true);

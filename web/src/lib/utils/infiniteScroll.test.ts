@@ -160,7 +160,9 @@ describe('infiniteScroll helpers', () => {
     class MockIntersectionObserver {
       observe = vi.fn();
       disconnect = vi.fn();
-      constructor(public cb: Cb) {
+      cb: Cb;
+      constructor(cb: Cb) {
+        this.cb = cb;
         instances.push(this);
       }
     }

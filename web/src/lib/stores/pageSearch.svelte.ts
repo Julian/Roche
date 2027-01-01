@@ -4,9 +4,7 @@ class PageSearchStore {
   #pageInputs = $state<HTMLInputElement[]>([]);
   #globalInput: HTMLInputElement | null = null;
 
-  activePageSearchEl = $derived<HTMLInputElement | null>(
-    this.#pageInputs.length > 0 ? (this.#pageInputs[this.#pageInputs.length - 1] ?? null) : null,
-  );
+  activePageSearchEl = $derived<HTMLInputElement | null>(this.#pageInputs.at(-1) ?? null);
   hasActivePageSearch = $derived(this.activePageSearchEl !== null);
 
   registerPageInput(el: HTMLInputElement): () => void {
@@ -27,13 +25,11 @@ class PageSearchStore {
   }
 
   focusSearch(): boolean {
-    for (let i = this.#pageInputs.length - 1; i >= 0; i--) {
-      const candidate = this.#pageInputs[i];
-      if (candidate && candidate.isConnected !== false) {
-        candidate.focus();
-        candidate.select();
-        return true;
-      }
+    const candidate = this.#pageInputs.findLast((el) => el.isConnected !== false);
+    if (candidate) {
+      candidate.focus();
+      candidate.select();
+      return true;
     }
     if (this.#globalInput && this.#globalInput.isConnected !== false) {
       this.#globalInput.focus();

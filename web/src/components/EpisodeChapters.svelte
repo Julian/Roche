@@ -82,7 +82,7 @@
             class="chapter-btn"
             aria-current={isActive ? 'true' : undefined}
             aria-label={buttonLabel}
-            onclick={(e) => onSelectChapter(chapter, idx, e.currentTarget as HTMLElement)}
+            onclick={(e) => onSelectChapter(chapter, idx, e.currentTarget)}
           >
             <span class="chapter-text">
               <span class="chapter-time">{timestamp}</span>

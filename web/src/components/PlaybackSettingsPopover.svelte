@@ -85,8 +85,10 @@
   let hasTrim = $derived(player.activeSkipIntroSecs > 0 || player.activeSkipEndingSecs > 0);
   let volumeBoostChoice = $derived(volumeBoostValueToChoice(player.activeVolumeBoost));
 
-  async function handleVolumeBoostChange(e: Event): Promise<void> {
-    const select = e.currentTarget as HTMLSelectElement;
+  async function handleVolumeBoostChange(
+    e: Event & { currentTarget: HTMLSelectElement },
+  ): Promise<void> {
+    const select = e.currentTarget;
     if (!feedId || savingPref) {
       select.value = volumeBoostChoice;
       return;
@@ -111,8 +113,10 @@
     }
   }
 
-  async function handleRememberChange(e: Event): Promise<void> {
-    const input = e.currentTarget as HTMLInputElement;
+  async function handleRememberChange(
+    e: Event & { currentTarget: HTMLInputElement },
+  ): Promise<void> {
+    const input = e.currentTarget;
     const checked = input.checked;
     if (savingPref) {
       input.checked = player.hasPodcastSpeedOverride;

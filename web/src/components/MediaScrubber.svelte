@@ -38,15 +38,15 @@
     draggingTime = null;
   });
 
-  function handleInput(e: Event): void {
-    const val = Number((e.currentTarget as HTMLInputElement).value);
+  function handleInput(e: Event & { currentTarget: HTMLInputElement }): void {
+    const val = Number(e.currentTarget.value);
     if (Number.isFinite(val)) {
       draggingTime = val;
     }
   }
 
-  function handleChange(e: Event): void {
-    const val = Number((e.currentTarget as HTMLInputElement).value);
+  function handleChange(e: Event & { currentTarget: HTMLInputElement }): void {
+    const val = Number(e.currentTarget.value);
     draggingTime = null;
     if (Number.isFinite(val)) {
       onSeek(val);

@@ -309,7 +309,7 @@
           type="button"
           class="btn btn-small btn-ghost"
           disabled={busy}
-          onclick={(e) => onOpenLinkModal(e.currentTarget as HTMLElement)}
+          onclick={(e) => onOpenLinkModal(e.currentTarget)}
         >
           Link original…
         </button>

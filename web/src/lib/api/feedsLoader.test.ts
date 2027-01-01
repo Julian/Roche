@@ -50,22 +50,6 @@ function makePayload(ids: string[]): FeedsListResponse {
   };
 }
 
-interface Deferred<T> {
-  promise: Promise<T>;
-  resolve: (value: T) => void;
-  reject: (reason?: unknown) => void;
-}
-
-function createDeferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
 describe('feedsLoader', () => {
   beforeEach(() => {
     clearInFlightFeedsList();
@@ -77,7 +61,7 @@ describe('feedsLoader', () => {
   });
 
   it('coalesces concurrent callers into a single endpoints.feeds.list call', async () => {
-    const d = createDeferred<FeedsListResponse>();
+    const d = Promise.withResolvers<FeedsListResponse>();
     const listSpy = vi.spyOn(endpoints.feeds, 'list').mockImplementationOnce(() => d.promise);
 
     const c1 = new AbortController();
@@ -115,8 +99,8 @@ describe('feedsLoader', () => {
   });
 
   it('force: true starts a fresh request without breaking earlier awaiters and becomes the coalesced target', async () => {
-    const d1 = createDeferred<FeedsListResponse>();
-    const d2 = createDeferred<FeedsListResponse>();
+    const d1 = Promise.withResolvers<FeedsListResponse>();
+    const d2 = Promise.withResolvers<FeedsListResponse>();
     const underlyingSignals: Array<AbortSignal | undefined> = [];
 
     const listSpy = vi
@@ -155,7 +139,7 @@ describe('feedsLoader', () => {
   });
 
   it('rejects only the aborted caller while peer callers resolve undisturbed', async () => {
-    const d = createDeferred<FeedsListResponse>();
+    const d = Promise.withResolvers<FeedsListResponse>();
     let underlyingSignal: AbortSignal | undefined;
     vi.spyOn(endpoints.feeds, 'list').mockImplementationOnce((signal) => {
       underlyingSignal = signal;
@@ -186,8 +170,8 @@ describe('feedsLoader', () => {
   });
 
   it('aborts the underlying signal and clears in-flight state when all callers abort', async () => {
-    const d1 = createDeferred<FeedsListResponse>();
-    const d2 = createDeferred<FeedsListResponse>();
+    const d1 = Promise.withResolvers<FeedsListResponse>();
+    const d2 = Promise.withResolvers<FeedsListResponse>();
     let firstUnderlyingSignal: AbortSignal | undefined;
 
     const listSpy = vi
@@ -228,7 +212,7 @@ describe('feedsLoader', () => {
   });
 
   it('rejects already-aborted signals immediately without starting a request or disturbing in-flight work', async () => {
-    const d = createDeferred<FeedsListResponse>();
+    const d = Promise.withResolvers<FeedsListResponse>();
     const listSpy = vi.spyOn(endpoints.feeds, 'list').mockImplementationOnce(() => d.promise);
 
     const aborted = new AbortController();
@@ -255,7 +239,7 @@ describe('feedsLoader', () => {
   });
 
   it('cleans up abort listeners when the shared request settles', async () => {
-    const d = createDeferred<FeedsListResponse>();
+    const d = Promise.withResolvers<FeedsListResponse>();
     vi.spyOn(endpoints.feeds, 'list').mockImplementationOnce(() => d.promise);
 
     const c = new AbortController();
@@ -275,7 +259,7 @@ describe('feedsLoader', () => {
   });
 
   it('rejects all attached callers on error and clears in-flight state for immediate retry', async () => {
-    const d1 = createDeferred<FeedsListResponse>();
+    const d1 = Promise.withResolvers<FeedsListResponse>();
     const payloadRetry = makePayload(['recovered']);
     const listSpy = vi
       .spyOn(endpoints.feeds, 'list')
@@ -314,8 +298,8 @@ describe('feedsLoader', () => {
   });
 
   it('clearInFlightFeedsList aborts and detaches in-flight requests so stale session traffic cannot settle', async () => {
-    const d1 = createDeferred<FeedsListResponse>();
-    const d2 = createDeferred<FeedsListResponse>();
+    const d1 = Promise.withResolvers<FeedsListResponse>();
+    const d2 = Promise.withResolvers<FeedsListResponse>();
     let firstSignal: AbortSignal | undefined;
     let secondSignal: AbortSignal | undefined;
 

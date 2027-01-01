@@ -16,29 +16,29 @@ import { sharedYouTubeBackfill } from '../utils/youtubeBackfill.svelte';
 class AuthStore {
   initialized = $state(false);
   authenticated = $state(false);
-  private csrfToken: string | null = null;
+  #csrfToken: string | null = null;
   tailscaleEnabled = $state(false);
   tailscaleUser = $state<string | null>(null);
   sessionExpiredBanner = $state(false);
 
   constructor() {
     configureApiAuthBridge({
-      getCsrfToken: () => this.csrfToken,
-      refreshCsrfToken: () => this.refreshSessionCsrf(),
-      onUnauthorized: () => this.handleUnauthorized(),
+      getCsrfToken: () => this.#csrfToken,
+      refreshCsrfToken: () => this.#refreshSessionCsrf(),
+      onUnauthorized: () => this.#handleUnauthorized(),
     });
   }
 
   async bootstrap(): Promise<SessionStatus> {
     try {
       const status = await endpoints.auth.session();
-      this.applyStatus(status);
+      this.#applyStatus(status);
       return status;
     } catch {
       this.authenticated = false;
-      this.csrfToken = null;
+      this.#csrfToken = null;
       this.initialized = true;
-      this.syncCacheAuth(false);
+      this.#syncCacheAuth(false);
       return {
         authenticated: false,
         csrf_token: null,
@@ -51,29 +51,29 @@ class AuthStore {
     }
   }
 
-  private syncCacheAuth(authenticated: boolean): void {
+  #syncCacheAuth(authenticated: boolean): void {
     dearrow.setAuthenticated(authenticated);
     boardPreviews.setAuthenticated(authenticated);
   }
 
-  private applyStatus(status: SessionStatus): void {
+  #applyStatus(status: SessionStatus): void {
     this.authenticated = status.authenticated;
-    this.csrfToken = status.csrf_token;
+    this.#csrfToken = status.csrf_token;
     this.tailscaleEnabled = status.tailscale_enabled;
     this.tailscaleUser = status.tailscale_user;
     this.initialized = true;
-    this.syncCacheAuth(status.authenticated);
+    this.#syncCacheAuth(status.authenticated);
     if (status.authenticated) {
       this.sessionExpiredBanner = false;
     }
   }
 
-  private applyLoginResult(res: { authenticated: boolean; csrf_token: string | null }): void {
+  #applyLoginResult(res: { authenticated: boolean; csrf_token: string | null }): void {
     this.authenticated = res.authenticated;
-    this.csrfToken = res.csrf_token;
+    this.#csrfToken = res.csrf_token;
     this.sessionExpiredBanner = false;
     this.initialized = true;
-    this.syncCacheAuth(res.authenticated);
+    this.#syncCacheAuth(res.authenticated);
     if (res.authenticated) {
       void smartTube.loadDevices();
       void audioQueue.load(true);
@@ -81,11 +81,11 @@ class AuthStore {
     }
   }
 
-  private resetSessionState(): void {
+  #resetSessionState(): void {
     confirmDialog.reset();
     this.authenticated = false;
-    this.csrfToken = null;
-    this.syncCacheAuth(false);
+    this.#csrfToken = null;
+    this.#syncCacheAuth(false);
     refresh.reset();
     smartTube.reset();
     audioQueue.reset();
@@ -93,18 +93,18 @@ class AuthStore {
     sharedYouTubeBackfill.reset();
   }
 
-  private async refreshSessionCsrf(): Promise<string | null> {
+  async #refreshSessionCsrf(): Promise<string | null> {
     try {
       const status = await endpoints.auth.session();
-      this.applyStatus(status);
+      this.#applyStatus(status);
       return status.csrf_token;
     } catch {
       return null;
     }
   }
 
-  private handleUnauthorized(): void {
-    this.resetSessionState();
+  #handleUnauthorized(): void {
+    this.#resetSessionState();
     if (player.hasActiveTrack) {
       // Keep persistent audio playback uninterrupted; surface inline sign-in banner.
       this.sessionExpiredBanner = true;
@@ -124,19 +124,19 @@ class AuthStore {
       pairing_code: pairingCode,
       device_name: deviceName?.trim() || undefined,
     });
-    this.applyLoginResult(res);
+    this.#applyLoginResult(res);
   }
 
   async loginWithTailscale(): Promise<void> {
     const res = await endpoints.auth.loginTailscale();
-    this.applyLoginResult(res);
+    this.#applyLoginResult(res);
   }
 
   async logout(): Promise<void> {
     try {
       await endpoints.auth.logout();
     } finally {
-      this.resetSessionState();
+      this.#resetSessionState();
       this.sessionExpiredBanner = false;
       player.close();
       if (chromecast.isConnected) {

@@ -242,7 +242,7 @@
         <button
           type="button"
           class="btn btn-small btn-primary"
-          onclick={(e) => handlePlayQueue(e.currentTarget as HTMLElement)}
+          onclick={(e) => handlePlayQueue(e.currentTarget)}
         >
           <span aria-hidden="true">{isQueuePlaying ? '❚❚' : '▶'}</span>
           {isQueuePlaying ? 'Pause' : 'Play'}
@@ -347,7 +347,7 @@
             class="aq-episode-btn"
             aria-current={isLoaded ? 'true' : undefined}
             onclick={(e) =>
-              handlePlayEpisode(item, e.currentTarget as HTMLElement, {
+              handlePlayEpisode(item, e.currentTarget, {
                 titlePlain: plainTitle,
                 titleHtml: itemTitleHtml,
               })}

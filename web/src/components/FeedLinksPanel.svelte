@@ -126,7 +126,7 @@
   }
 
   let sortedFeeds = $derived(
-    [...feeds].sort((a, b) =>
+    feeds.toSorted((a, b) =>
       compareTitlesIgnoringArticles(displayFeedName(a), displayFeedName(b)),
     ),
   );

@@ -8,16 +8,6 @@ import {
   RouteFetch,
 } from './routeFetch.svelte';
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
 describe('isAbortError', () => {
   it('recognizes DOMException and Error AbortErrors while rejecting normal errors', () => {
     expect(isAbortError(new DOMException('The operation was aborted.', 'AbortError'))).toBe(true);
@@ -37,7 +27,7 @@ describe('RouteFetch', () => {
     expect(fetcher.loading).toBe(true);
     expect(fetcher.error).toBeNull();
 
-    const d = deferred<{ count: number }>();
+    const d = Promise.withResolvers<{ count: number }>();
     const onSuccess = vi.fn();
     const onFinally = vi.fn();
 
@@ -56,8 +46,8 @@ describe('RouteFetch', () => {
 
   it('aborts superseded requests and ignores stale resolutions, rejections, and finally callbacks', async () => {
     const fetcher = new RouteFetch();
-    const first = deferred<string>();
-    const second = deferred<string>();
+    const first = Promise.withResolvers<string>();
+    const second = Promise.withResolvers<string>();
     let firstSignal!: AbortSignal;
     let secondSignal!: AbortSignal;
 
@@ -121,8 +111,8 @@ describe('RouteFetch', () => {
 
   it('suppresses AbortError rejections and clears loading when background run supersedes foreground run', async () => {
     const fetcher = new RouteFetch();
-    const fg = deferred<string>();
-    const bg = deferred<string>();
+    const fg = Promise.withResolvers<string>();
+    const bg = Promise.withResolvers<string>();
 
     const pFg = fetcher.run(() => fg.promise);
     expect(fetcher.loading).toBe(true);
@@ -140,7 +130,7 @@ describe('RouteFetch', () => {
 
   it('aborts in-flight requests on destroy(), ignores post-destroy settlements, and supports reset()', async () => {
     const fetcher = new RouteFetch();
-    const d1 = deferred<string>();
+    const d1 = Promise.withResolvers<string>();
     let sig1!: AbortSignal;
 
     const p1 = fetcher.run((sig) => {
@@ -154,7 +144,7 @@ describe('RouteFetch', () => {
     d1.resolve('ignored');
     expect(await p1).toBeUndefined();
 
-    const d2 = deferred<string>();
+    const d2 = Promise.withResolvers<string>();
     let sig2!: AbortSignal;
     const onSuccess = vi.fn();
     const p2 = fetcher.run(
@@ -179,7 +169,7 @@ describe('RouteFetch', () => {
 
   it('aborts cleanly if superseded while async onSuccess is still pending', async () => {
     const fetcher = new RouteFetch();
-    const hook = deferred<void>();
+    const hook = Promise.withResolvers<void>();
     let abortedAfterAwait = false;
 
     const p1 = fetcher.run(() => Promise.resolve('v1'), {

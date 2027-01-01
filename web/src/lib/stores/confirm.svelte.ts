@@ -55,9 +55,9 @@ class ConfirmDialogStore {
     };
     this.open = true;
 
-    return new Promise<boolean>((resolve) => {
-      this.#resolver = resolve;
-    });
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    this.#resolver = resolve;
+    return promise;
   }
 
   accept(): void {
