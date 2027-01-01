@@ -111,7 +111,7 @@ class AudioPlayerStore {
   #pendingPlayAfterCastConflict: PlayOrToggleOpts | null = null;
 
   readonly #mediaSessionActions: MediaSessionPlayerActions = {
-    onPlay: () => this.resume(),
+    onPlay: () => this.#resume(),
     onPause: () => this.pause(),
     onSeekBy: (delta) => this.seekBy(delta),
     onSeekTo: (seconds) => this.seekTo(seconds),
@@ -136,17 +136,17 @@ class AudioPlayerStore {
       clearError: () => {
         this.errorMessage = null;
       },
-      pauseLocalAudioSilently: () => this.pauseLocalAudioSilently(),
+      pauseLocalAudioSilently: () => this.#pauseLocalAudioSilently(),
       flushProgress: (keepalive, overrideTime, overrideDuration) =>
         this.flushProgress(keepalive, overrideTime, overrideDuration),
-      recordPlaybackProgress: (ct, dur) => this.recordPlaybackProgress(ct, dur),
-      notifyIntroSkipped: (itemId, introSec) => this.notifyIntroSkipped(itemId, introSec),
+      recordPlaybackProgress: (ct, dur) => this.#recordPlaybackProgress(ct, dur),
+      notifyIntroSkipped: (itemId, introSec) => this.#notifyIntroSkipped(itemId, introSec),
       handleEpisodeEnded: (finishedId, wasQueued) => {
-        this.markFinishedFromAudio(finishedId, { wasQueued });
-        this.advanceOnEpisodeEnded(finishedId);
+        this.#markFinishedFromAudio(finishedId, { wasQueued });
+        this.#advanceOnEpisodeEnded(finishedId);
       },
-      syncMediaSessionPlaybackState: () => this.syncMediaSessionPlaybackState(),
-      syncMediaSessionPositionState: () => this.syncMediaSessionPositionState(),
+      syncMediaSessionPlaybackState: () => this.#syncMediaSessionPlaybackState(),
+      syncMediaSessionPositionState: () => this.#syncMediaSessionPositionState(),
       onCastConflict: (conflict) => {
         this.castConflict = conflict;
         if (conflict === null) {
@@ -221,9 +221,9 @@ class AudioPlayerStore {
       this.#volumeBoost.apply(this.#audioEl, restoredPref?.volume_boost ?? null);
     }
     if (restored.feedId && !feedPrefs.loaded && typeof fetch === 'function') {
-      void this.hydrateRestoredOutroBypass(restored.itemId, restored.feedId);
+      void this.#hydrateRestoredOutroBypass(restored.itemId, restored.feedId);
     }
-    this.syncMediaSessionMetadata();
+    this.#syncMediaSessionMetadata();
   }
 
   bindAudioElement(el: HTMLAudioElement | null): void {
@@ -287,7 +287,7 @@ class AudioPlayerStore {
       this.track?.itemId === opts.itemId &&
       !this.isCastingCurrentTrack &&
       !opts.forceReplaceCast &&
-      this.handleSameTrackAction({
+      this.#handleSameTrackAction({
         feedId,
         titleHtml: resolvedTitleHtml,
         validAudioUrl,
@@ -313,7 +313,7 @@ class AudioPlayerStore {
         (remote.mediaId !== null && remote.mediaId === opts.itemId) ||
         (remote.contentId !== null && remote.contentId === validAudioUrl);
       if (sameAsRemote) {
-        this.adoptRemoteCastEpisode({
+        this.#adoptRemoteCastEpisode({
           opts,
           src,
           feedId,
@@ -361,7 +361,7 @@ class AudioPlayerStore {
 
     if (
       this.track?.itemId === opts.itemId &&
-      this.handleSameTrackAction({
+      this.#handleSameTrackAction({
         feedId,
         titleHtml: resolvedTitleHtml,
         validAudioUrl,
@@ -432,11 +432,11 @@ class AudioPlayerStore {
       !opts.isArchived &&
       typeof fetch === 'function'
     ) {
-      void this.autoEnqueueAtTopIfNeeded(opts.itemId);
+      void this.#autoEnqueueAtTopIfNeeded(opts.itemId);
     }
 
     if (feedId && !feedPrefs.loaded && typeof fetch === 'function') {
-      void this.hydrateFeedPrefsForTrack(opts.itemId, feedId);
+      void this.#hydrateFeedPrefsForTrack(opts.itemId, feedId);
     }
 
     if (chromecast.isConnected) {
@@ -447,14 +447,14 @@ class AudioPlayerStore {
         this.#volumeBoost.apply(this.#audioEl, pref?.volume_boost ?? null);
       }
       if (castImmediateIntroSkip !== null) {
-        this.notifyIntroSkipped(opts.itemId, castImmediateIntroSkip);
+        this.#notifyIntroSkipped(opts.itemId, castImmediateIntroSkip);
       }
       void this.#castHandoff.loadCurrentTrack();
-      this.syncMediaSessionMetadata();
+      this.#syncMediaSessionMetadata();
       return;
     }
 
-    this.syncMediaSessionMetadata();
+    this.#syncMediaSessionMetadata();
 
     // `<audio>` is mounted unconditionally so we can invoke `.play()` synchronously within the
     // user gesture (preserving Safari/iOS autoplay without racing DOM mount).
@@ -506,7 +506,7 @@ class AudioPlayerStore {
     }
     if (this.#audioEl) {
       if (this.#audioEl.paused) {
-        this.startLocalPlayback();
+        this.#startLocalPlayback();
       } else {
         this.#audioEl.pause();
       }
@@ -545,7 +545,7 @@ class AudioPlayerStore {
   setSpeed(speed: number, opts?: { rememberForPodcast?: boolean }): void {
     const clamped = clampPlaybackSpeed(speed);
     this.#userAdjustedRateForTrack = true;
-    this.applyRateLocally(clamped);
+    this.#applyRateLocally(clamped);
 
     const feedId = this.track?.feedId ?? null;
     const shouldRemember =
@@ -577,7 +577,7 @@ class AudioPlayerStore {
       custom_playback_speed: null,
     });
     if (!updated) return false;
-    this.applyRateLocally(this.globalRate);
+    this.#applyRateLocally(this.globalRate);
     toast.show(`Using global default speed (${formatSpeedDisplay(this.globalRate)})`);
     return true;
   }
@@ -588,14 +588,14 @@ class AudioPlayerStore {
 
   seekBy(deltaSeconds: number): void {
     if (!this.track) return;
-    this.applyUserSeek((currentTime, duration) =>
+    this.#applyUserSeek((currentTime, duration) =>
       Math.max(0, Math.min(duration, currentTime + deltaSeconds)),
     );
   }
 
   seekTo(seconds: number): void {
     if (!this.track || !Number.isFinite(seconds)) return;
-    this.applyUserSeek((_, duration) =>
+    this.#applyUserSeek((_, duration) =>
       Math.max(0, Math.min(Number.isFinite(duration) ? duration : Math.max(0, seconds), seconds)),
     );
   }
@@ -612,7 +612,7 @@ class AudioPlayerStore {
     if (Number.isFinite(ct) && Number.isFinite(dur) && dur > 0) {
       this.track.currentTime = ct;
       this.#seek.updateSkipEndingBypass(ct, dur, this.activeSkipEndingSecs);
-      this.syncMediaSessionPositionState();
+      this.#syncMediaSessionPositionState();
     }
   }
 
@@ -640,7 +640,7 @@ class AudioPlayerStore {
       this.#audioEl.load();
     }
     this.#closing = false;
-    this.syncMediaSessionMetadata();
+    this.#syncMediaSessionMetadata();
     clearPersistedTrack();
     if (this.#returnFocusEl && document.contains(this.#returnFocusEl)) {
       this.#returnFocusEl.focus();
@@ -664,12 +664,12 @@ class AudioPlayerStore {
         this.#seek.bypassSkipEnding();
       }
     } else if (action.kind === 'intro') {
-      this.applyInternalIntroSeek(action.targetSec);
+      this.#applyInternalIntroSeek(action.targetSec);
     } else if (action.kind === 'intro_noop') {
       this.track.currentTime = this.#audioEl.currentTime;
     }
     persistTrack(this.track);
-    this.syncMediaSessionPositionState();
+    this.#syncMediaSessionPositionState();
   }
 
   handlePlay(): void {
@@ -677,7 +677,7 @@ class AudioPlayerStore {
     // If OS media keys start the hidden local <audio> while Cast is connected, keep local paused
     // and route playback to Chromecast instead.
     if (this.isCastingCurrentTrack) {
-      this.pauseLocalAudioSilently();
+      this.#pauseLocalAudioSilently();
       if (chromecast.isPaused) {
         chromecast.togglePlayPause();
       }
@@ -685,23 +685,23 @@ class AudioPlayerStore {
     }
     this.isPlaying = true;
     this.errorMessage = null;
-    this.syncMediaSessionPlaybackState();
-    this.syncMediaSessionPositionState();
+    this.#syncMediaSessionPlaybackState();
+    this.#syncMediaSessionPositionState();
   }
 
   handlePause(): void {
     if (this.#closing || this.#suppressLocalPause || !this.track) return;
     if (this.isCastingCurrentTrack) return;
     this.isPlaying = false;
-    this.syncMediaSessionPlaybackState();
-    this.syncMediaSessionPositionState();
+    this.#syncMediaSessionPlaybackState();
+    this.#syncMediaSessionPositionState();
     this.flushProgress(false);
     persistTrack(this.track);
   }
 
   handleTimeUpdate(): void {
     if (!this.#audioEl || !this.track || this.isCastingCurrentTrack) return;
-    this.recordPlaybackProgress(this.#audioEl.currentTime, this.#audioEl.duration);
+    this.#recordPlaybackProgress(this.#audioEl.currentTime, this.#audioEl.duration);
   }
 
   handleVolumeChange(): void {
@@ -711,12 +711,12 @@ class AudioPlayerStore {
   handleEnded(): void {
     if (this.isCastingCurrentTrack) return;
     this.isPlaying = false;
-    this.syncMediaSessionPlaybackState();
+    this.#syncMediaSessionPlaybackState();
     if (this.track) {
       const finishedId = this.track.itemId;
       const wasQueued = audioQueue.has(finishedId);
-      this.markFinishedFromAudio(finishedId, { wasQueued });
-      this.advanceOnEpisodeEnded(finishedId);
+      this.#markFinishedFromAudio(finishedId, { wasQueued });
+      this.#advanceOnEpisodeEnded(finishedId);
     }
   }
 
@@ -724,7 +724,7 @@ class AudioPlayerStore {
     if (this.#closing || !this.track || this.isCastingCurrentTrack) return;
     this.isPlaying = false;
     this.errorMessage = 'Audio stream failed to load. Open the episode to listen directly.';
-    this.syncMediaSessionPlaybackState();
+    this.#syncMediaSessionPlaybackState();
   }
 
   flushProgress(keepalive: boolean, overrideTime?: number, overrideDuration?: number): void {
@@ -754,7 +754,7 @@ class AudioPlayerStore {
     );
   }
 
-  private async autoEnqueueAtTopIfNeeded(itemId: string): Promise<void> {
+  async #autoEnqueueAtTopIfNeeded(itemId: string): Promise<void> {
     if (!audioQueue.loaded) {
       await audioQueue.load();
     }
@@ -764,7 +764,7 @@ class AudioPlayerStore {
     await audioQueue.add(itemId, 'top', null, { silent: true });
   }
 
-  private async hydrateRestoredOutroBypass(expectedItemId: string, feedId: string): Promise<void> {
+  async #hydrateRestoredOutroBypass(expectedItemId: string, feedId: string): Promise<void> {
     await feedPrefs.load();
     if (this.track?.itemId !== expectedItemId) return;
     const pref = feedPrefs.get(feedId);
@@ -782,7 +782,7 @@ class AudioPlayerStore {
     this.#seek.hydrateRestoredOutroBypass(dur, pref.skip_ending_secs, fallbackCt);
   }
 
-  private applyUserSeek(computeTarget: (currentTime: number, duration: number) => number): void {
+  #applyUserSeek(computeTarget: (currentTime: number, duration: number) => number): void {
     if (!this.track) return;
     this.#seek.clearPendingIntroAndRestored();
     if (this.isCastingCurrentTrack) {
@@ -797,7 +797,7 @@ class AudioPlayerStore {
       this.#seek.onUserSeek(target, dur, this.activeSkipEndingSecs);
       chromecast.seekTo(target);
       persistTrack(this.track);
-      this.syncMediaSessionPositionState();
+      this.#syncMediaSessionPositionState();
       return;
     }
     if (!this.#audioEl) return;
@@ -807,17 +807,17 @@ class AudioPlayerStore {
     this.track.currentTime = target;
     this.#seek.onUserSeek(target, dur, this.activeSkipEndingSecs);
     persistTrack(this.track);
-    this.syncMediaSessionPositionState();
+    this.#syncMediaSessionPositionState();
   }
 
-  private deferExplicitSeek(targetSec: number): void {
+  #deferExplicitSeek(targetSec: number): void {
     if (!this.track) return;
     this.track.currentTime = targetSec;
     this.#seek.deferExplicitSeek(targetSec, this.track.duration, this.activeSkipEndingSecs);
     persistTrack(this.track);
   }
 
-  private adoptRemoteCastEpisode(params: {
+  #adoptRemoteCastEpisode(params: {
     opts: PlayOrToggleOpts;
     src: string;
     feedId: string | null;
@@ -848,7 +848,7 @@ class AudioPlayerStore {
         ? params.explicitStartSec
         : Math.max(0, params.remoteCurrentTime);
     this.#progress.reset(estDuration > 0 && livePos > 0 ? Math.min(1, livePos / estDuration) : 0);
-    this.pauseLocalAudioSilently();
+    this.#pauseLocalAudioSilently();
     this.track = {
       itemId: opts.itemId,
       feedId: params.feedId,
@@ -870,12 +870,12 @@ class AudioPlayerStore {
       chromecast.seekTo(params.explicitStartSec);
     }
     this.isPlaying = !params.remoteIsPaused;
-    this.syncMediaSessionMetadata();
-    this.syncMediaSessionPlaybackState();
-    this.syncMediaSessionPositionState();
+    this.#syncMediaSessionMetadata();
+    this.#syncMediaSessionPlaybackState();
+    this.#syncMediaSessionPositionState();
   }
 
-  private handleSameTrackAction(opts: {
+  #handleSameTrackAction(opts: {
     feedId: string | null;
     titleHtml: string | null;
     validAudioUrl: string | null;
@@ -898,7 +898,7 @@ class AudioPlayerStore {
     if (opts.validArtworkUrl && !this.track.artworkUrl) {
       this.track.artworkUrl = opts.validArtworkUrl;
       persistTrack(this.track);
-      this.syncMediaSessionMetadata();
+      this.#syncMediaSessionMetadata();
     }
     if (
       opts.validArtworkFallbackUrl &&
@@ -907,7 +907,7 @@ class AudioPlayerStore {
     ) {
       this.track.artworkFallbackUrl = opts.validArtworkFallbackUrl;
       persistTrack(this.track);
-      this.syncMediaSessionMetadata();
+      this.#syncMediaSessionMetadata();
     }
     if (opts.explicitStartSec !== null) {
       this.#seek.clearPendingIntro();
@@ -922,14 +922,14 @@ class AudioPlayerStore {
         if (this.#audioEl.readyState >= 1) {
           this.seekTo(opts.explicitStartSec);
         } else {
-          this.deferExplicitSeek(opts.explicitStartSec);
+          this.#deferExplicitSeek(opts.explicitStartSec);
         }
         if (this.#audioEl.paused) {
-          this.startLocalPlayback();
+          this.#startLocalPlayback();
         }
         return true;
       }
-      this.deferExplicitSeek(opts.explicitStartSec);
+      this.#deferExplicitSeek(opts.explicitStartSec);
       return true;
     }
     if (this.isCastingCurrentTrack) {
@@ -938,7 +938,7 @@ class AudioPlayerStore {
     }
     if (this.#audioEl) {
       if (this.#audioEl.paused) {
-        this.startLocalPlayback();
+        this.#startLocalPlayback();
       } else {
         this.#audioEl.pause();
       }
@@ -947,14 +947,14 @@ class AudioPlayerStore {
     return false;
   }
 
-  private async hydrateFeedPrefsForTrack(expectedItemId: string, feedId: string): Promise<void> {
+  async #hydrateFeedPrefsForTrack(expectedItemId: string, feedId: string): Promise<void> {
     await feedPrefs.load();
     if (this.track?.itemId !== expectedItemId) return;
     const pref = feedPrefs.get(feedId);
     if (!pref) return;
 
     if (pref.custom_playback_speed != null && !this.#userAdjustedRateForTrack) {
-      this.applyRateLocally(pref.custom_playback_speed);
+      this.#applyRateLocally(pref.custom_playback_speed);
     }
     this.#volumeBoost.apply(this.#audioEl, pref.volume_boost);
 
@@ -968,11 +968,11 @@ class AudioPlayerStore {
         : 0;
     const target = this.#seek.resolveLateHydratedIntro(pref.skip_intro_secs, currentPos, knownDur);
     if (target !== null) {
-      this.applyInternalIntroSeek(target);
+      this.#applyInternalIntroSeek(target);
     }
   }
 
-  private startLocalPlayback(): void {
+  #startLocalPlayback(): void {
     if (!this.#audioEl) return;
     this.errorMessage = null;
     this.#audioEl.play().catch(() => {
@@ -980,14 +980,14 @@ class AudioPlayerStore {
     });
   }
 
-  private pauseLocalAudioSilently(): void {
+  #pauseLocalAudioSilently(): void {
     if (!this.#audioEl || this.#audioEl.paused) return;
     this.#suppressLocalPause = true;
     this.#audioEl.pause();
     this.#suppressLocalPause = false;
   }
 
-  private applyRateLocally(next: number): void {
+  #applyRateLocally(next: number): void {
     const clamped = clampPlaybackSpeed(next);
     this.rate = clamped;
     if (this.track) {
@@ -998,10 +998,10 @@ class AudioPlayerStore {
       this.#audioEl.playbackRate = clamped;
     }
     this.#castHandoff.syncPlaybackRate(clamped);
-    this.syncMediaSessionPositionState();
+    this.#syncMediaSessionPositionState();
   }
 
-  private notifyIntroSkipped(itemId: string, introSec: number): void {
+  #notifyIntroSkipped(itemId: string, introSec: number): void {
     showIntroSkippedToast(introSec, () => {
       if (this.track?.itemId === itemId) {
         this.seekTo(0);
@@ -1009,15 +1009,15 @@ class AudioPlayerStore {
     });
   }
 
-  private applyInternalIntroSeek(targetSec: number): void {
+  #applyInternalIntroSeek(targetSec: number): void {
     if (!this.track) return;
     const itemId = this.track.itemId;
     if (this.isCastingCurrentTrack) {
       this.track.currentTime = targetSec;
       chromecast.seekTo(targetSec);
       persistTrack(this.track);
-      this.syncMediaSessionPositionState();
-      this.notifyIntroSkipped(itemId, targetSec);
+      this.#syncMediaSessionPositionState();
+      this.#notifyIntroSkipped(itemId, targetSec);
       return;
     }
     if (this.#audioEl) {
@@ -1026,11 +1026,11 @@ class AudioPlayerStore {
     }
     this.track.currentTime = targetSec;
     persistTrack(this.track);
-    this.syncMediaSessionPositionState();
-    this.notifyIntroSkipped(itemId, targetSec);
+    this.#syncMediaSessionPositionState();
+    this.#notifyIntroSkipped(itemId, targetSec);
   }
 
-  private recordPlaybackProgress(ct: number, dur: number): void {
+  #recordPlaybackProgress(ct: number, dur: number): void {
     if (!this.track) return;
     const prevDuration = this.track.duration;
     const hadDuration = prevDuration > 0;
@@ -1039,7 +1039,7 @@ class AudioPlayerStore {
 
     this.track.duration = dur;
     if (!hadDuration || Math.abs(prevDuration - dur) >= 1) {
-      this.syncMediaSessionPositionState();
+      this.#syncMediaSessionPositionState();
     }
     const skipEndingSecs = this.activeSkipEndingSecs;
     this.#seek.applyRestoredOutroCheckOnProgress(dur, skipEndingSecs);
@@ -1047,19 +1047,19 @@ class AudioPlayerStore {
       this.#autoFinishSentFor !== this.track.itemId &&
       this.#seek.shouldTriggerOutro(ct, dur, skipEndingSecs)
     ) {
-      this.handleSkipEndingTriggered(this.track.itemId, skipEndingSecs);
+      this.#handleSkipEndingTriggered(this.track.itemId, skipEndingSecs);
       return;
     }
 
     const frac = Math.max(0, Math.min(1, ct / dur));
     if (frac >= READER_AUTO_READ_THRESHOLD && this.#autoFinishSentFor !== this.track.itemId) {
-      this.markFinishedFromAudio(this.track.itemId);
+      this.#markFinishedFromAudio(this.track.itemId);
     } else if (this.#progress.reportPeriodic(this.track.itemId, frac, false)) {
       persistTrack(this.track);
     }
   }
 
-  private async undoAutoFinishedEpisode(itemId: string, wasQueued: boolean): Promise<void> {
+  async #undoAutoFinishedEpisode(itemId: string, wasQueued: boolean): Promise<void> {
     await undoAutoFinishedPodcastEpisode({
       itemId,
       wasQueued,
@@ -1074,14 +1074,14 @@ class AudioPlayerStore {
     });
   }
 
-  private handleSkipEndingTriggered(finishedId: string, skipEndingSecs: number): void {
+  #handleSkipEndingTriggered(finishedId: string, skipEndingSecs: number): void {
     const wasQueued = audioQueue.has(finishedId);
     const nextItem = audioQueue.nextAfter(finishedId);
-    this.markFinishedFromAudio(finishedId, { suppressToast: true, wasQueued });
+    this.#markFinishedFromAudio(finishedId, { suppressToast: true, wasQueued });
     if (wasQueued) {
       void audioQueue.remove(finishedId, { silent: true });
     }
-    const onUndo = () => this.undoAutoFinishedEpisode(finishedId, wasQueued);
+    const onUndo = () => this.#undoAutoFinishedEpisode(finishedId, wasQueued);
     if (nextItem && nextItem.id !== finishedId) {
       this.playItem(nextItem);
       showOutroSkippedToast({
@@ -1097,14 +1097,14 @@ class AudioPlayerStore {
     if (this.isCastingCurrentTrack) {
       chromecast.stopMedia();
     } else {
-      this.pauseLocalAudioSilently();
+      this.#pauseLocalAudioSilently();
     }
-    this.syncMediaSessionPlaybackState();
-    this.syncMediaSessionPositionState();
+    this.#syncMediaSessionPlaybackState();
+    this.#syncMediaSessionPositionState();
     showOutroSkippedToast({ skipEndingSecs, onUndo });
   }
 
-  private advanceOnEpisodeEnded(finishedId: string): void {
+  #advanceOnEpisodeEnded(finishedId: string): void {
     const nextItem = audioQueue.nextAfter(finishedId);
     if (audioQueue.has(finishedId)) {
       void audioQueue.remove(finishedId, { silent: true });
@@ -1117,7 +1117,7 @@ class AudioPlayerStore {
     }
   }
 
-  private markFinishedFromAudio(
+  #markFinishedFromAudio(
     itemId: string,
     opts?: { suppressToast?: boolean; wasQueued?: boolean },
   ): void {
@@ -1130,12 +1130,12 @@ class AudioPlayerStore {
     }
     if (!opts?.suppressToast) {
       toast.show('Finished episode & logged to Diary', {
-        onUndo: () => this.undoAutoFinishedEpisode(itemId, wasQueued),
+        onUndo: () => this.#undoAutoFinishedEpisode(itemId, wasQueued),
       });
     }
   }
 
-  private resume(): void {
+  #resume(): void {
     if (!this.track) return;
     if (this.isCastingCurrentTrack) {
       if (chromecast.isPaused || !this.isPlaying) {
@@ -1144,11 +1144,11 @@ class AudioPlayerStore {
       return;
     }
     if (this.#audioEl && this.#audioEl.paused) {
-      this.startLocalPlayback();
+      this.#startLocalPlayback();
     }
   }
 
-  private currentMediaPositionInput() {
+  #currentMediaPositionInput() {
     return {
       track: this.track,
       isCasting: this.isCastingCurrentTrack,
@@ -1158,22 +1158,22 @@ class AudioPlayerStore {
     };
   }
 
-  private syncMediaSessionMetadata(): void {
+  #syncMediaSessionMetadata(): void {
     this.#mediaSession.syncMetadata({
       track: this.track,
       isPlaying: this.isPlaying,
       hasNextQueued: this.hasNextQueued,
-      positionInput: this.currentMediaPositionInput(),
+      positionInput: this.#currentMediaPositionInput(),
       actions: this.#mediaSessionActions,
     });
   }
 
-  private syncMediaSessionPlaybackState(): void {
+  #syncMediaSessionPlaybackState(): void {
     this.#mediaSession.syncPlaybackState(this.track !== null, this.isPlaying);
   }
 
-  private syncMediaSessionPositionState(): void {
-    this.#mediaSession.syncPositionState(this.currentMediaPositionInput());
+  #syncMediaSessionPositionState(): void {
+    this.#mediaSession.syncPositionState(this.#currentMediaPositionInput());
   }
 }
 

@@ -48,7 +48,7 @@ class AudioQueueStore {
     return this.queuedIds.has(entryId);
   }
 
-  private indexOf(entryId: string): number {
+  #indexOf(entryId: string): number {
     return this.items.findIndex((item) => item.id === entryId);
   }
 
@@ -87,7 +87,7 @@ class AudioQueueStore {
     this.remainingDurationSecs = computeRemainingDuration(nextItems);
   }
 
-  private applyResponse(res: AudioQueueResponse): void {
+  #applyResponse(res: AudioQueueResponse): void {
     this.items = Array.isArray(res.items) ? res.items : [];
     this.titleHtml =
       res.title_html && typeof res.title_html === 'object' ? { ...res.title_html } : {};
@@ -124,7 +124,7 @@ class AudioQueueStore {
         if (myLoadGen !== this.#loadGen || snapMutationGen !== this.#mutationGen) {
           return;
         }
-        this.applyResponse(res);
+        this.#applyResponse(res);
       } catch (err) {
         if (myLoadGen !== this.#loadGen || snapMutationGen !== this.#mutationGen) {
           return;
@@ -157,7 +157,7 @@ class AudioQueueStore {
         active_entry_id: activeEntryId,
       });
       if (myGen === this.#mutationGen) {
-        this.applyResponse(res);
+        this.#applyResponse(res);
       }
       if (!opts?.silent) {
         toast.show(addToastMessage(placement));
@@ -191,12 +191,12 @@ class AudioQueueStore {
     try {
       const res = await endpoints.audioQueue.removeItem(entryId);
       if (myGen === this.#mutationGen) {
-        this.applyResponse(res);
+        this.#applyResponse(res);
       }
       if (!opts?.silent) {
         toast.show('Removed from Up Next', {
           onUndo: async () => {
-            await this.restoreItemAtPosition(entryId, prevIdx);
+            await this.#restoreItemAtPosition(entryId, prevIdx);
           },
         });
       }
@@ -220,7 +220,7 @@ class AudioQueueStore {
     }
   }
 
-  private async restoreItemAtPosition(entryId: string, targetIndex: number): Promise<void> {
+  async #restoreItemAtPosition(entryId: string, targetIndex: number): Promise<void> {
     const myGen = ++this.#mutationGen;
     try {
       const placement: AudioQueuePlacement = targetIndex === 0 ? 'top' : 'end';
@@ -230,7 +230,7 @@ class AudioQueueStore {
         active_entry_id: null,
       });
       if (myGen !== this.#mutationGen) return;
-      this.applyResponse(added);
+      this.#applyResponse(added);
 
       if (targetIndex > 0 && targetIndex < this.items.length - 1) {
         const without = this.items.map((i) => i.id).filter((id) => id !== entryId);
@@ -238,7 +238,7 @@ class AudioQueueStore {
         without.splice(clampedIdx, 0, entryId);
         const reordered = await endpoints.audioQueue.reorder(without);
         if (myGen === this.#mutationGen) {
-          this.applyResponse(reordered);
+          this.#applyResponse(reordered);
         }
       }
     } catch (err) {
@@ -277,7 +277,7 @@ class AudioQueueStore {
     try {
       const res = await endpoints.audioQueue.reorder(entryIds);
       if (myGen === this.#mutationGen) {
-        this.applyResponse(res);
+        this.#applyResponse(res);
       }
       return true;
     } catch (err) {
@@ -314,14 +314,14 @@ class AudioQueueStore {
   }
 
   async moveToTop(entryId: string): Promise<boolean> {
-    const idx = this.indexOf(entryId);
+    const idx = this.#indexOf(entryId);
     if (idx === -1) return false;
     if (idx === 0) return true;
     return this.move(idx, 0);
   }
 
   async moveToEnd(entryId: string, opts?: { silent?: boolean }): Promise<boolean> {
-    const idx = this.indexOf(entryId);
+    const idx = this.#indexOf(entryId);
     if (idx === -1) return false;
     if (idx === this.items.length - 1) return true;
     const ids = this.items.map((item) => item.id);
@@ -350,11 +350,11 @@ class AudioQueueStore {
     try {
       const res = await endpoints.audioQueue.clear();
       if (myGen === this.#mutationGen) {
-        this.applyResponse(res);
+        this.#applyResponse(res);
       }
       toast.show('Cleared Up Next', {
         onUndo: async () => {
-          await this.restoreClearedSnapshot(prevIds);
+          await this.#restoreClearedSnapshot(prevIds);
         },
       });
       return true;
@@ -375,7 +375,7 @@ class AudioQueueStore {
     }
   }
 
-  private async restoreClearedSnapshot(prevIds: string[]): Promise<void> {
+  async #restoreClearedSnapshot(prevIds: string[]): Promise<void> {
     const myGen = ++this.#mutationGen;
     const restoredIds: string[] = [];
     let failedCount = 0;
@@ -399,11 +399,11 @@ class AudioQueueStore {
         try {
           const reordered = await endpoints.audioQueue.reorder(restoredIds);
           if (myGen === this.#mutationGen) {
-            this.applyResponse(reordered);
+            this.#applyResponse(reordered);
           }
         } catch {
           if (lastRes && myGen === this.#mutationGen) {
-            this.applyResponse(lastRes);
+            this.#applyResponse(lastRes);
           } else {
             await this.load(true);
           }
