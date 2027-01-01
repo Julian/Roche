@@ -19,7 +19,7 @@ export interface AudioTrack {
   itemId: string;
   feedId: string | null;
   title: string;
-  /** Live server-sanitized title HTML (in-memory only; never hydrated from sessionStorage). */
+  /** Live server-sanitized title HTML (in-memory only; never hydrated from browser storage). */
   titleHtml?: string | null;
   feed: string;
   src: string;
@@ -30,6 +30,19 @@ export interface AudioTrack {
   currentTime: number;
   duration: number;
   rate: number;
+  savedAtMs?: number;
+}
+
+function resolveStorage(kind: 'localStorage' | 'sessionStorage'): Storage | null {
+  try {
+    const fromWindow = typeof window !== 'undefined' ? window[kind] : undefined;
+    if (fromWindow && typeof fromWindow.getItem === 'function') return fromWindow;
+    const fromGlobal = typeof globalThis !== 'undefined' ? globalThis[kind] : undefined;
+    if (fromGlobal && typeof fromGlobal.getItem === 'function') return fromGlobal;
+  } catch {
+    // Ignore storage access errors (e.g., disabled storage / SecurityError)
+  }
+  return null;
 }
 
 export function loadSavedGlobalRate(): number {
@@ -56,11 +69,8 @@ export function saveGlobalRate(next: number): number {
   return clamped;
 }
 
-export function loadSavedTrack(fallbackRate: number): AudioTrack | null {
-  if (typeof window === 'undefined' || typeof sessionStorage === 'undefined') return null;
+function parseSavedTrackJson(raw: string, fallbackRate: number): AudioTrack | null {
   try {
-    const raw = sessionStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<AudioTrack>;
     if (
       typeof parsed.itemId !== 'string' ||
@@ -77,6 +87,16 @@ export function loadSavedTrack(fallbackRate: number): AudioTrack | null {
         : mediaCategory === 'music'
           ? 1
           : fallbackRate;
+    const savedAtMs =
+      typeof parsed.savedAtMs === 'number' &&
+      Number.isFinite(parsed.savedAtMs) &&
+      parsed.savedAtMs > 0
+        ? parsed.savedAtMs
+        : undefined;
+    const rawCurrentTime = Number(parsed.currentTime ?? 0);
+    const currentTime = Number.isFinite(rawCurrentTime) && rawCurrentTime > 0 ? rawCurrentTime : 0;
+    const rawDuration = Number(parsed.duration ?? 0);
+    const duration = Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : 0;
     return {
       itemId: parsed.itemId,
       feedId: typeof parsed.feedId === 'string' && parsed.feedId ? parsed.feedId : null,
@@ -87,31 +107,89 @@ export function loadSavedTrack(fallbackRate: number): AudioTrack | null {
       artworkUrl: safeImageSrc(parsed.artworkUrl),
       artworkFallbackUrl: safeImageSrc(parsed.artworkFallbackUrl),
       mediaCategory,
-      currentTime: Number(parsed.currentTime ?? 0) || 0,
-      duration: Number(parsed.duration ?? 0) || 0,
+      currentTime,
+      duration,
       rate: restoredRate,
+      ...(savedAtMs !== undefined ? { savedAtMs } : {}),
     };
   } catch {
     return null;
   }
 }
 
-export function persistTrack(track: AudioTrack | null): void {
-  if (!track || typeof sessionStorage === 'undefined') return;
+export function loadSavedTrack(fallbackRate: number): AudioTrack | null {
+  if (typeof window === 'undefined') return null;
+  const local = resolveStorage('localStorage');
+  const session = resolveStorage('sessionStorage');
+  let raw: string | null = null;
+  let migratedFromSession = false;
   try {
-    const { titleHtml: _omitHtml, ...serializable } = track;
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(serializable));
+    raw = local?.getItem(STORAGE_KEY) ?? null;
+  } catch {
+    raw = null;
+  }
+  if (!raw && session) {
+    try {
+      raw = session.getItem(STORAGE_KEY);
+      if (raw) migratedFromSession = true;
+    } catch {
+      raw = null;
+    }
+  }
+  if (!raw) return null;
+
+  const restored = parseSavedTrackJson(raw, fallbackRate);
+  if (migratedFromSession) {
+    if (restored && local) {
+      try {
+        local.setItem(STORAGE_KEY, JSON.stringify(restored));
+      } catch {
+        // Ignore storage quota errors
+      }
+    }
+    try {
+      session?.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+  return restored;
+}
+
+export function persistTrack(track: AudioTrack | null, nowMs?: number | null): void {
+  if (!track) return;
+  const local = resolveStorage('localStorage');
+  if (!local) return;
+  try {
+    const { titleHtml: _omitHtml, savedAtMs: _existingSavedAt, ...serializable } = track;
+    if (nowMs === null) {
+      local.setItem(STORAGE_KEY, JSON.stringify(serializable));
+      return;
+    }
+    const stampedAt =
+      typeof nowMs === 'number' && Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
+    local.setItem(STORAGE_KEY, JSON.stringify({ ...serializable, savedAtMs: stampedAt }));
   } catch {
     // Ignore storage quota errors
   }
 }
 
 export function clearPersistedTrack(): void {
-  if (typeof sessionStorage === 'undefined') return;
-  try {
-    sessionStorage.removeItem(STORAGE_KEY);
-  } catch {
-    // Ignore storage access errors
+  const local = resolveStorage('localStorage');
+  const session = resolveStorage('sessionStorage');
+  if (local) {
+    try {
+      local.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+  if (session) {
+    try {
+      session.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors
+    }
   }
 }
 

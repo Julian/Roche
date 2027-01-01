@@ -335,6 +335,9 @@ internal constructor(
                 playerController = playerController,
             )
         }
+        viewModelScope.launch(repository.dispatchers.default) {
+            playbackOrchestrator.restorePersistedSessionIfNeeded(playerController)
+        }
         observeActiveEpisodeNotes()
         observeActiveCollectionDraws()
         observeSettledStars()

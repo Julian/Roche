@@ -692,7 +692,33 @@ class PodcastPlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
         ensureSessionCreated()
 
+    private fun persistPlaybackSessionOnTeardown() {
+        val host = application as? PodcastPlaybackHost ?: return
+        val player = castBridge?.activePlayer() ?: exoPlayer
+        val activeEntryId = host.playbackController.state.value.currentEntryId
+        val mediaId = player?.currentMediaItem?.mediaId
+        val matchesActive = mediaId.isNullOrBlank() || mediaId == activeEntryId
+        val hasMatchingMedia = player != null && player.mediaItemCount > 0 && matchesActive
+        val livePos =
+            if (hasMatchingMedia) {
+                player.currentPosition.takeIf { it >= 0L }
+            } else {
+                null
+            }
+        val liveDur =
+            if (hasMatchingMedia) {
+                player.duration.takeIf { it > 0L && it != C.TIME_UNSET }
+            } else {
+                null
+            }
+        host.playbackController.persistSessionSnapshotWithLivePosition(
+            livePositionMs = livePos,
+            liveDurationMs = liveDur,
+        )
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
+        persistPlaybackSessionOnTeardown()
         val player = castBridge?.activePlayer() ?: exoPlayer
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
             stopAndReleaseService()
@@ -700,6 +726,7 @@ class PodcastPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        persistPlaybackSessionOnTeardown()
         cancelPendingStop()
         releaseSessionAndPlayer()
         mainHandler.removeCallbacksAndMessages(null)

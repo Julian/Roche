@@ -155,7 +155,9 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) {
-            (application as RocheApp).graph.smartTubeController.setAppForeground(false)
+            val graph = (application as RocheApp).graph
+            graph.smartTubeController.setAppForeground(false)
+            graph.persistPlaybackSessionIfInitialized()
             viewModel.cancelPendingMusicLaunch()
         }
     }

@@ -4,6 +4,7 @@ package com.grayvines.roche.playback
 
 import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.VolumeBoost
 import com.grayvines.roche.playback.cast.CastAudioSourceResolver
@@ -338,6 +339,181 @@ internal fun normalizeSleepTimerMode(mode: SleepTimerMode): Pair<SleepTimerMode,
 }
 
 @Suppress("LongParameterList")
+internal fun prepareRuntimeForRestoredEntry(
+    runtime: PlaybackSessionRuntime,
+    entry: InboxEntry,
+    sourceUriOrPath: String,
+    remoteAudioUrl: String?,
+    positionMs: Long,
+    durationMs: Long,
+    skipEndingSecs: Int,
+    pausedAtEpochMs: Long?,
+    wasArchivedAtSave: Boolean,
+    lastPersistedRoomProgress: Double?,
+    savedAtEpochMs: Long,
+): PreparedEntryPlayback {
+    val parsedChapters = extractBestChaptersFromEntry(entry)
+    val publicArtworkUrl = resolvePlayerPublicArtworkUrl(entry)
+    val bounds =
+        InitialPlaybackBounds(
+            estimatedDurationMs = durationMs,
+            initialPositionMs = positionMs,
+            pendingResume = null,
+            pendingSkipIntroMs = 0L,
+        )
+    runtime.prepareForRestoredEntry(
+        entry = entry,
+        positionMs = positionMs,
+        durationMs = durationMs,
+        skipEndingMs = clampSkipTrimMs(skipEndingSecs),
+        hasStructuredChapters = parseMetadataJsonChapters(entry.metadataJson).isNotEmpty(),
+        sourceUriOrPath = sourceUriOrPath,
+        remoteAudioUrl = remoteAudioUrl,
+        publicArtworkUrl = publicArtworkUrl,
+        pausedAtEpochMs = pausedAtEpochMs,
+        wasArchivedAtSave = wasArchivedAtSave,
+        lastPersistedRoomProgress = lastPersistedRoomProgress,
+        savedAtEpochMs = savedAtEpochMs,
+    )
+    return PreparedEntryPlayback(
+        bounds = bounds,
+        parsedChapters = parsedChapters,
+        resolvedArtworkUrl = resolvePlayerArtworkUrl(entry),
+        publicArtworkUrl = publicArtworkUrl,
+    )
+}
+
+@Suppress("LongParameterList")
+internal fun prepareAndBuildPlayEntryTransition(
+    current: PodcastPlayerState,
+    runtime: PlaybackSessionRuntime,
+    entry: InboxEntry,
+    sourceUriOrPath: String,
+    resolvedRemoteAudioUrl: String?,
+    clampedSpeed: Float,
+    skipSilenceEnabled: Boolean,
+    globalSkipSilenceEnabled: Boolean,
+    hasNextQueuedAudio: Boolean,
+    smartRewindEnabled: Boolean,
+    skipIntroSecs: Int,
+    skipEndingSecs: Int,
+    announceIntroSkip: Boolean,
+    volumeBoost: VolumeBoost,
+    globalVolumeBoost: VolumeBoost,
+    initialPositionMsOverride: Long?,
+    durationMsOverride: Long?,
+): Pair<PreparedEntryPlayback, PodcastPlayerState> {
+    val prepared =
+        prepareRuntimeForPlayEntry(
+            runtime = runtime,
+            entry = entry,
+            sourceUriOrPath = sourceUriOrPath,
+            remoteAudioUrl = resolvedRemoteAudioUrl,
+            skipIntroSecs = skipIntroSecs,
+            skipEndingSecs = skipEndingSecs,
+            sleepTimerMode = current.sleepTimerMode,
+            announceIntroSkip = announceIntroSkip,
+            initialPositionMsOverride = initialPositionMsOverride,
+            durationMsOverride = durationMsOverride,
+        )
+    val nextState =
+        buildPlayEntryState(
+            current = current,
+            entry = entry,
+            bounds = prepared.bounds,
+            resolvedArtworkUrl = prepared.resolvedArtworkUrl,
+            resolvedRemoteAudioUrl = resolvedRemoteAudioUrl,
+            clampedSpeed = clampedSpeed,
+            skipSilenceEnabled = skipSilenceEnabled,
+            globalSkipSilenceEnabled = globalSkipSilenceEnabled,
+            hasNextQueuedAudio = hasNextQueuedAudio,
+            smartRewindEnabled = smartRewindEnabled,
+            parsedChapters = prepared.parsedChapters,
+            volumeBoost = volumeBoost,
+            globalVolumeBoost = globalVolumeBoost,
+        )
+    return prepared to nextState
+}
+
+internal fun prepareAndBuildRestoredPausedState(
+    runtime: PlaybackSessionRuntime,
+    spec: RestoredPausedEntrySpec,
+): PodcastPlayerState {
+    val safeDurationMs = spec.durationMs.coerceAtLeast(1L)
+    val clampedPositionMs = spec.positionMs.coerceIn(0L, safeDurationMs)
+    val resolvedRemoteAudioUrl =
+        CastAudioSourceResolver.resolvePublicAudioUrl(spec.remoteAudioUrl, fallbackSource = null)
+    val prepared =
+        prepareRuntimeForRestoredEntry(
+            runtime = runtime,
+            entry = spec.entry,
+            sourceUriOrPath = spec.sourceUriOrPath,
+            remoteAudioUrl = resolvedRemoteAudioUrl,
+            positionMs = clampedPositionMs,
+            durationMs = safeDurationMs,
+            skipEndingSecs = spec.skipEndingSecs,
+            pausedAtEpochMs = spec.pausedAtEpochMs,
+            wasArchivedAtSave = spec.wasArchivedAtSave,
+            lastPersistedRoomProgress = spec.lastPersistedRoomProgress,
+            savedAtEpochMs = spec.savedAtEpochMs,
+        )
+    return buildRestoredPausedState(
+        entry = spec.entry,
+        positionMs = clampedPositionMs,
+        durationMs = safeDurationMs,
+        resolvedArtworkUrl = prepared.resolvedArtworkUrl,
+        resolvedRemoteAudioUrl = resolvedRemoteAudioUrl,
+        clampedSpeed = clampPlaybackSpeed(spec.speed),
+        skipSilenceEnabled = spec.skipSilenceEnabled,
+        globalSkipSilenceEnabled = spec.globalSkipSilenceEnabled,
+        hasNextQueuedAudio = spec.hasNextQueuedAudio,
+        smartRewindEnabled = spec.smartRewindEnabled,
+        parsedChapters = prepared.parsedChapters,
+        volumeBoost = spec.volumeBoost,
+        globalVolumeBoost = spec.globalVolumeBoost,
+    )
+}
+
+@Suppress("LongParameterList")
+internal fun buildRestoredPausedState(
+    entry: InboxEntry,
+    positionMs: Long,
+    durationMs: Long,
+    resolvedArtworkUrl: String?,
+    resolvedRemoteAudioUrl: String?,
+    clampedSpeed: Float,
+    skipSilenceEnabled: Boolean,
+    globalSkipSilenceEnabled: Boolean,
+    hasNextQueuedAudio: Boolean,
+    smartRewindEnabled: Boolean,
+    parsedChapters: List<PodcastChapter>,
+    volumeBoost: VolumeBoost,
+    globalVolumeBoost: VolumeBoost,
+): PodcastPlayerState =
+    PodcastPlayerState(
+        currentEntryId = entry.id,
+        currentEpisodeTitle = stripInlineMathDelimiters(entry.title),
+        currentPodcastTitle = stripInlineMathDelimiters(entry.feedTitle),
+        currentArtworkUrl = resolvedArtworkUrl,
+        currentRemoteAudioUrl = resolvedRemoteAudioUrl,
+        mediaCategory = AudioMediaCategory.fromEntryKind(entry.entryKind),
+        hasNextQueuedAudio = hasNextQueuedAudio,
+        isPlaying = false,
+        isBuffering = false,
+        positionMs = positionMs,
+        durationMs = durationMs,
+        playbackSpeed = clampedSpeed,
+        skipSilenceEnabled = skipSilenceEnabled,
+        globalSkipSilenceEnabled = globalSkipSilenceEnabled,
+        volumeBoost = volumeBoost,
+        globalVolumeBoost = globalVolumeBoost,
+        smartRewindEnabled = smartRewindEnabled,
+        sleepTimerMode = SleepTimerMode.Off,
+        sleepTimerRemainingSec = null,
+        chapters = parsedChapters,
+    )
+
+@Suppress("LongParameterList")
 internal fun buildPlayEntryState(
     current: PodcastPlayerState,
     entry: InboxEntry,
@@ -412,6 +588,19 @@ internal fun buildPlaybackLoadRequest(
         playWhenReady = true,
         remoteAudioUrl = remoteAudioUrl,
         publicArtworkUrl = publicArtworkUrl,
+    )
+
+internal fun buildRetryLoadRequestFromRuntime(
+    state: PodcastPlayerState,
+    entryId: String,
+    runtime: PlaybackSessionRuntime,
+): AudioLoadRequest =
+    buildRetryLoadRequest(
+        state = state,
+        entryId = entryId,
+        source = runtime.activeSourceUriOrPath,
+        remoteAudioUrl = runtime.activeRemoteAudioUrl,
+        publicArtworkUrl = runtime.activePublicArtworkUrl,
     )
 
 internal fun buildRetryLoadRequest(
@@ -533,6 +722,93 @@ internal fun buildSleepTimerStoppedState(
         sleepTimerMode = SleepTimerMode.Off,
         sleepTimerRemainingSec = null,
     )
+
+internal data class BackendPreparedUpdate(
+    val nextState: PodcastPlayerState,
+    val shouldSeek: Boolean,
+    val introSkipMessage: String?,
+    val stillPlaying: Boolean,
+)
+
+internal fun computeBackendPreparedUpdate(
+    current: PodcastPlayerState,
+    runtime: PlaybackSessionRuntime,
+    durationMs: Long,
+): BackendPreparedUpdate {
+    runtime.backendFailed = false
+    val safeDurationMs = durationMs.coerceAtLeast(1_000L)
+    val resumeProgress = runtime.pendingResumeProgress
+    runtime.pendingResumeProgress = null
+    val deferredIntroMs = runtime.pendingSkipIntroMs
+    runtime.pendingSkipIntroMs = 0L
+    val (correctedPositionMs, shouldSeek) =
+        resolvePreparedPosition(
+            safeDurationMs = safeDurationMs,
+            currentPositionMs = current.positionMs,
+            resumeProgress = resumeProgress,
+            deferredSkipIntroMs = deferredIntroMs,
+        )
+    val shouldAnnounceIntro = shouldSeek && runtime.announceIntroSkip && resumeProgress == null
+    val introMessage =
+        if (shouldAnnounceIntro && deferredIntroMs > 0L) {
+            formatSkippedIntroMessage((deferredIntroMs / 1_000L).toInt())
+        } else {
+            null
+        }
+    val stillPlaying = current.isPlaying
+    return BackendPreparedUpdate(
+        nextState =
+            current.copy(
+                isBuffering = false,
+                isPlaying = stillPlaying,
+                positionMs = correctedPositionMs,
+                durationMs = safeDurationMs,
+            ),
+        shouldSeek = shouldSeek,
+        introSkipMessage = introMessage,
+        stillPlaying = stillPlaying,
+    )
+}
+
+internal fun applySeekToRuntimeAndState(
+    current: PodcastPlayerState,
+    runtime: PlaybackSessionRuntime,
+    clampedPosMs: Long,
+): PodcastPlayerState {
+    runtime.pausedAtEpochMs = null
+    runtime.pendingSkipIntroMs = 0L
+    runtime.skipEndingBypassed =
+        shouldBypassSkipEndingOnSeek(clampedPosMs, current.durationMs, runtime.activeSkipEndingMs)
+    if (current.sleepTimerMode == SleepTimerMode.EndOfChapter) {
+        runtime.sleepTimerChapterIndex =
+            resolveChapterIndexAtPosition(current.chapters, clampedPosMs)
+    }
+    return current.copy(positionMs = clampedPosMs)
+}
+
+internal fun resolveUpdatedChaptersFromEntry(
+    current: PodcastPlayerState,
+    runtime: PlaybackSessionRuntime,
+    entry: InboxEntry,
+): List<PodcastChapter>? {
+    if (current.currentEntryId != entry.id) return null
+    if (parseMetadataJsonChapters(entry.metadataJson).isNotEmpty()) {
+        runtime.hasStructuredChapters = true
+    }
+    return extractBestChaptersFromEntry(entry).takeIf { it.isNotEmpty() && it != current.chapters }
+}
+
+internal fun resolveUpdatedChaptersFromNotes(
+    current: PodcastPlayerState,
+    runtime: PlaybackSessionRuntime,
+    entryId: String,
+    notesCandidates: Array<out String?>,
+): List<PodcastChapter>? {
+    if (current.currentEntryId != entryId || runtime.hasStructuredChapters) return null
+    return resolveChaptersFromNotes(notesCandidates).takeIf {
+        it.isNotEmpty() && it != current.chapters
+    }
+}
 
 internal fun resolveChaptersFromNotes(notesCandidates: Array<out String?>): List<PodcastChapter> =
     notesCandidates

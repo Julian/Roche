@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../api/client';
+import { ApiError, api } from '../api/client';
 import type { AudioQueueResponse, Feed, Item } from '../api/types';
 import { chromecast } from '../cast/chromecast.svelte';
+import { router } from '../router.svelte';
 import { audioQueue } from './audioQueue.svelte';
+import { auth } from './auth.svelte';
 import { feedPrefs } from './feedPrefs.svelte';
 import { player } from './player.svelte';
+import { STORAGE_KEY } from './player/storage';
 import { toast } from './toast.svelte';
 
 function makePodcastFeed(id: string, overrides: Partial<Feed> = {}): Feed {
@@ -1223,5 +1226,442 @@ describe('AudioPlayerStore chapter seek via playOrToggle(startTimeSeconds)', () 
     player.handleTimeUpdate();
     expect(audio.paused).toBe(false);
     expect(toast.items.some((t) => t.message.includes('Skipped'))).toBe(false);
+  });
+
+  it('persists every 3s during playback, supports persistCurrentTrack(), clears on empty-queue finish, re-persists on Undo, and clears on auth.logout()', async () => {
+    const localMap = new Map<string, string>();
+    const stubStorage = {
+      getItem: (k: string) => localMap.get(k) ?? null,
+      setItem: (k: string, v: string) => localMap.set(k, v),
+      removeItem: (k: string) => localMap.delete(k),
+    };
+    vi.stubGlobal('window', {
+      location: { origin: 'https://roche.example' },
+      localStorage: stubStorage,
+    });
+    vi.stubGlobal('localStorage', stubStorage);
+
+    let now = 1_750_000_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    feedPrefs.syncFromFeeds([makePodcastFeed('feed-persist', { skip_ending_secs: 30 })]);
+
+    const audio = createMockAudio(10_000, 1);
+    player.bindAudioElement(audio as unknown as HTMLAudioElement);
+    player.playOrToggle({
+      itemId: 'ep-persist-1',
+      feedId: 'feed-persist',
+      title: 'Long Podcast Episode',
+      durationSeconds: 10_000,
+      skipAutoEnqueue: true,
+    });
+    expect(JSON.parse(localMap.get(STORAGE_KEY)!).currentTime).toBe(0);
+
+    // Tiny progress delta (< 0.5% network threshold) after 1s -> does NOT write yet
+    now += 1_000;
+    audio.currentTime = 1;
+    player.handleTimeUpdate();
+    expect(JSON.parse(localMap.get(STORAGE_KEY)!).currentTime).toBe(0);
+
+    // After 3s -> local persistence updates independently of network delta
+    now += 2_500;
+    audio.currentTime = 3.5;
+    player.handleTimeUpdate();
+    expect(JSON.parse(localMap.get(STORAGE_KEY)!).currentTime).toBe(3.5);
+
+    // persistCurrentTrack() syncs live <audio> currentTime/duration (used on pagehide)
+    now += 500;
+    audio.currentTime = 42;
+    audio.duration = 10_050;
+    player.persistCurrentTrack();
+    const afterPagehide = JSON.parse(localMap.get(STORAGE_KEY)!);
+    expect(afterPagehide.currentTime).toBe(42);
+    expect(afterPagehide.duration).toBe(10_050);
+
+    // Empty-queue outro skip clears persisted track so reload doesn't resurrect finished episode
+    audio.currentTime = 10_025;
+    player.handleTimeUpdate();
+    expect(localMap.has(STORAGE_KEY)).toBe(false);
+
+    // Clicking Undo on empty-queue finish re-persists the active track cleanly
+    const skipToast = toast.items.find((t) => t.message.includes('Skipped 30s outro'));
+    expect(skipToast).toBeDefined();
+    vi.spyOn(api, 'post').mockResolvedValueOnce(
+      makeQueuedEpisode('ep-persist-1', 'Long Podcast Episode', 10_050),
+    );
+    await toast.triggerUndo(skipToast!.id);
+    expect(localMap.has(STORAGE_KEY)).toBe(true);
+    expect(JSON.parse(localMap.get(STORAGE_KEY)!).itemId).toBe('ep-persist-1');
+
+    // Empty-queue natural handleEnded() also clears persisted track
+    player.handleEnded();
+    expect(localMap.has(STORAGE_KEY)).toBe(false);
+
+    // auth.logout() closes player and clears localStorage persistence
+    player.playOrToggle({
+      itemId: 'ep-logout-1',
+      title: 'Before Logout',
+      durationSeconds: 600,
+      skipAutoEnqueue: true,
+    });
+    expect(localMap.has(STORAGE_KEY)).toBe(true);
+    vi.spyOn(api, 'post').mockResolvedValueOnce(undefined);
+    vi.spyOn(router, 'navigate').mockImplementation(() => {});
+    await auth.logout();
+    expect(player.track).toBeNull();
+    expect(localMap.has(STORAGE_KEY)).toBe(false);
+  });
+
+  it('reconciles restored tracks asynchronously against server state (404, finished, newer progress, offline, race guard)', async () => {
+    const localMap = new Map<string, string>();
+    const stubStorage = {
+      getItem: (k: string) => localMap.get(k) ?? null,
+      setItem: (k: string, v: string) => localMap.set(k, v),
+      removeItem: (k: string) => localMap.delete(k),
+    };
+    vi.stubGlobal('window', {
+      location: { origin: 'https://roche.example' },
+      localStorage: stubStorage,
+    });
+    vi.stubGlobal('localStorage', stubStorage);
+
+    const savedAtMs = 1_750_000_000_000;
+    const seedStored = (itemId: string, currentTime = 200, duration = 1000) => {
+      localMap.set(
+        STORAGE_KEY,
+        JSON.stringify({
+          itemId,
+          feedId: null,
+          title: `Episode ${itemId}`,
+          feed: 'Show',
+          src: `/api/v1/items/${itemId}/audio`,
+          audioUrl: `https://cdn.example/${itemId}.mp3`,
+          artworkUrl: null,
+          mediaCategory: 'spoken_word',
+          currentTime,
+          duration,
+          rate: 1,
+          savedAtMs,
+        }),
+      );
+    };
+
+    const flushMicrotasks = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    const patchSpy = vi.spyOn(api, 'patch').mockResolvedValue(undefined);
+    const getSpy = vi.spyOn(api, 'get');
+    const audio = createMockAudio(1000, 1);
+    player.bindAudioElement(audio as unknown as HTMLAudioElement);
+
+    // 1. 404 from server -> silently closes player & clears storage without PATCH flush
+    seedStored('ep-404');
+    getSpy.mockRejectedValueOnce(new ApiError({ status: 404, message: 'Not found' }));
+    player.restore();
+    expect(player.track?.itemId).toBe('ep-404');
+    await flushMicrotasks();
+    expect(player.track).toBeNull();
+    expect(localMap.has(STORAGE_KEY)).toBe(false);
+    expect(patchSpy).not.toHaveBeenCalled();
+
+    // 2. Server reports is_finished: true -> silently closes player without PATCH flush
+    seedStored('ep-fin');
+    getSpy.mockResolvedValueOnce({
+      detail: { ...makeQueuedEpisode('ep-fin', 'Finished', 1000), is_finished: true },
+    });
+    player.restore();
+    await flushMicrotasks();
+    expect(player.track).toBeNull();
+    expect(localMap.has(STORAGE_KEY)).toBe(false);
+    expect(patchSpy).not.toHaveBeenCalled();
+
+    // 3. Strictly newer server progress -> updates paused position, <audio>.currentTime, and storage
+    seedStored('ep-newer', 200, 1000);
+    getSpy.mockResolvedValueOnce({
+      detail: {
+        ...makeQueuedEpisode('ep-newer', 'Synced Episode', 1000),
+        read_progress: 0.75,
+        interaction_updated_at: new Date(savedAtMs + 60_000).toISOString(),
+      },
+    });
+    player.restore();
+    await flushMicrotasks();
+    expect(player.track?.itemId).toBe('ep-newer');
+    expect(player.track?.currentTime).toBe(750);
+    expect(audio.currentTime).toBe(750);
+    expect(JSON.parse(localMap.get(STORAGE_KEY)!).currentTime).toBe(750);
+    player.close({ flush: false });
+
+    // 4. Offline / transient error -> preserves locally restored track intact
+    seedStored('ep-offline', 310, 1000);
+    getSpy.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    player.restore();
+    await flushMicrotasks();
+    expect(player.track?.itemId).toBe('ep-offline');
+    expect(player.track?.currentTime).toBe(310);
+    expect(localMap.has(STORAGE_KEY)).toBe(true);
+    player.close({ flush: false });
+
+    // 5. Race guard: if user starts playing Track B while restore of A is in flight, A's 404 is ignored
+    seedStored('ep-race-a', 150, 1000);
+    let rejectDeferred!: (err: unknown) => void;
+    getSpy.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        rejectDeferred = reject;
+      }),
+    );
+    player.restore();
+    expect(player.track?.itemId).toBe('ep-race-a');
+    player.playOrToggle({
+      itemId: 'ep-race-b',
+      title: 'Episode B',
+      durationSeconds: 900,
+      skipAutoEnqueue: true,
+    });
+    rejectDeferred(new ApiError({ status: 404, message: 'Not found' }));
+    await flushMicrotasks();
+    expect(player.track?.itemId).toBe('ep-race-b');
+    expect(localMap.has(STORAGE_KEY)).toBe(true);
+  });
+
+  it('preserves restored currentTime and savedAtMs on persistCurrentTrack() at readyState 0 and on paused loadedmetadata', () => {
+    const localMap = new Map<string, string>();
+    const stubStorage = {
+      getItem: (k: string) => localMap.get(k) ?? null,
+      setItem: (k: string, v: string) => localMap.set(k, v),
+      removeItem: (k: string) => localMap.delete(k),
+    };
+    vi.stubGlobal('window', {
+      location: { origin: 'https://roche.example' },
+      localStorage: stubStorage,
+    });
+    vi.stubGlobal('localStorage', stubStorage);
+
+    const originalSavedAt = 1_750_000_000_000;
+    const laterNow = originalSavedAt + 3_600_000;
+    vi.spyOn(Date, 'now').mockReturnValue(laterNow);
+    vi.spyOn(api, 'get').mockReturnValue(new Promise(() => {}));
+
+    localMap.set(
+      STORAGE_KEY,
+      JSON.stringify({
+        itemId: 'ep-cold-0',
+        feedId: null,
+        title: 'Cold Episode',
+        feed: 'Show',
+        src: '/api/v1/items/ep-cold-0/audio',
+        audioUrl: 'https://cdn.example/ep-cold-0.mp3',
+        artworkUrl: null,
+        mediaCategory: 'spoken_word',
+        currentTime: 420,
+        duration: 1200,
+        rate: 1,
+        savedAtMs: originalSavedAt,
+      }),
+    );
+
+    const audio = createMockAudio(1200, 0);
+    audio.currentTime = 0; // Unloaded <audio> starts at 0!
+    player.bindAudioElement(audio as unknown as HTMLAudioElement);
+    player.restore();
+
+    // pagehide fires before loadedmetadata -> must NOT overwrite 420 with 0 or bump savedAtMs
+    player.persistCurrentTrack();
+    const afterColdPagehide = JSON.parse(localMap.get(STORAGE_KEY)!);
+    expect(afterColdPagehide.currentTime).toBe(420);
+    expect(afterColdPagehide.savedAtMs).toBe(originalSavedAt);
+
+    // loadedmetadata fires while still paused -> applies pending seek to 420 without inflating savedAtMs
+    audio.readyState = 1;
+    player.handleLoadedMetadata();
+    expect(audio.currentTime).toBe(420);
+    const afterMetadata = JSON.parse(localMap.get(STORAGE_KEY)!);
+    expect(afterMetadata.currentTime).toBe(420);
+    expect(afterMetadata.savedAtMs).toBe(originalSavedAt);
+
+    // pagehide while still paused and unmoved -> preserves savedAtMs
+    player.persistCurrentTrack();
+    const afterPausedPagehide = JSON.parse(localMap.get(STORAGE_KEY)!);
+    expect(afterPausedPagehide.currentTime).toBe(420);
+    expect(afterPausedPagehide.savedAtMs).toBe(originalSavedAt);
+  });
+
+  it('does not let in-flight reconcileRestoredTrack clobber a paused user seek or play->pause cycle', async () => {
+    const localMap = new Map<string, string>();
+    const stubStorage = {
+      getItem: (k: string) => localMap.get(k) ?? null,
+      setItem: (k: string, v: string) => localMap.set(k, v),
+      removeItem: (k: string) => localMap.delete(k),
+    };
+    vi.stubGlobal('window', {
+      location: { origin: 'https://roche.example' },
+      localStorage: stubStorage,
+    });
+    vi.stubGlobal('localStorage', stubStorage);
+
+    const savedAtMs = 1_750_000_000_000;
+    const flushMicrotasks = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    const audio = createMockAudio(1000, 1);
+    player.bindAudioElement(audio as unknown as HTMLAudioElement);
+
+    // 1. Paused user seekTo/seekBy while reconcileRestoredTrack is in flight
+    localMap.set(
+      STORAGE_KEY,
+      JSON.stringify({
+        itemId: 'ep-seek-race',
+        feedId: null,
+        title: 'Seek Race',
+        feed: 'Show',
+        src: '/api/v1/items/ep-seek-race/audio',
+        audioUrl: 'https://cdn.example/ep-seek-race.mp3',
+        artworkUrl: null,
+        mediaCategory: 'spoken_word',
+        currentTime: 200,
+        duration: 1000,
+        rate: 1,
+        savedAtMs,
+      }),
+    );
+
+    let resolveReader1!: (value: unknown) => void;
+    const getSpy = vi.spyOn(api, 'get').mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveReader1 = resolve;
+      }),
+    );
+    player.restore();
+    player.seekTo(610);
+    player.seekBy(30);
+    expect(player.track?.currentTime).toBe(640);
+
+    // Server returns newer progress (0.35 -> 350s) after user sought -> must be ignored!
+    resolveReader1({
+      detail: {
+        ...makeQueuedEpisode('ep-seek-race', 'Seek Race', 1000),
+        read_progress: 0.35,
+        interaction_updated_at: new Date(savedAtMs + 60_000).toISOString(),
+      },
+    });
+    await flushMicrotasks();
+    expect(player.track?.currentTime).toBe(640);
+    expect(audio.currentTime).toBe(640);
+    player.close({ flush: false });
+
+    // 2. Play -> pause cycle while reconcileRestoredTrack is in flight (returns 404) -> ignored!
+    localMap.set(
+      STORAGE_KEY,
+      JSON.stringify({
+        itemId: 'ep-play-pause-race',
+        feedId: null,
+        title: 'Play Pause Race',
+        feed: 'Show',
+        src: '/api/v1/items/ep-play-pause-race/audio',
+        audioUrl: 'https://cdn.example/ep-play-pause-race.mp3',
+        artworkUrl: null,
+        mediaCategory: 'spoken_word',
+        currentTime: 180,
+        duration: 1000,
+        rate: 1,
+        savedAtMs,
+      }),
+    );
+    let rejectReader2!: (err: unknown) => void;
+    getSpy.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        rejectReader2 = reject;
+      }),
+    );
+    player.restore();
+    player.handlePlay();
+    player.handlePause();
+    expect(player.isPlaying).toBe(false);
+
+    rejectReader2(new ApiError({ status: 404, message: 'Not found' }));
+    await flushMicrotasks();
+    expect(player.track?.itemId).toBe('ep-play-pause-race');
+    expect(localMap.has(STORAGE_KEY)).toBe(true);
+    player.close({ flush: false });
+
+    // 3. After reconcileRestoredTrack() updates a readyState >= 1 track, pending seek is cleared
+    //    so subsequent playback + persistCurrentTrack() syncs live audio.currentTime.
+    localMap.set(
+      STORAGE_KEY,
+      JSON.stringify({
+        itemId: 'ep-reconcile-live',
+        feedId: null,
+        title: 'Reconcile Live',
+        feed: 'Show',
+        src: '/api/v1/items/ep-reconcile-live/audio',
+        audioUrl: 'https://cdn.example/ep-reconcile-live.mp3',
+        artworkUrl: null,
+        mediaCategory: 'spoken_word',
+        currentTime: 100,
+        duration: 1000,
+        rate: 1,
+        savedAtMs,
+      }),
+    );
+    getSpy.mockResolvedValueOnce({
+      detail: {
+        ...makeQueuedEpisode('ep-reconcile-live', 'Reconcile Live', 1000),
+        read_progress: 0.4,
+        interaction_updated_at: new Date(savedAtMs + 60_000).toISOString(),
+      },
+    });
+    audio.readyState = 1;
+    player.restore();
+    await flushMicrotasks();
+    expect(player.track?.currentTime).toBe(400);
+    expect(audio.currentTime).toBe(400);
+
+    // Resume playback, advance <audio> currentTime, and flush on pagehide
+    player.handlePlay();
+    audio.currentTime = 437;
+    player.persistCurrentTrack();
+    expect(player.track?.currentTime).toBe(437);
+    expect(JSON.parse(localMap.get(STORAGE_KEY)!).currentTime).toBe(437);
+    player.close({ flush: false });
+
+    // 4. After seekTo at readyState >= 1 on a restored track, a subsequent handleLoadedMetadata()
+    //    does NOT snap back to the superseded pending seek time.
+    localMap.set(
+      STORAGE_KEY,
+      JSON.stringify({
+        itemId: 'ep-seek-clears-pending',
+        feedId: null,
+        title: 'Seek Clears Pending',
+        feed: 'Show',
+        src: '/api/v1/items/ep-seek-clears-pending/audio',
+        audioUrl: 'https://cdn.example/ep-seek-clears-pending.mp3',
+        artworkUrl: null,
+        mediaCategory: 'spoken_word',
+        currentTime: 250,
+        duration: 1000,
+        rate: 1,
+        savedAtMs,
+      }),
+    );
+    getSpy.mockReturnValueOnce(new Promise(() => {}));
+    audio.readyState = 1;
+    player.restore();
+    player.seekTo(615);
+    expect(audio.currentTime).toBe(615);
+
+    player.handleLoadedMetadata();
+    expect(audio.currentTime).toBe(615);
+    expect(player.track?.currentTime).toBe(615);
+
+    player.handlePlay();
+    audio.currentTime = 628;
+    player.persistCurrentTrack();
+    expect(player.track?.currentTime).toBe(628);
+    expect(JSON.parse(localMap.get(STORAGE_KEY)!).currentTime).toBe(628);
   });
 });

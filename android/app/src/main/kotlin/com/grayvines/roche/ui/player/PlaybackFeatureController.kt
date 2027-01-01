@@ -141,7 +141,9 @@ internal class PlaybackFeatureController(
                 )
         // Clicking the already-loaded local episode (while Chromecast plays external audio)
         // toggles local playback instead of prompting a bogus Cast conflict.
-        if (currentLocalId == entryId && !localMatchesRemote) {
+        if (
+            currentLocalId == entryId && !localMatchesRemote && !playerController.needsBackendLoad
+        ) {
             playAudioEntryInternal(entryId = entryId, openFullscreen = openFullscreen)
             return
         }
@@ -224,12 +226,26 @@ internal class PlaybackFeatureController(
         val current = playerController.state.value
         val entryId = current.currentEntryId
         if (entryId != null && !current.isPlaying) {
+            if (playerController.needsBackendLoad) {
+                val remoteMedia = activeCastRemoteMediaOrNull()
+                if (
+                    remoteMedia != null &&
+                        handleRemoteCastBeforePlay(
+                            entryId = entryId,
+                            openFullscreen = false,
+                            remoteMedia = remoteMedia,
+                        )
+                ) {
+                    return
+                }
+            }
             val handled =
                 playAudioEntryInternal(
                     entryId = entryId,
                     openFullscreen = false,
                     toggleIfCurrent = false,
-                    forceReload = playerController.isBackendFailed,
+                    forceReload =
+                        playerController.isBackendFailed || playerController.needsBackendLoad,
                 )
             if (handled) return
         }
@@ -245,15 +261,31 @@ internal class PlaybackFeatureController(
     }
 
     private suspend fun performSkipToNextQueuedAudio() {
-        val wasIdle = !playerController.state.value.hasActiveEpisode
-        val remoteMedia = if (wasIdle) activeCastRemoteMediaOrNull() else null
-        if (remoteMedia != null) {
-            val nextEntry = playbackOrchestrator.peekNextQueuedAudioEntry(excludeEntryId = null)
+        val currentId = playerController.state.value.currentEntryId
+        val wasIdle = currentId.isNullOrBlank()
+        val remoteMedia =
+            if (wasIdle || playerController.needsBackendLoad) {
+                activeCastRemoteMediaOrNull()
+            } else {
+                null
+            }
+        val localMatchesRemote =
+            currentId != null &&
+                CastHandoffLogic.matchesLocalAudio(
+                    localMediaId = currentId,
+                    localRemoteAudioUrl = playerController.activeRemoteAudioUrl,
+                    remoteMediaId = remoteMedia?.mediaId,
+                    remoteContentId = remoteMedia?.contentId,
+                    remoteHasActiveMedia = remoteMedia != null,
+                )
+        if (remoteMedia != null && !localMatchesRemote) {
+            val nextEntry =
+                playbackOrchestrator.peekNextQueuedAudioEntry(excludeEntryId = currentId)
             if (
                 nextEntry != null &&
                     handleRemoteCastBeforePlay(
                         entryId = nextEntry.id,
-                        openFullscreen = true,
+                        openFullscreen = wasIdle,
                         remoteMedia = remoteMedia,
                     )
             ) {

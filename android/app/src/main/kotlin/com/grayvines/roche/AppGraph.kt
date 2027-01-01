@@ -28,7 +28,9 @@ import com.grayvines.roche.media.PdfDocumentStore
 import com.grayvines.roche.media.RocheImageEngine
 import com.grayvines.roche.media.cleanupLegacyThumbnailCacheDir
 import com.grayvines.roche.media.createRocheImageEngine
+import com.grayvines.roche.playback.FilePlaybackSessionStore
 import com.grayvines.roche.playback.Media3AudioBackend
+import com.grayvines.roche.playback.PlaybackSessionPersistence
 import com.grayvines.roche.playback.PodcastPlaybackOrchestrator
 import com.grayvines.roche.playback.PodcastPlayerController
 import com.grayvines.roche.playback.cast.CastSessionManager
@@ -169,10 +171,18 @@ class AppGraph(context: Context) : AutoCloseable {
 
     val audioPlayerBackend: Media3AudioBackend by audioPlayerBackendDelegate
 
+    val playbackSessionStore: PlaybackSessionPersistence by lazy {
+        FilePlaybackSessionStore(
+            file = File(appContext.filesDir, PLAYBACK_SESSION_FILE_NAME),
+            scope = appScope,
+        )
+    }
+
     val playbackOrchestrator: PodcastPlaybackOrchestrator by lazy {
         PodcastPlaybackOrchestrator(
             repository = repository,
             settingsRepository = settings,
+            sessionPersistence = playbackSessionStore,
         )
     }
 
@@ -181,6 +191,7 @@ class AppGraph(context: Context) : AutoCloseable {
             scope = appScope,
             repository = repository,
             settingsRepository = settings,
+            sessionPersistence = playbackSessionStore,
             orchestrator = playbackOrchestrator,
             playerBackend = audioPlayerBackend,
             observerScope = appScope,
@@ -232,6 +243,12 @@ class AppGraph(context: Context) : AutoCloseable {
     fun createAudioDataSourceFactory(): DataSource.Factory =
         createAudioDataSourceFactory(appContext, baseClient = publicHttpClient)
 
+    fun persistPlaybackSessionIfInitialized() {
+        if (playerControllerDelegate.isInitialized()) {
+            playerController.persistSessionSnapshotWithLivePosition()
+        }
+    }
+
     fun prewarm() {
         appScope.launch(Dispatchers.IO) {
             networkTierProvider.isVpnTransportActive()
@@ -271,5 +288,9 @@ class AppGraph(context: Context) : AutoCloseable {
         if (databaseDelegate.isInitialized()) {
             runCatchingIgnoring { database.close() }
         }
+    }
+
+    private companion object {
+        const val PLAYBACK_SESSION_FILE_NAME = "playback_session_v1.json"
     }
 }

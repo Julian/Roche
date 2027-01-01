@@ -40,16 +40,28 @@ describe('player storage helpers', () => {
     expect(loadSavedGlobalRate()).toBe(1);
   });
 
-  it('restores valid persisted tracks, sanitizes URLs, and rejects invalid/unsafe entries', () => {
+  it('restores valid persisted tracks from localStorage, stamps savedAtMs, sanitizes URLs, and rejects invalid/unsafe entries', () => {
+    const local = new Map<string, string>();
     const sess = new Map<string, string>();
-    vi.stubGlobal('window', { location: { origin: 'https://roche.example' } });
-    vi.stubGlobal('sessionStorage', {
-      getItem: (k: string) => sess.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        sess.set(k, v);
+    vi.stubGlobal('window', {
+      location: { origin: 'https://roche.example' },
+      localStorage: {
+        getItem: (k: string) => local.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          local.set(k, v);
+        },
+        removeItem: (k: string) => {
+          local.delete(k);
+        },
       },
-      removeItem: (k: string) => {
-        sess.delete(k);
+      sessionStorage: {
+        getItem: (k: string) => sess.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          sess.set(k, v);
+        },
+        removeItem: (k: string) => {
+          sess.delete(k);
+        },
       },
     });
 
@@ -69,18 +81,21 @@ describe('player storage helpers', () => {
       rate: 1.5,
     };
 
-    persistTrack(track);
-    expect(sess.get(STORAGE_KEY)).not.toContain('titleHtml');
+    const stampedAt = 1_750_000_000_000;
+    persistTrack(track, stampedAt);
+    expect(local.get(STORAGE_KEY)).not.toContain('titleHtml');
+    expect(sess.has(STORAGE_KEY)).toBe(false);
     const restored = loadSavedTrack(1);
     const { titleHtml: _omit, ...expectedTrack } = track;
     expect(restored).toEqual({
       ...expectedTrack,
       artworkUrl: null,
       artworkFallbackUrl: 'https://cdn.example/show.jpg',
+      savedAtMs: stampedAt,
     });
 
     // Legacy persisted payloads without mediaCategory default to 'spoken_word' and use fallbackRate
-    sess.set(
+    local.set(
       STORAGE_KEY,
       JSON.stringify({
         itemId: 'ep-legacy',
@@ -93,7 +108,7 @@ describe('player storage helpers', () => {
     expect(legacyRestored?.rate).toBe(1.75);
 
     // Persisted music track with missing/invalid rate falls back to 1x rather than podcast globalRate
-    sess.set(
+    local.set(
       STORAGE_KEY,
       JSON.stringify({
         itemId: 'song-missing-rate',
@@ -113,7 +128,7 @@ describe('player storage helpers', () => {
     expect(audioMediaCategoryForEntryKind(undefined)).toBe('spoken_word');
 
     // Rejects tampered non-API src paths
-    sess.set(
+    local.set(
       STORAGE_KEY,
       JSON.stringify({
         itemId: 'ep-2',
@@ -123,10 +138,104 @@ describe('player storage helpers', () => {
     expect(loadSavedTrack(1)).toBeNull();
 
     // Rejects corrupt JSON cleanly
-    sess.set(STORAGE_KEY, '{bad json');
+    local.set(STORAGE_KEY, '{bad json');
     expect(loadSavedTrack(1)).toBeNull();
 
+    // clearPersistedTrack removes from both localStorage and sessionStorage
+    local.set(STORAGE_KEY, 'a');
+    sess.set(STORAGE_KEY, 'b');
     clearPersistedTrack();
+    expect(local.has(STORAGE_KEY)).toBe(false);
     expect(sess.has(STORAGE_KEY)).toBe(false);
+  });
+
+  it('migrates legacy sessionStorage track into localStorage and clears sessionStorage', () => {
+    const local = new Map<string, string>();
+    const sess = new Map<string, string>();
+    vi.stubGlobal('window', {
+      location: { origin: 'https://roche.example' },
+      localStorage: {
+        getItem: (k: string) => local.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          local.set(k, v);
+        },
+        removeItem: (k: string) => {
+          local.delete(k);
+        },
+      },
+      sessionStorage: {
+        getItem: (k: string) => sess.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          sess.set(k, v);
+        },
+        removeItem: (k: string) => {
+          sess.delete(k);
+        },
+      },
+    });
+
+    sess.set(
+      STORAGE_KEY,
+      JSON.stringify({
+        itemId: 'ep-migrated',
+        src: '/api/v1/items/ep-migrated/audio',
+        title: 'Legacy Session Episode',
+        mediaCategory: 'spoken_word',
+        currentTime: 321,
+        duration: 900,
+        rate: 1.25,
+      }),
+    );
+
+    const restored = loadSavedTrack(1);
+    expect(restored?.itemId).toBe('ep-migrated');
+    expect(restored?.currentTime).toBe(321);
+    expect(sess.has(STORAGE_KEY)).toBe(false);
+    expect(local.has(STORAGE_KEY)).toBe(true);
+    expect(JSON.parse(local.get(STORAGE_KEY)!).itemId).toBe('ep-migrated');
+  });
+
+  it('clamps negative, NaN, and Infinity restored currentTime and duration values to 0', () => {
+    const local = new Map<string, string>();
+    vi.stubGlobal('window', {
+      location: { origin: 'https://roche.example' },
+      localStorage: {
+        getItem: (k: string) => local.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          local.set(k, v);
+        },
+        removeItem: (k: string) => {
+          local.delete(k);
+        },
+      },
+    });
+
+    local.set(
+      STORAGE_KEY,
+      JSON.stringify({
+        itemId: 'ep-neg',
+        src: '/api/v1/items/ep-neg/audio',
+        title: 'Negative Timings',
+        currentTime: -45,
+        duration: -1200,
+      }),
+    );
+    const neg = loadSavedTrack(1);
+    expect(neg?.currentTime).toBe(0);
+    expect(neg?.duration).toBe(0);
+
+    local.set(
+      STORAGE_KEY,
+      JSON.stringify({
+        itemId: 'ep-inf',
+        src: '/api/v1/items/ep-inf/audio',
+        title: 'Non-finite Timings',
+        currentTime: 'Infinity',
+        duration: 'NaN',
+      }),
+    );
+    const inf = loadSavedTrack(1);
+    expect(inf?.currentTime).toBe(0);
+    expect(inf?.duration).toBe(0);
   });
 });

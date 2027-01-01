@@ -233,6 +233,10 @@ export class PlaybackSeekController {
   #restoredTimePendingOutroCheck: number | null = null;
   #expectedInternalSeekTarget: number | null = null;
 
+  get hasPendingSeek(): boolean {
+    return this.#pendingSeekTime !== null || this.#pendingSeekFraction !== null;
+  }
+
   resetAll(): void {
     this.#pendingSeekTime = null;
     this.#pendingSeekFraction = null;
@@ -333,11 +337,18 @@ export class PlaybackSeekController {
     this.#pendingSeekTime = resumeTime > 1 ? resumeTime : null;
   }
 
+  clearPendingSeek(): void {
+    this.#pendingSeekTime = null;
+    this.#pendingSeekFraction = null;
+  }
+
   markExpectedInternalSeek(targetSec: number): void {
     this.#expectedInternalSeekTarget = targetSec;
   }
 
   onUserSeek(targetSec: number, durationSecs: number, skipEndingSecs: number): void {
+    this.#pendingSeekTime = null;
+    this.#pendingSeekFraction = null;
     this.#expectedInternalSeekTarget = null;
     this.#restoredTimePendingOutroCheck = null;
     this.#pendingSkipIntroSecs = null;
@@ -358,6 +369,8 @@ export class PlaybackSeekController {
       this.#expectedInternalSeekTarget = null;
       return true;
     }
+    this.#pendingSeekTime = null;
+    this.#pendingSeekFraction = null;
     this.#expectedInternalSeekTarget = null;
     this.#restoredTimePendingOutroCheck = null;
     this.#pendingSkipIntroSecs = null;

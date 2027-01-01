@@ -202,12 +202,22 @@ class PodcastPlayerController(
         },
     private val onPlaybackError: (String) -> Unit = {},
     private val isEntryDownloading: (String) -> Boolean = { false },
+    private val sessionPersistence: PlaybackSessionPersistence = NoOpPlaybackSessionPersistence,
+    private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
     private val _state = MutableStateFlow(PodcastPlayerState())
     val state: StateFlow<PodcastPlayerState> = _state.asStateFlow()
 
     @Volatile private var tickerJob: Job? = null
     private val runtime = PlaybackSessionRuntime()
+    private val session =
+        PlaybackSessionCoordinator(
+            state = _state,
+            runtime = runtime,
+            sessionPersistence = sessionPersistence,
+            clockMs = clockMs,
+            cancelTicker = { tickerJob?.cancel() },
+        )
     @Volatile private var skipSilenceSyncedOnce: Boolean = false
     @Volatile private var volumeBoostSyncedOnce: Boolean = false
     @Volatile internal var hasBackgroundObserver: Boolean = false
@@ -227,14 +237,37 @@ class PodcastPlayerController(
     internal val isBackendFailed: Boolean
         get() = runtime.backendFailed
 
+    internal val needsBackendLoad: Boolean
+        get() = runtime.needsBackendLoad
+
+    internal val awaitingPostRestoreSyncReconcile: Boolean
+        get() = runtime.awaitingPostRestoreSyncReconcile
+
     init {
         backend.bindListener(backendListener)
     }
 
+    internal fun currentSessionGeneration(): Long = session.currentGeneration()
+
+    internal fun currentRestoredSessionBaseline(): PersistedPlaybackSession? =
+        session.currentRestoredBaseline()
+
+    fun persistSessionSnapshotNow(preserveTimestampWhenPaused: Boolean = false) =
+        session.persistNow(preserveTimestampWhenPaused)
+
+    internal fun persistSessionSnapshotWithLivePosition(
+        livePositionMs: Long? = null,
+        liveDurationMs: Long? = null,
+    ) = session.persistWithLivePosition(livePositionMs, liveDurationMs)
+
+    internal fun clearPersistedSessionIfGenerationMatches(expectedGeneration: Long): Boolean =
+        session.clearIfGenerationMatches(expectedGeneration)
+
+    internal fun syncActiveEntryArchivedAtSave(entryId: String, archivedAtSave: Boolean) =
+        session.syncArchivedAtSave(entryId, archivedAtSave)
+
     internal fun setUiErrorListener(listener: ((String) -> Unit)?) {
-        if (listener != null) {
-            uiErrorListeners.add(listener)
-        }
+        listener?.let(uiErrorListeners::add)
     }
 
     internal fun clearUiErrorListener(listener: (String) -> Unit) {
@@ -253,13 +286,13 @@ class PodcastPlayerController(
         castConnectConflictListeners.remove(listener)
     }
 
-    internal fun emitCastConnectConflict(deviceName: String, remoteMedia: CastRemoteMediaState) {
-        castConnectConflictListeners.forEach { it.invoke(deviceName, remoteMedia) }
-    }
+    internal fun emitCastConnectConflict(deviceName: String, remoteMedia: CastRemoteMediaState) =
+        castConnectConflictListeners.forEach {
+            it.invoke(deviceName, remoteMedia)
+        }
 
-    internal suspend fun sendCastBridgeCommand(command: CastBridgeCommand) {
+    internal suspend fun sendCastBridgeCommand(command: CastBridgeCommand) =
         backend.sendCastBridgeCommand(command)
-    }
 
     internal fun emitUiMessage(message: String) {
         onPlaybackError(message)
@@ -274,31 +307,32 @@ class PodcastPlayerController(
     ) {
         val transition =
             computeBackendPlayStateTransition(
-                current = _state.value,
-                isNowPlaying = isNowPlaying,
-                isNowBuffering = isNowBuffering,
-                positionMs = positionMs,
-                durationMs = durationMs,
+                _state.value,
+                isNowPlaying,
+                isNowBuffering,
+                positionMs,
+                durationMs,
             ) ?: return
         if (transition.clearPausedAt) runtime.pausedAtEpochMs = null
         if (transition.cancelTicker) tickerJob?.cancel()
-        if (transition.becamePaused) runtime.pausedAtEpochMs = System.currentTimeMillis()
+        if (transition.becamePaused) {
+            val nowMs = clockMs()
+            runtime.pausedAtEpochMs = nowMs
+            runtime.lastPositionMutationEpochMs = nowMs
+        }
         _state.value = transition.nextState
         if (transition.startTicker) startTicker()
-        if (transition.becamePaused) persistCurrentProgress(ProgressSaveReason.PAUSE)
+        if (transition.becamePaused) {
+            persistCurrentProgress(ProgressSaveReason.PAUSE)
+            persistSessionSnapshotNow()
+        }
     }
 
     internal fun handleBackendPositionSeeked(positionMs: Long) {
-        val current = _state.value
-        if (!current.hasActiveEpisode) return
-        val clamped = positionMs.coerceIn(0L, current.durationMs.coerceAtLeast(1L))
-        if (abs(clamped - current.positionMs) < EXTERNAL_SEEK_DELTA_MS) return
-        runtime.pendingSkipIntroMs = 0L
-        runtime.skipEndingBypassed =
-            shouldBypassSkipEndingOnSeek(clamped, current.durationMs, runtime.activeSkipEndingMs)
-        syncSleepTimerChapterForPosition(current, clamped)
-        _state.update { it.copy(positionMs = clamped) }
-        persistCurrentProgress(ProgressSaveReason.SEEK_OR_SKIP)
+        if (session.applyExternalSeek(positionMs, EXTERNAL_SEEK_DELTA_MS)) {
+            persistCurrentProgress(ProgressSaveReason.SEEK_OR_SKIP)
+            persistSessionSnapshotNow()
+        }
     }
 
     internal fun handleBackendSpeedChanged(speed: Float) {
@@ -318,6 +352,33 @@ class PodcastPlayerController(
         _state.update { it.copy(isBuffering = false, isPlaying = false) }
         emitUiMessage(message)
     }
+
+    internal fun restorePausedEntry(
+        spec: RestoredPausedEntrySpec,
+        expectedGeneration: Long,
+    ): Boolean = session.restorePausedEntry(spec, expectedGeneration)
+
+    internal fun clearRestoredPausedEntryIfMatches(
+        entryId: String,
+        expectedGeneration: Long,
+    ): Boolean = session.clearRestoredPausedEntryIfMatches(entryId, expectedGeneration)
+
+    internal fun applyRestoredRemoteProgressUpdate(
+        entryId: String,
+        positionMs: Long,
+        durationMs: Long,
+        roomProgress: Double,
+        updatedSavedAtEpochMs: Long?,
+        expectedGeneration: Long,
+    ) =
+        session.applyRestoredRemoteProgressUpdate(
+            entryId,
+            positionMs,
+            durationMs,
+            roomProgress,
+            updatedSavedAtEpochMs,
+            expectedGeneration,
+        )
 
     fun playEntry(
         entry: InboxEntry,
@@ -339,46 +400,36 @@ class PodcastPlayerController(
         tickerJob?.cancel()
         val resolvedRemoteAudioUrl =
             CastAudioSourceResolver.resolvePublicAudioUrl(remoteAudioUrl, fallbackSource = null)
-        val prepared =
-            prepareRuntimeForPlayEntry(
-                runtime = runtime,
-                entry = entry,
-                sourceUriOrPath = sourceUriOrPath,
-                remoteAudioUrl = resolvedRemoteAudioUrl,
-                skipIntroSecs = skipIntroSecs,
-                skipEndingSecs = skipEndingSecs,
-                sleepTimerMode = _state.value.sleepTimerMode,
-                announceIntroSkip = announceIntroSkip,
-                initialPositionMsOverride = initialPositionMsOverride,
-                durationMsOverride = durationMsOverride,
-            )
-        var nextState = _state.value
-        _state.update { current ->
-            buildPlayEntryState(
-                    current = current,
-                    entry = entry,
-                    bounds = prepared.bounds,
-                    resolvedArtworkUrl = prepared.resolvedArtworkUrl,
-                    resolvedRemoteAudioUrl = resolvedRemoteAudioUrl,
-                    clampedSpeed = clampPlaybackSpeed(speed),
-                    skipSilenceEnabled = skipSilenceEnabled,
-                    globalSkipSilenceEnabled = globalSkipSilenceEnabled,
-                    hasNextQueuedAudio = hasNextQueuedAudio,
-                    smartRewindEnabled = smartRewindEnabled,
-                    parsedChapters = prepared.parsedChapters,
-                    volumeBoost = volumeBoost,
-                    globalVolumeBoost = globalVolumeBoost,
+        val (prepared, nextState) =
+            session.commitPlayEntry {
+                prepareAndBuildPlayEntryTransition(
+                    _state.value,
+                    runtime,
+                    entry,
+                    sourceUriOrPath,
+                    resolvedRemoteAudioUrl,
+                    clampPlaybackSpeed(speed),
+                    skipSilenceEnabled,
+                    globalSkipSilenceEnabled,
+                    hasNextQueuedAudio,
+                    smartRewindEnabled,
+                    skipIntroSecs,
+                    skipEndingSecs,
+                    announceIntroSkip,
+                    volumeBoost,
+                    globalVolumeBoost,
+                    initialPositionMsOverride,
+                    durationMsOverride,
                 )
-                .also { nextState = it }
-        }
-        val announceIntro =
+            }
+        if (
             shouldAnnounceInitialIntroSkip(
                 announceIntroSkip,
                 initialPositionMsOverride != null,
                 prepared.bounds,
                 entry,
             )
-        if (announceIntro) {
+        ) {
             emitUiMessage(
                 formatSkippedIntroMessage((prepared.bounds.initialPositionMs / 1_000L).toInt())
             )
@@ -392,6 +443,7 @@ class PodcastPlayerController(
                 prepared.publicArtworkUrl,
             )
         )
+        persistSessionSnapshotNow()
     }
 
     internal fun handleBackendError(entryId: String, detail: String? = null) {
@@ -399,61 +451,36 @@ class PodcastPlayerController(
         runtime.backendFailed = true
         tickerJob?.cancel()
         _state.update { it.copy(isBuffering = false, isPlaying = false) }
-        emitUiMessage(
-            formatPlaybackErrorMessage(
-                isLocalFileSource = isLocalAudioSource(runtime.activeSourceUriOrPath),
-                isDownloading = isEntryDownloading(entryId),
-                detail = detail,
-            )
-        )
+        val local = isLocalAudioSource(runtime.activeSourceUriOrPath)
+        emitUiMessage(formatPlaybackErrorMessage(local, isEntryDownloading(entryId), detail))
     }
 
     internal fun handleBackendPrepared(entryId: String, durationMs: Long) {
-        if (_state.value.currentEntryId != entryId) return
-        runtime.backendFailed = false
-        val safeDurationMs = durationMs.coerceAtLeast(1_000L)
-        val resumeProgress = runtime.pendingResumeProgress
-        runtime.pendingResumeProgress = null
-        val deferredIntroMs = runtime.pendingSkipIntroMs
-        runtime.pendingSkipIntroMs = 0L
-        val (correctedPositionMs, shouldSeek) =
-            resolvePreparedPosition(
-                safeDurationMs = safeDurationMs,
-                currentPositionMs = _state.value.positionMs,
-                resumeProgress = resumeProgress,
-                deferredSkipIntroMs = deferredIntroMs,
-            )
-        if (shouldSeek) {
-            backend.seekTo(correctedPositionMs)
-            if (runtime.announceIntroSkip && resumeProgress == null && deferredIntroMs > 0L) {
-                emitUiMessage(formatSkippedIntroMessage((deferredIntroMs / 1_000L).toInt()))
-            }
+        val current = _state.value
+        if (current.currentEntryId != entryId) return
+        val update = computeBackendPreparedUpdate(current, runtime, durationMs)
+        if (update.shouldSeek) {
+            backend.seekTo(update.nextState.positionMs)
+            update.introSkipMessage?.let(::emitUiMessage)
         }
-        val stillPlaying = _state.value.isPlaying
-        if (!stillPlaying) backend.pause()
-        _state.update {
-            it.copy(
-                isBuffering = false,
-                isPlaying = stillPlaying,
-                positionMs = correctedPositionMs,
-                durationMs = safeDurationMs,
-            )
-        }
-        if (stillPlaying) startTicker()
+        if (!update.stillPlaying) backend.pause()
+        runtime.lastPositionMutationEpochMs = clockMs()
+        _state.value = update.nextState
+        persistSessionSnapshotNow()
+        if (update.stillPlaying) startTicker()
     }
 
     fun updateSkipTrimSettings(
         skipIntroSecs: Int,
         skipEndingSecs: Int,
         bypassCurrentOutro: Boolean = false,
-    ) {
+    ) =
         runtime.updateSkipTrimSettings(
-            state = _state.value,
-            skipIntroSecs = skipIntroSecs,
-            skipEndingSecs = skipEndingSecs,
-            bypassCurrentOutro = bypassCurrentOutro,
+            _state.value,
+            skipIntroSecs,
+            skipEndingSecs,
+            bypassCurrentOutro,
         )
-    }
 
     internal fun consumeLastSkippedOutroSecs(): Int? = runtime.consumeLastSkippedOutroSecs()
 
@@ -461,14 +488,14 @@ class PodcastPlayerController(
 
     fun updateHasNextQueuedAudio(hasNext: Boolean) {
         if (_state.value.hasNextQueuedAudio != hasNext) {
-            backend.updateHasNextQueuedAudio(hasNext)
+            if (!runtime.needsBackendLoad) backend.updateHasNextQueuedAudio(hasNext)
             _state.update { it.copy(hasNextQueuedAudio = hasNext) }
         }
     }
 
     fun updateMediaCategory(category: AudioMediaCategory) {
         if (_state.value.mediaCategory != category) {
-            backend.updateMediaCategory(category)
+            if (!runtime.needsBackendLoad) backend.updateMediaCategory(category)
             _state.update { it.copy(mediaCategory = category) }
         }
     }
@@ -492,94 +519,74 @@ class PodcastPlayerController(
     }
 
     fun refreshChaptersFromEntry(entry: InboxEntry) {
-        if (_state.value.currentEntryId != entry.id) return
-        val structured = parseMetadataJsonChapters(entry.metadataJson)
-        if (structured.isNotEmpty()) {
-            runtime.hasStructuredChapters = true
-        }
-        val updated = extractBestChaptersFromEntry(entry)
-        if (updated.isNotEmpty() && updated != _state.value.chapters) {
+        resolveUpdatedChaptersFromEntry(_state.value, runtime, entry)?.let { updated ->
             _state.update { it.copy(chapters = updated) }
         }
     }
 
     fun refreshChaptersFromNotes(entryId: String, vararg notesCandidates: String?) {
-        if (_state.value.currentEntryId != entryId || runtime.hasStructuredChapters) return
-        val updated = resolveChaptersFromNotes(notesCandidates)
-        if (updated.isNotEmpty() && updated != _state.value.chapters) {
+        resolveUpdatedChaptersFromNotes(_state.value, runtime, entryId, notesCandidates)?.let {
+            updated ->
             _state.update { it.copy(chapters = updated) }
         }
     }
 
     fun togglePlayPause(
         smartRewindEnabled: Boolean = _state.value.smartRewindEnabled,
-        nowEpochMs: Long = System.currentTimeMillis(),
+        nowEpochMs: Long = clockMs(),
     ) {
         val current = _state.value
         if (!current.hasActiveEpisode) return
         if (current.isPlaying) {
             pausePlaybackInternal(nowEpochMs = nowEpochMs)
+            return
+        }
+        val needsReload = runtime.backendFailed || runtime.needsBackendLoad
+        consumeSmartRewindTargetMs(smartRewindEnabled, nowEpochMs)?.let { target ->
+            if (!needsReload) backend.seekTo(target)
+            _state.update { it.copy(positionMs = target) }
+        }
+        if (needsReload) {
+            reloadAndStartBackend()
         } else {
-            consumeSmartRewindTargetMs(
-                    smartRewindEnabled = smartRewindEnabled,
-                    nowEpochMs = nowEpochMs,
-                )
-                ?.let { target ->
-                    backend.seekTo(target)
-                    _state.update { it.copy(positionMs = target) }
-                }
-            if (runtime.backendFailed) {
-                reloadAfterError()
-            } else {
-                backend.play()
-                _state.update { it.copy(isPlaying = true) }
-                startTicker()
-            }
+            backend.play()
+            _state.update { it.copy(isPlaying = true) }
+            startTicker()
         }
     }
 
     internal fun consumeSmartRewindTargetMs(
         smartRewindEnabled: Boolean = _state.value.smartRewindEnabled,
-        nowEpochMs: Long = System.currentTimeMillis(),
+        nowEpochMs: Long = clockMs(),
     ): Long? {
         val pausedAt = runtime.pausedAtEpochMs
         runtime.pausedAtEpochMs = null
-        val snapshot = _state.value
+        val s = _state.value
         return computeSmartRewindTargetMs(
-            pausedAtEpochMs = pausedAt,
-            smartRewindEnabled = smartRewindEnabled,
-            nowEpochMs = nowEpochMs,
-            currentPositionMs = snapshot.positionMs,
-            mediaCategory = snapshot.mediaCategory,
+            pausedAt,
+            smartRewindEnabled,
+            nowEpochMs,
+            s.positionMs,
+            s.mediaCategory,
         )
     }
 
-    internal fun requestSkipToNext() {
-        onSkipToNextRequested(this)
-    }
+    internal fun requestSkipToNext() = onSkipToNextRequested(this)
 
-    private fun reloadAfterError() {
-        val refreshed = _state.value
-        val entryId = refreshed.currentEntryId ?: return
-        runtime.backendFailed = false
-        _state.update { it.copy(isBuffering = true, isPlaying = true) }
-        backend.loadAndPlay(
-            buildRetryLoadRequest(
-                state = refreshed,
-                entryId = entryId,
-                source = runtime.activeSourceUriOrPath,
-                remoteAudioUrl = runtime.activeRemoteAudioUrl,
-                publicArtworkUrl = runtime.activePublicArtworkUrl,
-            )
-        )
+    private fun reloadAndStartBackend() {
+        val loadRequest = session.prepareReloadAndStart() ?: return
+        backend.loadAndPlay(loadRequest)
+        persistSessionSnapshotNow()
     }
 
     private fun pausePlaybackInternal(nowEpochMs: Long) {
         tickerJob?.cancel()
         runtime.pausedAtEpochMs = nowEpochMs
+        runtime.lastPositionMutationEpochMs = nowEpochMs
         _state.update { it.copy(isPlaying = false) }
         backend.pause()
         persistCurrentProgress(ProgressSaveReason.PAUSE)
+        persistSessionSnapshotNow()
     }
 
     fun seekToFraction(fraction: Float) {
@@ -590,18 +597,12 @@ class PodcastPlayerController(
     }
 
     fun seekToMs(positionMs: Long) {
-        val current = _state.value
-        if (!current.hasActiveEpisode) return
-        val clamped = positionMs.coerceIn(0L, current.durationMs.coerceAtLeast(1L))
-        runtime.pendingSkipIntroMs = 0L
-        runtime.skipEndingBypassed =
-            shouldBypassSkipEndingOnSeek(clamped, current.durationMs, runtime.activeSkipEndingMs)
-        syncSleepTimerChapterForPosition(current, clamped)
-        // Update state before backend.seekTo so synchronous Media3 discontinuity callbacks
+        val (clamped, shouldSeekBackend) = session.applyUserSeek(positionMs) ?: return
+        // State was updated before backend.seekTo so synchronous Media3 discontinuity callbacks
         // are recognized as self-echoes by handleBackendPositionSeeked.
-        _state.update { it.copy(positionMs = clamped) }
-        backend.seekTo(clamped)
+        if (shouldSeekBackend) backend.seekTo(clamped)
         persistCurrentProgress(ProgressSaveReason.SEEK_OR_SKIP)
+        persistSessionSnapshotNow()
     }
 
     fun skipBySeconds(deltaSeconds: Int) {
@@ -620,12 +621,12 @@ class PodcastPlayerController(
         // Update state before backend.setSpeed so synchronous Media3 parameter callbacks
         // are recognized as self-echoes by handleBackendSpeedChanged.
         _state.update { it.copy(playbackSpeed = clamped) }
-        backend.setSpeed(clamped)
+        if (!runtime.needsBackendLoad) backend.setSpeed(clamped)
     }
 
     fun setSkipSilence(enabled: Boolean) {
         skipSilenceSyncedOnce = true
-        backend.setSkipSilence(enabled)
+        if (!runtime.needsBackendLoad) backend.setSkipSilence(enabled)
         _state.update { it.copy(skipSilenceEnabled = enabled) }
     }
 
@@ -637,7 +638,7 @@ class PodcastPlayerController(
 
     fun setVolumeBoost(boost: VolumeBoost) {
         volumeBoostSyncedOnce = true
-        backend.setVolumeBoost(boost)
+        if (!runtime.needsBackendLoad) backend.setVolumeBoost(boost)
         _state.update { it.copy(volumeBoost = boost) }
     }
 
@@ -650,19 +651,9 @@ class PodcastPlayerController(
     fun setSleepTimerMode(mode: SleepTimerMode) {
         val (normalized, remainingSec) = normalizeSleepTimerMode(mode)
         runtime.sleepTimerChapterIndex =
-            if (normalized == SleepTimerMode.EndOfChapter) {
-                _state.value.currentChapter?.index
-            } else {
-                null
-            }
+            _state.value.currentChapter?.index?.takeIf { normalized == SleepTimerMode.EndOfChapter }
         _state.update {
             it.copy(sleepTimerMode = normalized, sleepTimerRemainingSec = remainingSec)
-        }
-    }
-
-    private fun syncSleepTimerChapterForPosition(state: PodcastPlayerState, posMs: Long) {
-        if (state.sleepTimerMode == SleepTimerMode.EndOfChapter) {
-            runtime.sleepTimerChapterIndex = resolveChapterIndexAtPosition(state.chapters, posMs)
         }
     }
 
@@ -678,28 +669,28 @@ class PodcastPlayerController(
         tickerJob?.cancel()
     }
 
-    fun stopAndClear() {
-        resetControllerState(releaseBackend = true)
-    }
+    fun stopAndClear() = resetControllerState(releaseBackend = true, clearPersistedSession = true)
 
     /**
      * Resets controller state after an external MediaSession/service stop and detaches the backend
      * locally without calling [AudioPlayerBackend.release], preventing a redundant STOP_AND_RELEASE
      * loop back to the service.
      */
-    internal fun clearStateAfterExternalStop() {
-        resetControllerState(releaseBackend = false)
-    }
+    internal fun clearStateAfterExternalStop() =
+        resetControllerState(releaseBackend = false, clearPersistedSession = true)
 
-    private fun resetControllerState(releaseBackend: Boolean) {
-        tickerJob?.cancel()
-        runtime.reset()
-        if (releaseBackend) backend.release() else backend.detachAfterExternalStop()
-        _state.value = PodcastPlayerState()
+    private fun resetControllerState(releaseBackend: Boolean, clearPersistedSession: Boolean) {
+        val (resetSeq, wasNeedsBackendLoad) = session.beginReset(clearPersistedSession)
+        if (releaseBackend) {
+            if (!wasNeedsBackendLoad) backend.release()
+        } else {
+            backend.detachAfterExternalStop()
+        }
+        session.finishReset(resetSeq)
     }
 
     fun releaseController() {
-        stopAndClear()
+        resetControllerState(releaseBackend = true, clearPersistedSession = false)
         skipSilenceSyncedOnce = false
         volumeBoostSyncedOnce = false
         backend.bindListener(null)
@@ -713,6 +704,9 @@ class PodcastPlayerController(
         val pauseForSleep =
             snapshotBeforeFinish.sleepTimerMode == SleepTimerMode.EndOfEpisode ||
                 snapshotBeforeFinish.sleepTimerMode == SleepTimerMode.EndOfChapter
+        if (!snapshotBeforeFinish.hasNextQueuedAudio || pauseForSleep) {
+            session.markTerminalCompletionClear()
+        }
         when {
             pauseForSleep -> {
                 finishWithSleepTimerPause(completedId, snapshotBeforeFinish.durationMs)
@@ -790,8 +784,14 @@ class PodcastPlayerController(
         if (shouldEmitTickState(s, nextPos, updatedDuration, nextSleep)) {
             _state.update { applyTickAdvanceState(it, nextPos, updatedDuration, nextSleep) }
         }
-        if (nextPos != s.positionMs && tickCount % PERIODIC_CHECKPOINT_TICKS == 0) {
-            persistCurrentProgress(ProgressSaveReason.PERIODIC_TICK)
+        if (nextPos != s.positionMs) {
+            runtime.lastPositionMutationEpochMs = clockMs()
+            if (tickCount % PERIODIC_CHECKPOINT_TICKS == 0) {
+                persistCurrentProgress(ProgressSaveReason.PERIODIC_TICK)
+            }
+            if (tickCount % SESSION_SNAPSHOT_TICKS == 0) {
+                persistSessionSnapshotNow()
+            }
         }
         return true
     }
@@ -801,25 +801,16 @@ class PodcastPlayerController(
         nextPos: Long,
         updatedDuration: Long,
         nextSleep: Int?,
-    ): Boolean {
-        val action =
-            resolveTickEarlyStopAction(
-                state = s,
-                nextPos = nextPos,
-                updatedDuration = updatedDuration,
-                nextSleep = nextSleep,
-                runtime = runtime,
-            )
-        return when (action) {
+    ): Boolean =
+        when (resolveTickEarlyStopAction(s, nextPos, updatedDuration, nextSleep, runtime)) {
             TickEarlyStopAction.NONE -> {
                 false
             }
             TickEarlyStopAction.SLEEP_COUNTDOWN,
             TickEarlyStopAction.SLEEP_END_OF_CHAPTER -> {
+                val endOfChapter = s.sleepTimerMode == SleepTimerMode.EndOfChapter
                 stopForSleepTimer(nextPos, updatedDuration)
-                if (action == TickEarlyStopAction.SLEEP_END_OF_CHAPTER) {
-                    emitUiMessage("Sleep timer: paused at end of chapter")
-                }
+                if (endOfChapter) emitUiMessage("Sleep timer: paused at end of chapter")
                 true
             }
             TickEarlyStopAction.SKIP_ENDING -> {
@@ -830,14 +821,16 @@ class PodcastPlayerController(
                 true
             }
         }
-    }
 
     private fun stopForSleepTimer(nextPos: Long, updatedDuration: Long) {
+        val nowMs = clockMs()
         runtime.sleepTimerChapterIndex = null
-        runtime.pausedAtEpochMs = System.currentTimeMillis()
+        runtime.pausedAtEpochMs = nowMs
+        runtime.lastPositionMutationEpochMs = nowMs
         _state.update { buildSleepTimerStoppedState(it, nextPos, updatedDuration) }
         backend.pause()
         persistCurrentProgress(ProgressSaveReason.PAUSE)
+        persistSessionSnapshotNow()
     }
 
     companion object {
@@ -846,6 +839,7 @@ class PodcastPlayerController(
         internal const val SLEEP_TIMER_END_OF_EPISODE_MESSAGE =
             "Sleep timer: paused at end of episode"
         internal const val PERIODIC_CHECKPOINT_TICKS = 15
+        internal const val SESSION_SNAPSHOT_TICKS = 3
 
         internal fun isCastClampedSpeedEcho(requestedSpeed: Float, reportedSpeed: Float): Boolean =
             requestedSpeed > MAX_CAST_SPEED + SPEED_CHANGE_EPSILON &&
@@ -872,8 +866,15 @@ internal class PlaybackSessionRuntime {
     @Volatile var activeRemoteAudioUrl: String? = null
     @Volatile var activePublicArtworkUrl: String? = null
     @Volatile var backendFailed: Boolean = false
+    @Volatile var needsBackendLoad: Boolean = false
+    @Volatile var awaitingPostRestoreSyncReconcile: Boolean = false
+    @Volatile var sessionPersistenceSuppressed: Boolean = true
+    @Volatile var activeEntryArchivedAtSave: Boolean = false
     @Volatile var lastPersistedEntryId: String? = null
     @Volatile var lastPersistedProgress: Double = -1.0
+    @Volatile var lastPersistedRoomProgress: Double? = null
+    @Volatile var restoredSavedAtEpochMs: Long = 0L
+    @Volatile var lastPositionMutationEpochMs: Long = 0L
     @Volatile var hasStructuredChapters: Boolean = false
 
     @Suppress("LongParameterList")
@@ -894,7 +895,12 @@ internal class PlaybackSessionRuntime {
         this.announceIntroSkip = announceIntroSkip
         this.hasStructuredChapters = hasStructuredChapters
         activeSkipEndingMs = skipEndingMs
-        skipEndingBypassed = false
+        skipEndingBypassed =
+            shouldBypassSkipEndingOnSeek(
+                targetPosMs = bounds.initialPositionMs,
+                durationMs = bounds.estimatedDurationMs,
+                activeSkipEndingMs = skipEndingMs,
+            )
         lastSkippedOutroSecs = null
         pauseAfterCompletion = false
         sleepTimerChapterIndex =
@@ -908,8 +914,61 @@ internal class PlaybackSessionRuntime {
         activeRemoteAudioUrl = remoteAudioUrl
         activePublicArtworkUrl = publicArtworkUrl
         backendFailed = false
+        needsBackendLoad = false
+        awaitingPostRestoreSyncReconcile = false
+        sessionPersistenceSuppressed = false
+        activeEntryArchivedAtSave = entry.isArchived
+        val clampedProgress = entry.readProgress.coerceIn(0.0, 1.0)
         lastPersistedEntryId = entry.id
-        lastPersistedProgress = entry.readProgress.coerceIn(0.0, 1.0)
+        lastPersistedProgress = clampedProgress
+        lastPersistedRoomProgress = clampedProgress
+        restoredSavedAtEpochMs = 0L
+    }
+
+    @Suppress("LongParameterList")
+    fun prepareForRestoredEntry(
+        entry: InboxEntry,
+        positionMs: Long,
+        durationMs: Long,
+        skipEndingMs: Long,
+        hasStructuredChapters: Boolean,
+        sourceUriOrPath: String,
+        remoteAudioUrl: String?,
+        publicArtworkUrl: String?,
+        pausedAtEpochMs: Long?,
+        wasArchivedAtSave: Boolean,
+        lastPersistedRoomProgress: Double?,
+        savedAtEpochMs: Long,
+    ) {
+        pendingResumeProgress = null
+        pendingSkipIntroMs = 0L
+        announceIntroSkip = false
+        this.hasStructuredChapters = hasStructuredChapters
+        activeSkipEndingMs = skipEndingMs
+        skipEndingBypassed =
+            shouldBypassSkipEndingOnSeek(
+                targetPosMs = positionMs,
+                durationMs = durationMs,
+                activeSkipEndingMs = skipEndingMs,
+            )
+        lastSkippedOutroSecs = null
+        pauseAfterCompletion = false
+        sleepTimerChapterIndex = null
+        this.pausedAtEpochMs = pausedAtEpochMs
+        activeSourceUriOrPath = sourceUriOrPath
+        activeRemoteAudioUrl = remoteAudioUrl
+        activePublicArtworkUrl = publicArtworkUrl
+        backendFailed = false
+        needsBackendLoad = true
+        awaitingPostRestoreSyncReconcile = true
+        sessionPersistenceSuppressed = false
+        activeEntryArchivedAtSave = wasArchivedAtSave
+        val resolvedProgress = lastPersistedRoomProgress ?: entry.readProgress.coerceIn(0.0, 1.0)
+        lastPersistedEntryId = entry.id
+        lastPersistedProgress = resolvedProgress
+        this.lastPersistedRoomProgress = resolvedProgress
+        restoredSavedAtEpochMs = savedAtEpochMs
+        lastPositionMutationEpochMs = savedAtEpochMs
     }
 
     fun clearEpisodeCompletionFlags() {
@@ -958,6 +1017,7 @@ internal class PlaybackSessionRuntime {
     fun recordPersisted(entryId: String, progress: Double) {
         lastPersistedEntryId = entryId
         lastPersistedProgress = progress
+        lastPersistedRoomProgress = progress
     }
 
     fun reset() {
@@ -974,8 +1034,15 @@ internal class PlaybackSessionRuntime {
         activeRemoteAudioUrl = null
         activePublicArtworkUrl = null
         backendFailed = false
+        needsBackendLoad = false
+        awaitingPostRestoreSyncReconcile = false
+        sessionPersistenceSuppressed = true
+        activeEntryArchivedAtSave = false
         lastPersistedEntryId = null
         lastPersistedProgress = -1.0
+        lastPersistedRoomProgress = null
+        restoredSavedAtEpochMs = 0L
+        lastPositionMutationEpochMs = 0L
         hasStructuredChapters = false
     }
 }

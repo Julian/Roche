@@ -117,6 +117,7 @@
 <svelte:window
   onpagehide={() => {
     if (player.hasActiveTrack) {
+      player.persistCurrentTrack();
       player.flushProgress(true);
     }
   }}

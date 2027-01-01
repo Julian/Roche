@@ -10,6 +10,8 @@ import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.PodcastFeedSettings
 import com.grayvines.roche.model.VolumeBoost
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
@@ -25,9 +27,28 @@ private const val UP_NEXT_TITLE_LIMIT = 36
 class PodcastPlaybackOrchestrator(
     private val repository: RocheRepository,
     private val settingsRepository: SettingsRepository,
+    private val sessionPersistence: PlaybackSessionPersistence = NoOpPlaybackSessionPersistence,
 ) {
     private val pendingRotationLock = Any()
     private val pendingRotatedToEndIds = ArrayList<String>()
+    private val restoreAttempted = AtomicBoolean(false)
+
+    suspend fun restorePersistedSessionIfNeeded(
+        playerController: PodcastPlayerController
+    ): Boolean {
+        if (!restoreAttempted.compareAndSet(false, true)) return false
+        return try {
+            hydrateAndRestorePlaybackSession(
+                repository = repository,
+                settingsRepository = settingsRepository,
+                sessionPersistence = sessionPersistence,
+                playerController = playerController,
+            )
+        } catch (cancelled: CancellationException) {
+            restoreAttempted.set(false)
+            throw cancelled
+        }
+    }
 
     internal fun syncPlayerFromLatestSettings(
         playerController: PodcastPlayerController,
@@ -182,6 +203,7 @@ class PodcastPlaybackOrchestrator(
     ): Boolean {
         val sourceChanged = latestSource.trim() != playerController.activeSourceUriOrPath.trim()
         return forceReload ||
+            playerController.needsBackendLoad ||
             !currentState.isPlaying && (sourceChanged || playerController.isBackendFailed)
     }
 
@@ -238,6 +260,12 @@ class PodcastPlaybackOrchestrator(
             repository.audioQueue.enqueue(entryId, placement = AudioQueuePlacement.TOP)
         }
         repository.inbox.recordEpisodePlaybackStarted(entryId)
+        if (!entry.inFeedInbox && !entry.isArchived) {
+            val refreshed = repository.inbox.loadInboxEntry(entryId)
+            if (refreshed != null && refreshed.isArchived) {
+                playerController.syncActiveEntryArchivedAtSave(entryId, archivedAtSave = true)
+            }
+        }
     }
 
     @Suppress("LongParameterList")
@@ -253,38 +281,26 @@ class PodcastPlaybackOrchestrator(
         durationMsOverride: Long? = null,
         sameEntrySpeedOverride: Float? = null,
     ) {
-        val isMusic = AudioMediaCategory.fromEntryKind(entry.entryKind) == AudioMediaCategory.MUSIC
-        val effectiveSpeed =
-            if (isMusic) {
-                sameEntrySpeedOverride ?: Settings.DEFAULT_PLAYBACK_SPEED
-            } else {
-                feedTarget?.customPlaybackSpeed ?: settings.defaultPlaybackSpeed
-            }
-        val effectiveSkipSilence =
-            if (isMusic) {
-                false
-            } else {
-                resolveEffectiveSkipSilence(feedTarget?.skipSilence, settings.skipSilenceEnabled)
-            }
-        val effectiveVolumeBoost =
-            if (isMusic) {
-                VolumeBoost.OFF
-            } else {
-                resolveEffectiveVolumeBoost(feedTarget?.volumeBoost, settings.defaultVolumeBoost)
-            }
+        val resolved =
+            resolveEntryPlaybackSettings(
+                entry = entry,
+                feedTarget = feedTarget,
+                settings = settings,
+                sameEntryMusicSpeedOverride = sameEntrySpeedOverride,
+            )
         playerController.playEntry(
             entry = entry,
             sourceUriOrPath = source,
-            speed = effectiveSpeed,
-            skipSilenceEnabled = effectiveSkipSilence,
+            speed = resolved.speed,
+            skipSilenceEnabled = resolved.skipSilenceEnabled,
             hasNextQueuedAudio = hasNextAudio,
             smartRewindEnabled = settings.smartRewindEnabled,
             remoteAudioUrl = repository.inbox.resolveRemoteAudioUrl(entry),
-            skipIntroSecs = if (isMusic) 0 else feedTarget?.skipIntroSecs ?: 0,
-            skipEndingSecs = if (isMusic) 0 else feedTarget?.skipEndingSecs ?: 0,
+            skipIntroSecs = resolved.skipIntroSecs,
+            skipEndingSecs = resolved.skipEndingSecs,
             globalSkipSilenceEnabled = settings.skipSilenceEnabled,
             announceIntroSkip = announceIntroSkip,
-            volumeBoost = effectiveVolumeBoost,
+            volumeBoost = resolved.volumeBoost,
             globalVolumeBoost = settings.defaultVolumeBoost,
             initialPositionMsOverride = initialPositionMsOverride,
             durationMsOverride = durationMsOverride,
@@ -346,23 +362,49 @@ class PodcastPlaybackOrchestrator(
                     Triple(snapshotTriple, settingsTriple, currentEntryId)
                 }
                 .collect { (snapshotTriple, settingsTriple, currentEntryId) ->
-                    val (entries, feeds, queueIds) = snapshotTriple
-                    syncPlayerFromLatestSettings(
+                    handleBackgroundAudioSnapshot(
                         playerController = playerController,
-                        fallbackEntries = entries,
-                        fallbackFeeds = feeds,
-                        fallbackQueueIds = queueIds,
-                        fallbackSmartRewind = settingsTriple.first,
-                        fallbackSkipSilence = settingsTriple.second,
-                        fallbackVolumeBoost = settingsTriple.third,
+                        snapshotTriple = snapshotTriple,
+                        settingsTriple = settingsTriple,
+                        currentEntryId = currentEntryId,
                     )
-                    if (currentEntryId != null) {
-                        val activeEntry =
-                            repository.inbox.loadInboxEntry(currentEntryId)
-                                ?: entries.firstOrNull { it.id == currentEntryId }
-                        activeEntry?.let(playerController::refreshChaptersFromEntry)
-                    }
                 }
+        }
+    }
+
+    private suspend fun handleBackgroundAudioSnapshot(
+        playerController: PodcastPlayerController,
+        snapshotTriple: Triple<List<InboxEntry>, List<FeedItem>, List<String>>,
+        settingsTriple: Triple<Boolean, Boolean, VolumeBoost>,
+        currentEntryId: String?,
+    ) {
+        val (entries, feeds, queueIds) = snapshotTriple
+        syncPlayerFromLatestSettings(
+            playerController = playerController,
+            fallbackEntries = entries,
+            fallbackFeeds = feeds,
+            fallbackQueueIds = queueIds,
+            fallbackSmartRewind = settingsTriple.first,
+            fallbackSkipSilence = settingsTriple.second,
+            fallbackVolumeBoost = settingsTriple.third,
+        )
+        if (currentEntryId != null) {
+            val expectedGen = playerController.currentSessionGeneration()
+            val shouldReconcile =
+                !playerController.state.value.isPlaying &&
+                    playerController.needsBackendLoad &&
+                    playerController.awaitingPostRestoreSyncReconcile
+            val dbEntry = repository.inbox.loadInboxEntry(currentEntryId)
+            if (shouldReconcile) {
+                reconcileRestoredPausedSessionAfterSync(
+                    playerController = playerController,
+                    currentEntryId = currentEntryId,
+                    activeEntry = dbEntry,
+                    expectedGeneration = expectedGen,
+                )
+            }
+            val activeEntry = dbEntry ?: entries.firstOrNull { it.id == currentEntryId }
+            activeEntry?.let(playerController::refreshChaptersFromEntry)
         }
     }
 
@@ -548,10 +590,12 @@ internal fun createManagedPlayerController(
     scope: CoroutineScope,
     repository: RocheRepository,
     settingsRepository: SettingsRepository,
+    sessionPersistence: PlaybackSessionPersistence = NoOpPlaybackSessionPersistence,
     orchestrator: PodcastPlaybackOrchestrator =
         PodcastPlaybackOrchestrator(
             repository = repository,
             settingsRepository = settingsRepository,
+            sessionPersistence = sessionPersistence,
         ),
     playerBackend: AudioPlayerBackend = NoOpAudioPlayerBackend(),
     clockMs: () -> Long = System::currentTimeMillis,
@@ -577,6 +621,8 @@ internal fun createManagedPlayerController(
                 }
             },
             isEntryDownloading = repository.inbox::isOfflineDownloadInFlight,
+            sessionPersistence = sessionPersistence,
+            clockMs = clockMs,
         )
         .also { controller ->
             if (observerScope != null) {
