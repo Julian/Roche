@@ -14,7 +14,7 @@ private const val FOUND_IN_FIELD_SOURCE_NAME = "source_name"
 private const val FOUND_IN_FIELD_SAVED_AT = "saved_at"
 private const val SAVED_LINK_FALLBACK_LABEL = "Saved Link"
 private val URL_LIKE_SCHEME_PREFIXES =
-    listOf("http://", "https://", "feed://", "mailto:", "localpdf://")
+    listOf("http://", "https://", "feed://", "mailto:", LOCAL_PDF_SCHEME, LOCAL_EPUB_SCHEME)
 
 @Serializable
 data class FoundInSource(
@@ -63,7 +63,8 @@ internal fun isSelfFoundInReference(
 ): Boolean = foundInIsSelfReference(source.toCore(), targetEntryId, targetUrl)
 
 internal fun sanitizeFoundInExternalUrl(rawUrl: String?): String? {
-    val trimmed = rawUrl?.trim()?.takeIf { it.isNotEmpty() && !isLocalPdfUrl(it) } ?: return null
+    val trimmed =
+        rawUrl?.trim()?.takeIf { it.isNotEmpty() && !isLocalDocumentUrl(it) } ?: return null
     val sanitized = sanitizePublicHttpUrl(trimmed) ?: return null
     return sanitized.takeIf(::isSyncablePublicUrl)
 }

@@ -628,6 +628,17 @@ mod tests {
     }
 
     #[test]
+    fn ffi_urls_local_epub_scheme_and_content_type() {
+        assert!(!url_is_syncable_item(s("localepub://book-1")));
+        assert!(!url_is_syncable_public(s("localepub://book-1")));
+        assert!(!url_is_syncable_tombstone(s("item"), s("manual\0localepub://book-1")));
+        assert!(!url_is_syncable_tombstone(s("entry"), s("localepub://book-1")));
+        assert!(!url_is_syncable_tombstone(s("collection_entry"), s("col-1\0localepub://book-1")));
+        assert_eq!(url_infer_content_type(s("localepub://book.epub")), "epub");
+        assert_eq!(url_infer_content_type(s("localepub://book-1")), "article");
+    }
+
+    #[test]
     fn ffi_url_is_public_resolved_ip_bytes_allows_nat64_public_ipv4() {
         assert!(url_is_public_resolved_ip_bytes(vec![93, 184, 216, 34]));
         assert!(!url_is_public_resolved_ip_bytes(vec![127, 0, 0, 1]));
@@ -731,10 +742,12 @@ mod tests {
 
         assert!(url_is_syncable_tombstone(s("item"), s("manual\0https://example.com/post")));
         assert!(!url_is_syncable_tombstone(s("item"), s("manual\0localpdf://doc-1")));
+        assert!(!url_is_syncable_tombstone(s("item"), s("manual\0localepub://book-1")));
         assert!(url_is_syncable_tombstone(s("feed"), s("https://example.com/rss.xml")));
         assert!(!url_is_syncable_tombstone(s("feed"), s("http://192.168.1.50/rss.xml")));
         assert!(url_is_syncable_tombstone(s("board"), s("hacker_news\0top")));
         assert!(!url_is_syncable_tombstone(s("collection_entry"), s("col-1\0localpdf://doc-1")));
+        assert!(!url_is_syncable_tombstone(s("collection_entry"), s("col-1\0localepub://book-1")));
 
         assert!(url_is_svg_favicon(s("https://example.com/mark.svg?v=1")));
         assert!(!url_is_svg_favicon(s("https://example.com/mark.ico")));

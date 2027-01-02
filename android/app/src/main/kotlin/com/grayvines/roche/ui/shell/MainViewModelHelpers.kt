@@ -4,9 +4,11 @@ import android.os.Bundle
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.savedstate.serialization.decodeFromSavedState
+import com.grayvines.roche.core.isLocalEpubUrl
 import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.RocheRepository
+import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.followMergedIdInDao
 import com.grayvines.roche.data.toSqlFormatMode
@@ -935,6 +937,23 @@ private val READABLE_DRAW_KINDS =
         EntryKind.PODCAST_EPISODE,
     )
 
+private fun mayHaveLiveReaderEntry(draw: CollectionDrawSnapshot): Boolean =
+    when {
+        draw.kind in READABLE_DRAW_KINDS -> {
+            true
+        }
+        draw.kind == EntryKind.BOOK -> {
+            val rawUrl = draw.url?.trim().orEmpty()
+            val cleanPath = rawUrl.substringBefore('?').substringBefore('#')
+            rawUrl.isEmpty() ||
+                isLocalEpubUrl(rawUrl) ||
+                cleanPath.endsWith(".epub", ignoreCase = true)
+        }
+        else -> {
+            false
+        }
+    }
+
 internal fun launchCollectionDrawForHost(
     host: MainViewModel,
     action: MainAction.LaunchCollectionDraw,
@@ -952,7 +971,7 @@ internal fun launchCollectionDrawForHost(
                     subscribedFeedIds = if (isSubscribed) setOf(draw.entryId) else emptySet(),
                 )
             }
-        cachedReadable || draw.kind !in READABLE_DRAW_KINDS ->
+        cachedReadable || !mayHaveLiveReaderEntry(draw) ->
             dispatchCollectionDrawLaunch(
                 host = host,
                 action = action,

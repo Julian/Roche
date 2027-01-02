@@ -32,6 +32,7 @@ internal const val ENTRY_KIND_PODCAST = "podcast"
 internal const val ENTRY_KIND_PUBLICATION = "publication"
 internal const val ENTRY_KIND_PODCAST_EPISODE = "podcast_episode"
 internal const val ENTRY_KIND_PAPER = "paper"
+internal const val ENTRY_KIND_BOOK = "book"
 internal const val ENTRY_KIND_VIDEO = "video"
 internal const val ENTRY_KIND_ARTICLE = "article"
 

@@ -54,11 +54,12 @@ import com.grayvines.roche.core.ResolvedFoundInLink
 import com.grayvines.roche.core.cleanSearchSnippetText
 import com.grayvines.roche.core.containsReaderHtmlMarkup
 import com.grayvines.roche.core.extractEntryFetchError
+import com.grayvines.roche.core.extractEpubPosition
 import com.grayvines.roche.core.extractFoundInSources
 import com.grayvines.roche.core.extractPlainTextFromHtml
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.isAbstractOnlyPaperHtml
-import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isLocalDocumentUrl
 import com.grayvines.roche.core.sanitizeFoundInExternalUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.REBROADCAST_SPARSE_PROSE_CHARS
@@ -66,6 +67,7 @@ import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.media.OfflineDownloadProgress
 import com.grayvines.roche.media.PdfRendererSession
 import com.grayvines.roche.media.isFetchableFullReaderUrl
+import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ReaderRebroadcastBundle
@@ -98,9 +100,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import uniffi.roche_core.ArticleFetchError as CoreArticleFetchError
+import uniffi.roche_core.EpubReadingPosition
 
 private data class ReaderLayoutMetrics(
     val isLocalPdf: Boolean,
+    val isEpubMode: Boolean = false,
+    val showBookHeader: Boolean = true,
     val hasPdfPages: Boolean,
     val showUncachedPdfCard: Boolean,
     val sectionBlockOffset: Int,
@@ -142,20 +147,28 @@ private fun resolveReaderLayoutMetrics(
     plainParagraphsCount: Int,
     pdfSession: PdfRendererSession?,
     awaitingBlankHydration: Boolean,
+    epubController: ReaderEpubController? = null,
 ): ReaderLayoutMetrics {
-    val isLocalPdf = isLocalPdfUrl(entry.url)
-    val hasPdfPages = pdfSession != null && pdfSession.pageCount > 0
-    val showAudioBar = simulcast.audioEntry != null
-    val showVideoHero = simulcast.videoEntry != null
-    val hasRenderedProse =
-        parsedState.blocks.isNotEmpty() || parsedState.isParsing || awaitingBlankHydration
-    val needsPdfFallback = !hasPdfPages && !hasRenderedProse
-    val showUncachedPdfCard = needsPdfFallback && isPdfLikeEntry(entry) && !isLocalPdf
-    val preBodyCount =
-        (if (showAudioBar) 1 else 0) +
-            (if (showVideoHero) 1 else 0) +
-            if (showUncachedPdfCard) 1 else 0
-    val sectionBlockOffset = HEADER_ITEM_COUNT + preBodyCount
+    val isEpubMode = entry.contentType == ContentType.EPUB
+    val isLocalDoc = isLocalDocumentUrl(entry.url)
+    val showBookHeader = !isEpubMode || epubController?.shouldShowBookHeader != false
+    val hasPdfPages = !isEpubMode && pdfSession != null && pdfSession.pageCount > 0
+    val showUncachedPdfCard =
+        shouldShowUncachedPdfCard(
+            entry = entry,
+            isEpubMode = isEpubMode,
+            isLocalDoc = isLocalDoc,
+            hasPdfPages = hasPdfPages,
+            parsedState = parsedState,
+            awaitingBlankHydration = awaitingBlankHydration,
+        )
+    val sectionBlockOffset =
+        computeReaderSectionBlockOffset(
+            showBookHeader = showBookHeader,
+            showAudioBar = simulcast.audioEntry != null,
+            showVideoHero = simulcast.videoEntry != null,
+            showUncachedPdfCard = showUncachedPdfCard,
+        )
     val bodyItemCount =
         computeReaderBodyItemCount(
             blocksCount = parsedState.blocks.size,
@@ -165,12 +178,39 @@ private fun resolveReaderLayoutMetrics(
             isAwaitingBody = parsedState.isParsing || awaitingBlankHydration,
         )
     return ReaderLayoutMetrics(
-        isLocalPdf = isLocalPdf,
+        isLocalPdf = isLocalDoc,
+        isEpubMode = isEpubMode,
+        showBookHeader = showBookHeader,
         hasPdfPages = hasPdfPages,
         showUncachedPdfCard = showUncachedPdfCard,
         sectionBlockOffset = sectionBlockOffset,
         pdfFirstItemIndex = sectionBlockOffset + bodyItemCount,
     )
+}
+
+private fun shouldShowUncachedPdfCard(
+    entry: InboxEntry,
+    isEpubMode: Boolean,
+    isLocalDoc: Boolean,
+    hasPdfPages: Boolean,
+    parsedState: ParsedArticleBlocksState,
+    awaitingBlankHydration: Boolean,
+): Boolean {
+    if (isEpubMode || hasPdfPages || isLocalDoc) return false
+    val hasRenderedProse =
+        parsedState.blocks.isNotEmpty() || parsedState.isParsing || awaitingBlankHydration
+    return !hasRenderedProse && isPdfLikeEntry(entry)
+}
+
+private fun computeReaderSectionBlockOffset(
+    showBookHeader: Boolean,
+    showAudioBar: Boolean,
+    showVideoHero: Boolean,
+    showUncachedPdfCard: Boolean,
+): Int {
+    val headerCount = if (showBookHeader) HEADER_ITEM_COUNT else 0
+    val preBodyFlags = listOf(showAudioBar, showVideoHero, showUncachedPdfCard)
+    return headerCount + preBodyFlags.count { it }
 }
 
 private data class ReaderArticleCallbacks(
@@ -213,6 +253,7 @@ private data class ReaderContentBundle(
     val effectiveBaseUrl: String,
     val plainParagraphs: List<String>,
     val pdfSession: PdfRendererSession?,
+    val epubController: ReaderEpubController? = null,
     val fetchError: CoreArticleFetchError?,
     val awaitingBlankHydration: Boolean,
     val awaitingContent: Boolean,
@@ -221,35 +262,42 @@ private data class ReaderContentBundle(
     val metrics: ReaderLayoutMetrics,
 )
 
+private data class ReaderBodyMediaSources(
+    val effectiveHtml: String?,
+    val effectiveBaseUrl: String,
+    val parsedState: ParsedArticleBlocksState,
+    val pdfSession: PdfRendererSession?,
+    val plainParagraphs: List<String>,
+)
+
 @Composable
-private fun rememberReaderContentBundle(
+private fun rememberReaderBodyMediaSources(
     entry: InboxEntry,
     simulcastBundle: ReaderSimulcastBundle?,
     rebroadcastBundle: ReaderRebroadcastBundle?,
-    isHydrating: Boolean,
+    epubController: ReaderEpubController?,
     isDownloadingOffline: Boolean,
-    isAudioDownloadingOffline: Boolean,
-    audioDownloadProgress: OfflineDownloadProgress?,
-): ReaderContentBundle {
-    val simulcast =
-        remember(entry, simulcastBundle, isAudioDownloadingOffline, audioDownloadProgress) {
-            resolveReaderSimulcastPresentation(
-                entry = entry,
-                simulcastBundle = simulcastBundle,
-                isAudioDownloadingOffline = isAudioDownloadingOffline,
-                audioDownloadProgress = audioDownloadProgress,
-            )
-        }
+): ReaderBodyMediaSources {
+    val isEpubMode = entry.contentType == ContentType.EPUB
+    if (isEpubMode) {
+        return ReaderBodyMediaSources(
+            effectiveHtml = null,
+            effectiveBaseUrl = entry.url,
+            parsedState =
+                epubController?.currentChapterParsedState
+                    ?: ParsedArticleBlocksState(emptyList(), isParsing = false),
+            pdfSession = null,
+            plainParagraphs = emptyList(),
+        )
+    }
     val resolvedProse =
         remember(entry, simulcastBundle, rebroadcastBundle) {
             resolveEffectiveReaderProse(entry, simulcastBundle, rebroadcastBundle)
         }
-    val effectiveHtml = resolvedProse.html
-    val effectiveBaseUrl = resolvedProse.baseUrl
     val parsedState =
         rememberParsedArticleBlocks(
-            htmlBody = effectiveHtml,
-            baseUrl = effectiveBaseUrl,
+            htmlBody = resolvedProse.html,
+            baseUrl = resolvedProse.baseUrl,
             articleTitle = entry.title,
         )
     val pdfSession =
@@ -260,26 +308,66 @@ private fun rememberReaderContentBundle(
             isDownloadingOffline = isDownloadingOffline,
         )
     val plainParagraphs = rememberReaderPlainParagraphs(entry, resolvedProse.plainTextOverride)
-    val fetchError =
-        remember(entry.isVideo, entry.metadataJson) {
-            if (entry.isVideo) null else extractEntryFetchError(entry.metadataJson)
+    return ReaderBodyMediaSources(
+        effectiveHtml = resolvedProse.html,
+        effectiveBaseUrl = resolvedProse.baseUrl,
+        parsedState = parsedState,
+        pdfSession = pdfSession,
+        plainParagraphs = plainParagraphs,
+    )
+}
+
+@Composable
+private fun rememberReaderContentBundle(
+    entry: InboxEntry,
+    simulcastBundle: ReaderSimulcastBundle?,
+    rebroadcastBundle: ReaderRebroadcastBundle?,
+    epubController: ReaderEpubController?,
+    isHydrating: Boolean,
+    isDownloadingOffline: Boolean,
+    isAudioDownloadingOffline: Boolean,
+    audioDownloadProgress: OfflineDownloadProgress?,
+): ReaderContentBundle {
+    val isEpubMode = entry.contentType == ContentType.EPUB
+    val simulcast =
+        remember(entry, simulcastBundle, isAudioDownloadingOffline, audioDownloadProgress) {
+            resolveReaderSimulcastPresentation(
+                entry = entry,
+                simulcastBundle = simulcastBundle,
+                isAudioDownloadingOffline = isAudioDownloadingOffline,
+                audioDownloadProgress = audioDownloadProgress,
+            )
         }
-    val awaitingBlankHydration = isHydrating && effectiveHtml.isNullOrBlank()
-    val awaitingContent = isHydrating || parsedState.isParsing
+    val sources =
+        rememberReaderBodyMediaSources(
+            entry = entry,
+            simulcastBundle = simulcastBundle,
+            rebroadcastBundle = rebroadcastBundle,
+            epubController = epubController,
+            isDownloadingOffline = isDownloadingOffline,
+        )
+    val fetchError =
+        remember(entry.isVideo, isEpubMode, entry.metadataJson) {
+            if (entry.isVideo || isEpubMode) null else extractEntryFetchError(entry.metadataJson)
+        }
+    val awaitingBlankHydration = !isEpubMode && isHydrating && sources.effectiveHtml.isNullOrBlank()
+    val awaitingContent = !isEpubMode && (isHydrating || sources.parsedState.isParsing)
     val metrics =
         resolveReaderLayoutMetrics(
             entry = entry,
             simulcast = simulcast,
-            parsedState = parsedState,
-            plainParagraphsCount = plainParagraphs.size,
-            pdfSession = pdfSession,
+            parsedState = sources.parsedState,
+            plainParagraphsCount = sources.plainParagraphs.size,
+            pdfSession = sources.pdfSession,
             awaitingBlankHydration = awaitingBlankHydration,
+            epubController = epubController,
         )
     return ReaderContentBundle(
-        parsedState = parsedState,
-        effectiveBaseUrl = effectiveBaseUrl,
-        plainParagraphs = plainParagraphs,
-        pdfSession = pdfSession,
+        parsedState = sources.parsedState,
+        effectiveBaseUrl = sources.effectiveBaseUrl,
+        plainParagraphs = sources.plainParagraphs,
+        pdfSession = sources.pdfSession,
+        epubController = epubController,
         fetchError = fetchError,
         awaitingBlankHydration = awaitingBlankHydration,
         awaitingContent = awaitingContent,
@@ -292,15 +380,21 @@ private fun rememberReaderContentBundle(
 @Composable
 private fun rememberAutoFinishSuppression(
     entryId: String,
+    isFinished: Boolean,
     contentResetSeq: Long,
 ): MutableState<Boolean> {
     val suppress = remember(entryId) { mutableStateOf(false) }
     var lastResetSeq by remember(entryId) { mutableLongStateOf(contentResetSeq) }
-    LaunchedEffect(entryId, contentResetSeq) {
+    var lastIsFinished by remember(entryId) { mutableStateOf(isFinished) }
+    LaunchedEffect(entryId, isFinished, contentResetSeq) {
         if (contentResetSeq != lastResetSeq) {
             lastResetSeq = contentResetSeq
             suppress.value = false
         }
+        if (lastIsFinished && !isFinished) {
+            suppress.value = true
+        }
+        lastIsFinished = isFinished
     }
     return suppress
 }
@@ -312,6 +406,8 @@ private class ReaderOverlayState(
     var showTypographyDrawer by mutableStateOf(initialShowTypography)
     var showLinkedSourcesSheet by mutableStateOf(initialShowLinkedSources)
     var showRebroadcastEditionsSheet by mutableStateOf(false)
+    var showEpubTocSheet by mutableStateOf(false)
+    var showEpubSearchSheet by mutableStateOf(false)
     var activeLightboxTarget by mutableStateOf<ReaderLightboxTarget?>(null)
     var activeTappedLink by mutableStateOf<TappedReaderLink?>(null)
 }
@@ -353,6 +449,76 @@ private fun rememberReaderLinkOrigin(
     }
 
 @Composable
+private fun rememberOptionalReaderEpubController(
+    entry: InboxEntry,
+    savedEpubPosition: EpubReadingPosition?,
+    isDownloadingOffline: Boolean,
+    onAction: (MainAction) -> Unit,
+    onUpdateEpubProgress: EpubProgressUpdater,
+): ReaderEpubController? {
+    if (entry.contentType != ContentType.EPUB) return null
+    val effectiveSaved =
+        savedEpubPosition
+            ?: remember(entry.metadataJson) { extractEpubPosition(entry.metadataJson) }
+    return rememberReaderEpubController(
+        entry = entry,
+        savedPosition = effectiveSaved,
+        isDownloadingOffline = isDownloadingOffline,
+        onCacheOffline = { onAction(MainAction.CacheEntryOffline(entry.id)) },
+        onUpdateEpubProgress = onUpdateEpubProgress,
+    )
+}
+
+private fun defaultEpubProgressUpdater(
+    onAction: (MainAction) -> Unit
+): (String, Double, EpubReadingPosition, Boolean) -> Unit =
+    { id, progress, position, markFinished ->
+        onAction(
+            MainAction.UpdateEpubProgress(
+                entryId = id,
+                overallProgress = progress,
+                epubPosition = position,
+                markFinished = markFinished,
+            )
+        )
+    }
+
+@Composable
+private fun rememberReaderContentWithEpub(
+    entry: InboxEntry,
+    simulcastBundle: ReaderSimulcastBundle?,
+    rebroadcastBundle: ReaderRebroadcastBundle?,
+    savedEpubPosition: EpubReadingPosition?,
+    isHydrating: Boolean,
+    isDownloadingOffline: Boolean,
+    isAudioDownloadingOffline: Boolean,
+    audioDownloadProgress: OfflineDownloadProgress?,
+    onAction: (MainAction) -> Unit,
+    onUpdateEpubProgress: ((String, Double, EpubReadingPosition, Boolean) -> Unit)?,
+): ReaderContentBundle {
+    val resolvedEpubProgressSaver =
+        onUpdateEpubProgress ?: remember(onAction) { defaultEpubProgressUpdater(onAction) }
+    val epubController =
+        rememberOptionalReaderEpubController(
+            entry = entry,
+            savedEpubPosition = savedEpubPosition,
+            isDownloadingOffline = isDownloadingOffline,
+            onAction = onAction,
+            onUpdateEpubProgress = resolvedEpubProgressSaver,
+        )
+    return rememberReaderContentBundle(
+        entry = entry,
+        simulcastBundle = simulcastBundle,
+        rebroadcastBundle = rebroadcastBundle,
+        epubController = epubController,
+        isHydrating = isHydrating,
+        isDownloadingOffline = isDownloadingOffline,
+        isAudioDownloadingOffline = isAudioDownloadingOffline,
+        audioDownloadProgress = audioDownloadProgress,
+    )
+}
+
+@Composable
 fun ReaderView(
     entry: InboxEntry,
     onAction: (MainAction) -> Unit,
@@ -374,22 +540,77 @@ fun ReaderView(
     playerStateFlow: StateFlow<PodcastPlayerState>? = null,
     isSmartTubeConnected: Boolean = false,
     onOpenVideo: (SmartTubeVideoRequest) -> Unit = { req -> onOpenExternalUrl(req.url) },
+    savedEpubPosition: EpubReadingPosition? = null,
+    onUpdateEpubProgress: ((String, Double, EpubReadingPosition, Boolean) -> Unit)? = null,
 ) {
     val overlay = remember(entry.id) { ReaderOverlayState() }
     val effectiveFoundInLinks = rememberEffectiveFoundInLinks(entry, foundInLinks)
-    var suppressAutoFinish by rememberAutoFinishSuppression(entry.id, contentResetSeq)
+    val suppressAutoFinishState =
+        rememberAutoFinishSuppression(entry.id, entry.isFinished, contentResetSeq)
     val coroutineScope = rememberCoroutineScope()
     val listState = key(entry.id) { rememberLazyListState() }
     val content =
-        rememberReaderContentBundle(
+        rememberReaderContentWithEpub(
             entry = entry,
             simulcastBundle = simulcastBundle,
             rebroadcastBundle = rebroadcastBundle,
+            savedEpubPosition = savedEpubPosition,
             isHydrating = isHydrating,
             isDownloadingOffline = isDownloadingOffline,
             isAudioDownloadingOffline = isAudioDownloadingOffline,
             audioDownloadProgress = audioDownloadProgress,
+            onAction = onAction,
+            onUpdateEpubProgress = onUpdateEpubProgress,
         )
+    ReaderViewHost(
+        entry = entry,
+        backLabel = backLabel,
+        settings = settings,
+        content = content,
+        overlay = overlay,
+        suppressAutoFinishState = suppressAutoFinishState,
+        contentResetSeq = contentResetSeq,
+        isDownloadingOffline = isDownloadingOffline,
+        offlineDownloadProgress = offlineDownloadProgress,
+        isInAudioUpNext = isInAudioUpNext,
+        catalogReleaseYear = catalogReleaseYear,
+        simulcastBundle = simulcastBundle,
+        foundInLinks = effectiveFoundInLinks,
+        playerStateFlow = playerStateFlow,
+        isSmartTubeConnected = isSmartTubeConnected,
+        onShareEntry = onShareEntry,
+        onOpenVideo = onOpenVideo,
+        listState = listState,
+        coroutineScope = coroutineScope,
+        onAction = onAction,
+        onOpenExternalUrl = onOpenExternalUrl,
+    )
+}
+
+@Composable
+private fun ReaderViewHost(
+    entry: InboxEntry,
+    backLabel: String,
+    settings: Settings,
+    content: ReaderContentBundle,
+    overlay: ReaderOverlayState,
+    suppressAutoFinishState: androidx.compose.runtime.MutableState<Boolean>,
+    contentResetSeq: Long,
+    isDownloadingOffline: Boolean,
+    offlineDownloadProgress: OfflineDownloadProgress?,
+    isInAudioUpNext: Boolean,
+    catalogReleaseYear: Int?,
+    simulcastBundle: ReaderSimulcastBundle?,
+    foundInLinks: List<ResolvedFoundInLink>,
+    playerStateFlow: StateFlow<PodcastPlayerState>?,
+    isSmartTubeConnected: Boolean,
+    onShareEntry: (InboxEntry) -> Unit,
+    onOpenVideo: (SmartTubeVideoRequest) -> Unit,
+    listState: LazyListState,
+    coroutineScope: CoroutineScope,
+    onAction: (MainAction) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
     val callbacks =
         buildReaderArticleCallbacks(
             entry = entry,
@@ -397,7 +618,7 @@ fun ReaderView(
             content = content,
             coroutineScope = coroutineScope,
             onUnfinishEntry = {
-                suppressAutoFinish = true
+                suppressAutoFinishState.value = true
                 onAction(MainAction.UnfinishFeedEntry(entry.id))
             },
             onAction = onAction,
@@ -416,13 +637,13 @@ fun ReaderView(
         content = content,
         callbacks = callbacks,
         overlay = overlay,
-        suppressAutoFinish = suppressAutoFinish,
+        suppressAutoFinish = suppressAutoFinishState.value,
         contentResetSeq = contentResetSeq,
         isDownloadingOffline = isDownloadingOffline,
         offlineDownloadProgress = offlineDownloadProgress,
         catalogReleaseYear = catalogReleaseYear,
         simulcastBundle = simulcastBundle,
-        foundInLinks = effectiveFoundInLinks,
+        foundInLinks = foundInLinks,
         playerStateFlow = playerStateFlow,
         isSmartTubeConnected = isSmartTubeConnected,
         onOpenVideo = onOpenVideo,
@@ -431,6 +652,37 @@ fun ReaderView(
         onAction = onAction,
         onOpenExternalUrl = onOpenExternalUrl,
     )
+}
+
+@Composable
+private fun ReaderActiveScrollTrackingEffect(
+    entry: InboxEntry,
+    content: ReaderContentBundle,
+    listState: LazyListState,
+    suppressAutoFinish: Boolean,
+    contentResetSeq: Long,
+    onAction: (MainAction) -> Unit,
+) {
+    val epubController = content.epubController
+    if (epubController != null) {
+        ReaderEpubScrollSyncEffect(
+            entry = entry,
+            controller = epubController,
+            listState = listState,
+            sectionBlockOffset = content.metrics.sectionBlockOffset,
+            suppressAutoFinish = suppressAutoFinish,
+        )
+    } else {
+        ReaderScrollProgressEffect(
+            entry = entry,
+            listState = listState,
+            isAwaitingContent = content.awaitingContent,
+            pdfPageCount = content.pdfSession?.pageCount ?: 0,
+            suppressAutoFinish = suppressAutoFinish,
+            contentResetSeq = contentResetSeq,
+            onAction = onAction,
+        )
+    }
 }
 
 @Composable
@@ -456,11 +708,10 @@ private fun ReaderViewBodyAndOverlays(
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    ReaderScrollProgressEffect(
+    ReaderActiveScrollTrackingEffect(
         entry = entry,
+        content = content,
         listState = listState,
-        isAwaitingContent = content.awaitingContent,
-        pdfPageCount = content.pdfSession?.pageCount ?: 0,
         suppressAutoFinish = suppressAutoFinish,
         contentResetSeq = contentResetSeq,
         onAction = onAction,
@@ -471,6 +722,7 @@ private fun ReaderViewBodyAndOverlays(
             ?: entry.id
     CompositionLocalProvider(
         LocalOfflineEntryId provides offlineProseEntryId,
+        LocalReaderEpubAssetSource provides content.epubController?.assetSource,
         LocalOnReaderLinkTap provides { tapped -> overlay.activeTappedLink = tapped },
     ) {
         ReaderViewScaffold(
@@ -489,6 +741,8 @@ private fun ReaderViewBodyAndOverlays(
             onToggleTypography = { overlay.showTypographyDrawer = !overlay.showTypographyDrawer },
             onDismissTypography = { overlay.showTypographyDrawer = false },
             onOpenLinkedSheet = { overlay.showLinkedSourcesSheet = true },
+            onOpenEpubToc = { overlay.showEpubTocSheet = true },
+            onOpenEpubSearch = { overlay.showEpubSearchSheet = true },
             onAction = onAction,
         )
     }
@@ -534,6 +788,13 @@ private fun ReaderViewOverlaySheets(
         onDismiss = { overlay.showRebroadcastEditionsSheet = false },
         onAction = onAction,
     )
+    ReaderEpubOverlaySheets(
+        epubController = content.epubController,
+        showTocSheet = overlay.showEpubTocSheet,
+        showSearchSheet = overlay.showEpubSearchSheet,
+        onDismissToc = { overlay.showEpubTocSheet = false },
+        onDismissSearch = { overlay.showEpubSearchSheet = false },
+    )
     ReaderActiveLightbox(
         target = overlay.activeLightboxTarget,
         content = content,
@@ -550,6 +811,47 @@ private fun ReaderViewOverlaySheets(
             onOpenExternalUrl = onOpenExternalUrl,
             isSmartTubeConnected = isSmartTubeConnected,
             onOpenVideo = onOpenVideo,
+        )
+    }
+}
+
+@Composable
+private fun ReaderEpubOverlaySheets(
+    epubController: ReaderEpubController?,
+    showTocSheet: Boolean,
+    showSearchSheet: Boolean,
+    onDismissToc: () -> Unit,
+    onDismissSearch: () -> Unit,
+) {
+    if (epubController == null) return
+    val pkg = epubController.epubPackage
+    if (showTocSheet && pkg != null) {
+        ReaderEpubTocSheet(
+            epubPackage = pkg,
+            activeTocIndex = epubController.activeTocIndex,
+            currentSpineIndex = epubController.currentSpineIndex,
+            onSelectTarget = { targetSpine, targetFragment ->
+                epubController.navigateToChapter(
+                    spineIndex = targetSpine,
+                    targetProgress = 0.0,
+                    targetFragment = targetFragment,
+                    pushHistory = true,
+                )
+            },
+            onDismiss = onDismissToc,
+        )
+    }
+    if (showSearchSheet) {
+        ReaderEpubSearchSheet(
+            query = epubController.searchQuery,
+            results = epubController.searchResults,
+            isSearching = epubController.isSearching,
+            hasSearchedQuery = epubController.hasSearchedQuery,
+            onQueryChange = epubController::updateSearchQuery,
+            onSubmitSearch = epubController::submitSearchNow,
+            onClearQuery = epubController::clearSearch,
+            onSelectMatch = epubController::jumpToSearchMatch,
+            onDismiss = onDismissSearch,
         )
     }
 }
@@ -734,6 +1036,11 @@ private fun jumpToContentAnchor(
     listState: LazyListState,
     coroutineScope: CoroutineScope,
 ) {
+    val epub = content.epubController
+    if (epub != null) {
+        epub.handleAnchorNavigation(anchorId)
+        return
+    }
     jumpToReaderAnchor(
         anchorId = anchorId,
         parsedState = content.parsedState,
@@ -757,6 +1064,25 @@ private fun openResolvedFoundInSource(
 }
 
 @Composable
+private fun ReaderEpubSubToolbarSlot(
+    epub: ReaderEpubController,
+    onOpenEpubToc: () -> Unit,
+    onOpenEpubSearch: () -> Unit,
+) {
+    ReaderEpubHeaderBar(
+        chapterTitle = epub.currentChapterTitle,
+        currentSpineIndex = epub.currentSpineIndex,
+        spineCount = epub.spineCount,
+        progressPercent = epub.roundedProgressPercent,
+        remainingMinutes = epub.remainingMinutes,
+        canGoBack = epub.canGoBack,
+        onGoBack = epub::goBack,
+        onOpenToc = onOpenEpubToc,
+        onOpenSearch = onOpenEpubSearch,
+    )
+}
+
+@Composable
 private fun ReaderViewScaffold(
     entry: InboxEntry,
     backLabel: String,
@@ -773,10 +1099,16 @@ private fun ReaderViewScaffold(
     onToggleTypography: () -> Unit,
     onDismissTypography: () -> Unit,
     onOpenLinkedSheet: () -> Unit,
+    onOpenEpubToc: () -> Unit,
+    onOpenEpubSearch: () -> Unit,
     onAction: (MainAction) -> Unit,
 ) {
     val colors = LocalRocheColors.current
     val pdfSession = content.pdfSession
+    val readyEpub =
+        content.epubController?.takeIf { it.phase == EpubReaderPhase.Ready && it.spineCount > 0 }
+    val progressOverrideProvider =
+        remember(readyEpub) { readyEpub?.let { ctrl -> { ctrl.weightedOverallProgress } } }
     ReaderScaffoldFrame(
         listState = listState,
         listTestTag = "reader_article_list",
@@ -789,9 +1121,14 @@ private fun ReaderViewScaffold(
         onAction = onAction,
         onJumpToAnchor = callbacks.onJumpToAnchor,
         isPdf = content.metrics.hasPdfPages,
+        progressOverrideProvider = progressOverrideProvider,
         toolbar = {
             ReaderViewToolbar(entry, backLabel, showTypographyDrawer, onToggleTypography, onAction)
         },
+        subToolbar =
+            readyEpub?.let { epub ->
+                { ReaderEpubSubToolbarSlot(epub, onOpenEpubToc, onOpenEpubSearch) }
+            },
         footer =
             pdfSession
                 ?.takeIf { it.pageCount > 1 }
@@ -887,26 +1224,40 @@ private fun LazyListScope.readerViewBodyItems(
         callbacks = callbacks,
         onOpenLinkedSheet = onOpenLinkedSheet,
     )
-    readerArticleBodyContentItems(
-        entry = entry,
-        content = content,
-        proseModifier = proseModifier,
-        mutedColor = mutedColor,
-        linkStyles = linkStyles,
-        callbacks = callbacks,
-    )
-    readerPdfPageItems(
-        pdfSession = content.pdfSession,
-        entry = entry,
-        isLocalPdf = content.metrics.isLocalPdf,
-        proseModifier = proseModifier,
-        callbacks = callbacks,
-    )
+    val epubController = content.epubController
+    if (epubController != null) {
+        readerEpubBodyContentItems(
+            entry = entry,
+            epubController = epubController,
+            offlineDownloadProgress = offlineDownloadProgress,
+            proseModifier = proseModifier,
+            mutedColor = mutedColor,
+            linkStyles = linkStyles,
+            callbacks = callbacks,
+        )
+    } else {
+        readerArticleBodyContentItems(
+            entry = entry,
+            content = content,
+            proseModifier = proseModifier,
+            mutedColor = mutedColor,
+            linkStyles = linkStyles,
+            callbacks = callbacks,
+        )
+        readerPdfPageItems(
+            pdfSession = content.pdfSession,
+            entry = entry,
+            isLocalPdf = content.metrics.isLocalPdf,
+            proseModifier = proseModifier,
+            callbacks = callbacks,
+        )
+    }
     readerFooterItem(
         entry = entry,
         isLocalPdf = content.metrics.isLocalPdf,
         proseModifier = proseModifier,
         callbacks = callbacks,
+        subdueFinishCta = epubController != null && !epubController.isLastLinearChapter,
     )
 }
 
@@ -1001,17 +1352,128 @@ private fun ReaderPdfJumpFooter(
     )
 }
 
+private fun LazyListScope.readerEpubBodyContentItems(
+    entry: InboxEntry,
+    epubController: ReaderEpubController,
+    offlineDownloadProgress: OfflineDownloadProgress?,
+    proseModifier: Modifier,
+    mutedColor: Color,
+    linkStyles: TextLinkStyles,
+    callbacks: ReaderArticleCallbacks,
+) {
+    val externalUrl = entry.url.takeIf { !isLocalDocumentUrl(it) && it.isNotBlank() }
+    if (epubController.phase != EpubReaderPhase.Ready) {
+        item(key = "reader_epub_status") {
+            ReaderEpubStatusCard(
+                phase = epubController.phase,
+                downloadProgress = offlineDownloadProgress,
+                externalUrl = externalUrl,
+                onDownloadEpub = epubController::retryDownload,
+                onCancelDownload = callbacks.onCancelDownloadPdf,
+                onOpenExternalUrl = callbacks.onOpenExternalUrl,
+                modifier = proseModifier,
+            )
+        }
+        return
+    }
+    readerEpubReadyChapterItems(
+        epubController = epubController,
+        proseModifier = proseModifier,
+        mutedColor = mutedColor,
+        linkStyles = linkStyles,
+        callbacks = callbacks,
+    )
+}
+
+private fun LazyListScope.readerEpubReadyChapterItems(
+    epubController: ReaderEpubController,
+    proseModifier: Modifier,
+    mutedColor: Color,
+    linkStyles: TextLinkStyles,
+    callbacks: ReaderArticleCallbacks,
+) {
+    val renderedChapter = epubController.currentChapter
+    val blocks = epubController.currentChapterParsedState.blocks
+    when {
+        epubController.chapterLoadError -> {
+            item(key = "reader_epub_chapter_error") {
+                ReaderEpubChapterErrorCard(
+                    onRetry = epubController::retryCurrentChapter,
+                    modifier = proseModifier,
+                )
+            }
+        }
+        epubController.isChapterLoading ||
+            renderedChapter == null ||
+            renderedChapter.spineIndex != epubController.currentSpineIndex -> {
+            item(key = "reader_epub_chapter_loading") {
+                Text(
+                    text = "Loading chapter…",
+                    color = mutedColor,
+                    fontSize = 14.sp,
+                    modifier = proseModifier,
+                )
+            }
+        }
+        blocks.isEmpty() -> {
+            item(key = "reader_epub_chapter_empty") {
+                Text(
+                    text = "This section has no readable text.",
+                    color = mutedColor,
+                    fontSize = 14.sp,
+                    modifier = proseModifier.testTag("reader_epub_chapter_empty"),
+                )
+            }
+        }
+        else -> {
+            readerHtmlBlockItems(
+                blocks = blocks,
+                keyPrefix = "epub_${renderedChapter.spineIndex}_block",
+                linkStyles = linkStyles,
+                baseUrl = null,
+                onOpenUrl = callbacks.onOpenExternalUrl,
+                onZoomImage = callbacks.onZoomInlineImage,
+                itemModifier = proseModifier,
+            )
+        }
+    }
+    readerEpubChapterNavItem(epubController = epubController, proseModifier = proseModifier)
+}
+
+private fun LazyListScope.readerEpubChapterNavItem(
+    epubController: ReaderEpubController,
+    proseModifier: Modifier,
+) {
+    val (prevIdx, nextIdx) = epubController.linearNeighbors
+    if (prevIdx != null || nextIdx != null) {
+        item(key = "reader_epub_chapter_nav") {
+            ReaderEpubChapterNavBar(
+                prevSpineIndex = prevIdx,
+                prevChapterTitle = prevIdx?.let(epubController::chapterTitleForSpine),
+                nextSpineIndex = nextIdx,
+                nextChapterTitle = nextIdx?.let(epubController::chapterTitleForSpine),
+                onSelectSpineIndex = { targetIdx ->
+                    epubController.navigateToChapter(spineIndex = targetIdx, pushHistory = false)
+                },
+                modifier = proseModifier,
+            )
+        }
+    }
+}
+
 private fun LazyListScope.readerFooterItem(
     entry: InboxEntry,
     isLocalPdf: Boolean,
     proseModifier: Modifier,
     callbacks: ReaderArticleCallbacks,
+    subdueFinishCta: Boolean = false,
 ) {
     item(key = "reader_footer") {
         Box(modifier = proseModifier) {
             ReaderEndCard(
                 entry = entry,
                 isLocalPdf = isLocalPdf,
+                subdueFinishCta = subdueFinishCta,
                 onToggleArchive = callbacks.onToggleArchive,
                 onMarkFinished = callbacks.onMarkFinished,
                 onFinishAndRank = callbacks.onFinishAndRank,
@@ -1043,20 +1505,22 @@ private fun LazyListScope.readerPreBodyItems(
         videoEntry != null &&
             !content.simulcast.isStaticVideo &&
             hasMatchingDeArrowVideoId(entry.url, videoEntry.url)
-    item(key = "reader_header") {
-        Box(modifier = proseModifier) {
-            ReaderHeaderItem(
-                entry = entry,
-                isLocalPdf = content.metrics.isLocalPdf,
-                catalogReleaseYear = catalogReleaseYear,
-                simulcastBundle = content.simulcast.bundle,
-                rebroadcastBundle = content.rebroadcastBundle,
-                foundInLinks = foundInLinks,
-                showDeArrowTitleToggle = !videoHeroHandlesPrimaryDeArrow,
-                dividerColor = dividerColor,
-                callbacks = callbacks,
-                onOpenLinkedSheet = onOpenLinkedSheet,
-            )
+    if (content.metrics.showBookHeader) {
+        item(key = "reader_header") {
+            Box(modifier = proseModifier) {
+                ReaderHeaderItem(
+                    entry = entry,
+                    isLocalPdf = content.metrics.isLocalPdf,
+                    catalogReleaseYear = catalogReleaseYear,
+                    simulcastBundle = content.simulcast.bundle,
+                    rebroadcastBundle = content.rebroadcastBundle,
+                    foundInLinks = foundInLinks,
+                    showDeArrowTitleToggle = !videoHeroHandlesPrimaryDeArrow,
+                    dividerColor = dividerColor,
+                    callbacks = callbacks,
+                    onOpenLinkedSheet = onOpenLinkedSheet,
+                )
+            }
         }
     }
     readerAudioBarItem(
@@ -1252,7 +1716,7 @@ private fun LazyListScope.readerEmptyBodyItem(
     callbacks: ReaderArticleCallbacks,
 ) {
     if (fetchError != null) {
-        val externalUrl = entry.url.takeIf { !isLocalPdfUrl(it) && it.isNotBlank() }
+        val externalUrl = entry.url.takeIf { !isLocalDocumentUrl(it) && it.isNotBlank() }
         val canRetryFetch = isFetchableFullReaderUrl(entry.url, entry.contentType.wireValue)
         item(key = "reader_fetch_error") {
             ReaderFetchErrorCard(
@@ -1275,7 +1739,7 @@ private fun LazyListScope.readerEmptyBodyItem(
                     "Full paper text is not cached locally for this item."
                 else -> "Full article text is not cached locally for this item."
             }
-        val externalUrl = entry.url.takeIf { !isLocalPdfUrl(it) && it.isNotBlank() }
+        val externalUrl = entry.url.takeIf { !isLocalDocumentUrl(it) && it.isNotBlank() }
         item(key = "reader_empty") {
             Column(modifier = proseModifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (!entry.isVideo) {
@@ -1395,6 +1859,8 @@ private fun ReaderHeaderItem(
 internal data class ReaderEndCardPresentation(
     val showFinishCta: Boolean,
     val showUnfinishCta: Boolean,
+    val subdueFinishCta: Boolean = false,
+    val showShareCta: Boolean = true,
     val headingText: String,
     val dismissLabel: String?,
     val externalUrl: String?,
@@ -1404,22 +1870,31 @@ internal data class ReaderEndCardPresentation(
 internal fun resolveReaderEndCardModel(
     entry: InboxEntry,
     isLocalPdf: Boolean,
+    subdueFinishCta: Boolean = false,
 ): ReaderEndCardPresentation {
     val isWantEntry = !entry.inFeedInbox
+    val effectiveSubdue = subdueFinishCta && !entry.isFinished && !entry.isDismissed
+    val hasShareableUrl = !isLocalPdf && entry.url.isNotBlank()
     return ReaderEndCardPresentation(
         showFinishCta = !entry.isFinished,
         showUnfinishCta = entry.isFinished,
-        headingText = resolveReaderEndCardHeading(entry),
+        subdueFinishCta = effectiveSubdue,
+        showShareCta = hasShareableUrl,
+        headingText = resolveReaderEndCardHeading(entry, effectiveSubdue),
         dismissLabel = resolveReaderEndCardDismissLabel(entry, isWantEntry),
-        externalUrl = entry.url.takeIf { !isLocalPdf && it.isNotBlank() },
+        externalUrl = entry.url.takeIf { hasShareableUrl },
         discussions = visibleExternalDiscussions(entry),
     )
 }
 
-private fun resolveReaderEndCardHeading(entry: InboxEntry): String =
+private fun resolveReaderEndCardHeading(
+    entry: InboxEntry,
+    subdueFinishCta: Boolean = false,
+): String =
     when {
         entry.isFinished -> LABEL_FINISHED
         entry.isDismissed -> "Dismissed"
+        subdueFinishCta -> "Book options"
         entry.isVideo -> "Finished watching?"
         entry.isPodcastEpisode || entry.isPlayableAudio -> "Finished listening?"
         else -> "Finished reading?"
@@ -1438,6 +1913,7 @@ private fun resolveReaderEndCardDismissLabel(entry: InboxEntry, isWantEntry: Boo
 private fun ReaderEndCard(
     entry: InboxEntry,
     isLocalPdf: Boolean,
+    subdueFinishCta: Boolean = false,
     onToggleArchive: () -> Unit,
     onMarkFinished: () -> Unit,
     onFinishAndRank: () -> Unit,
@@ -1447,7 +1923,12 @@ private fun ReaderEndCard(
     onEditDetails: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    val presentation = resolveReaderEndCardModel(entry = entry, isLocalPdf = isLocalPdf)
+    val presentation =
+        resolveReaderEndCardModel(
+            entry = entry,
+            isLocalPdf = isLocalPdf,
+            subdueFinishCta = subdueFinishCta,
+        )
     ReaderEndCardShell(
         headingText = presentation.headingText,
         isFinished = entry.isFinished,
@@ -1504,7 +1985,9 @@ private fun ReaderEndCardActionsRow(
             onClick = onEditDetails,
             modifier = Modifier.testTag("reader_end_edit_btn"),
         )
-        HeaderActionButton(label = "Share", onClick = onShare)
+        if (presentation.showShareCta) {
+            HeaderActionButton(label = "Share", onClick = onShare)
+        }
         presentation.externalUrl?.let { url ->
             HeaderActionButton(
                 label = "Original ↗",
@@ -1532,17 +2015,24 @@ private fun ReaderEndCardFinishButtons(
 ) {
     if (presentation.showFinishCta) {
         HeaderActionButton(
-            label = LABEL_FINISHED,
-            style = RocheButtonStyle.PRIMARY,
+            label = if (presentation.subdueFinishCta) "Mark Book Finished" else LABEL_FINISHED,
+            style =
+                if (presentation.subdueFinishCta) {
+                    RocheButtonStyle.SECONDARY
+                } else {
+                    RocheButtonStyle.PRIMARY
+                },
             onClick = onMarkFinished,
             modifier = Modifier.testTag("reader_end_finished_btn"),
         )
-        HeaderActionButton(
-            label = "Finish & Rank",
-            style = RocheButtonStyle.SECONDARY,
-            onClick = onFinishAndRank,
-            modifier = Modifier.testTag("reader_end_finish_rank_btn"),
-        )
+        if (!presentation.subdueFinishCta) {
+            HeaderActionButton(
+                label = "Finish & Rank",
+                style = RocheButtonStyle.SECONDARY,
+                onClick = onFinishAndRank,
+                modifier = Modifier.testTag("reader_end_finish_rank_btn"),
+            )
+        }
     }
     if (presentation.showUnfinishCta) {
         HeaderActionButton(
@@ -1564,7 +2054,7 @@ private fun ReaderEndCardFinishButtons(
 @Composable
 internal fun ReaderArticleHeader(
     entry: InboxEntry,
-    isLocalPdf: Boolean = isLocalPdfUrl(entry.url),
+    isLocalPdf: Boolean = isLocalDocumentUrl(entry.url),
     catalogReleaseYear: Int? = null,
     showDeArrowTitleToggle: Boolean = true,
     onSelectFeed: (String) -> Unit = {},
@@ -1774,7 +2264,7 @@ internal fun ReaderBodyContent(
             }
         }
     }
-    if (!isLocalPdfUrl(entry.url) && entry.url.isNotBlank()) {
+    if (!isLocalDocumentUrl(entry.url) && entry.url.isNotBlank()) {
         Spacer(modifier = Modifier.height(8.dp))
         HeaderActionButton(
             label = "Open Original Link ↗",

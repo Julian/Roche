@@ -21,11 +21,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.grayvines.roche.core.copyStreamBounded
-import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isLocalDocumentUrl
+import com.grayvines.roche.core.isLocalEpubUrl
 import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.data.DocumentImportOutcome
 import com.grayvines.roche.data.catalog.CollectionDrawSnapshot
 import com.grayvines.roche.data.feeds.MAX_ANTENNAPOD_DB_BYTES
+import com.grayvines.roche.data.feeds.MIME_TYPE_EPUB
+import com.grayvines.roche.data.feeds.MIME_TYPE_PDF
 import com.grayvines.roche.data.sync.PeerSyncScheduler
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedType
@@ -45,6 +49,7 @@ import com.grayvines.roche.ui.components.LocalDeArrowRepository
 import com.grayvines.roche.ui.components.LocalRocheImageEngine
 import com.grayvines.roche.ui.player.VideoLaunchEffect
 import com.grayvines.roche.ui.reader.LocalArticleBlockCache
+import com.grayvines.roche.ui.reader.LocalEpubDocumentStore
 import com.grayvines.roche.ui.reader.LocalOfflineCacheDir
 import com.grayvines.roche.ui.reader.LocalPdfDocumentStore
 import com.grayvines.roche.ui.reader.LocalReaderLinkLookup
@@ -58,6 +63,7 @@ import com.grayvines.roche.ui.theme.RocheTheme
 import java.io.File
 import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -77,6 +83,13 @@ class MainActivity : ComponentActivity() {
             sharedSmartTubeController = graph.smartTubeController,
         )
     }
+
+    private val importDocumentLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            if (uri != null) {
+                importDocumentFromUri(uri)
+            }
+        }
 
     private val importOpmlLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -124,6 +137,8 @@ class MainActivity : ComponentActivity() {
                 onHandleMusicLaunch = ::handleMusicLaunchEffect,
                 onOpenExternalUrl = ::openUrlInBrowser,
                 onScheduleSync = { PeerSyncScheduler.schedulePeriodicSync(this@MainActivity) },
+                documentImportOutcomes = appGraph.documentImportOutcomes,
+                onDocumentImportOutcome = ::handleDocumentImportOutcome,
             )
             ProvideAppGraphLocals(appGraph = appGraph) {
                 RocheTheme(
@@ -136,6 +151,9 @@ class MainActivity : ComponentActivity() {
                         onShareEntry = { entry -> shareTextLink(entry.title, entry.url) },
                         onShareLink = ::shareTextLink,
                         onOpenExternalUrl = ::openUrlInBrowser,
+                        onImportDocument = {
+                            importDocumentLauncher.launch(DOCUMENT_IMPORT_MIME_TYPES)
+                        },
                         onImportOpml = { importOpmlLauncher.launch(OPML_MIME_TYPES) },
                         onExportOpml = { exportOpmlLauncher.launch("roche-feeds.opml") },
                         onImportAntennaPod = {
@@ -209,9 +227,16 @@ class MainActivity : ComponentActivity() {
             currentIntent.action = Intent.ACTION_MAIN
             viewModel.dispatch(MainAction.OpenFullscreenPlayer)
         }
+        val openReaderNonce = consumeOpenReaderNonceExtra(currentIntent)
+        val pendingReaderOpen =
+            (application as RocheApp).graph.consumePendingReaderOpen(openReaderNonce)
         val openFeedCommand = consumeOpenFeedIntentExtra(currentIntent)
         val openFeedsTabMsg = consumeOpenFeedsTabStatusExtra(currentIntent)
         when {
+            pendingReaderOpen != null -> {
+                viewModel.dispatch(MainAction.OpenReader(pendingReaderOpen.entryId))
+                pendingReaderOpen.statusMessage?.let(viewModel::showStatusMessage)
+            }
             openFeedCommand != null -> {
                 viewModel.dispatch(MainAction.FilterByFeed(openFeedCommand.feedId))
                 openFeedCommand.statusMessage?.let(viewModel::showStatusMessage)
@@ -253,19 +278,27 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun shareTextLink(title: String, url: String) {
-        if (isLocalPdfUrl(url)) {
-            viewModel.showStatusMessage("Local PDF has no public web URL to share")
-            return
-        }
-        runCatchingIgnoring {
-            val cleanTitle = stripInlineMathDelimiters(title)
-            val sendIntent =
-                Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, cleanTitle)
-                    putExtra(Intent.EXTRA_TEXT, url)
+        val cleanUrl = url.trim()
+        when {
+            cleanUrl.isEmpty() -> {
+                viewModel.showStatusMessage("No public web URL to share")
+            }
+            isLocalDocumentUrl(cleanUrl) -> {
+                val label = if (isLocalEpubUrl(cleanUrl)) "Local EPUB" else "Local PDF"
+                viewModel.showStatusMessage("$label has no public web URL to share")
+            }
+            else -> {
+                runCatchingIgnoring {
+                    val cleanTitle = stripInlineMathDelimiters(title)
+                    val sendIntent =
+                        Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, cleanTitle)
+                            putExtra(Intent.EXTRA_TEXT, cleanUrl)
+                        }
+                    startActivity(Intent.createChooser(sendIntent, cleanTitle))
                 }
-            startActivity(Intent.createChooser(sendIntent, cleanTitle))
+            }
         }
     }
 
@@ -274,6 +307,27 @@ class MainActivity : ComponentActivity() {
             val uri = url.trim().toUri()
             if (uri.scheme?.lowercase() in ALLOWED_EXTERNAL_SCHEMES) {
                 startActivity(Intent(Intent.ACTION_VIEW, uri))
+            }
+        }
+    }
+
+    private fun importDocumentFromUri(uri: Uri) {
+        if (!isAllowedLocalDocumentUri(applicationContext, uri)) {
+            viewModel.showStatusMessage("Could not open selected document")
+            return
+        }
+        viewModel.showStatusMessage("Importing document…")
+        (application as RocheApp).graph.launchDocumentImport(uri)
+    }
+
+    private fun handleDocumentImportOutcome(outcome: DocumentImportOutcome) {
+        when (outcome) {
+            is DocumentImportOutcome.Imported -> {
+                viewModel.dispatch(MainAction.OpenReader(outcome.entryId))
+                viewModel.showStatusMessage(formatDocumentImportStatusMessage(outcome))
+            }
+            is DocumentImportOutcome.Failed -> {
+                viewModel.showStatusMessage(outcome.message)
             }
         }
     }
@@ -393,11 +447,14 @@ class MainActivity : ComponentActivity() {
         internal const val EXTRA_SHARE_PREFILL_HINTED_FEED_TYPE =
             "com.grayvines.roche.EXTRA_SHARE_PREFILL_HINTED_FEED_TYPE"
         private const val ANTENNAPOD_STAGING_DIR = "antennapod-import"
+        private const val MIME_TYPE_OCTET_STREAM = "application/octet-stream"
         private val ALLOWED_EXTERNAL_SCHEMES = setOf("http", "https", "mailto")
+        private val DOCUMENT_IMPORT_MIME_TYPES =
+            arrayOf(MIME_TYPE_EPUB, MIME_TYPE_PDF, MIME_TYPE_OCTET_STREAM)
         private val OPML_MIME_TYPES = arrayOf("text/xml", "application/xml", "text/x-opml", "*/*")
         private val ANTENNAPOD_DB_MIME_TYPES =
             arrayOf(
-                "application/octet-stream",
+                MIME_TYPE_OCTET_STREAM,
                 "application/x-sqlite3",
                 "application/vnd.sqlite3",
                 "*/*",
@@ -412,6 +469,23 @@ internal data class OpenFeedIntentCommand(
     val feedId: String,
     val statusMessage: String?,
 )
+
+internal fun consumeOpenReaderNonceExtras(
+    readExtra: (String) -> String?,
+    removeExtra: (String) -> Unit,
+): String? {
+    val rawNonce = readExtra(EXTRA_OPEN_READER_NONCE) ?: return null
+    removeExtra(EXTRA_OPEN_READER_NONCE)
+    return rawNonce.trim().takeIf { it.isNotEmpty() }
+}
+
+internal fun consumeOpenReaderNonceExtra(intent: Intent?): String? {
+    val current = intent ?: return null
+    return consumeOpenReaderNonceExtras(
+        readExtra = current::getStringExtra,
+        removeExtra = current::removeExtra,
+    )
+}
 
 internal fun consumeOpenFeedIntentExtras(
     readExtra: (String) -> String?,
@@ -502,6 +576,8 @@ internal fun MainActivityLaunchEffects(
     onHandleMusicLaunch: suspend (MusicLaunchEffect) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     onScheduleSync: () -> Unit,
+    documentImportOutcomes: Flow<DocumentImportOutcome>? = null,
+    onDocumentImportOutcome: (DocumentImportOutcome) -> Unit = {},
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(viewModel, lifecycleOwner) {
@@ -515,6 +591,13 @@ internal fun MainActivityLaunchEffects(
                 when (effect) {
                     is VideoLaunchEffect.OpenExternalUrl -> onOpenExternalUrl(effect.url)
                 }
+            }
+        }
+    }
+    LaunchedEffect(documentImportOutcomes, lifecycleOwner) {
+        if (documentImportOutcomes != null) {
+            lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                documentImportOutcomes.collect(onDocumentImportOutcome)
             }
         }
     }
@@ -538,6 +621,7 @@ internal fun ProvideAppGraphLocals(
         LocalRocheImageEngine provides appGraph.imageEngine,
         LocalOfflineCacheDir provides appGraph.offlineCacheDir,
         LocalPdfDocumentStore provides appGraph.pdfDocumentStore,
+        LocalEpubDocumentStore provides appGraph.epubDocumentStore,
         LocalArticleBlockCache provides appGraph.articleBlockCache,
         LocalDeArrowRepository provides appGraph.deArrowRepository,
         LocalBoardPreviewRepository provides appGraph.boardPreviewRepository,
@@ -552,6 +636,7 @@ internal fun MainScreenContentHost(
     onShareEntry: (InboxEntry) -> Unit,
     onShareLink: (title: String, url: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    onImportDocument: () -> Unit = {},
     onImportOpml: () -> Unit,
     onExportOpml: () -> Unit,
     onImportAntennaPod: () -> Unit = {},
@@ -567,6 +652,7 @@ internal fun MainScreenContentHost(
         onShareEntry = onShareEntry,
         onShareLink = onShareLink,
         onOpenExternalUrl = onOpenExternalUrl,
+        onImportDocument = onImportDocument,
         onImportOpml = onImportOpml,
         onExportOpml = onExportOpml,
         onImportAntennaPod = onImportAntennaPod,

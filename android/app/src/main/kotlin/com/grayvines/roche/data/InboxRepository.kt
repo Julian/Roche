@@ -6,9 +6,11 @@ import com.grayvines.roche.core.RocheDispatchers
 import com.grayvines.roche.core.RocheLog
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ENTRY
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ITEM
+import com.grayvines.roche.core.clampNonFinishEpubProgress
 import com.grayvines.roche.core.cleanSearchSnippetText
 import com.grayvines.roche.core.deterministicTagId
-import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.extractEpubPosition
+import com.grayvines.roche.core.isLocalDocumentUrl
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.isSyncableTombstone
 import com.grayvines.roche.core.isUrlPlaceholderFeedTitle
@@ -18,6 +20,7 @@ import com.grayvines.roche.core.normalizeTagName
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.core.writeEpubPositionIntoMetadata
 import com.grayvines.roche.data.boards.findLiveBoardDiscussions
 import com.grayvines.roche.data.catalog.CatalogStore
 import com.grayvines.roche.data.catalog.DiaryEntryItem
@@ -54,6 +57,7 @@ import com.grayvines.roche.data.local.setItemFavorite
 import com.grayvines.roche.data.local.setItemReadAt
 import com.grayvines.roche.data.local.setItemReadProgress
 import com.grayvines.roche.data.local.setItemStatusAndReadAt
+import com.grayvines.roche.data.local.updateEpubReadingPositionInTx
 import com.grayvines.roche.data.local.upsertTag
 import com.grayvines.roche.media.OfflineCacheManager
 import com.grayvines.roche.media.OfflineCacheResult
@@ -70,6 +74,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.roche_core.EpubReadingPosition
 
 class InboxRepository
 internal constructor(
@@ -527,31 +532,34 @@ internal constructor(
         fromAudioPlayback: Boolean? = null,
     ): Boolean =
         withContext(dispatchers.default) {
-            if (!progress.isFinite()) {
-                false
-            } else {
-                val clamped = progress.coerceIn(MIN_READ_PROGRESS, MAX_READ_PROGRESS)
-                if (clamped >= AUTO_FINISH_PROGRESS_THRESHOLD) {
-                    catalog.ensureSystemSeeded()
-                }
-                val nodeId = localPeerIdProvider()
-                val (updated, didAutoFinishLog) =
-                    database.inWriteTx {
-                        updateReadProgressInTx(
-                            dao = dao,
-                            catalog = catalog,
-                            itemId = itemId,
-                            clampedProgress = clamped,
-                            recordPlayedTimestamp = recordPlayedTimestamp,
-                            fromAudioPlayback = fromAudioPlayback,
-                            nodeId = nodeId,
-                        )
-                    }
-                if (updated && (syncRemote || didAutoFinishLog)) {
-                    mutationNotifier.notifyLocalMutation()
-                }
-                didAutoFinishLog
-            }
+            updateReadProgressCore(
+                catalog = catalog,
+                localPeerIdProvider = localPeerIdProvider,
+                mutationNotifier = mutationNotifier,
+                itemId = itemId,
+                progress = progress,
+                recordPlayedTimestamp = recordPlayedTimestamp,
+                syncRemote = syncRemote,
+                fromAudioPlayback = fromAudioPlayback,
+            )
+        }
+
+    suspend fun updateEpubProgress(
+        entryId: String,
+        overallProgress: Double,
+        epubPosition: EpubReadingPosition,
+        markFinished: Boolean = false,
+    ) =
+        withContext(dispatchers.default) {
+            updateEpubProgressCore(
+                catalog = catalog,
+                localPeerIdProvider = localPeerIdProvider,
+                mutationNotifier = mutationNotifier,
+                entryId = entryId,
+                overallProgress = overallProgress,
+                epubPosition = epubPosition,
+                markFinished = markFinished,
+            )
         }
 
     internal suspend fun recordEpisodePlaybackStarted(itemId: String) =
@@ -599,34 +607,18 @@ internal constructor(
                             }
                         }
                     }
-                evictDeletedContentAndNotify(itemId, contentRemoved, bgScope, deferredEpoch)
+                evictDeletedContentAndNotify(
+                    offlineCacheManager = offlineCacheManager,
+                    mutationNotifier = mutationNotifier,
+                    dispatchers = dispatchers,
+                    itemId = itemId,
+                    contentRemoved = contentRemoved,
+                    bgScope = bgScope,
+                    deferredEpoch = deferredEpoch,
+                )
                 title
             }
         }
-
-    private suspend fun evictDeletedContentAndNotify(
-        itemId: String,
-        contentRemoved: Boolean,
-        bgScope: CoroutineScope?,
-        deferredEpoch: Long?,
-    ) {
-        if (bgScope == null) {
-            if (contentRemoved) {
-                offlineCacheManager.evictCachedItemFiles(itemId)
-            }
-            mutationNotifier.notifyLocalMutation()
-            return
-        }
-        mutationNotifier.notifyLocalMutation()
-        if (deferredEpoch != null) {
-            launchDeferredFileEviction(
-                scope = bgScope,
-                dispatcher = dispatchers.io,
-                offlineCacheManager = offlineCacheManager,
-                evictions = listOf(itemId to deferredEpoch),
-            )
-        }
-    }
 
     internal suspend fun markFeedItemFinished(itemId: String): String? =
         withContext(dispatchers.default) {
@@ -679,6 +671,7 @@ internal constructor(
                     guardInheritedRebroadcastFinishedInTx(dao, itemId, deletedLogs, clearedSiblings)
                     dao.setItemStatusAndReadAt(itemId, ItemStatus.UNREAD.wireValue, null, nodeId)
                     dao.setItemReadProgress(itemId, MIN_READ_PROGRESS, null, nodeId)
+                    resetEpubPositionOnUnfinishInTx(dao, itemId, nowIso, nodeId)
                     restoreDismissedLinkedSiblingsInTx(dao, itemId, clearedSiblings, nowIso, nodeId)
                     clearDirtyStateIfLocalOnlyInTx(dao, itemId)
                     true
@@ -701,6 +694,134 @@ internal constructor(
                 resolvedId to kind
             }
         }
+}
+
+internal suspend fun evictDeletedContentAndNotify(
+    offlineCacheManager: OfflineCacheManager,
+    mutationNotifier: LocalMutationNotifier,
+    dispatchers: RocheDispatchers,
+    itemId: String,
+    contentRemoved: Boolean,
+    bgScope: CoroutineScope?,
+    deferredEpoch: Long?,
+) {
+    if (bgScope == null) {
+        if (contentRemoved) {
+            offlineCacheManager.evictCachedItemFiles(itemId)
+        }
+        mutationNotifier.notifyLocalMutation()
+        return
+    }
+    mutationNotifier.notifyLocalMutation()
+    if (deferredEpoch != null) {
+        launchDeferredFileEviction(
+            scope = bgScope,
+            dispatcher = dispatchers.io,
+            offlineCacheManager = offlineCacheManager,
+            evictions = listOf(itemId to deferredEpoch),
+        )
+    }
+}
+
+internal suspend fun updateReadProgressCore(
+    catalog: CatalogStore,
+    localPeerIdProvider: suspend () -> String,
+    mutationNotifier: LocalMutationNotifier,
+    itemId: String,
+    progress: Double,
+    recordPlayedTimestamp: Boolean,
+    syncRemote: Boolean,
+    fromAudioPlayback: Boolean?,
+): Boolean {
+    if (!progress.isFinite()) return false
+    val clamped = progress.coerceIn(MIN_READ_PROGRESS, MAX_READ_PROGRESS)
+    if (clamped >= AUTO_FINISH_PROGRESS_THRESHOLD) {
+        catalog.ensureSystemSeeded()
+    }
+    val database = catalog.database
+    val dao = database.dao()
+    val nodeId = localPeerIdProvider()
+    val (updated, didAutoFinishLog) =
+        database.inWriteTx {
+            updateReadProgressInTx(
+                dao = dao,
+                catalog = catalog,
+                itemId = itemId,
+                clampedProgress = clamped,
+                recordPlayedTimestamp = recordPlayedTimestamp,
+                fromAudioPlayback = fromAudioPlayback,
+                nodeId = nodeId,
+            )
+        }
+    if (updated && (syncRemote || didAutoFinishLog)) {
+        mutationNotifier.notifyLocalMutation()
+    }
+    return didAutoFinishLog
+}
+
+internal suspend fun updateEpubProgressCore(
+    catalog: CatalogStore,
+    localPeerIdProvider: suspend () -> String,
+    mutationNotifier: LocalMutationNotifier,
+    entryId: String,
+    overallProgress: Double,
+    epubPosition: EpubReadingPosition,
+    markFinished: Boolean,
+) {
+    val targetProgress =
+        if (markFinished) MAX_READ_PROGRESS else clampNonFinishEpubProgress(overallProgress)
+    if (markFinished) {
+        catalog.ensureSystemSeeded()
+    }
+    val database = catalog.database
+    val dao = database.dao()
+    val nodeId = localPeerIdProvider()
+    val updated = database.inWriteTx {
+        updateEpubProgressInTx(
+            dao = dao,
+            catalog = catalog,
+            entryId = entryId,
+            targetProgress = targetProgress,
+            epubPosition = epubPosition,
+            markFinished = markFinished,
+            nodeId = nodeId,
+        )
+    }
+    if (updated) {
+        mutationNotifier.notifyLocalMutation()
+    }
+}
+
+internal suspend fun updateEpubProgressInTx(
+    dao: RocheDao,
+    catalog: CatalogStore,
+    entryId: String,
+    targetProgress: Double,
+    epubPosition: EpubReadingPosition,
+    markFinished: Boolean,
+    nodeId: String,
+): Boolean {
+    val updated =
+        dao.updateEpubReadingPositionInTx(
+            entryId = entryId,
+            overallProgress = targetProgress,
+            epubPosition = epubPosition,
+            markFinished = markFinished,
+            nodeId = nodeId,
+        )
+    if (!updated) return false
+    if (markFinished) {
+        maybeAutoFinishInTx(
+            dao = dao,
+            catalog = catalog,
+            itemId = entryId,
+            progress = targetProgress,
+            fromAudioPlayback = false,
+            nodeId = nodeId,
+        )
+    }
+    clearDirtyStateIfLocalOnlyInTx(dao, entryId)
+    return true
 }
 
 internal suspend fun updateReadProgressInTx(
@@ -735,7 +856,7 @@ internal suspend fun toggleTagOnItemInTx(
     nodeId: String,
 ): Boolean {
     if (dao.getItemStateById(itemId) == null) return false
-    val isSyncable = dao.getEntryById(itemId)?.url?.let(::isLocalPdfUrl) != true
+    val isSyncable = dao.getEntryById(itemId)?.url?.let(::isLocalDocumentUrl) != true
     val existingTag =
         dao.getTagByName(normalizedTag)
             ?: TagRow(id = deterministicTagId(normalizedTag), name = normalizedTag).also {
@@ -1572,7 +1693,7 @@ internal suspend fun resetTeaserProgressInTx(
 
 private fun isEntryUrlSyncable(rawUrl: String?): Boolean {
     val trimmed = rawUrl?.trim().orEmpty()
-    return !isLocalPdfUrl(trimmed) && (trimmed.isEmpty() || isSyncableItemUrl(trimmed))
+    return !isLocalDocumentUrl(trimmed) && (trimmed.isEmpty() || isSyncableItemUrl(trimmed))
 }
 
 private suspend fun isEntryStateSyncableInTx(dao: RocheDao, itemId: String): Boolean {
@@ -1587,3 +1708,43 @@ internal suspend fun clearDirtyStateIfLocalOnlyInTx(dao: RocheDao, itemId: Strin
         }
     }
 }
+
+internal suspend fun resetEpubPositionOnUnfinishInTx(
+    dao: RocheDao,
+    itemId: String,
+    nowIso: String,
+    nodeId: String,
+) {
+    val entry = dao.getEntryById(itemId)?.takeIf { it.mergedIntoId.isNullOrBlank() } ?: return
+    val existingPosition = extractEpubPosition(entry.metadataJson) ?: return
+    val hlc =
+        PersistedHlcClock.witnessInTx(
+            dao = dao,
+            nodeId = nodeId,
+            remoteHlcValues = listOf(existingPosition.updatedHlc, entry.hlc),
+        )
+    val nextMetadataJson =
+        writeEpubPositionIntoMetadata(
+            metadataJson = entry.metadataJson,
+            position = INITIAL_EPUB_READING_POSITION,
+            hlc = hlc,
+        )
+    if (nextMetadataJson != null && nextMetadataJson != entry.metadataJson) {
+        dao.upsertEntryPreservingMatchKey(
+            entry.copy(
+                metadataJson = nextMetadataJson,
+                updatedAt = nowIso,
+                hlc = hlc,
+                isLocalDirty = isEntryUrlSyncable(entry.url),
+            )
+        )
+    }
+}
+
+private val INITIAL_EPUB_READING_POSITION =
+    EpubReadingPosition(
+        spineIndex = 0u,
+        chapterProgress = MIN_READ_PROGRESS,
+        fragment = null,
+        updatedHlc = null,
+    )

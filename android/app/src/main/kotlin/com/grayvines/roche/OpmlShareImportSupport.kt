@@ -111,8 +111,15 @@ internal fun isAllowedLocalDocumentUri(appContext: Context, uri: Uri): Boolean =
 internal fun isAllowedOpmlImportUri(appContext: Context, uri: Uri): Boolean =
     isAllowedLocalDocumentUri(appContext, uri)
 
-private fun collectBlockedPrivateDirs(appContext: Context): List<String> =
-    listOfNotNull(
+private fun collectBlockedPrivateDirs(appContext: Context): List<String> {
+    val pluralExternalDirs =
+        listOfNotNull(
+                runCatching { appContext.externalCacheDirs }.getOrNull(),
+                runCatching { appContext.getExternalFilesDirs(null) }.getOrNull(),
+            )
+            .flatMap { dirs -> dirs.filterNotNull() }
+    val dirs =
+        listOfNotNull(
             appContext.applicationInfo?.dataDir?.let(::File),
             runCatching { appContext.createDeviceProtectedStorageContext().dataDir }.getOrNull(),
             appContext.filesDir,
@@ -122,8 +129,9 @@ private fun collectBlockedPrivateDirs(appContext: Context): List<String> =
             appContext.externalCacheDir,
             appContext.getExternalFilesDir(null),
             appContext.getDatabasePath("roche.db").parentFile,
-        )
-        .mapNotNull { dir -> runCatching { dir.canonicalPath }.getOrNull() }
+        ) + pluralExternalDirs
+    return dirs.mapNotNull { dir -> runCatching { dir.canonicalPath }.getOrNull() }.distinct()
+}
 
 private fun resolveAllowedLocalFile(appContext: Context, uri: Uri): File? {
     if (!uri.authority.isNullOrEmpty() || uri.userInfo != null || uri.port != -1) return null
@@ -220,7 +228,10 @@ internal fun openLocalDocumentInputStream(appContext: Context, uri: Uri): InputS
             }
         uri.scheme.equals(SCHEME_FILE, ignoreCase = true) ->
             resolveAllowedLocalFile(appContext, uri)?.let { canonicalFile ->
-                runCatching { canonicalFile.inputStream() }.getOrNull()
+                runCatching {
+                    Files.newInputStream(canonicalFile.toPath(), LinkOption.NOFOLLOW_LINKS)
+                }
+                    .getOrNull()
             }
         else -> null
     }

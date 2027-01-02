@@ -13,7 +13,7 @@ import com.grayvines.roche.core.encodeCreatorsJson
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractYearPrefix
 import com.grayvines.roche.core.isHttpOrHttpsUrl
-import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isLocalDocumentUrl
 import com.grayvines.roche.core.isNonThumbnailUrl
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.normalizeDoi
@@ -63,7 +63,8 @@ internal suspend fun updateEntryInDao(
     val stampedMeta = stampEntryEditedHlc(existing.metadataJson, hlc)
     val nextMetadataJson =
         if (nextUrl == existing.url) stampedMeta else clearEntryFetchError(stampedMeta)
-    val isSyncable = nextUrl?.let(::isSyncableItemUrl) != false
+    val isLocalDoc = isLocalDocumentUrl(existing.url) || isLocalDocumentUrl(nextUrl)
+    val isSyncable = !isLocalDoc && nextUrl?.let(::isSyncableItemUrl) != false
     val updatedEntity =
         existing.copy(
             kind = nextKind.wireValue,
@@ -77,7 +78,7 @@ internal suspend fun updateEntryInDao(
             metadataJson = nextMetadataJson,
             updatedAt = nowIso,
             hlc = hlc,
-            isLocalDirty = isSyncable || existing.isLocalDirty,
+            isLocalDirty = if (isLocalDoc) false else isSyncable || existing.isLocalDirty,
         )
     if (nextUrl == existing.url) {
         dao.upsertEntryPreservingMatchKey(updatedEntity)
@@ -129,14 +130,18 @@ private fun resolveEditedCreators(
 }
 
 private fun resolveEditedUrl(existingUrl: String?, patchUrl: String?, clearUrl: Boolean): String? {
+    if (isLocalDocumentUrl(existingUrl)) return existingUrl
     if (clearUrl) return null
     if (patchUrl == null) return existingUrl
     val clean = patchUrl.trim()
-    if (clean.isEmpty()) return null
-    require(isHttpOrHttpsUrl(clean) || isLocalPdfUrl(clean)) {
-        "URL must start with http://, https://, or localpdf://"
+    return if (clean.isEmpty()) {
+        null
+    } else {
+        require(isHttpOrHttpsUrl(clean) || isLocalDocumentUrl(clean)) {
+            "URL must start with http://, https://, localpdf://, or localepub://"
+        }
+        clean
     }
-    return clean
 }
 
 private fun resolveEditedSummary(
@@ -368,8 +373,11 @@ private suspend fun syncContentTypeAfterKindEdit(
     entryId: String,
     nextKind: EntryKind,
 ) {
-    val existingContent = dao.getEntryContentById(entryId)
-    if (existingContent == null || existingContent.contentType == "pdf") return
+    val existingContent = dao.getEntryContentById(entryId) ?: return
+    val isImmutableDocFormat =
+        existingContent.contentType.equals(CONTENT_TYPE_PDF, ignoreCase = true) ||
+            existingContent.contentType.equals(CONTENT_TYPE_EPUB, ignoreCase = true)
+    if (isImmutableDocFormat) return
     val nextContentType =
         when (nextKind) {
             EntryKind.PAPER -> if (existingContent.contentType == "article") "paper" else null
@@ -383,4 +391,6 @@ private suspend fun syncContentTypeAfterKindEdit(
     }
 }
 
+private const val CONTENT_TYPE_PDF = "pdf"
+private const val CONTENT_TYPE_EPUB = "epub"
 private const val ISO_DATE_PREFIX_LEN = 10

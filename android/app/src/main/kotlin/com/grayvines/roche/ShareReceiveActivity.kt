@@ -40,7 +40,7 @@ import com.grayvines.roche.core.PDF_MAGIC_BYTES
 import com.grayvines.roche.core.WANT_TO_READ_TITLE
 import com.grayvines.roche.core.formatInlineMathAnnotated
 import com.grayvines.roche.core.hasPdfMagicHeader
-import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isLocalDocumentUrl
 import com.grayvines.roche.core.isPlaceholderFeedTitle
 import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.runSuspendCatching
@@ -49,6 +49,7 @@ import com.grayvines.roche.data.CatalogShareSaveOutcome
 import com.grayvines.roche.data.formatFeedSubscribeSuccessMessage
 import com.grayvines.roche.data.saveCatalogShareRequest
 import com.grayvines.roche.data.sync.PeerSyncScheduler
+import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.ui.components.RocheAlertDialog
@@ -60,6 +61,8 @@ import java.io.PushbackInputStream
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -75,10 +78,15 @@ internal enum class ShareTarget {
     CATALOG_QUEUE,
     SUBSCRIBE_FEED,
     IMPORT_OPML,
+    IMPORT_DOCUMENT,
 }
 
 internal fun resolveShareTarget(action: String?, componentClass: String): ShareTarget =
     when {
+        componentClass.endsWith(
+            ShareReceiveActivity.VIEW_IMPORT_DOCUMENT_ALIAS_SUFFIX,
+            ignoreCase = true,
+        ) -> ShareTarget.IMPORT_DOCUMENT
         componentClass.endsWith(
             ShareReceiveActivity.VIEW_IMPORT_OPML_ALIAS_SUFFIX,
             ignoreCase = true,
@@ -108,7 +116,7 @@ internal fun resolveMissingSharePayloadMessage(
         action == Intent.ACTION_VIEW || isSubscribeFeedTarget && !dataUri.isNullOrBlank() ->
             "Invalid or unsupported feed URL"
         isSubscribeFeedTarget -> "No valid public feed URL found"
-        else -> "No shareable URL or PDF found"
+        else -> "No shareable URL, EPUB, or PDF found"
     }
 
 internal data class ShareCatalogSheetUiState(
@@ -163,6 +171,11 @@ internal sealed interface ShareConfirmOutcome {
 
     data class OpenFeedsTab(val statusMessage: String) : ShareConfirmOutcome
 
+    data class OpenReader(
+        val entryId: String,
+        val statusMessage: String,
+    ) : ShareConfirmOutcome
+
     data class OpenRecovery(
         val payload: SharedContentPayload,
         val errorMessage: String,
@@ -182,6 +195,7 @@ internal class ShareConfirmActivityViewModel : ViewModel() {
     val localDocumentState: StateFlow<LocalFeedDocumentLoadState?> =
         mutableLocalDocumentState.asStateFlow()
     private var isCleared: Boolean = false
+    @Volatile private var activeSubmitJob: Job? = null
 
     fun loadLocalFeedDocument(
         appContext: Context,
@@ -245,10 +259,12 @@ internal class ShareConfirmActivityViewModel : ViewModel() {
             scope = graph.appScope,
             workerDispatcher = Dispatchers.IO,
             execute = {
-                if (isSubscribeFeedTarget) {
-                    executeConfirmedFeedSubscribe(appContext, graph, payload)
-                } else {
-                    executeConfirmedPdfSave(appContext, graph, payload)
+                when {
+                    isSubscribeFeedTarget ->
+                        executeConfirmedFeedSubscribe(appContext, graph, payload)
+                    payload.epubStreamUri != null || isLocalDocumentUrl(payload.url) ->
+                        executeConfirmedLocalDocumentShare(appContext, graph, payload)
+                    else -> executeConfirmedPdfSave(appContext, graph, payload)
                 }
             },
             onClearedOutcome = { outcome -> emitClearedFallbackToast(appContext, outcome) },
@@ -268,6 +284,19 @@ internal class ShareConfirmActivityViewModel : ViewModel() {
         )
     }
 
+    fun confirmDocumentImport(
+        appContext: Context,
+        graph: AppGraph,
+        request: LocalDocumentImportRequest,
+    ) {
+        submit(
+            scope = graph.appScope,
+            workerDispatcher = Dispatchers.IO,
+            execute = { executeViewDocumentImport(appContext, graph, request) },
+            onClearedOutcome = { outcome -> emitClearedFallbackToast(appContext, outcome) },
+        )
+    }
+
     internal fun submit(
         scope: CoroutineScope,
         workerDispatcher: CoroutineDispatcher,
@@ -277,15 +306,32 @@ internal class ShareConfirmActivityViewModel : ViewModel() {
         val current = mutableUiState.value
         if (current.isBusy || current.outcome != null) return
         mutableUiState.value = ShareConfirmUiState(isBusy = true)
-        scope.launch(workerDispatcher) {
-            val outcome = execute()
-            withContext(Dispatchers.Main) {
-                if (isCleared) {
-                    onClearedOutcome(outcome)
-                } else {
-                    mutableUiState.value = ShareConfirmUiState(isBusy = false, outcome = outcome)
+        activeSubmitJob =
+            scope.launch(workerDispatcher) {
+                val thisJob = coroutineContext[Job]
+                val outcome = execute()
+                coroutineContext.ensureActive()
+                withContext(Dispatchers.Main) {
+                    if (activeSubmitJob === thisJob) {
+                        activeSubmitJob = null
+                    }
+                    if (isCleared) {
+                        onClearedOutcome(outcome)
+                    } else {
+                        mutableUiState.value =
+                            ShareConfirmUiState(isBusy = false, outcome = outcome)
+                    }
                 }
             }
+    }
+
+    fun cancelActiveSubmit() {
+        val job = activeSubmitJob
+        activeSubmitJob = null
+        job?.cancel()
+        if (mutableUiState.value.isBusy) {
+            mutableUiState.value =
+                ShareConfirmUiState(isBusy = false, outcome = ShareConfirmOutcome.Finished)
         }
     }
 
@@ -302,6 +348,8 @@ internal fun emitClearedFallbackToast(
         is ShareConfirmOutcome.OpenFeed ->
             Toast.makeText(appContext, outcome.statusMessage, Toast.LENGTH_SHORT).show()
         is ShareConfirmOutcome.OpenFeedsTab ->
+            Toast.makeText(appContext, outcome.statusMessage, Toast.LENGTH_SHORT).show()
+        is ShareConfirmOutcome.OpenReader ->
             Toast.makeText(appContext, outcome.statusMessage, Toast.LENGTH_SHORT).show()
         is ShareConfirmOutcome.OpenRecovery ->
             Toast.makeText(appContext, outcome.errorMessage, Toast.LENGTH_LONG).show()
@@ -332,6 +380,8 @@ class ShareReceiveActivity : ComponentActivity() {
         when (target) {
             ShareTarget.CATALOG_QUEUE -> handleCatalogQueueShare(appContext, graph, incomingIntent)
             ShareTarget.IMPORT_OPML -> handleOpmlViewImport(appContext, graph, incomingIntent)
+            ShareTarget.IMPORT_DOCUMENT ->
+                handleDocumentViewImport(appContext, graph, incomingIntent)
             ShareTarget.SUBSCRIBE_FEED ->
                 handleSubscribeFeedTarget(
                     appContext = appContext,
@@ -395,7 +445,7 @@ class ShareReceiveActivity : ComponentActivity() {
             finishQuietly()
             return
         }
-        val requiresConfirmation = isSubscribeFeedTarget || payload.pdfStreamUri != null
+        val requiresConfirmation = isSubscribeFeedTarget || payload.documentStreamUri != null
         if (!requiresConfirmation) {
             if (!isRecreated) {
                 window?.addFlags(
@@ -455,13 +505,13 @@ class ShareReceiveActivity : ComponentActivity() {
         }
     }
 
-    private fun observeConfirmOutcome(appContext: Context) {
+    private fun observeConfirmOutcome(appContext: Context, graph: AppGraph) {
         lifecycleScope.launch {
             val outcome = confirmShareViewModel.uiState.mapNotNull { it.outcome }.first()
             if (!hasStartedOnce) {
                 lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
             }
-            deliverShareConfirmOutcome(appContext, outcome)
+            deliverShareConfirmOutcome(appContext, graph, outcome)
             finishQuietly()
         }
     }
@@ -490,7 +540,7 @@ class ShareReceiveActivity : ComponentActivity() {
             mimeType = request.mimeType,
         )
         observeLocalDocumentFailure(appContext)
-        observeConfirmOutcome(appContext)
+        observeConfirmOutcome(appContext, graph)
         setThemedContent(graph) {
             val docState by confirmShareViewModel.localDocumentState.collectAsStateWithLifecycle()
             val uiState by confirmShareViewModel.uiState.collectAsStateWithLifecycle()
@@ -523,7 +573,7 @@ class ShareReceiveActivity : ComponentActivity() {
             finishQuietly()
             return
         }
-        observeConfirmOutcome(appContext)
+        observeConfirmOutcome(appContext, graph)
         setThemedContent(graph) {
             val uiState by confirmShareViewModel.uiState.collectAsStateWithLifecycle()
             if (uiState.outcome == null) {
@@ -547,13 +597,62 @@ class ShareReceiveActivity : ComponentActivity() {
         }
     }
 
+    private fun handleDocumentViewImport(
+        appContext: Context,
+        graph: AppGraph,
+        incomingIntent: Intent?,
+    ) {
+        val request =
+            incomingIntent
+                ?.takeIf { it.action == Intent.ACTION_VIEW }
+                ?.let { extractLocalDocumentImportRequest(it, ::queryStreamDisplayName) }
+        if (request == null || !isAllowedLocalDocumentUri(appContext, request.uri)) {
+            Toast.makeText(appContext, "Could not open document", Toast.LENGTH_LONG).show()
+            finishQuietly()
+            return
+        }
+        val initialWillUpload =
+            graph.settings.latestSettings?.let {
+                it.serverUrl.isNotBlank() && it.bearerToken.isNotBlank()
+            } ?: false
+        val willUploadFlow =
+            graph.settings.settings
+                .map { it.serverUrl.isNotBlank() && it.bearerToken.isNotBlank() }
+                .distinctUntilChanged()
+        observeConfirmOutcome(appContext, graph)
+        setThemedContent(graph) {
+            val uiState by confirmShareViewModel.uiState.collectAsStateWithLifecycle()
+            val willUpload by
+                willUploadFlow.collectAsStateWithLifecycle(initialValue = initialWillUpload)
+            if (uiState.outcome == null) {
+                DocumentViewImportDialogHost(
+                    displayName = request.displayName,
+                    isBusy = uiState.isBusy,
+                    willUploadToServer = willUpload,
+                    onDismissConfirm = ::finishQuietly,
+                    onConfirmImport = {
+                        confirmShareViewModel.confirmDocumentImport(
+                            appContext = appContext,
+                            graph = graph,
+                            request = request,
+                        )
+                    },
+                    onCancelInFlight = {
+                        confirmShareViewModel.cancelActiveSubmit()
+                        finishQuietly()
+                    },
+                )
+            }
+        }
+    }
+
     private fun renderConfirmationDialog(
         appContext: Context,
         graph: AppGraph,
         payload: SharedContentPayload,
         isSubscribeFeedTarget: Boolean,
     ) {
-        observeConfirmOutcome(appContext)
+        observeConfirmOutcome(appContext, graph)
         setThemedContent(graph) {
             val uiState by confirmShareViewModel.uiState.collectAsStateWithLifecycle()
             if (uiState.outcome == null) {
@@ -581,6 +680,7 @@ class ShareReceiveActivity : ComponentActivity() {
 
     private fun deliverShareConfirmOutcome(
         appContext: Context,
+        graph: AppGraph,
         outcome: ShareConfirmOutcome,
     ) {
         val isForegrounded = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
@@ -599,6 +699,15 @@ class ShareReceiveActivity : ComponentActivity() {
                     activity = this,
                     appContext = appContext,
                     isForegrounded = isForegrounded,
+                    statusMessage = outcome.statusMessage,
+                )
+            is ShareConfirmOutcome.OpenReader ->
+                launchReaderFromActivity(
+                    activity = this,
+                    appContext = appContext,
+                    graph = graph,
+                    isForegrounded = isForegrounded,
+                    entryId = outcome.entryId,
                     statusMessage = outcome.statusMessage,
                 )
             is ShareConfirmOutcome.OpenRecovery ->
@@ -656,6 +765,7 @@ class ShareReceiveActivity : ComponentActivity() {
         internal const val SUBSCRIBE_FEED_ALIAS_SUFFIX = ".ShareSubscribeFeedAlias"
         internal const val VIEW_SUBSCRIBE_FEED_ALIAS_SUFFIX = ".ViewSubscribeFeedAlias"
         internal const val VIEW_IMPORT_OPML_ALIAS_SUFFIX = ".ViewImportOpmlAlias"
+        internal const val VIEW_IMPORT_DOCUMENT_ALIAS_SUFFIX = ".ViewImportDocumentAlias"
         internal const val CATALOG_QUEUE_ALIAS_SUFFIX = ".ShareCatalogQueueAlias"
     }
 }
@@ -666,21 +776,16 @@ internal suspend fun executeConfirmedPdfSave(
     payload: SharedContentPayload,
 ): ShareConfirmOutcome {
     val pdfStream = openPdfStreamIfPresent(appContext, payload.pdfStreamUri)
-    val result =
-        if (payload.pdfStreamUri != null && pdfStream == null && isLocalPdfUrl(payload.url)) {
-            Result.failure(IllegalStateException("Could not open shared PDF"))
-        } else {
-            runSuspendCatching {
-                graph.repository.feeds.addUrlToWantToRead(
-                    inputUrl = payload.url,
-                    titleOverride = payload.title,
-                    forcedContentType = payload.forcedContentType,
-                    pdfInputStream = pdfStream,
-                    awaitPdfCacheCopy = true,
-                )
-            }
-                .onFailure { runCatchingIgnoring { pdfStream?.close() } }
-        }
+    val result = runSuspendCatching {
+        graph.repository.feeds.addUrlToWantToRead(
+            inputUrl = payload.url,
+            titleOverride = payload.title,
+            forcedContentType = payload.forcedContentType,
+            pdfInputStream = pdfStream,
+            awaitPdfCacheCopy = true,
+        )
+    }
+        .onFailure { runCatchingIgnoring { pdfStream?.close() } }
     return result.fold(
         onSuccess = { saved ->
             showShareToast(
@@ -691,17 +796,11 @@ internal suspend fun executeConfirmedPdfSave(
             ShareConfirmOutcome.Finished
         },
         onFailure = { err ->
-            val msg = err.message ?: "Could not save shared PDF"
-            if (isLocalPdfUrl(payload.url)) {
-                showShareToast(appContext, msg)
-                ShareConfirmOutcome.Finished
-            } else {
-                ShareConfirmOutcome.OpenRecovery(
-                    payload = payload,
-                    errorMessage = msg,
-                    preferSubscribeFeed = false,
-                )
-            }
+            ShareConfirmOutcome.OpenRecovery(
+                payload = payload,
+                errorMessage = err.message ?: "Could not save shared PDF",
+                preferSubscribeFeed = false,
+            )
         },
     )
 }
@@ -748,15 +847,21 @@ internal fun ShareConfirmationDialog(
     onConfirm: () -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val title = if (isSubscribeFeedTarget) "Subscribe to Feed?" else "Save Shared PDF?"
-    val confirmLabel = resolveShareConfirmButtonLabel(isBusy, isSubscribeFeedTarget)
+    val isEpubShare = payload.forcedContentType == ContentType.EPUB
+    val title =
+        when {
+            isSubscribeFeedTarget -> "Subscribe to Feed?"
+            isEpubShare -> "Save Shared EPUB?"
+            else -> "Save Shared PDF?"
+        }
+    val confirmLabel = resolveShareConfirmButtonLabel(isBusy, isSubscribeFeedTarget, isEpubShare)
     val visiblePayloadTitle =
         remember(payload.title, payload.url, isSubscribeFeedTarget) {
             resolveVisibleSharePayloadTitle(payload, isSubscribeFeedTarget)
         }
     val detailTarget =
-        remember(payload.url, visiblePayloadTitle) {
-            resolveShareDetailTarget(payload.url, visiblePayloadTitle)
+        remember(payload.url, visiblePayloadTitle, isEpubShare) {
+            resolveShareDetailTarget(payload.url, visiblePayloadTitle, isEpubShare)
         }
     RocheAlertDialog(
         title = title,
@@ -766,7 +871,7 @@ internal fun ShareConfirmationDialog(
             ShareConfirmationBody(
                 visiblePayloadTitle = visiblePayloadTitle,
                 detailTarget = detailTarget,
-                isLocalPdf = isLocalPdfUrl(payload.url),
+                isLocalDocument = isLocalDocumentUrl(payload.url),
                 busyStatusLabel = confirmLabel.takeIf { isBusy },
             )
         },
@@ -786,11 +891,13 @@ internal fun ShareConfirmationDialog(
 private fun resolveShareConfirmButtonLabel(
     isBusy: Boolean,
     isSubscribeFeedTarget: Boolean,
+    isEpubShare: Boolean = false,
 ): String =
     when {
         isBusy && isSubscribeFeedTarget -> "Finding feed…"
         isBusy -> "Saving…"
         isSubscribeFeedTarget -> "Subscribe"
+        isEpubShare -> "Save EPUB"
         else -> "Save PDF"
     }
 
@@ -803,22 +910,27 @@ private fun resolveVisibleSharePayloadTitle(
             (!isSubscribeFeedTarget || !isPlaceholderFeedTitle(candidate, payload.url))
     }
 
-private fun resolveShareDetailTarget(url: String, visiblePayloadTitle: String?): String {
-    if (!isLocalPdfUrl(url)) return url
+private fun resolveShareDetailTarget(
+    url: String,
+    visiblePayloadTitle: String?,
+    isEpubShare: Boolean = false,
+): String {
+    if (!isLocalDocumentUrl(url)) return url
+    val fallbackLabel = if (isEpubShare) "Shared EPUB document" else "Shared PDF document"
     return visiblePayloadTitle?.let(::stripInlineMathDelimiters)?.takeIf { it.isNotBlank() }
-        ?: "Shared PDF document"
+        ?: fallbackLabel
 }
 
 @Composable
 private fun ShareConfirmationBody(
     visiblePayloadTitle: String?,
     detailTarget: String,
-    isLocalPdf: Boolean,
+    isLocalDocument: Boolean,
     busyStatusLabel: String?,
 ) {
     val colors = LocalRocheColors.current
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (visiblePayloadTitle != null && !isLocalPdf) {
+        if (visiblePayloadTitle != null && !isLocalDocument) {
             Text(
                 text =
                     remember(visiblePayloadTitle) {

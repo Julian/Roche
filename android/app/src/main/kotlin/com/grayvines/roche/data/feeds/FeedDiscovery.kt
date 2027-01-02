@@ -27,6 +27,8 @@ import com.grayvines.roche.core.isDirectFeedUrl
 import com.grayvines.roche.core.isEmpty
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.isLikelyFeedUrl
+import com.grayvines.roche.core.isLocalDocumentUrl
+import com.grayvines.roche.core.isLocalEpubUrl
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isPlaceholderEntryTitle
 import com.grayvines.roche.core.isPlaceholderFeedTitle
@@ -118,7 +120,7 @@ internal fun normalizeUserSubmittedUrl(
         isBareYoutubeHandle(trimmed) -> "https://www.youtube.com/$trimmed"
         rewriteYoutubeFeedUrls && extractYoutubePlaylistId(trimmed) != null ->
             buildYoutubePlaylistFeedUrl(extractYoutubePlaylistId(trimmed).orEmpty())
-        isHttpOrHttpsUrl(trimmed) || isLocalPdfUrl(trimmed) -> trimmed
+        isHttpOrHttpsUrl(trimmed) || isLocalDocumentUrl(trimmed) -> trimmed
         "://" in trimmed -> trimmed
         else -> "https://$trimmed"
     }
@@ -520,7 +522,7 @@ internal suspend fun enrichWantToReadItemOnDevice(
     forceRefresh: Boolean = false,
 ): Boolean {
     val isLocalPdf = isLocalPdfUrl(url)
-    if (!isLocalPdf && !isSyncablePublicUrl(url)) return false
+    if (isLocalEpubUrl(url) || !isLocalPdf && !isSyncablePublicUrl(url)) return false
     val cachedPdf = cacheDir?.let { findCachedPdfFileForEntry(it, itemId) }
     val arxivId = if (!isLocalPdf) extractArxivIdentifier(url) else null
     val contentType = inferContentType(url)

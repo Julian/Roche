@@ -48,6 +48,7 @@ import com.grayvines.roche.data.settings.canIncreaseReaderFontScale
 import com.grayvines.roche.data.settings.stepReaderFontScale
 import com.grayvines.roche.data.sync.SyncProgressState
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.HeadlineFont
 import com.grayvines.roche.model.ThemeMode
 import com.grayvines.roche.playback.cast.ChromecastUiState
@@ -57,6 +58,7 @@ import com.grayvines.roche.ui.components.BottomTabIcon
 import com.grayvines.roche.ui.components.CastIcon
 import com.grayvines.roche.ui.components.DocumentOpmlIcon
 import com.grayvines.roche.ui.components.DownloadTrayIcon
+import com.grayvines.roche.ui.components.EntryKindGlyphIcon
 import com.grayvines.roche.ui.components.HeaderActionButton
 import com.grayvines.roche.ui.components.LocalCastHeaderController
 import com.grayvines.roche.ui.components.PodcastSpeedStrip
@@ -96,6 +98,7 @@ internal fun SettingsSubpageContent(
     state: SettingsUiState,
     onAction: (MainAction) -> Unit,
     onBack: () -> Unit,
+    onImportDocument: () -> Unit = {},
     onImportOpml: () -> Unit = {},
     onExportOpml: () -> Unit = {},
     onImportAntennaPod: () -> Unit = {},
@@ -128,6 +131,7 @@ internal fun SettingsSubpageContent(
                 onImportOpml = onImportOpml,
                 onExportOpml = onExportOpml,
                 onImportAntennaPod = onImportAntennaPod,
+                onImportDocument = onImportDocument,
                 onBack = onBack,
             )
     }
@@ -188,7 +192,7 @@ private fun SettingsPreferencesIndexCard(
             }
         }
     val appearanceSummary = buildAppearanceSummary(state)
-    val dataSummary = "${state.feeds.size} feeds · OPML, AntennaPod & links"
+    val dataSummary = "${state.feeds.size} feeds · EPUB/PDF, OPML & AntennaPod"
 
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         RocheSectionHeader(label = "Preferences")
@@ -523,9 +527,9 @@ internal fun SettingsDataPage(
     onImportOpml: () -> Unit,
     onExportOpml: () -> Unit,
     onImportAntennaPod: () -> Unit = {},
+    onImportDocument: () -> Unit = {},
     onBack: () -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     Column(modifier = Modifier.fillMaxSize()) {
         SettingsSubPageHeader(title = "Subscriptions & Data", onBack = onBack)
         Column(
@@ -535,46 +539,85 @@ internal fun SettingsDataPage(
                     .padding(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            RocheSectionHeader(label = "OPML Feeds")
-            RocheSurfaceCard {
-                SettingsDrilldownRow(
-                    title = "Import OPML Subscriptions…",
-                    subtitle = "Import RSS, Podcasts, YouTube & arXiv feeds from an .opml file",
-                    subtitleMaxLines = 3,
-                    onClick = onImportOpml,
-                    modifier = Modifier.testTag("import_opml_btn"),
-                ) {
-                    DocumentOpmlIcon(tint = colors.textSecondary, size = 17.dp)
-                }
-                HorizontalDivider(color = colors.border, thickness = 1.dp)
-                SettingsDrilldownRow(
-                    title = "Export OPML Backup…",
-                    subtitle = "Save all $feedCount subscribed feeds as XML",
-                    subtitleMaxLines = 3,
-                    onClick = onExportOpml,
-                    modifier = Modifier.testTag("export_opml_btn"),
-                ) {
-                    DocumentOpmlIcon(tint = colors.textSecondary, size = 17.dp)
-                }
-            }
+            SettingsOpmlDataSection(
+                feedCount = feedCount,
+                onImportOpml = onImportOpml,
+                onExportOpml = onExportOpml,
+            )
             Spacer(modifier = Modifier.height(6.dp))
-            RocheSectionHeader(label = "Podcast Migration")
-            RocheSurfaceCard {
-                SettingsDrilldownRow(
-                    title = "Import AntennaPod Backup…",
-                    subtitle =
-                        "Import podcasts, listening history, chapters, favorites & queue. " +
-                            "Export in AntennaPod via Settings → Import/Export → Database Export.",
-                    subtitleMaxLines = 3,
-                    onClick = onImportAntennaPod,
-                    modifier = Modifier.testTag("import_antennapod_btn"),
-                ) {
-                    DownloadTrayIcon(tint = colors.textSecondary, size = 17.dp)
-                }
-            }
+            SettingsDocumentsImportSection(onImportDocument = onImportDocument)
+            Spacer(modifier = Modifier.height(6.dp))
+            SettingsPodcastMigrationSection(onImportAntennaPod = onImportAntennaPod)
             Spacer(modifier = Modifier.height(6.dp))
             SettingsSupportedLinksSection()
             Spacer(modifier = Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun SettingsOpmlDataSection(
+    feedCount: Int,
+    onImportOpml: () -> Unit,
+    onExportOpml: () -> Unit,
+) {
+    val colors = LocalRocheColors.current
+    RocheSectionHeader(label = "OPML Feeds")
+    RocheSurfaceCard {
+        SettingsDrilldownRow(
+            title = "Import OPML Subscriptions…",
+            subtitle = "Import RSS, Podcasts, YouTube & arXiv feeds from an .opml file",
+            subtitleMaxLines = 3,
+            onClick = onImportOpml,
+            modifier = Modifier.testTag("import_opml_btn"),
+        ) {
+            DocumentOpmlIcon(tint = colors.textSecondary, size = 17.dp)
+        }
+        HorizontalDivider(color = colors.border, thickness = 1.dp)
+        SettingsDrilldownRow(
+            title = "Export OPML Backup…",
+            subtitle = "Save all $feedCount subscribed feeds as XML",
+            subtitleMaxLines = 3,
+            onClick = onExportOpml,
+            modifier = Modifier.testTag("export_opml_btn"),
+        ) {
+            DocumentOpmlIcon(tint = colors.textSecondary, size = 17.dp)
+        }
+    }
+}
+
+@Composable
+private fun SettingsDocumentsImportSection(onImportDocument: () -> Unit) {
+    val colors = LocalRocheColors.current
+    RocheSectionHeader(label = "Documents")
+    RocheSurfaceCard {
+        SettingsDrilldownRow(
+            title = "Import EPUB / PDF…",
+            subtitle = "Add local EPUB books or PDFs to your library",
+            subtitleMaxLines = 3,
+            onClick = onImportDocument,
+            modifier = Modifier.testTag("import_document_btn"),
+        ) {
+            EntryKindGlyphIcon(kind = EntryKind.BOOK, tint = colors.textSecondary, size = 17.dp)
+        }
+    }
+}
+
+@Composable
+private fun SettingsPodcastMigrationSection(onImportAntennaPod: () -> Unit) {
+    val colors = LocalRocheColors.current
+    RocheSectionHeader(label = "Podcast Migration")
+    RocheSurfaceCard {
+        SettingsDrilldownRow(
+            title = "Import AntennaPod Backup…",
+            subtitle =
+                "Import podcasts, listening history, chapters, favorites & queue. " +
+                    "Export in AntennaPod via Settings → Import/Export → Database Export.",
+            subtitleMaxLines = 3,
+            onClick = onImportAntennaPod,
+            modifier = Modifier.testTag("import_antennapod_btn"),
+        ) {
+            DownloadTrayIcon(tint = colors.textSecondary, size = 17.dp)
         }
     }
 }

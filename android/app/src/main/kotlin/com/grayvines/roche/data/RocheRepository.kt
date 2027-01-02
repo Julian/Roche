@@ -13,6 +13,8 @@ import com.grayvines.roche.data.catalog.attachEntryIdentifiers
 import com.grayvines.roche.data.catalog.hasYoutubeAlbumBrowseId
 import com.grayvines.roche.data.enrichment.AlbumStreamingResolver
 import com.grayvines.roche.data.enrichment.withResolvedStreamingIds
+import com.grayvines.roche.data.feeds.SharedDocumentCacheStore
+import com.grayvines.roche.data.feeds.SharedPdfCacheStore
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PublicWebFetcher
@@ -118,6 +120,9 @@ internal constructor(
 ) {
     private val prewarmedAlbumKeys: MutableSet<String> = Collections.synchronizedSet(HashSet())
 
+    internal val offlineCacheManager: OfflineCacheManager
+        get() = feeds.offlineCacheManager
+
     suspend fun prewarmColdStart() {
         domainStreams.prewarmColdStart()
     }
@@ -166,6 +171,7 @@ internal constructor(
         val peekBoardPreviewThumbnail: (String) -> String? = { null },
         val onBoardExtractedThumbnail: (url: String, thumbnailUrl: String?) -> Unit = { _, _ -> },
         val activeAudioEntryIdProvider: () -> String? = { null },
+        val sharedDocumentCacheStore: SharedDocumentCacheStore? = null,
     )
 
     private class CoreGraph(
@@ -202,6 +208,7 @@ internal constructor(
             peekBoardPreviewThumbnail: (String) -> String? = { null },
             onBoardExtractedThumbnail: (url: String, thumbnailUrl: String?) -> Unit = { _, _ -> },
             activeAudioEntryIdProvider: () -> String? = { null },
+            sharedDocumentCacheStore: SharedDocumentCacheStore? = null,
         ): RocheRepository {
             val inputs =
                 GraphInputs(
@@ -223,6 +230,7 @@ internal constructor(
                     peekBoardPreviewThumbnail = peekBoardPreviewThumbnail,
                     onBoardExtractedThumbnail = onBoardExtractedThumbnail,
                     activeAudioEntryIdProvider = activeAudioEntryIdProvider,
+                    sharedDocumentCacheStore = sharedDocumentCacheStore,
                 )
             return assembleRepositories(inputs, createCoreGraph(inputs))
         }
@@ -276,6 +284,14 @@ internal constructor(
             inputs: GraphInputs,
             core: CoreGraph,
         ): Pair<FeedRepository, BoardRepository> {
+            val sharedPdfCacheStore =
+                inputs.sharedDocumentCacheStore?.let { docStore ->
+                    SharedPdfCacheStore(
+                        cacheDir = inputs.cacheDir,
+                        writeMutex = docStore.writeMutex,
+                        documentStore = docStore,
+                    )
+                } ?: SharedPdfCacheStore(inputs.cacheDir)
             val feeds =
                 FeedRepository(
                     serverApi = inputs.serverApi,
@@ -287,6 +303,7 @@ internal constructor(
                     mutationNotifier = core.sync,
                     cacheDir = inputs.cacheDir,
                     backgroundScope = inputs.backgroundScope,
+                    sharedPdfCacheStore = sharedPdfCacheStore,
                     dispatchers = inputs.dispatchers,
                 )
             val boards =

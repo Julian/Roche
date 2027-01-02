@@ -8,7 +8,7 @@ import com.grayvines.roche.core.extractAllImageUrlsFromHtml
 import com.grayvines.roche.core.extractFirstImageUrlFromHtml
 import com.grayvines.roche.core.isDirectAudioUrl
 import com.grayvines.roche.core.isHttpOrHttpsUrl
-import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isLocalDocumentUrl
 import com.grayvines.roche.core.isNonThumbnailUrl
 import com.grayvines.roche.core.moveFileAtomically
 import com.grayvines.roche.core.normalizeTagName
@@ -25,6 +25,7 @@ import com.grayvines.roche.data.local.attachTagsLocally
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.RemoteItemDto
 import com.grayvines.roche.data.remote.RemoteMediaDto
+import com.grayvines.roche.data.remote.maxMediaBytesForType
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
@@ -201,8 +202,9 @@ internal fun computeMidBatchOvershootCap(maxOfflineCacheBytes: Long): Long {
 }
 
 internal fun needsServerDetailHydrationForOfflineCache(item: InboxItemRow): Boolean {
-    if (isLocalPdfUrl(item.url)) return false
+    if (isLocalDocumentUrl(item.url)) return false
     val normalizedType = item.contentType.trim().lowercase(Locale.ROOT)
+    if (normalizedType == CONTENT_TYPE_EPUB) return false
     val isAudioOrPodcast =
         normalizedType == CONTENT_TYPE_AUDIO ||
             normalizedType == CONTENT_TYPE_PODCAST ||
@@ -343,7 +345,7 @@ private fun commitStagedItemImage(
     }
 }
 
-internal suspend fun loadLocalPdfEntryIds(
+internal suspend fun loadLocalDocumentEntryIds(
     dao: RocheDao,
     cachedItemIds: List<String>,
 ): Set<String> {
@@ -351,7 +353,7 @@ internal suspend fun loadLocalPdfEntryIds(
     val result = HashSet<String>()
     for (chunk in cachedItemIds.distinct().chunked(SQLITE_IN_CLAUSE_CHUNK_SIZE)) {
         for (entry in dao.getEntriesByIds(chunk)) {
-            if (isLocalPdfUrl(entry.url)) {
+            if (isLocalDocumentUrl(entry.url)) {
                 result.add(entry.id)
             }
         }
@@ -464,18 +466,24 @@ internal fun collectExternalImageUrls(hydrated: InboxItemRow?, latest: InboxItem
         .take(MAX_OFFLINE_EXTERNAL_IMAGES)
 }
 
+internal fun hasCachedEpubFileForEntry(layout: MediaStorageLayout, entryId: String): Boolean =
+    findCachedEpubFileForEntry(layout.rootDir, entryId) != null
+
 internal fun isRequiredMediaCached(
     contentType: String,
     hasAudioUrl: Boolean,
     audioEnclosureCached: Boolean,
     cachedPrimaryMediaCount: Int,
+    epubFileCached: Boolean = false,
 ): Boolean {
     val requiresAudio =
         hasAudioUrl || contentType == CONTENT_TYPE_AUDIO || contentType == CONTENT_TYPE_PODCAST
+    val requiresEpub = !requiresAudio && contentType == CONTENT_TYPE_EPUB
     val requiresDocumentOrVideo =
-        !requiresAudio && (contentType == "pdf" || contentType == "paper" || contentType == "video")
+        !requiresAudio && !requiresEpub && contentType in REQUIRED_DOCUMENT_OR_VIDEO_TYPES
     return when {
         requiresAudio -> audioEnclosureCached || cachedPrimaryMediaCount > 0
+        requiresEpub -> epubFileCached
         requiresDocumentOrVideo -> cachedPrimaryMediaCount > 0
         else -> true
     }
@@ -530,7 +538,8 @@ internal fun collectEligibleMediaIds(
 ): List<String> {
     val result = LinkedHashSet<String>()
     remoteMedia.forEach { media ->
-        val sizeOk = media.fileSize == null || media.fileSize in 1..MAX_OFFLINE_MEDIA_BYTES
+        val maxBytes = maxMediaBytesForType(media.mediaType)
+        val sizeOk = media.fileSize == null || media.fileSize in 1L..maxBytes
         if (media.id.isNotBlank() && sizeOk) {
             result.add(media.id)
         }
@@ -555,6 +564,8 @@ internal fun resolveCachedAudioFile(cacheDir: File?, itemId: String): File? =
 
 internal const val CONTENT_TYPE_AUDIO = "audio"
 internal const val CONTENT_TYPE_PODCAST = "podcast"
+internal const val CONTENT_TYPE_EPUB = "epub"
+private val REQUIRED_DOCUMENT_OR_VIDEO_TYPES = setOf("pdf", "paper", "video")
 internal const val MAX_AUTO_DOWNLOAD_PER_FEED = 5
 private const val NANOS_PER_MILLISECOND = 1_000_000L
 private const val SQLITE_IN_CLAUSE_CHUNK_SIZE = 450

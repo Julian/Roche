@@ -4,6 +4,7 @@ import com.grayvines.roche.core.SCHEME_ARXIV
 import com.grayvines.roche.core.SCHEME_DOI
 import com.grayvines.roche.core.SCHEME_FEED_GUID
 import com.grayvines.roche.core.SCHEME_ISBN
+import com.grayvines.roche.core.isLocalDocumentUrl
 import com.grayvines.roche.data.catalog.normalizeIdentifierValue
 import com.grayvines.roche.data.local.CollectionSpecEntity
 import com.grayvines.roche.data.local.EntryContentEntity
@@ -291,6 +292,7 @@ private fun applyWorkContentAndStateInBatch(
             contentDto = rec.content,
             summary = outcome.entity.summary,
             entryIncomingWins = outcome.contentIncomingWins,
+            authority = outcome.authority,
         )
     if (nextContent != null) {
         batch.workingContentsById[targetId] = nextContent
@@ -819,6 +821,11 @@ private fun matchIdentOwnerInBatch(
             }
 }
 
+private fun isLocalDocumentCandidateInBatch(
+    entryId: String,
+    batch: WorkEntriesBatchState,
+): Boolean = isLocalDocumentUrl(batch.workingEntriesById[entryId]?.url)
+
 private fun matchSingleIdentInBatch(
     ident: PreNormalizedIdent,
     resolvedKind: EntryKind,
@@ -837,6 +844,7 @@ private fun matchSingleIdentInBatch(
     val resolved = owner?.let { followMergedIdInBatch(it, batch.workingEntriesById) ?: it }
     val compatible =
         resolved != null &&
+            !isLocalDocumentCandidateInBatch(resolved, batch) &&
             (s != IDENT_SCHEME_URL ||
                 batch.workingEntriesById[resolved]?.let {
                     EntryKind.fromWireValue(it.kind) == resolvedKind
@@ -853,7 +861,10 @@ private fun matchCanonUrlOwnerInBatch(
     val urlOwner = canonUrl?.let { batch.entryIdBySchemeValue[IDENT_SCHEME_URL to it] }
     val resolved = urlOwner?.let { followMergedIdInBatch(it, batch.workingEntriesById) ?: it }
     return resolved?.takeIf { id ->
-        batch.workingEntriesById[id]?.let { EntryKind.fromWireValue(it.kind) == resolvedKind } ==
-            true && !hasConflictingFeedGuidInBatch(id, incomingFeedGuids, batch)
+        !isLocalDocumentCandidateInBatch(id, batch) &&
+            batch.workingEntriesById[id]?.let {
+                EntryKind.fromWireValue(it.kind) == resolvedKind
+            } == true &&
+            !hasConflictingFeedGuidInBatch(id, incomingFeedGuids, batch)
     }
 }

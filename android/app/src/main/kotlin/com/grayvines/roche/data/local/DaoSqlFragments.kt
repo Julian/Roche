@@ -277,7 +277,7 @@ internal const val ENTRY_SIB_HAS_VIDEO_EXPR =
 internal const val ENTRY_SIB_HAS_PODCAST_EXPR = "(LOWER(e_sib.kind) = 'podcast_episode')"
 
 internal const val ENTRY_SIB_HAS_ARTICLE_EXPR =
-    "(LOWER($SIB_CONTENT_TYPE_EXPR) NOT IN ('pdf', 'paper', 'video', 'audio', 'podcast'))"
+    "(LOWER($SIB_CONTENT_TYPE_EXPR) NOT IN ('pdf', 'paper', 'epub', 'video', 'audio', 'podcast'))"
 
 internal const val ENTRY_SIB_HAS_PAPER_EXPR = "(LOWER($SIB_CONTENT_TYPE_EXPR) IN ('pdf', 'paper'))"
 
@@ -754,7 +754,7 @@ internal const val CONTENT_TYPE_EXPR =
 internal const val INBOX_FORMAT_FILTER_PREDICATE =
     "(:formatMode = 'all' " +
         "OR (:formatMode = 'articles' AND (" +
-        "LOWER($CONTENT_TYPE_EXPR) NOT IN ('pdf', 'paper', 'video', 'audio', 'podcast') " +
+        "LOWER($CONTENT_TYPE_EXPR) NOT IN ('pdf', 'paper', 'epub', 'video', 'audio', 'podcast') " +
         "OR $HAS_LINKED_ARTICLE_EXPR)) " +
         "OR (:formatMode = 'papers' AND (" +
         "LOWER($CONTENT_TYPE_EXPR) IN ('pdf', 'paper') OR $HAS_LINKED_PAPER_EXPR)) " +

@@ -11,6 +11,7 @@ import uniffi.roche_core_ffi.urlHasPdfMagicHeader
 internal const val HTTP_URL_PREFIX = "http://"
 internal const val HTTPS_URL_PREFIX = "https://"
 internal const val LOCAL_PDF_SCHEME = "localpdf://"
+internal const val LOCAL_EPUB_SCHEME = "localepub://"
 
 internal const val ROCHE_USER_AGENT = "Roche/1.0 (+https://github.com/Julian/Roche)"
 internal const val EXTERNAL_BROWSER_USER_AGENT =
@@ -41,6 +42,11 @@ internal fun sanitizeHttpUrl(raw: String?): String? {
 
 internal fun isLocalPdfUrl(raw: String?): Boolean =
     raw?.trim()?.startsWith(LOCAL_PDF_SCHEME, ignoreCase = true) == true
+
+internal fun isLocalEpubUrl(url: String?): Boolean =
+    url?.trim()?.startsWith(LOCAL_EPUB_SCHEME, ignoreCase = true) == true
+
+internal fun isLocalDocumentUrl(url: String?): Boolean = isLocalPdfUrl(url) || isLocalEpubUrl(url)
 
 internal fun hasPdfMagicHeader(
     bytes: ByteArray,

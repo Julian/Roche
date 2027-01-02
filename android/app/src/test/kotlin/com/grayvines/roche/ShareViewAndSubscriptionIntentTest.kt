@@ -1,6 +1,9 @@
 package com.grayvines.roche
 
+import android.content.ClipData
 import android.content.Intent
+import android.net.StubUri
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -452,7 +455,7 @@ class ShareViewAndSubscriptionIntentTest {
             ),
         )
         assertEquals(
-            "No shareable URL or PDF found",
+            "No shareable URL, EPUB, or PDF found",
             resolveMissingSharePayloadMessage(
                 action = Intent.ACTION_SEND,
                 dataUri = null,
@@ -503,6 +506,63 @@ class ShareViewAndSubscriptionIntentTest {
 
         // Second call (e.g. after config change / recreation) does not re-trigger navigation
         assertNull(consumeOpenFeedIntentExtras(extras::get, extras::remove))
+    }
+
+    @Test
+    fun `extractLocalDocumentImportRequest rejects non-ACTION_VIEW intents and ignores EXTRA_STREAM on ViewImportDocumentAlias`() {
+        val docUri = StubUri("content://downloads/documents/handbook.epub")
+        assertEquals(
+            ShareTarget.IMPORT_DOCUMENT,
+            resolveShareTarget(Intent.ACTION_SEND, "com.grayvines.roche.ViewImportDocumentAlias"),
+        )
+        assertNull(extractLocalDocumentImportRequest(null))
+        for (action in listOf(Intent.ACTION_SEND, Intent.ACTION_MAIN, null)) {
+            assertNull(
+                extractLocalDocumentImportRequest(
+                    StubDocumentIntent(
+                        intentAction = action,
+                        intentData = docUri,
+                        intentType = "application/epub+zip",
+                        streamExtraUri = docUri,
+                    )
+                ),
+                "Must reject non-ACTION_VIEW action=$action",
+            )
+        }
+
+        // ACTION_VIEW with only EXTRA_STREAM (no data / clipData) is ignored.
+        assertNull(
+            extractLocalDocumentImportRequest(
+                StubDocumentIntent(
+                    intentAction = Intent.ACTION_VIEW,
+                    intentData = null,
+                    intentClipData = null,
+                    intentType = "application/epub+zip",
+                    streamExtraUri = docUri,
+                )
+            )
+        )
+
+        val resolved =
+            checkNotNull(
+                extractLocalDocumentImportRequest(
+                    intent =
+                        StubDocumentIntent(
+                            intentAction = Intent.ACTION_VIEW,
+                            intentData = docUri,
+                            intentType = "application/epub+zip",
+                        ),
+                    displayNameResolver = { "Systems Handbook.epub" },
+                )
+            )
+        assertEquals(
+            LocalDocumentImportRequest(
+                uri = docUri,
+                displayName = "Systems Handbook.epub",
+                mimeType = "application/epub+zip",
+            ),
+            resolved,
+        )
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -588,5 +648,32 @@ class ShareViewAndSubscriptionIntentTest {
             } finally {
                 Dispatchers.resetMain()
             }
+        }
+}
+
+private class StubDocumentIntent(
+    private val intentAction: String?,
+    private val intentData: Uri? = null,
+    private val intentClipData: ClipData? = null,
+    private val intentType: String? = null,
+    private val streamExtraUri: Uri? = null,
+) : Intent() {
+    override fun getAction(): String? = intentAction
+
+    override fun getData(): Uri? = intentData
+
+    override fun getClipData(): ClipData? = intentClipData
+
+    override fun getType(): String? = intentType
+
+    override fun <T> getParcelableExtra(name: String?, clazz: Class<T>): T? =
+        if (
+            name == Intent.EXTRA_STREAM &&
+                streamExtraUri != null &&
+                clazz.isInstance(streamExtraUri)
+        ) {
+            clazz.cast(streamExtraUri)
+        } else {
+            null
         }
 }

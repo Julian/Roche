@@ -364,6 +364,16 @@ internal const val HTTP_OK_END = 299
 internal const val READ_BUFFER_CHARS = 8_192
 internal const val MAX_RESPONSE_CHARS = 64 * 1024 * 1024
 internal const val MAX_MEDIA_BYTES = 50 * 1024 * 1024
+internal const val MAX_EPUB_MEDIA_BYTES = 100 * 1024 * 1024
+private const val MEDIA_TYPE_EPUB = "epub"
+
+internal fun maxMediaBytesForType(mediaType: String?): Long =
+    if (mediaType.equals(MEDIA_TYPE_EPUB, ignoreCase = true)) {
+        MAX_EPUB_MEDIA_BYTES.toLong()
+    } else {
+        MAX_MEDIA_BYTES.toLong()
+    }
+
 internal const val MAX_AUDIO_ENCLOSURE_BYTES = 500L * 1024L * 1024L
 internal const val MAX_REDIRECTS = 5
 internal const val STREAM_MAX_REDIRECTS = 15

@@ -29,6 +29,7 @@ internal fun ReaderScrollProgressEffect(
     contentResetSeq: Long = 0L,
     onAction: (MainAction) -> Unit,
 ) {
+    if (entry.contentType == ContentType.EPUB) return
     val bodyLengthBucket = readerBodyCharCount(entry) + pdfPageCount
     var restoredBodyBucket by remember(entry.id) { mutableIntStateOf(-1) }
     var lastHandledResetSeq by remember(entry.id) { mutableLongStateOf(contentResetSeq) }
@@ -164,10 +165,13 @@ private fun readerBodyCharCount(entry: InboxEntry): Int =
         (entry.contentText?.length ?: 0) +
         (entry.summary?.length ?: 0)
 
-private fun isReadableTextEntry(entry: InboxEntry): Boolean =
-    entry.contentType != ContentType.VIDEO &&
-        entry.contentType != ContentType.AUDIO &&
-        !entry.isPodcastEpisode
+private fun isReadableTextEntry(entry: InboxEntry): Boolean {
+    val isNonScrollMedia =
+        entry.contentType == ContentType.VIDEO ||
+            entry.contentType == ContentType.AUDIO ||
+            entry.contentType == ContentType.EPUB
+    return !isNonScrollMedia && !entry.isPodcastEpisode
+}
 
 internal fun isPaperOrPdfEntry(entry: InboxEntry): Boolean =
     entry.entryKind == EntryKind.PAPER ||

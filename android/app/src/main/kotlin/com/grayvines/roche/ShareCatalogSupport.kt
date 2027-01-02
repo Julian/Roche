@@ -313,6 +313,7 @@ private fun analyzeWebContentUrl(
         when {
             isYoutubeVideo || contentType == ContentType.VIDEO -> EntryKind.VIDEO
             contentType == ContentType.PDF -> EntryKind.PAPER
+            contentType == ContentType.EPUB -> EntryKind.BOOK
             else -> null
         }
     val cleanedTitle =

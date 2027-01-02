@@ -32,6 +32,7 @@ import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.data.remote.RocheServerApi
 import com.grayvines.roche.data.remote.looksLikeMarkupPayload
 import com.grayvines.roche.data.settings.SettingsRepository
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -43,6 +44,11 @@ import okhttp3.OkHttpClient
 import okio.Buffer
 import okio.FileSystem
 import okio.Path.Companion.toOkioPath
+import okio.buffer
+import okio.source
+import uniffi.roche_core.EpubResource
+
+internal const val MAX_EPUB_INLINE_IMAGE_BYTES = 16 * 1024 * 1024
 
 internal class RocheImageKeyer : Keyer<RocheImageModel> {
     override fun key(data: RocheImageModel, options: Options): String = data.diskCacheKey
@@ -51,8 +57,8 @@ internal class RocheImageKeyer : Keyer<RocheImageModel> {
 /**
  * Core image sourcing & cache-hygiene pipeline shared by Coil 3's [RocheImageFetcher] and
  * [RocheImageOutcomeInterceptor]. Kept free of Android `Context` dependencies so offline
- * precedence, Tailnet server auth routing, request coalescing, disk cache eviction, and failure
- * cooldowns are all directly unit-testable on the host JVM.
+ * precedence, Tailnet server auth routing, EPUB inline ZIP reads, request coalescing, disk cache
+ * eviction, and failure cooldowns are all directly unit-testable on the host JVM.
  */
 internal class RocheImageSourcePipeline(
     private val mediaStorageLayout: MediaStorageLayout,
@@ -60,19 +66,25 @@ internal class RocheImageSourcePipeline(
     private val settings: SettingsRepository,
     private val isServerReachable: (String) -> Boolean = { true },
     internal val failureTracker: ImageFailureTracker = ImageFailureTracker(),
+    private val epubDocumentStore: EpubDocumentStore =
+        EpubDocumentStore(mediaStorageLayout.rootDir),
 ) {
     private val serverKeyLocks = KeyedMutexMap()
 
     internal fun findOfflineFile(model: RocheImageModel): File? {
         val itemId = model.offlineItemId ?: return null
-        val candidate =
-            when (model) {
-                is RocheImageModel.PublicImage ->
-                    mediaStorageLayout.itemImageFile(itemId, diskCacheKey(model.url))
-                is RocheImageModel.ServerMediaImage ->
-                    mediaStorageLayout.itemMediaFile(itemId, model.mediaId)
-            }
-        return candidate?.takeIf { isValidLocalImageFile(it) }
+        return when (model) {
+            is RocheImageModel.PublicImage ->
+                mediaStorageLayout.itemImageFile(itemId, diskCacheKey(model.url))?.takeIf {
+                    isValidLocalImageFile(it)
+                }
+            is RocheImageModel.ServerMediaImage ->
+                mediaStorageLayout.itemMediaFile(itemId, model.mediaId)?.takeIf {
+                    isValidLocalImageFile(it)
+                }
+            is RocheImageModel.EpubAssetImage -> null
+            is RocheImageModel.LocalOfflineCover -> resolveLocalOfflineCoverFile(model)
+        }
     }
 
     internal fun openDiskCacheSnapshot(
@@ -132,12 +144,84 @@ internal class RocheImageSourcePipeline(
         }
     }
 
+    internal suspend fun fetchEpubAsset(model: RocheImageModel.EpubAssetImage): SourceFetchResult =
+        withContext(Dispatchers.IO) {
+            val cleanPath = model.epubFilePath.trim()
+            val canonicalFile =
+                if (cleanPath.isEmpty()) {
+                    null
+                } else {
+                    resolveContainedFileInItemsDir(mediaStorageLayout.itemsDir, File(cleanPath))
+                }
+            if (canonicalFile == null) {
+                throw IOException("Blocked EPUB asset outside offline items directory")
+            }
+            val resource =
+                readValidatedEpubImageResource(
+                    canonicalPath = canonicalFile.path,
+                    archivePath = model.archivePath,
+                )
+            SourceFetchResult(
+                source =
+                    ImageSource(
+                        source = ByteArrayInputStream(resource.bytes).source().buffer(),
+                        fileSystem = FileSystem.SYSTEM,
+                        metadata = null,
+                    ),
+                mimeType = resource.mediaType.takeIf { it.isNotBlank() },
+                dataSource = DataSource.DISK,
+            )
+        }
+
+    internal suspend fun fetchLocalOfflineCover(
+        model: RocheImageModel.LocalOfflineCover
+    ): SourceFetchResult =
+        withContext(Dispatchers.IO) {
+            val file =
+                resolveLocalOfflineCoverFile(model)
+                    ?: throw IOException(
+                        "Local offline cover unavailable: ${model.offlineItemId}/${model.fileKey}"
+                    )
+            offlineFileResult(file)
+        }
+
+    private fun resolveLocalOfflineCoverFile(model: RocheImageModel.LocalOfflineCover): File? =
+        mediaStorageLayout
+            .itemImageFile(model.offlineItemId, model.fileKey)
+            ?.let { candidate ->
+                resolveContainedFileInItemsDir(mediaStorageLayout.itemsDir, candidate)
+            }
+            ?.takeIf { file ->
+                isValidLocalImageFile(file, maxBytes = MAX_EPUB_INLINE_IMAGE_BYTES.toLong())
+            }
+
+    private fun readValidatedEpubImageResource(
+        canonicalPath: String,
+        archivePath: String,
+    ): EpubResource {
+        val resource =
+            epubDocumentStore.readImageResource(canonicalPath, archivePath)
+                ?: throw IOException("EPUB asset not found: $archivePath")
+        val bytes = resource.bytes
+        val isInvalidPayload =
+            bytes.isEmpty() ||
+                bytes.size > MAX_EPUB_INLINE_IMAGE_BYTES ||
+                looksLikeMarkupPayload(bytes)
+        if (isInvalidPayload) {
+            throw IOException("Rejected invalid EPUB inline image: $archivePath")
+        }
+        return resource
+    }
+
     internal suspend fun recordOutcome(
         model: RocheImageModel,
         succeeded: Boolean,
         throwable: Throwable?,
         diskCacheProvider: () -> DiskCache?,
     ) {
+        if (model is RocheImageModel.EpubAssetImage || model is RocheImageModel.LocalOfflineCover) {
+            return
+        }
         if (succeeded) {
             failureTracker.clear(model.cooldownKey)
             return
@@ -289,6 +373,8 @@ internal class RocheImageFetcher(
                 }
             is RocheImageModel.ServerMediaImage ->
                 pipeline.fetchServerMedia(data, imageLoader.diskCache)
+            is RocheImageModel.EpubAssetImage -> pipeline.fetchEpubAsset(data)
+            is RocheImageModel.LocalOfflineCover -> pipeline.fetchLocalOfflineCover(data)
         }
 
     class Factory(
@@ -393,6 +479,7 @@ internal fun createRocheImageEngine(
     settings: SettingsRepository,
     mediaStorageLayout: MediaStorageLayout,
     isServerReachable: (String) -> Boolean,
+    epubDocumentStore: EpubDocumentStore = EpubDocumentStore(mediaStorageLayout.rootDir),
 ): RocheImageEngine {
     val failureTracker = ImageFailureTracker()
     val faviconWinners = FaviconWinnerCache()
@@ -403,6 +490,7 @@ internal fun createRocheImageEngine(
             settings = settings,
             isServerReachable = isServerReachable,
             failureTracker = failureTracker,
+            epubDocumentStore = epubDocumentStore,
         )
     val publicImageClient by lazy {
         createPublicImageOkHttpClient(baseClient = publicHttpClientProvider())

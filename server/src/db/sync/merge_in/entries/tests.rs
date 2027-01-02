@@ -658,3 +658,115 @@ async fn pass_2_merge_redirect_fold_invalidates_id_resolver_cache_for_subsequent
     .unwrap();
     assert_eq!(gen_entry.as_deref(), Some("e-canon"));
 }
+
+#[tokio::test]
+async fn pass_1b_monotone_article_epub_upgrade_converges_both_directions() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let now = UtcDateTime::now();
+    let now_ms = now.timestamp_millis();
+    let older_hlc = hlc(now_ms - 60_000, 1, "peer-a");
+    let newer_hlc = hlc(now_ms, 1, "peer-b");
+    let edited_hlc = hlc(now_ms + 5_000, 1, "peer-c");
+
+    {
+        let mut tx = db.begin_write().await.unwrap();
+        for (id, kind, content_type, url, entry_hlc) in [
+            ("e-art-to-epub", "article", "article", "https://books.example.com/dl/1", &newer_hlc),
+            ("e-epub-stays-epub", "book", "epub", "https://books.example.com/dl/2", &older_hlc),
+            ("e-epub-user-edited", "book", "epub", "https://books.example.com/dl/3", &older_hlc),
+        ] {
+            sqlx::query(
+                "INSERT INTO entries (id, kind, title, url, created_at, updated_at, hlc)
+                 VALUES (?, ?, 'Extensionless Book', ?, ?, ?, ?)",
+            )
+            .bind(id)
+            .bind(kind)
+            .bind(url)
+            .bind(now)
+            .bind(now)
+            .bind(entry_hlc)
+            .execute(tx.conn())
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO entry_content (entry_id, content_type) VALUES (?, ?)")
+                .bind(id)
+                .bind(content_type)
+                .execute(tx.conn())
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+    }
+
+    let mut older_incoming_epub =
+        base_entry("e-art-to-epub", EntryKind::Book, "Extensionless Book", &older_hlc);
+    older_incoming_epub.url = Some("https://books.example.com/dl/1".to_owned());
+    older_incoming_epub.content = Some(SyncEntryContent {
+        content_type: ContentType::Epub,
+        content_html: None,
+        audio_url: None,
+        video_url: None,
+        duration: None,
+    });
+
+    let mut newer_incoming_article =
+        base_entry("e-epub-stays-epub", EntryKind::Article, "Extensionless Book", &newer_hlc);
+    newer_incoming_article.url = Some("https://books.example.com/dl/2".to_owned());
+    newer_incoming_article.content = Some(SyncEntryContent {
+        content_type: ContentType::Article,
+        content_html: None,
+        audio_url: None,
+        video_url: None,
+        duration: None,
+    });
+
+    let mut user_edited_article =
+        base_entry("e-epub-user-edited", EntryKind::Article, "Extensionless Book", &edited_hlc);
+    user_edited_article.url = Some("https://books.example.com/dl/3".to_owned());
+    user_edited_article.metadata = Some(json!({ "edited_hlc": edited_hlc }));
+    user_edited_article.content = Some(SyncEntryContent {
+        content_type: ContentType::Article,
+        content_html: None,
+        audio_url: None,
+        video_url: None,
+        duration: None,
+    });
+
+    let prepared = vec![
+        PreparedSyncEntry::from_pre_cleaned_record(older_incoming_epub),
+        PreparedSyncEntry::from_pre_cleaned_record(newer_incoming_article),
+        PreparedSyncEntry::from_pre_cleaned_record(user_edited_article),
+    ];
+
+    let mut tx = db.begin_write().await.unwrap();
+    let mut ctx = MergeContext::new("peer-sync", now);
+    SyncRepo::merge_incoming_entries_in_tx(&mut tx, &prepared, &[], &mut ctx).await.unwrap();
+    tx.commit().await.unwrap();
+
+    for id in ["e-art-to-epub", "e-epub-stays-epub"] {
+        let (kind, content_type): (EntryKind, ContentType) = sqlx::query_as(
+            "SELECT e.kind, ec.content_type
+             FROM entries e
+             INNER JOIN entry_content ec ON ec.entry_id = e.id
+             WHERE e.id = ?",
+        )
+        .bind(id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(kind, EntryKind::Book, "{id} kind must converge to Book");
+        assert_eq!(content_type, ContentType::Epub, "{id} content_type must converge to Epub");
+    }
+
+    let (edited_kind, edited_ct): (EntryKind, ContentType) = sqlx::query_as(
+        "SELECT e.kind, ec.content_type
+         FROM entries e
+         INNER JOIN entry_content ec ON ec.entry_id = e.id
+         WHERE e.id = 'e-epub-user-edited'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(edited_kind, EntryKind::Article);
+    assert_eq!(edited_ct, ContentType::Article);
+}

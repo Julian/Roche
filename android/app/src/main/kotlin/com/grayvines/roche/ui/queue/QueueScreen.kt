@@ -90,6 +90,7 @@ import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.rememberDeArrowUi
 import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
+import com.grayvines.roche.ui.components.shouldIncludeLocalOfflineCover
 import com.grayvines.roche.ui.home.InProgressRowDispatcher
 import com.grayvines.roche.ui.reader.formatFoundInQueueSummary
 import com.grayvines.roche.ui.shell.InProgressItem
@@ -120,6 +121,7 @@ private data class QueuePaneModel(
     val onSelectViewMode: (ViewModeChange) -> Unit,
     val onAction: (MainAction) -> Unit,
     val onOpenExternalUrl: (String) -> Unit,
+    val onImportDocument: () -> Unit = {},
 )
 
 @Composable
@@ -132,6 +134,7 @@ fun QueueTabContent(
     activeAudioEntryId: String? = null,
     isAudioPlaying: Boolean = false,
     onOpenExternalUrl: (String) -> Unit = {},
+    onImportDocument: () -> Unit = {},
 ) {
     val queues = state.catalog.wantQueues
     val activeQueue =
@@ -163,6 +166,7 @@ fun QueueTabContent(
             onViewModeMenuExpandedChange = { viewModeMenuExpanded = it },
             onAction = onAction,
             onOpenExternalUrl = onOpenExternalUrl,
+            onImportDocument = onImportDocument,
         )
     val activeGridState =
         gridStateProvider?.invoke(pane.selectedKind?.wireValue)
@@ -198,6 +202,7 @@ private fun rememberQueuePaneModel(
     onViewModeMenuExpandedChange: (Boolean) -> Unit,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    onImportDocument: () -> Unit,
 ): QueuePaneModel {
     val entries = resolveLoadedWantQueueEntries(activeQueue, state.activeWantQueue)
     val kindCounts =
@@ -208,18 +213,13 @@ private fun rememberQueuePaneModel(
         remember(selectedKindWire, kindCounts) {
             resolveEffectiveWantKind(selectedKindWire, kindCounts)
         }
-    val unfilteredCoverage =
-        rememberStableWantQueueArtworkCoverage(activeQueue, state.activeWantQueue, entries)
     val effectiveCoverage =
-        remember(effectiveKind, entries, unfilteredCoverage) {
-            if (effectiveKind != null) {
-                computeArtworkCoverage(
-                    entries.filter { it.entry.kind == effectiveKind }.map { it.entry.thumbnailUrl }
-                )
-            } else {
-                unfilteredCoverage
-            }
-        }
+        rememberEffectiveWantArtworkCoverage(
+            activeQueue = activeQueue,
+            wantState = state.activeWantQueue,
+            entries = entries,
+            effectiveKind = effectiveKind,
+        )
     val viewPresentation =
         rememberWantQueueViewPresentation(
             activeQueue,
@@ -255,7 +255,27 @@ private fun rememberQueuePaneModel(
         },
         onAction = onAction,
         onOpenExternalUrl = onOpenExternalUrl,
+        onImportDocument = onImportDocument,
     )
+}
+
+@Composable
+private fun rememberEffectiveWantArtworkCoverage(
+    activeQueue: CatalogListSummary?,
+    wantState: CatalogCollectionUiState,
+    entries: List<RankedCatalogEntry>,
+    effectiveKind: EntryKind?,
+): Float {
+    val unfilteredCoverage = rememberStableWantQueueArtworkCoverage(activeQueue, wantState, entries)
+    return remember(effectiveKind, entries, unfilteredCoverage) {
+        if (effectiveKind != null) {
+            computeArtworkCoverage(
+                entries.filter { it.entry.kind == effectiveKind }.map { it.entry.thumbnailUrl }
+            )
+        } else {
+            unfilteredCoverage
+        }
+    }
 }
 
 @Composable
@@ -631,7 +651,10 @@ private fun UnifiedQueuePane(
         if (pane.state.isInitialLoading) {
             RocheTabLoadingState(label = "Loading queue…", testTag = "queue_loading_state")
         } else {
-            UnifiedQueueEmptyState(onAction = pane.onAction)
+            UnifiedQueueEmptyState(
+                onAction = pane.onAction,
+                onImportDocument = pane.onImportDocument,
+            )
         }
         return
     }
@@ -712,10 +735,14 @@ private fun QueuePaneModel.toGridParams(
         onSelectViewMode = onSelectViewMode,
         onAction = onAction,
         onOpenExternalUrl = onOpenExternalUrl,
+        onImportDocument = onImportDocument,
     )
 
 @Composable
-private fun UnifiedQueueEmptyState(onAction: (MainAction) -> Unit) {
+private fun UnifiedQueueEmptyState(
+    onAction: (MainAction) -> Unit,
+    onImportDocument: () -> Unit = {},
+) {
     val colors = LocalRocheColors.current
     Box(
         modifier =
@@ -737,7 +764,7 @@ private fun UnifiedQueueEmptyState(onAction: (MainAction) -> Unit) {
             )
             Text(
                 text =
-                    "Save articles, PDFs, movies, books, albums, or games you want to experience next, queue podcast episodes via Play Next or + Up Next, or start one to track it in progress.",
+                    "Save articles, PDFs, EPUBs, movies, books, albums, or games you want to experience next, queue podcast episodes via Play Next or + Up Next, or start one to track it in progress.",
                 color = colors.textMuted,
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center,
@@ -755,6 +782,12 @@ private fun UnifiedQueueEmptyState(onAction: (MainAction) -> Unit) {
                     modifier = Modifier.testTag("queue_empty_add_work_btn"),
                 )
             }
+            HeaderActionButton(
+                label = LABEL_IMPORT_DOCUMENT,
+                style = RocheButtonStyle.SECONDARY,
+                onClick = onImportDocument,
+                modifier = Modifier.testTag("queue_empty_import_document_btn"),
+            )
         }
     }
 }
@@ -961,6 +994,7 @@ private fun LazyListScope.activeWantQueueItems(
             onAction = pane.onAction,
             onViewModeMenuExpandedChange = pane.onViewModeMenuExpandedChange,
             onSelectViewMode = pane.onSelectViewMode,
+            onImportDocument = pane.onImportDocument,
         )
         Spacer(modifier = Modifier.height(8.dp))
     }
@@ -982,6 +1016,7 @@ private fun LazyListScope.activeWantQueueItems(
         colors = colors,
         subscribedFeedIds = pane.state.subscribedFeedIds,
         hasVisibleInProgress = pane.visibleInProgressItems.isNotEmpty(),
+        onImportDocument = pane.onImportDocument,
     )
 }
 
@@ -1003,12 +1038,17 @@ private fun LazyListScope.activeWantQueueBody(
     colors: com.grayvines.roche.ui.theme.RocheColors,
     subscribedFeedIds: Set<String> = emptySet(),
     hasVisibleInProgress: Boolean = false,
+    onImportDocument: () -> Unit = {},
 ) {
     when {
         totalLoadedCount == 0 ->
             if (!isLoadingQueue) {
                 item(key = "want_empty_${activeQueue.collectionId}") {
-                    WantQueueEmptySection(activeQueue = activeQueue, onAction = onAction)
+                    WantQueueEmptySection(
+                        activeQueue = activeQueue,
+                        onAction = onAction,
+                        onImportDocument = onImportDocument,
+                    )
                 }
             }
         visibleEntries.isEmpty() ->
@@ -1030,6 +1070,7 @@ private fun LazyListScope.activeWantQueueBody(
                 val videoDuration = matchedEntry?.takeIf { it.isVideo }?.duration
                 WantQueueLazyRowItem(
                     item = item,
+                    matchedEntry = matchedEntry,
                     displayRank = item.rank,
                     showRankNumber = shouldShowWantQueueRankNumber(selectedSort),
                     activeQueue = activeQueue,
@@ -1105,6 +1146,7 @@ internal fun WantQueueFilteredEmptySection(
 internal fun WantQueueEmptySection(
     activeQueue: CatalogListSummary?,
     onAction: (MainAction) -> Unit,
+    onImportDocument: () -> Unit = {},
 ) {
     val cleanQueueTitle =
         remember(activeQueue?.title) {
@@ -1114,7 +1156,7 @@ internal fun WantQueueEmptySection(
     RocheEmptyStateCard(
         title = "No entries in $cleanQueueTitle yet",
         body =
-            "Save URLs, articles, papers, or videos, or add books, movies, albums, and games to your synced Queue.",
+            "Save URLs, articles, papers, EPUBs, or videos, or add books, movies, albums, and games to your synced Queue.",
     ) {
         Spacer(modifier = Modifier.height(4.dp))
         Row(
@@ -1134,12 +1176,19 @@ internal fun WantQueueEmptySection(
                 modifier = Modifier.testTag("want_empty_add_work_btn"),
             )
         }
+        HeaderActionButton(
+            label = LABEL_IMPORT_DOCUMENT,
+            style = RocheButtonStyle.SECONDARY,
+            onClick = onImportDocument,
+            modifier = Modifier.testTag("want_empty_import_document_btn"),
+        )
     }
 }
 
 @Composable
 private fun WantQueueLazyRowItem(
     item: RankedCatalogEntry,
+    matchedEntry: InboxEntry?,
     displayRank: Int,
     showRankNumber: Boolean,
     activeQueue: CatalogListSummary?,
@@ -1184,6 +1233,49 @@ private fun WantQueueLazyRowItem(
         item.entry.id
             .takeIf { item.entry.kind == EntryKind.VIDEO && it in readableIds }
             ?.let { id -> { onAction(MainAction.OpenReader(id, forceArticleView = true)) } }
+    val isReadable = item.entry.id in readableIds
+    val offlineItemId = matchedEntry?.id ?: item.entry.id.takeIf { isReadable }
+    val includeLocalOfflineCover =
+        shouldIncludeLocalOfflineCover(matchedEntry, isReadable, item.entry.kind)
+    WantQueueLazyRowCard(
+        item = item,
+        matchedEntry = matchedEntry,
+        displayRank = displayRank,
+        showRankNumber = showRankNumber,
+        activeQueue = activeQueue,
+        inProgressBadge = inProgressBadge,
+        duration = duration,
+        offlineItemId = offlineItemId,
+        includeLocalOfflineCover = includeLocalOfflineCover,
+        isFirst = isFirst,
+        isLast = isLast,
+        colors = colors,
+        onOpen = onOpen,
+        onOpenContextSheet = openFullContextSheet,
+        onOpenDetails = onOpenDetails,
+        onAction = onAction,
+    )
+}
+
+@Composable
+private fun WantQueueLazyRowCard(
+    item: RankedCatalogEntry,
+    matchedEntry: InboxEntry?,
+    displayRank: Int,
+    showRankNumber: Boolean,
+    activeQueue: CatalogListSummary?,
+    inProgressBadge: String?,
+    duration: String?,
+    offlineItemId: String?,
+    includeLocalOfflineCover: Boolean,
+    isFirst: Boolean,
+    isLast: Boolean,
+    colors: com.grayvines.roche.ui.theme.RocheColors,
+    onOpen: (() -> Unit)?,
+    onOpenContextSheet: () -> Unit,
+    onOpenDetails: (() -> Unit)?,
+    onAction: (MainAction) -> Unit,
+) {
     Column(
         modifier =
             Modifier.fillMaxWidth()
@@ -1196,8 +1288,11 @@ private fun WantQueueLazyRowItem(
             showRankNumber = showRankNumber,
             inProgressBadge = inProgressBadge,
             duration = duration,
+            serverMediaId = matchedEntry?.thumbnailMediaId,
+            offlineItemId = offlineItemId,
+            includeLocalOfflineCover = includeLocalOfflineCover,
             onOpen = onOpen,
-            onOpenContextSheet = openFullContextSheet,
+            onOpenContextSheet = onOpenContextSheet,
             onOpenDetails = onOpenDetails,
             onFinish = {
                 onAction(MainAction.CompleteWantEntry(item.entry.id, rankImmediately = false))
@@ -1253,6 +1348,7 @@ internal fun WantQueueSectionHeader(
     onAction: (MainAction) -> Unit,
     onViewModeMenuExpandedChange: (Boolean) -> Unit,
     onSelectViewMode: (ViewModeChange) -> Unit,
+    onImportDocument: () -> Unit = {},
 ) {
     val colors = LocalRocheColors.current
     Row(
@@ -1293,7 +1389,11 @@ internal fun WantQueueSectionHeader(
                 )
             }
             if (hasEntries) {
-                WantQueueAddButton(selectedKind = selectedKind, onAction = onAction)
+                WantQueueAddButton(
+                    selectedKind = selectedKind,
+                    onAction = onAction,
+                    onImportDocument = onImportDocument,
+                )
             }
             if (showViewModeButton && viewPresentation != null) {
                 WantQueueViewModeButton(
@@ -1308,7 +1408,11 @@ internal fun WantQueueSectionHeader(
 }
 
 @Composable
-private fun WantQueueAddButton(selectedKind: EntryKind?, onAction: (MainAction) -> Unit) {
+private fun WantQueueAddButton(
+    selectedKind: EntryKind?,
+    onAction: (MainAction) -> Unit,
+    onImportDocument: () -> Unit = {},
+) {
     val colors = LocalRocheColors.current
     var menuExpanded by rememberSaveable { mutableStateOf(false) }
     Box {
@@ -1344,6 +1448,14 @@ private fun WantQueueAddButton(selectedKind: EntryKind?, onAction: (MainAction) 
                 },
                 modifier = Modifier.testTag("want_add_work_item"),
             )
+            DropdownMenuItem(
+                text = { Text(LABEL_IMPORT_DOCUMENT, color = colors.textPrimary) },
+                onClick = {
+                    menuExpanded = false
+                    onImportDocument()
+                },
+                modifier = Modifier.testTag("want_add_import_document_item"),
+            )
         }
     }
 }
@@ -1355,6 +1467,9 @@ private fun WantQueueRow(
     showRankNumber: Boolean,
     inProgressBadge: String?,
     duration: String? = null,
+    serverMediaId: String? = null,
+    offlineItemId: String? = null,
+    includeLocalOfflineCover: Boolean = false,
     onOpen: (() -> Unit)?,
     onOpenContextSheet: () -> Unit,
     onOpenDetails: (() -> Unit)?,
@@ -1394,6 +1509,9 @@ private fun WantQueueRow(
                 showRankNumber = showRankNumber,
                 kind = item.entry.kind,
                 deArrow = deArrow,
+                serverMediaId = serverMediaId,
+                offlineItemId = offlineItemId,
+                includeLocalOfflineCover = includeLocalOfflineCover,
             )
         },
         subtitleContent = {
@@ -1426,6 +1544,9 @@ private fun WantQueueRowLeading(
     showRankNumber: Boolean,
     kind: EntryKind,
     deArrow: com.grayvines.roche.ui.components.DeArrowUiResult,
+    serverMediaId: String? = null,
+    offlineItemId: String? = null,
+    includeLocalOfflineCover: Boolean = false,
 ) {
     val colors = LocalRocheColors.current
     Row(
@@ -1446,6 +1567,9 @@ private fun WantQueueRowLeading(
             thumbnailUrl = deArrow.primaryThumbnailUrl,
             fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
             preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+            serverMediaId = serverMediaId,
+            offlineItemId = offlineItemId,
+            includeLocalOfflineCover = includeLocalOfflineCover,
             kind = kind,
             size = 40.dp,
         )
@@ -1594,3 +1718,4 @@ internal fun openWantQueueContextSheet(
 
 private const val MIN_RANKABLE_QUEUE_SIZE = 2
 internal const val MIN_KIND_FILTER_TABS = 2
+private const val LABEL_IMPORT_DOCUMENT = "Import EPUB / PDF…"

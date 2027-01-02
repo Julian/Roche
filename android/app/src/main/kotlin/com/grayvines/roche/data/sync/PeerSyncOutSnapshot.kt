@@ -4,7 +4,7 @@ import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.FLAG_LOCAL_HLC
 import com.grayvines.roche.core.HlcClock
 import com.grayvines.roche.core.PROTECTED_SYSTEM_COLLECTION_IDS
-import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isLocalDocumentUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.data.local.BoardEntity
 import com.grayvines.roche.data.local.BoardItemEntity
@@ -548,7 +548,7 @@ private suspend fun loadDeltaCatalogRefIds(
 ): Set<String> {
     val candidates = ArrayList<String>()
     for (entry in entries) {
-        if (isLocalPdfUrl(entry.url) || entry.id in common.unsyncedFeedIds) continue
+        if (isLocalDocumentUrl(entry.url) || entry.id in common.unsyncedFeedIds) continue
         val needsCheck =
             entry.id in common.entryIdsInUnsyncedFeeds ||
                 hasBadSyncItemUrl(entry, statesById[entry.id], caches)

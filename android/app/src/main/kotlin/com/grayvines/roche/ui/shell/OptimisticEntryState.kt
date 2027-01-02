@@ -1,7 +1,12 @@
 package com.grayvines.roche.ui.shell
 
+import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
+import com.grayvines.roche.core.HlcClock
+import com.grayvines.roche.core.clampNonFinishEpubProgress
+import com.grayvines.roche.core.extractEpubPosition
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.stripInlineMathDelimiters
+import com.grayvines.roche.core.writeEpubPositionIntoMetadata
 import com.grayvines.roche.data.ArchiveRevisionStamp
 import com.grayvines.roche.data.ArchiveStateSnapshot
 import com.grayvines.roche.data.ShellUnreadSnapshot
@@ -9,9 +14,12 @@ import com.grayvines.roche.data.computeRequiredArchiveStamp
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.ui.components.formatIntegerCount
+import uniffi.roche_core.EpubReadingPosition
 
 internal const val STATUS_DISMISSING = "Dismissing…"
 internal const val STATUS_RESTORING = "Restoring…"
+private const val FULL_READ_PROGRESS = 1.0
+private val NOOP_SUSPEND_OP: suspend () -> Unit = {}
 
 internal data class OptimisticEntryTriagePatch(
     val status: ItemStatus,
@@ -21,6 +29,8 @@ internal data class OptimisticEntryTriagePatch(
     val isVisibleInGlobalInbox: Boolean = false,
     val knownVisibility: Boolean = true,
     val persistedBefore: InboxEntry? = null,
+    val readProgressOverride: Double? = null,
+    val metadataJsonOverride: String? = null,
 ) {
     val isDismissed: Boolean
         get() = !isDeleted && status == ItemStatus.ARCHIVED && !isFinished
@@ -35,7 +45,10 @@ internal data class OptimisticEntryTriagePatch(
         entry.copy(
             status = status,
             isFinished = isFinished,
-            readProgress = if (!isFinished && entry.isFinished) 0.0 else entry.readProgress,
+            readProgress =
+                readProgressOverride
+                    ?: if (!isFinished && entry.isFinished) 0.0 else entry.readProgress,
+            metadataJson = metadataJsonOverride ?: entry.metadataJson,
         )
 }
 
@@ -45,6 +58,8 @@ internal fun buildOptimisticTriagePatch(
     isFinished: Boolean = false,
     isDeleted: Boolean = false,
     previousPatch: OptimisticEntryTriagePatch? = null,
+    readProgressOverride: Double? = null,
+    metadataJsonOverride: String? = previousPatch?.metadataJsonOverride,
 ): OptimisticEntryTriagePatch {
     val knownVisibility = entry != null || previousPatch?.knownVisibility == true
     val isVisibleGlobal =
@@ -61,6 +76,8 @@ internal fun buildOptimisticTriagePatch(
         isVisibleInGlobalInbox = isVisibleGlobal,
         knownVisibility = knownVisibility,
         persistedBefore = previousPatch?.persistedBefore ?: entry,
+        readProgressOverride = readProgressOverride,
+        metadataJsonOverride = metadataJsonOverride,
     )
 }
 
@@ -834,6 +851,17 @@ internal fun prepareOptimisticUnfinishOp(
 ): suspend () -> Unit {
     val cachedEntry = host.peekCachedEntry(entryId)
     val previousPatch = host.currentTransientState().optimisticArchives[entryId]
+    val baseMetadataJson =
+        previousPatch?.metadataJsonOverride
+            ?: cachedEntry?.metadataJson
+            ?: previousPatch?.persistedBefore?.metadataJson
+    val unfinishMetadataJson =
+        extractEpubPosition(baseMetadataJson)?.let {
+            buildOptimisticEpubMetadataJson(
+                baseMetadataJson = baseMetadataJson,
+                position = EpubReadingPosition(0u, 0.0, null, null),
+            )
+        }
     val unfinishPatch =
         buildOptimisticTriagePatch(
             entry = cachedEntry,
@@ -841,6 +869,8 @@ internal fun prepareOptimisticUnfinishOp(
             isFinished = false,
             isDeleted = false,
             previousPatch = previousPatch,
+            readProgressOverride = 0.0,
+            metadataJsonOverride = unfinishMetadataJson,
         )
     val opId = coordinator.begin(entryId)
     host.updateTransient { current ->
@@ -861,6 +891,105 @@ internal fun prepareOptimisticUnfinishOp(
             errorPrefix = "Could not undo finished",
             executePersisted = executePersisted,
         )
+    }
+}
+
+private fun buildOptimisticEpubMetadataJson(
+    baseMetadataJson: String?,
+    position: EpubReadingPosition,
+): String? {
+    val existingHlc = extractEpubPosition(baseMetadataJson)?.updatedHlc
+    val optimisticHlc = HlcClock(DEFAULT_LOCAL_HLC_NODE, existingHlc).tick().encode()
+    return writeEpubPositionIntoMetadata(
+        metadataJson = baseMetadataJson,
+        position = position,
+        hlc = optimisticHlc,
+    ) ?: baseMetadataJson
+}
+
+private fun buildOptimisticEpubProgressPatch(
+    action: MainAction.UpdateEpubProgress,
+    cachedEntry: InboxEntry?,
+    previousPatch: OptimisticEntryTriagePatch?,
+): OptimisticEntryTriagePatch {
+    val targetProgress =
+        if (action.markFinished) {
+            FULL_READ_PROGRESS
+        } else {
+            clampNonFinishEpubProgress(action.overallProgress)
+        }
+    val nextStatus =
+        if (action.markFinished) {
+            ItemStatus.ARCHIVED
+        } else {
+            previousPatch?.status ?: cachedEntry?.status ?: ItemStatus.UNREAD
+        }
+    val nextFinished =
+        if (action.markFinished) {
+            true
+        } else {
+            previousPatch?.isFinished ?: cachedEntry?.isFinished ?: false
+        }
+    val baseMetadataJson =
+        previousPatch?.metadataJsonOverride
+            ?: cachedEntry?.metadataJson
+            ?: previousPatch?.persistedBefore?.metadataJson
+    val optimisticMetadataJson =
+        buildOptimisticEpubMetadataJson(baseMetadataJson, action.epubPosition)
+    return buildOptimisticTriagePatch(
+        entry = cachedEntry,
+        status = nextStatus,
+        isFinished = nextFinished,
+        isDeleted = false,
+        previousPatch = previousPatch,
+        readProgressOverride = targetProgress,
+        metadataJsonOverride = optimisticMetadataJson,
+    )
+}
+
+internal fun prepareOptimisticEpubProgressOp(
+    host: MainViewModel,
+    coordinator: OptimisticStampTracker<OptimisticEntryTriagePatch>,
+    action: MainAction.UpdateEpubProgress,
+): (suspend () -> Unit)? {
+    val previousPatch = host.currentTransientState().optimisticArchives[action.entryId]
+    if (previousPatch?.isDeleted == true) return NOOP_SUSPEND_OP
+    val cachedEntry = host.peekCachedEntry(action.entryId)
+    val missingBaseForNonFinish =
+        !action.markFinished && cachedEntry == null && previousPatch == null
+    if (missingBaseForNonFinish) return null
+    val patch = buildOptimisticEpubProgressPatch(action, cachedEntry, previousPatch)
+    val opId = coordinator.begin(action.entryId)
+    host.updateTransient { current ->
+        current.copy(optimisticArchives = current.optimisticArchives + (action.entryId to patch))
+    }
+    return { executeOptimisticEpubProgress(host, coordinator, opId, action, patch) }
+}
+
+private suspend fun executeOptimisticEpubProgress(
+    host: MainViewModel,
+    coordinator: OptimisticStampTracker<OptimisticEntryTriagePatch>,
+    opId: Long,
+    action: MainAction.UpdateEpubProgress,
+    patch: OptimisticEntryTriagePatch,
+) {
+    runLockedOptimisticEntryOp(coordinator, action.entryId, opId, patch) {
+        val dao = host.repository.domainStreams.dao
+        val stampBefore = dao.getRepositoryStamp()
+        var forceClear = false
+        var requiredStamp = ArchiveRevisionStamp.ZERO
+        runSuspendCatching { host.inboxReaderDelegate.executeUpdateEpubProgress(action) }
+            .onSuccess {
+                requiredStamp = computeRequiredArchiveStamp(stampBefore, dao.getRepositoryStamp())
+                forceClear = requiredStamp == ArchiveRevisionStamp.ZERO
+                val freshMeta = dao.getEntryById(action.entryId)?.metadataJson
+                patchEntryCachesAfterCommit(host, action.entryId) { cached ->
+                    val patched = patch.applyTo(cached)
+                    if (freshMeta != null) patched.copy(metadataJson = freshMeta) else patched
+                }
+            }
+            .onFailure { forceClear = true }
+        forceClear to requiredStamp
     }
 }
 
@@ -888,7 +1017,11 @@ private suspend fun executeOptimisticFinishOrUnfinish(
                 } else {
                     requiredStamp =
                         computeRequiredArchiveStamp(stampBefore, dao.getRepositoryStamp())
-                    patchEntryCachesAfterCommit(host, entryId, patch::applyTo)
+                    val freshMeta = dao.getEntryById(entryId)?.metadataJson
+                    patchEntryCachesAfterCommit(host, entryId) { cached ->
+                        val patched = patch.applyTo(cached)
+                        if (freshMeta != null) patched.copy(metadataJson = freshMeta) else patched
+                    }
                 }
             }
             .onFailure { err ->
@@ -971,6 +1104,8 @@ private fun prepareOptimisticEntryMutationForHost(
                     startedSeq = startedSeq,
                 )
             }
+        is MainAction.UpdateEpubProgress ->
+            host.inboxReaderDelegate.prepareOptimisticEpubProgress(action)
         is MainAction.CompleteWantEntry ->
             prepareOptimisticCompleteWantForHost(host, action.entryId, action.rankImmediately)
         else -> null

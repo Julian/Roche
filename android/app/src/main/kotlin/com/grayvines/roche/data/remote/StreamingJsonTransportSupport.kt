@@ -1,6 +1,7 @@
 package com.grayvines.roche.data.remote
 
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.PushbackInputStream
@@ -51,6 +52,12 @@ internal interface StreamingServerTransport : HttpTransport {
         decodeStream: (InputStream) -> T,
         decodeString: (String) -> T,
     ): StreamingJsonOutcome<T>
+
+    suspend fun executeFileUpload(
+        request: HttpRequest,
+        file: File,
+        contentType: String,
+    ): HttpResponse
 }
 
 internal class ExposedByteArrayOutputStream(initialCapacity: Int) :

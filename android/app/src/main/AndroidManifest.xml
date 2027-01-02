@@ -96,7 +96,7 @@
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.Roche.ShareReceiver" />
 
-        <!-- Primary Android Share target: save shared URLs & PDFs to Queue -->
+        <!-- Primary Android Share target: save shared URLs, PDFs, & EPUBs to Queue -->
         <activity-alias
             android:name=".ShareWantToReadAlias"
             android:targetActivity=".ShareReceiveActivity"
@@ -107,6 +107,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/*" />
                 <data android:mimeType="application/pdf" />
+                <data android:mimeType="application/epub+zip" />
             </intent-filter>
         </activity-alias>
 
@@ -385,6 +386,41 @@
                 <data android:host="*" />
                 <data android:pathSuffix=".opml" />
                 <data android:pathSuffix=".OPML" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- Direct ACTION_VIEW handler for local .epub and .pdf documents -->
+        <activity-alias
+            android:name=".ViewImportDocumentAlias"
+            android:targetActivity=".ShareReceiveActivity"
+            android:label="Roche"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/epub+zip" />
+                <data android:mimeType="application/pdf" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathSuffix=".epub" />
+                <data android:pathSuffix=".EPUB" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathSuffix=".epub" />
+                <data android:pathSuffix=".EPUB" />
             </intent-filter>
         </activity-alias>
 

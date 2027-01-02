@@ -51,6 +51,7 @@ internal fun MainOverlaySheetsHost(
         onShareEntry = callbacks.onShareEntry,
         onShareLink = callbacks.onShareLink,
         onOpenExternalUrl = callbacks.onOpenExternalUrl,
+        onImportDocument = callbacks.onImportDocument,
         onImportAntennaPod = callbacks.onImportAntennaPod,
     )
 }
@@ -61,6 +62,7 @@ internal fun MainOverlaySheets(
     onAction: (MainAction) -> Unit,
     onShareEntry: (InboxEntry) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    onImportDocument: () -> Unit = {},
     onImportAntennaPod: () -> Unit = {},
     castState: ChromecastUiState = ChromecastUiState(),
     smartTubeState: SmartTubeUiState = SmartTubeUiState(),
@@ -76,7 +78,7 @@ internal fun MainOverlaySheets(
     LinkEntrySheetSlot(state, onAction)
     FeedContextSheetSlot(state, onAction, onShareLink, onOpenExternalUrl)
     FeedLinksSheetSlot(state, onAction)
-    AddUrlOrFeedSheetSlot(state, onAction)
+    AddUrlOrFeedSheetSlot(state, onAction, onImportDocument)
     PlayerOverlaySheetSlots(state, castState, smartTubeState, onAction)
     AntennaPodImportSheetSlot(state, onImportAntennaPod, onAction)
     CatalogOverlaySheetSlots(
@@ -253,6 +255,7 @@ private fun FeedLinksSheetSlot(
 private fun AddUrlOrFeedSheetSlot(
     state: ModalUiState,
     onAction: (MainAction) -> Unit,
+    onImportDocument: () -> Unit,
 ) {
     val addModal = state.activeModal.addUrlOrFeed ?: return
     val defaultMode =
@@ -270,6 +273,7 @@ private fun AddUrlOrFeedSheetSlot(
         isSubmitting = addModal.isSubmitting,
         errorMessage = addModal.errorMessage,
         onClearError = { onAction(MainAction.ClearAddSheetError) },
+        onImportDocument = onImportDocument,
         onDismiss = { onAction(MainAction.CloseAddSheet) },
         onSave = { url, title, tags, mode, feedType, showInInbox ->
             val effectiveHint =

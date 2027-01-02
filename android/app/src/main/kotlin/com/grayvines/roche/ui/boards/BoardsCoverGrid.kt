@@ -80,6 +80,7 @@ private fun inferBoardFallbackEntryKind(url: String): EntryKind =
     when (inferContentType(url)) {
         ContentType.VIDEO -> EntryKind.VIDEO
         ContentType.PDF -> EntryKind.PAPER
+        ContentType.EPUB -> EntryKind.BOOK
         else -> if (isArxivPaperUrl(url)) EntryKind.PAPER else EntryKind.ARTICLE
     }
 

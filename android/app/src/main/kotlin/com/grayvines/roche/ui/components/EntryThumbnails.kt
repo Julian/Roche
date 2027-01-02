@@ -431,6 +431,7 @@ internal fun rememberEntryThumbnailState(
     secondaryFallbackThumbnailUrl: String? = null,
     preferPrimaryPublicUrl: Boolean = false,
     offlineItemId: String? = null,
+    includeLocalOfflineCover: Boolean = false,
     contentScale: ContentScale = ContentScale.Crop,
     filterQuality: FilterQuality = FilterQuality.Medium,
 ): LoadedImageState =
@@ -441,6 +442,7 @@ internal fun rememberEntryThumbnailState(
         secondaryFallbackThumbnailUrl = secondaryFallbackThumbnailUrl,
         preferPrimaryPublicUrl = preferPrimaryPublicUrl,
         offlineItemId = offlineItemId,
+        includeLocalOfflineCover = includeLocalOfflineCover,
         targetSizePx = TARGET_THUMBNAIL_PX,
         contentScale = contentScale,
         filterQuality = filterQuality,
@@ -454,6 +456,7 @@ internal fun rememberGridCoverState(
     secondaryFallbackThumbnailUrl: String? = null,
     preferPrimaryPublicUrl: Boolean = false,
     offlineItemId: String? = null,
+    includeLocalOfflineCover: Boolean = false,
     contentScale: ContentScale = ContentScale.Crop,
     filterQuality: FilterQuality = FilterQuality.Medium,
 ): LoadedImageState =
@@ -464,6 +467,7 @@ internal fun rememberGridCoverState(
         secondaryFallbackThumbnailUrl = secondaryFallbackThumbnailUrl,
         preferPrimaryPublicUrl = preferPrimaryPublicUrl,
         offlineItemId = offlineItemId,
+        includeLocalOfflineCover = includeLocalOfflineCover,
         targetSizePx = TARGET_GRID_COVER_PX,
         contentScale = contentScale,
         filterQuality = filterQuality,
@@ -477,6 +481,7 @@ private fun rememberEntryImageState(
     secondaryFallbackThumbnailUrl: String?,
     preferPrimaryPublicUrl: Boolean,
     offlineItemId: String?,
+    includeLocalOfflineCover: Boolean,
     targetSizePx: Int,
     contentScale: ContentScale,
     filterQuality: FilterQuality,
@@ -489,6 +494,7 @@ private fun rememberEntryImageState(
             secondaryFallbackThumbnailUrl,
             preferPrimaryPublicUrl,
             offlineItemId,
+            includeLocalOfflineCover,
         ) {
             buildEntryImageModels(
                 leadingPublicUrls =
@@ -501,6 +507,7 @@ private fun rememberEntryImageState(
                         listOf(thumbnailUrl, fallbackThumbnailUrl, secondaryFallbackThumbnailUrl)
                     },
                 offlineItemId = offlineItemId,
+                includeLocalOfflineCover = includeLocalOfflineCover,
             )
         }
     return rememberFallbackImageState(

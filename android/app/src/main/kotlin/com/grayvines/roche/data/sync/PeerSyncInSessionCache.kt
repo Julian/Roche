@@ -1,5 +1,6 @@
 package com.grayvines.roche.data.sync
 
+import com.grayvines.roche.core.METADATA_KEY_EPUB_POSITION
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_GENERATOR
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_COMPARISON
@@ -26,6 +27,9 @@ import com.grayvines.roche.data.remote.SyncTombstoneDto
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.EntryKind
 import java.util.Locale
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import uniffi.roche_core_ffi.FfiValidatedBoardSource
 import uniffi.roche_core_ffi.boardValidateSourceConfig
 import uniffi.roche_core_ffi.crdtBuildItemTombstoneIndex
@@ -331,6 +335,7 @@ private fun collectNonBlankResponseHlcs(response: PeerSyncResponseDto): List<Str
         addIfNotBlank(rec.hlc)
         addIfNotBlank(rec.state?.hlc)
         addIfNotBlank(rec.feedSource?.hlc)
+        addIfNotBlank(extractRawEpubPositionHlc(rec.metadata))
     }
     response.collectionEntries.forEach { addIfNotBlank(it.hlc) }
     response.collectionGenerators.forEach { addIfNotBlank(it.hlc) }
@@ -347,6 +352,14 @@ private fun collectNonBlankResponseHlcs(response: PeerSyncResponseDto): List<Str
     response.rebroadcastLinks.forEach { addIfNotBlank(it.hlc) }
     response.rebroadcastCues.forEach { addIfNotBlank(it.hlc) }
 }
+
+private fun extractRawEpubPositionHlc(metadata: JsonElement?): String? {
+    val epubPosition = (metadata as? JsonObject)?.get(METADATA_KEY_EPUB_POSITION) as? JsonObject
+    val updatedHlc = epubPosition?.get(EPUB_POSITION_UPDATED_HLC_KEY) as? JsonPrimitive
+    return updatedHlc?.takeIf { it.isString }?.content
+}
+
+private const val EPUB_POSITION_UPDATED_HLC_KEY = "updated_hlc"
 
 private fun partitionIncomingTombstones(
     tombstones: List<SyncTombstoneDto>,

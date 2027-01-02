@@ -353,3 +353,11 @@ data class DiscoveredServerDto(
     val preferredUrl: String
         get() = canonicalUrl?.takeIf { it.isNotBlank() } ?: probedUrl
 }
+
+data class UploadedDocumentDto(
+    val status: String,
+    val entryId: String,
+    val title: String?,
+    val contentType: String?,
+    val serverTimeMs: Long? = null,
+)

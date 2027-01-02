@@ -5,7 +5,7 @@ import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.UP_NEXT_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.compareHlc
-import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isLocalDocumentUrl
 import com.grayvines.roche.core.maxHlc
 import com.grayvines.roche.core.nowUtcIso
 import uniffi.roche_core_ffi.crdtTombstoneBeatsRecord
@@ -59,7 +59,8 @@ internal suspend fun RocheDao.deleteItemPreservingHistory(
                 syncHlc = syncHlc,
                 deletedAtIso = deletedAtIso,
                 recordTombstones = recordTombstones,
-                emitTombstones = !isSyncReplay && recordTombstones && !isLocalPdfUrl(entry.url),
+                emitTombstones =
+                    !isSyncReplay && recordTombstones && !isLocalDocumentUrl(entry.url),
                 specsById =
                     preloadedSpecsById ?: getAllCollectionSpecs().associateBy { it.collectionId },
             )

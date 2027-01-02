@@ -61,7 +61,7 @@ import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.deriveYoutubeFeedExternalUrl
 import com.grayvines.roche.core.formatInlineMathAnnotated
-import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isLocalDocumentUrl
 import com.grayvines.roche.core.isYoutubeFeedUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.CatalogEntryItem
@@ -1193,7 +1193,7 @@ internal fun formatReleaseTypeLabel(releaseType: String): String =
 internal fun resolveCatalogExternalUrl(externalUrl: String?): String? =
     externalUrl
         ?.trim()
-        ?.takeIf { it.isNotEmpty() && !isLocalPdfUrl(it) }
+        ?.takeIf { it.isNotEmpty() && !isLocalDocumentUrl(it) }
         ?.let { raw ->
             if (isYoutubeFeedUrl(raw)) deriveYoutubeFeedExternalUrl(raw) ?: raw else raw
         }

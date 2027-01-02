@@ -73,6 +73,7 @@ internal fun createSavedItemEntity(
         feedTitle =
             when (type) {
                 ContentType.PDF -> "arXiv / PDF"
+                ContentType.EPUB -> "EPUB"
                 ContentType.VIDEO -> "YouTube"
                 ContentType.AUDIO -> "Audio"
                 ContentType.ARTICLE -> hostTitle

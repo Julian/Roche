@@ -2,13 +2,16 @@ package com.grayvines.roche.ui.reader
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.grayvines.roche.core.ResolvedFoundInLink
+import com.grayvines.roche.core.extractEpubPosition
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.ReaderItemContent
 import com.grayvines.roche.data.settings.Settings
 import com.grayvines.roche.media.OfflineDownloadProgress
 import com.grayvines.roche.model.AppTab
+import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.FeedItem
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ReaderRebroadcastBundle
@@ -80,6 +83,14 @@ internal fun ReaderDestination(
     val simulcastBundle =
         state.simulcastBundlesByEntryId[targetEntry.id] ?: state.simulcastBundlesByEntryId[entryId]
     val audioTargetId = simulcastBundle?.audioEntry?.id ?: targetEntry.id
+    val savedEpubPosition =
+        remember(targetEntry.contentType, targetEntry.metadataJson) {
+            if (targetEntry.contentType == ContentType.EPUB) {
+                extractEpubPosition(targetEntry.metadataJson)
+            } else {
+                null
+            }
+        }
     ReaderView(
         entry = targetEntry,
         settings = state.settings,
@@ -97,6 +108,8 @@ internal fun ReaderDestination(
         playerStateFlow = playerStateFlow,
         isSmartTubeConnected = isSmartTubeConnected,
         onOpenVideo = onOpenVideo,
+        savedEpubPosition = savedEpubPosition,
+        onUpdateEpubProgress = null,
         onAction = onAction,
         onShareEntry = onShareEntry,
         onOpenExternalUrl = onOpenExternalUrl,

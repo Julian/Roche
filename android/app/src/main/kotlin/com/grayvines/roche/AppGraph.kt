@@ -1,15 +1,19 @@
 package com.grayvines.roche
 
 import android.content.Context
+import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import com.grayvines.roche.core.runCatchingIgnoring
 import com.grayvines.roche.core.runSuspendCatching
+import com.grayvines.roche.data.DocumentImportCoordinator
+import com.grayvines.roche.data.DocumentImportOutcome
 import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.boards.BoardPreviewRepository
 import com.grayvines.roche.data.dearrow.DeArrowRepository
 import com.grayvines.roche.data.enrichment.AlbumStreamingResolver
+import com.grayvines.roche.data.feeds.SharedDocumentCacheStore
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.remote.NetworkTier
 import com.grayvines.roche.data.remote.PinnedPublicHttpTransport
@@ -24,6 +28,7 @@ import com.grayvines.roche.data.sync.AndroidNetworkTierProvider
 import com.grayvines.roche.data.sync.NetworkTierProvider
 import com.grayvines.roche.data.sync.PeerSyncScheduler
 import com.grayvines.roche.data.sync.ServerConnectivityState
+import com.grayvines.roche.media.EpubDocumentStore
 import com.grayvines.roche.media.MediaStorageLayout
 import com.grayvines.roche.media.PdfDocumentStore
 import com.grayvines.roche.media.RocheImageEngine
@@ -49,19 +54,38 @@ import com.grayvines.roche.playback.smarttube.SmartTubeDevicesStore
 import com.grayvines.roche.playback.smarttube.SmartTubeLoungeClient
 import com.grayvines.roche.reader.ArticleBlockCache
 import java.io.File
+import java.security.SecureRandom
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 
+data class PendingReaderOpenRequest(
+    val nonce: String,
+    val entryId: String,
+    val statusMessage: String? = null,
+)
+
 class AppGraph(context: Context) : AutoCloseable {
     internal val appContext = context.applicationContext
+    private val pendingReaderOpensLock = Any()
+    private val pendingReaderOpens = LinkedHashMap<String, PendingReaderOpenRequest>()
+    private val pendingReaderNonceRng = SecureRandom()
+    private val documentImportOutcomesChannel =
+        Channel<DocumentImportOutcome>(capacity = Channel.BUFFERED)
 
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    val documentImportOutcomes: Flow<DocumentImportOutcome> =
+        documentImportOutcomesChannel.receiveAsFlow()
 
     private val databaseDelegate = lazy { RocheDatabase.create(appContext) }
 
@@ -103,6 +127,14 @@ class AppGraph(context: Context) : AutoCloseable {
     val mediaStorageLayout: MediaStorageLayout by lazy { MediaStorageLayout(offlineCacheDir) }
 
     val pdfDocumentStore: PdfDocumentStore by lazy { PdfDocumentStore(cacheRoot = offlineCacheDir) }
+
+    val epubDocumentStore: EpubDocumentStore by lazy {
+        EpubDocumentStore(cacheRoot = offlineCacheDir)
+    }
+
+    val sharedDocumentCacheStore: SharedDocumentCacheStore by lazy {
+        SharedDocumentCacheStore(cacheDir = offlineCacheDir)
+    }
 
     val articleBlockCache: ArticleBlockCache by lazy { ArticleBlockCache() }
 
@@ -148,6 +180,20 @@ class AppGraph(context: Context) : AutoCloseable {
                     null
                 }
             },
+            sharedDocumentCacheStore = sharedDocumentCacheStore,
+        )
+    }
+
+    val documentImportCoordinator: DocumentImportCoordinator by lazy {
+        DocumentImportCoordinator(
+            database = database,
+            repository = repository,
+            serverApi = serverApi,
+            settings = settings,
+            sharedDocumentCacheStore = sharedDocumentCacheStore,
+            mediaStorageLayout = mediaStorageLayout,
+            offlineCacheManager = repository.offlineCacheManager,
+            scheduleImmediateSync = { PeerSyncScheduler.scheduleImmediateSync(appContext) },
         )
     }
 
@@ -159,6 +205,7 @@ class AppGraph(context: Context) : AutoCloseable {
             settings = settings,
             mediaStorageLayout = mediaStorageLayout,
             isServerReachable = serverConnectivity::isServerEndpointReachable,
+            epubDocumentStore = epubDocumentStore,
         )
     }
 
@@ -289,6 +336,44 @@ class AppGraph(context: Context) : AutoCloseable {
         }
     }
 
+    fun enqueuePendingReaderOpen(entryId: String, statusMessage: String? = null): String {
+        val cleanEntryId = entryId.trim()
+        require(cleanEntryId.isNotEmpty()) { "Pending reader entryId cannot be blank" }
+        val nonceBytes = ByteArray(PENDING_READER_NONCE_BYTES)
+        pendingReaderNonceRng.nextBytes(nonceBytes)
+        val nonce = nonceBytes.toHexString()
+        val request =
+            PendingReaderOpenRequest(
+                nonce = nonce,
+                entryId = cleanEntryId,
+                statusMessage = statusMessage?.trim()?.takeIf { it.isNotEmpty() },
+            )
+        synchronized(pendingReaderOpensLock) {
+            while (pendingReaderOpens.size >= MAX_PENDING_READER_OPENS) {
+                val oldestKey = pendingReaderOpens.keys.firstOrNull() ?: break
+                pendingReaderOpens.remove(oldestKey)
+            }
+            pendingReaderOpens[nonce] = request
+        }
+        return nonce
+    }
+
+    fun consumePendingReaderOpen(nonce: String?): PendingReaderOpenRequest? {
+        val key = nonce?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return synchronized(pendingReaderOpensLock) { pendingReaderOpens.remove(key) }
+    }
+
+    fun launchDocumentImport(uri: Uri): Job =
+        appScope.launch(Dispatchers.IO) {
+            val outcome =
+                runSafeDocumentImportFromUri(
+                    appContext = appContext,
+                    uri = uri,
+                    coordinator = documentImportCoordinator,
+                )
+            documentImportOutcomesChannel.send(outcome)
+        }
+
     fun persistPlaybackSessionIfInitialized() {
         if (playerControllerDelegate.isInitialized()) {
             playerController.persistSessionSnapshotWithLivePosition()
@@ -300,6 +385,7 @@ class AppGraph(context: Context) : AutoCloseable {
             networkTierProvider.isVpnTransportActive()
             settings.prewarm()
             cleanupLegacyThumbnailCacheDir(offlineCacheDir)
+            sharedDocumentCacheStore.sweepStaleStagingFiles()
             PeerSyncScheduler.schedulePeriodicSync(appContext)
         }
         appScope.launch {
@@ -312,6 +398,7 @@ class AppGraph(context: Context) : AutoCloseable {
     }
 
     override fun close() {
+        runCatchingIgnoring { documentImportOutcomesChannel.close() }
         if (castSessionManagerDelegate.isInitialized()) {
             runCatchingIgnoring { castSessionManagerDelegate.value.close() }
         }
@@ -336,3 +423,6 @@ class AppGraph(context: Context) : AutoCloseable {
         }
     }
 }
+
+private const val MAX_PENDING_READER_OPENS = 16
+private const val PENDING_READER_NONCE_BYTES = 16

@@ -164,7 +164,10 @@ interface SyncDao {
             "WHERE cs.collectionId = e.id " +
             "AND (cs.role = 'system' OR (cs.ruleJson IS NOT NULL AND TRIM(cs.ruleJson) != ''))" +
             ") " +
-            "AND (e.url IS NULL OR LOWER(TRIM(e.url)) NOT LIKE 'localpdf://%') " +
+            "AND (e.url IS NULL OR (" +
+            "LOWER(TRIM(e.url)) NOT LIKE 'localpdf://%' " +
+            "AND LOWER(TRIM(e.url)) NOT LIKE 'localepub://%'" +
+            ")) " +
             "ORDER BY e.id ASC LIMIT :limit"
     )
     suspend fun getSyncableEntryIdsAfter(afterId: String, limit: Int): List<String>

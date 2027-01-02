@@ -16,9 +16,11 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Dns
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.Response
 
 /**
@@ -197,6 +199,17 @@ internal constructor(
                     decodeStream = decodeStream,
                     decodeString = decodeString,
                 )
+
+            override suspend fun executeFileUpload(
+                request: HttpRequest,
+                file: File,
+                contentType: String,
+            ): HttpResponse =
+                this@ServerOkHttpTransport.executeFileUpload(
+                    request = request,
+                    file = file,
+                    contentType = contentType,
+                )
         }
 
     constructor(
@@ -288,6 +301,45 @@ internal constructor(
             }
         }
 
+    internal suspend fun executeFileUpload(
+        request: HttpRequest,
+        file: File,
+        contentType: String,
+    ): HttpResponse =
+        withContext(Dispatchers.IO) {
+            val mediaType = contentType.toMediaTypeOrNull() ?: OCTET_STREAM_MEDIA_TYPE
+            val hasContentType =
+                request.headers.keys.any { it.equals(HEADER_CONTENT_TYPE, ignoreCase = true) }
+            val effectiveHeaders =
+                if (hasContentType) {
+                    request.headers
+                } else {
+                    request.headers + (HEADER_CONTENT_TYPE to contentType)
+                }
+            val uploadRequest =
+                request.copy(
+                    headers = effectiveHeaders,
+                    readTimeoutMs = request.readTimeoutMs ?: SYNC_READ_TIMEOUT_MS,
+                    writeTimeoutMs = request.writeTimeoutMs ?: SYNC_WRITE_TIMEOUT_MS,
+                    callTimeoutMs = request.callTimeoutMs ?: SYNC_CALL_TIMEOUT_MS,
+                )
+            followRedirects(
+                initialRequest = uploadRequest,
+                maxRedirects = MAX_REDIRECTS,
+                isStream = false,
+                allowCrossOriginRedirects = false,
+                customBodyForHop = { hopRequest ->
+                    resolveFileUploadHopBody(hopRequest, file, mediaType)
+                },
+            ) { response, effectiveRequest ->
+                readBoundedHttpResponse(
+                    response = response,
+                    request = effectiveRequest,
+                    defaultTextMaxBytes = defaultServerTextMaxBytes(effectiveRequest),
+                )
+            }
+        }
+
     override suspend fun streamToFile(
         request: HttpRequest,
         targetFile: File,
@@ -351,6 +403,7 @@ internal constructor(
         initialRequest: HttpRequest,
         maxRedirects: Int,
         isStream: Boolean,
+        allowCrossOriginRedirects: Boolean = true,
         customBodyForHop: ((HttpRequest) -> RequestBody?)? = null,
         preValidatedFirstHop: PreValidatedServerHop? = null,
         onTerminalResponse: suspend (Response, HttpRequest) -> T,
@@ -395,6 +448,7 @@ internal constructor(
                             location = outcome.location,
                             hop = hop,
                             maxRedirects = maxRedirects,
+                            allowCrossOriginRedirects = allowCrossOriginRedirects,
                         )
             }
         }
@@ -461,6 +515,20 @@ internal constructor(
                     request.headers + (HEADER_ACCEPT_ENCODING to ACCEPT_ENCODING_STREAMING_JSON)
             )
         }
+    }
+
+    private fun resolveFileUploadHopBody(
+        hopRequest: HttpRequest,
+        file: File,
+        mediaType: MediaType?,
+    ): RequestBody? {
+        if (hopRequest.requirePublicIp) {
+            throw IOException(CROSS_ORIGIN_UPLOAD_REDIRECT_MESSAGE)
+        }
+        val isBodylessMethod =
+            hopRequest.method.equals(METHOD_GET, ignoreCase = true) ||
+                hopRequest.method.equals(METHOD_HEAD_SERVER, ignoreCase = true)
+        return if (isBodylessMethod) null else file.asRequestBody(mediaType)
     }
 
     private fun resolveStreamingHopBody(
@@ -545,6 +613,7 @@ internal constructor(
         location: String?,
         hop: Int,
         maxRedirects: Int,
+        allowCrossOriginRedirects: Boolean = true,
     ): HttpRequest {
         val nextRaw =
             resolveNextRedirectLocation(
@@ -554,6 +623,9 @@ internal constructor(
                 maxRedirects = maxRedirects,
             )
         val rawSameOrigin = isSameOriginHost(currentRequest.url, nextRaw)
+        if (!allowCrossOriginRedirects && (currentRequest.requirePublicIp || !rawSameOrigin)) {
+            throw IOException(CROSS_ORIGIN_UPLOAD_REDIRECT_MESSAGE)
+        }
         val nextTarget =
             if (currentRequest.requirePublicIp || !rawSameOrigin) {
                 validateAndUpgradePublicUrl(nextRaw, isCleartextPermitted)
@@ -564,12 +636,17 @@ internal constructor(
                     allowCleartextLoopback = allowCleartextLoopback,
                 )
             }
-        return buildRedirectedRequest(
-            currentRequest = currentRequest,
-            statusCode = statusCode,
-            nextUrl = nextRaw,
-            canonicalNextUrl = nextTarget.canonicalUrl,
-        )
+        val redirected =
+            buildRedirectedRequest(
+                currentRequest = currentRequest,
+                statusCode = statusCode,
+                nextUrl = nextRaw,
+                canonicalNextUrl = nextTarget.canonicalUrl,
+            )
+        if (!allowCrossOriginRedirects && redirected.requirePublicIp) {
+            throw IOException(CROSS_ORIGIN_UPLOAD_REDIRECT_MESSAGE)
+        }
+        return redirected
     }
 }
 
@@ -584,7 +661,10 @@ private sealed interface ServerHopOutcome<out T> {
     data class Redirect(val statusCode: Int, val location: String?) : ServerHopOutcome<Nothing>
 }
 
+private val OCTET_STREAM_MEDIA_TYPE = "application/octet-stream".toMediaTypeOrNull()
 private const val METHOD_HEAD_SERVER = "HEAD"
 private const val EMULATOR_LOOPBACK_HOST = "10.0.2.2"
 private const val DISALLOWED_SERVER_HOST_CHARS = "\\@/?#%"
+private const val CROSS_ORIGIN_UPLOAD_REDIRECT_MESSAGE =
+    "Refusing cross-origin redirect for document upload"
 internal const val TRANSPORT_CLOSED_MESSAGE = "ServerOkHttpTransport is closed"

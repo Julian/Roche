@@ -70,6 +70,7 @@ import com.grayvines.roche.ui.components.buildCatalogSleeveKicker
 import com.grayvines.roche.ui.components.lazyGroupedCardRow
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.components.rocheAnimateItem
+import com.grayvines.roche.ui.components.shouldIncludeLocalOfflineCover
 import com.grayvines.roche.ui.inbox.resolveInboxCoverThumbnailUrls
 import com.grayvines.roche.ui.shell.InProgressItem
 import com.grayvines.roche.ui.shell.MainAction
@@ -107,6 +108,7 @@ internal data class WantQueueGridParams(
     val onSelectViewMode: (ViewModeChange) -> Unit,
     val onAction: (MainAction) -> Unit,
     val onOpenExternalUrl: (String) -> Unit,
+    val onImportDocument: () -> Unit = {},
 )
 
 internal fun defaultWantQueueViewConfig(
@@ -329,7 +331,11 @@ private fun LazyGridScope.wantQueueGridBodyItems(params: WantQueueGridParams) {
                     val chromeHorizontalPad =
                         LocalGridTileMetrics.current.fullWidthChromeExtraPadding
                     Box(modifier = Modifier.padding(horizontal = chromeHorizontalPad)) {
-                        WantQueueEmptySection(params.activeQueue, params.onAction)
+                        WantQueueEmptySection(
+                            activeQueue = params.activeQueue,
+                            onAction = params.onAction,
+                            onImportDocument = params.onImportDocument,
+                        )
                     }
                 }
             }
@@ -535,6 +541,7 @@ private fun WantQueueGridChromeBlock(
             onAction = params.onAction,
             onViewModeMenuExpandedChange = params.onViewModeMenuExpandedChange,
             onSelectViewMode = params.onSelectViewMode,
+            onImportDocument = params.onImportDocument,
         )
     }
 }
@@ -542,6 +549,7 @@ private fun WantQueueGridChromeBlock(
 private data class WantTileSpec(
     val item: RankedCatalogEntry,
     val matchedEntry: InboxEntry?,
+    val isReadable: Boolean,
     val showRankNumber: Boolean,
     val inProgressBadge: String?,
     val duration: String?,
@@ -600,6 +608,7 @@ private fun WantQueueCoverTileHost(item: RankedCatalogEntry, params: WantQueueGr
         WantTileSpec(
             item = item,
             matchedEntry = matchedEntry,
+            isReadable = item.entry.id in params.state.readableEntryIds,
             showRankNumber = shouldShowWantQueueRankNumber(params.selectedSort),
             inProgressBadge = params.inProgressBadges[item.entry.id],
             duration = duration,
@@ -634,6 +643,13 @@ private fun WantQueueCoverTile(
                 duration = spec.duration,
             )
         }
+    val offlineItemId = spec.matchedEntry?.id ?: entry.id.takeIf { spec.isReadable }
+    val includeLocalOfflineCover =
+        shouldIncludeLocalOfflineCover(
+            matchedEntry = spec.matchedEntry,
+            isReadable = spec.isReadable,
+            entryKind = entry.kind,
+        )
     val tileSpec =
         CatalogCoverTileSpec(
             testTag = "want_tile_${entry.id}",
@@ -642,7 +658,8 @@ private fun WantQueueCoverTile(
             thumbnailUrl = primaryThumb,
             fallbackThumbnailUrl = fallbackThumb,
             serverMediaId = spec.matchedEntry?.thumbnailMediaId,
-            offlineItemId = spec.matchedEntry?.id,
+            offlineItemId = offlineItemId,
+            includeLocalOfflineCover = includeLocalOfflineCover,
             accessibilityLabel = accessibilityLabel,
             url = entry.url,
         )

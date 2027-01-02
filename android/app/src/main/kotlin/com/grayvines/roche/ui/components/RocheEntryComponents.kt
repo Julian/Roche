@@ -502,6 +502,7 @@ private fun rememberLandscapeThumbnailState(
         secondaryFallbackThumbnailUrl = secondaryFallbackUrl,
         preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
         offlineItemId = entry.id,
+        includeLocalOfflineCover = entry.contentType == ContentType.EPUB,
     )
 }
 

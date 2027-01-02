@@ -457,6 +457,28 @@ private fun resolveThumbnailGlyphSize(size: Dp): Dp =
         else -> 20.dp
     }
 
+internal fun shouldIncludeLocalOfflineCover(
+    matchedEntry: com.grayvines.roche.model.InboxEntry?,
+    isReadable: Boolean,
+    entryKind: EntryKind,
+): Boolean =
+    matchedEntry?.contentType == com.grayvines.roche.model.ContentType.EPUB ||
+        matchedEntry == null && isReadable && entryKind == EntryKind.BOOK
+
+private fun resolveCatalogCoverFadeKey(
+    thumbnailUrl: String?,
+    fallbackThumbnailUrl: String?,
+    serverMediaId: String?,
+    offlineItemId: String?,
+    includeLocalOfflineCover: Boolean,
+    kind: EntryKind,
+): Any =
+    thumbnailUrl
+        ?: fallbackThumbnailUrl
+        ?: serverMediaId
+        ?: offlineItemId.takeIf { includeLocalOfflineCover }
+        ?: kind
+
 @Composable
 internal fun CatalogCoverThumbnail(
     thumbnailUrl: String?,
@@ -466,18 +488,31 @@ internal fun CatalogCoverThumbnail(
     cornerRadius: Dp? = null,
     fallbackThumbnailUrl: String? = null,
     preferPrimaryPublicUrl: Boolean = false,
+    serverMediaId: String? = null,
+    offlineItemId: String? = null,
+    includeLocalOfflineCover: Boolean = false,
 ) {
-    val colors = LocalRocheColors.current
     val shape = RoundedCornerShape(resolveThumbnailCornerRadius(size, cornerRadius))
     val imageState =
         rememberEntryThumbnailState(
+            serverMediaId = serverMediaId,
             thumbnailUrl = thumbnailUrl,
             fallbackThumbnailUrl = fallbackThumbnailUrl,
             preferPrimaryPublicUrl = preferPrimaryPublicUrl,
+            offlineItemId = offlineItemId,
+            includeLocalOfflineCover = includeLocalOfflineCover,
         )
     val imageAlphaState =
         rememberImageFadeAlphaState(
-            key = thumbnailUrl ?: fallbackThumbnailUrl ?: kind,
+            key =
+                resolveCatalogCoverFadeKey(
+                    thumbnailUrl,
+                    fallbackThumbnailUrl,
+                    serverMediaId,
+                    offlineItemId,
+                    includeLocalOfflineCover,
+                    kind,
+                ),
             isLoaded = imageState.painter != null,
             skipFadeIn = imageState.skipFadeIn,
         )
@@ -487,6 +522,28 @@ internal fun CatalogCoverThumbnail(
             isLoaded = imageState.painter != null,
             skipFadeIn = imageState.skipFadeIn,
         )
+    CatalogCoverThumbnailBox(
+        size = size,
+        shape = shape,
+        kind = kind,
+        showFallback = showFallback,
+        imageAlphaState = imageAlphaState,
+        loadedPainter = imageState.painter,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun CatalogCoverThumbnailBox(
+    size: Dp,
+    shape: RoundedCornerShape,
+    kind: EntryKind,
+    showFallback: Boolean,
+    imageAlphaState: androidx.compose.runtime.State<Float>,
+    loadedPainter: androidx.compose.ui.graphics.painter.Painter?,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRocheColors.current
     Box(
         contentAlignment = Alignment.Center,
         modifier =
@@ -508,7 +565,6 @@ internal fun CatalogCoverThumbnail(
                         .clearAndSetSemantics {},
             )
         }
-        val loadedPainter = imageState.painter
         if (loadedPainter != null) {
             Image(
                 painter = loadedPainter,

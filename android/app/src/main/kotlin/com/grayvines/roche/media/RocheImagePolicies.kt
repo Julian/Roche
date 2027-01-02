@@ -2,6 +2,7 @@ package com.grayvines.roche.media
 
 import androidx.collection.LruCache
 import com.grayvines.roche.core.isHttpsUrl
+import com.grayvines.roche.data.feeds.EPUB_COVER_IMAGE_FILE_KEY
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
@@ -22,9 +23,10 @@ private const val SAFE_SERVER_MEDIA_PUNCTUATION = "-_."
 /**
  * Strongly typed image request models enforced across Roche's Coil 3 pipeline.
  *
- * Separating [PublicImage] and [ServerMediaImage] ensures external article/favicon requests can
- * never fall through to the authenticated Tailnet server API, while carrying optional
- * [offlineItemId] metadata for zero-network offline local-file precedence.
+ * Separating [PublicImage], [ServerMediaImage], [EpubAssetImage], and [LocalOfflineCover] ensures
+ * external article/favicon requests can never fall through to the authenticated Tailnet server API
+ * and EPUB inline/cover assets read strictly from local cached storage without network calls, while
+ * carrying optional [offlineItemId] metadata for zero-network offline local-file precedence.
  */
 sealed interface RocheImageModel {
     val offlineItemId: String?
@@ -58,9 +60,42 @@ sealed interface RocheImageModel {
         }
     }
 
+    data class EpubAssetImage(
+        val epubFilePath: String,
+        val archivePath: String,
+        val epubFingerprint: String,
+        override val offlineItemId: String? = null,
+        val retryAttempt: Int = 0,
+    ) : RocheImageModel {
+        override val diskCacheKey: String
+            get() =
+                "$EPUB_ASSET_KEY_PREFIX|$epubFilePath|$epubFingerprint|$archivePath|r=$retryAttempt"
+
+        override val cooldownKey: String
+            get() = "$EPUB_ASSET_KEY_PREFIX|$epubFilePath|$epubFingerprint|$archivePath"
+    }
+
+    data class LocalOfflineCover(
+        override val offlineItemId: String,
+        val fileKey: String = EPUB_COVER_IMAGE_FILE_KEY,
+    ) : RocheImageModel {
+        override val diskCacheKey: String
+            get() = "$LOCAL_OFFLINE_COVER_KEY_PREFIX|$offlineItemId|$fileKey"
+
+        override val cooldownKey: String
+            get() = diskCacheKey
+
+        init {
+            require(offlineItemId.isNotBlank()) { "Offline item ID cannot be blank" }
+            require(isSafeServerMediaId(fileKey)) { "Invalid offline cover file key" }
+        }
+    }
+
     private companion object {
         private const val PUBLIC_DISK_KEY_PREFIX = "public:"
         private const val SERVER_DISK_KEY_PREFIX = "server:"
+        private const val EPUB_ASSET_KEY_PREFIX = "epub-asset"
+        private const val LOCAL_OFFLINE_COVER_KEY_PREFIX = "local-cover"
     }
 }
 
@@ -90,14 +125,21 @@ internal fun buildEntryImageModels(
     serverMediaId: String? = null,
     fallbackPublicUrls: List<String?> = emptyList(),
     offlineItemId: String? = null,
+    includeLocalOfflineCover: Boolean = false,
 ): List<RocheImageModel> = buildList {
+    val normalizedOfflineId = offlineItemId?.trim()?.takeIf { it.isNotEmpty() }
     leadingPublicUrls.forEach { url ->
-        resolveImageModel(url, allowServerMedia = false, offlineItemId = offlineItemId)?.let(::add)
+        resolveImageModel(url, allowServerMedia = false, offlineItemId = normalizedOfflineId)
+            ?.let(::add)
     }
-    resolveImageModel(serverMediaId, allowServerMedia = true, offlineItemId = offlineItemId)
+    resolveImageModel(serverMediaId, allowServerMedia = true, offlineItemId = normalizedOfflineId)
         ?.let(::add)
     fallbackPublicUrls.forEach { url ->
-        resolveImageModel(url, allowServerMedia = false, offlineItemId = offlineItemId)?.let(::add)
+        resolveImageModel(url, allowServerMedia = false, offlineItemId = normalizedOfflineId)
+            ?.let(::add)
+    }
+    if (includeLocalOfflineCover && normalizedOfflineId != null) {
+        add(RocheImageModel.LocalOfflineCover(offlineItemId = normalizedOfflineId))
     }
 }
     .distinct()

@@ -42,6 +42,8 @@ import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
 import com.grayvines.roche.data.isYoutubeFeedInput
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.ui.components.FilterChipPill
+import com.grayvines.roche.ui.components.HeaderActionButton
+import com.grayvines.roche.ui.components.RocheButtonStyle
 import com.grayvines.roche.ui.components.RocheFormModalBottomSheet
 import com.grayvines.roche.ui.components.RocheOutlinedTextField
 import com.grayvines.roche.ui.components.RocheSegmentedOption
@@ -183,6 +185,7 @@ fun AddUrlOrFeedBottomSheet(
     isSubmitting: Boolean = false,
     errorMessage: String? = null,
     onClearError: () -> Unit = {},
+    onImportDocument: () -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (String, String?, String, AddSheetMode, FeedType?, Boolean) -> Unit,
 ) {
@@ -225,6 +228,10 @@ fun AddUrlOrFeedBottomSheet(
             isSubmitting = isSubmitting,
             errorMessage = errorMessage,
             onClearError = onClearError,
+            onImportDocument = {
+                onDismiss()
+                onImportDocument()
+            },
             onCancel = if (isSubmitting) onDismiss else guard.requestDismiss,
             onSubmit = { draft.submitIfReady(isSubmitting, onSave) },
         )
@@ -278,10 +285,10 @@ private fun AddSheetFormBody(
     isSubmitting: Boolean,
     errorMessage: String?,
     onClearError: () -> Unit,
+    onImportDocument: () -> Unit,
     onCancel: () -> Unit,
     onSubmit: () -> Unit,
 ) {
-    val colors = LocalRocheColors.current
     val mode = draft.mode.value
     val isFeedMode = mode == AddSheetMode.SUBSCRIBE_FEED
     val url = draft.url.value
@@ -294,14 +301,7 @@ private fun AddSheetFormBody(
                 .testTag("add_url_or_feed_sheet"),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(
-            text = if (isFeedMode) "Subscribe to Feed" else LABEL_ADD_TO_QUEUE,
-            color = colors.textPrimary,
-            fontFamily = currentHeadlineFontFamily(),
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.semantics { heading() },
-        )
+        AddSheetHeaderTitle(isFeedMode = isFeedMode)
         AddSheetModeSelectorRow(
             selectedMode = mode,
             enabled = !isSubmitting,
@@ -323,6 +323,11 @@ private fun AddSheetFormBody(
             enabled = !isSubmitting,
             onClearError = onClearError,
         )
+        AddSheetImportDocumentButton(
+            visible = !isFeedMode,
+            enabled = !isSubmitting,
+            onClick = onImportDocument,
+        )
         AddSheetBusyIndicator(isSubmitting = isSubmitting, isFeedMode = isFeedMode)
         AddSheetInlineErrorText(errorMessage = errorMessage)
         SheetActionFooter(
@@ -336,6 +341,36 @@ private fun AddSheetFormBody(
         )
         Spacer(modifier = Modifier.height(14.dp))
     }
+}
+
+@Composable
+private fun AddSheetHeaderTitle(isFeedMode: Boolean) {
+    val colors = LocalRocheColors.current
+    Text(
+        text = if (isFeedMode) "Subscribe to Feed" else LABEL_ADD_TO_QUEUE,
+        color = colors.textPrimary,
+        fontFamily = currentHeadlineFontFamily(),
+        fontSize = 18.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier.semantics { heading() },
+    )
+}
+
+@Composable
+private fun AddSheetImportDocumentButton(
+    visible: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    if (!visible) return
+    HeaderActionButton(
+        label = "Import EPUB / PDF…",
+        style = RocheButtonStyle.SECONDARY,
+        enabled = enabled,
+        fillWidth = true,
+        onClick = onClick,
+        modifier = Modifier.testTag("add_sheet_import_document_btn"),
+    )
 }
 
 private fun resolveAddSheetConfirmLabel(isSubmitting: Boolean, isFeedMode: Boolean): String =

@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import uniffi.roche_core.EpubReadingPosition
 
 internal data class ReaderFeatureState(
     val selectedReaderEntryId: String? = null,
@@ -248,6 +249,25 @@ internal class ReaderFeatureModel(
                 fromAudioPlayback = false,
             )
         if (autoFinished) {
+            markSessionAutoFinished(entryId)
+        }
+    }
+
+    internal suspend fun updateEpubProgress(
+        entryId: String,
+        overallProgress: Double,
+        epubPosition: EpubReadingPosition,
+        markFinished: Boolean,
+        isAudioActiveForEntry: Boolean,
+    ) {
+        if (entryId in _state.value.fetchingFullEntryIds || isAudioActiveForEntry) return
+        inbox.updateEpubProgress(
+            entryId = entryId,
+            overallProgress = overallProgress,
+            epubPosition = epubPosition,
+            markFinished = markFinished,
+        )
+        if (markFinished) {
             markSessionAutoFinished(entryId)
         }
     }

@@ -3,7 +3,7 @@ package com.grayvines.roche.data
 import com.grayvines.roche.core.LocalMutationNotifier
 import com.grayvines.roche.core.RocheLog
 import com.grayvines.roche.core.decodeCreatorsJson
-import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isLocalDocumentUrl
 import com.grayvines.roche.core.parseMetadataJsonObject
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.feeds.MAX_OPML_INPUT_CHARS
@@ -190,11 +190,11 @@ internal suspend fun enrichCatalogEntryOnlineCore(
 ): CatalogEnrichOutcome {
     val currentSettings = settings.settings.first()
     val beforeSnapshot = captureEntryMetadataSnapshot(dao, cleanId)
-    val isLocalOnlyPdf = beforeSnapshot?.url?.let(::isLocalPdfUrl) == true
+    val isLocalOnlyDoc = beforeSnapshot?.url?.let(::isLocalDocumentUrl) == true
     val serverResult =
         runServerCatalogEnrichmentStep(
             currentSettings = currentSettings,
-            isLocalOnlyPdf = isLocalOnlyPdf,
+            isLocalOnlyPdf = isLocalOnlyDoc,
             syncManager = syncManager,
             serverApi = serverApi,
             cleanId = cleanId,
@@ -431,7 +431,7 @@ private suspend fun runBatchServerEnrichmentSteps(
     val results = HashMap<String, ServerEnrichResult>(cleanIds.size)
     val serverEligible = ArrayList<String>(cleanIds.size)
     for (id in cleanIds) {
-        if (localById[id]?.url?.let(::isLocalPdfUrl) == true) {
+        if (localById[id]?.url?.let(::isLocalDocumentUrl) == true) {
             results[id] =
                 ServerEnrichResult(
                     enriched = false,

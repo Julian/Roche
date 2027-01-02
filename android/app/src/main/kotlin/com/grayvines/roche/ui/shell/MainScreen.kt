@@ -95,6 +95,7 @@ internal data class MainScreenCallbacksEnv(
     val onShareEntry: (InboxEntry) -> Unit,
     val onShareLink: (title: String, url: String) -> Unit,
     val onOpenExternalUrl: (String) -> Unit,
+    val onImportDocument: () -> Unit,
     val onImportOpml: () -> Unit,
     val onExportOpml: () -> Unit,
     val onImportAntennaPod: () -> Unit,
@@ -115,6 +116,7 @@ fun MainScreen(
     castStateFlow: StateFlow<ChromecastUiState> = IdleCastStateFlow,
     smartTubeStateFlow: StateFlow<SmartTubeUiState> = IdleSmartTubeStateFlow,
     onShareLink: (title: String, url: String) -> Unit = { _, _ -> },
+    onImportDocument: () -> Unit = {},
     onImportOpml: () -> Unit = {},
     onExportOpml: () -> Unit = {},
     onImportAntennaPod: () -> Unit = {},
@@ -143,6 +145,7 @@ fun MainScreen(
             onShareEntry = onShareEntry,
             onShareLink = onShareLink,
             onOpenExternalUrl = onOpenExternalUrl,
+            onImportDocument = onImportDocument,
             onImportOpml = onImportOpml,
             onExportOpml = onExportOpml,
             onImportAntennaPod = onImportAntennaPod,
@@ -345,6 +348,7 @@ private fun MainNavDisplay(
                         scrollStates = scrollStates,
                         onAction = callbacks.onAction,
                         onOpenExternalUrl = callbacks.onOpenExternalUrl,
+                        onImportDocument = callbacks.onImportDocument,
                         onOpenCollectionDraw = callbacks.onOpenCollectionDraw,
                     )
                 }
@@ -385,6 +389,7 @@ private fun SettingsPageEntry(
         state = settingsState,
         onAction = callbacks.onAction,
         onBack = { callbacks.onAction(MainAction.CloseSettingsSubpage) },
+        onImportDocument = callbacks.onImportDocument,
         onImportOpml = callbacks.onImportOpml,
         onExportOpml = callbacks.onExportOpml,
         onImportAntennaPod = callbacks.onImportAntennaPod,
@@ -621,6 +626,7 @@ private fun rememberMainScreenCallbacksEnv(
     onShareEntry: (InboxEntry) -> Unit,
     onShareLink: (title: String, url: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    onImportDocument: () -> Unit,
     onImportOpml: () -> Unit,
     onExportOpml: () -> Unit,
     onImportAntennaPod: () -> Unit,
@@ -632,6 +638,7 @@ private fun rememberMainScreenCallbacksEnv(
     val currentShareEntry by rememberUpdatedState(onShareEntry)
     val currentShareLink by rememberUpdatedState(onShareLink)
     val currentOpenUrl by rememberUpdatedState(onOpenExternalUrl)
+    val currentImportDocument by rememberUpdatedState(onImportDocument)
     val currentImportOpml by rememberUpdatedState(onImportOpml)
     val currentExportOpml by rememberUpdatedState(onExportOpml)
     val currentImportAntennaPod by rememberUpdatedState(onImportAntennaPod)
@@ -651,6 +658,7 @@ private fun rememberMainScreenCallbacksEnv(
             onShareEntry = { entry -> currentShareEntry(entry) },
             onShareLink = { title, url -> currentShareLink(title, url) },
             onOpenExternalUrl = { url -> currentOpenUrl(url) },
+            onImportDocument = { currentImportDocument() },
             onImportOpml = { currentImportOpml() },
             onExportOpml = { currentExportOpml() },
             onImportAntennaPod = { currentImportAntennaPod() },
@@ -693,6 +701,7 @@ internal fun MainTabDestinationContent(
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     onOpenCollectionDraw: (CollectionDrawSnapshot) -> Unit,
+    onImportDocument: () -> Unit = {},
 ) {
     when (tab) {
         AppTab.HOME ->
@@ -720,6 +729,7 @@ internal fun MainTabDestinationContent(
                 isAudioPlaying,
                 onAction,
                 onOpenExternalUrl,
+                onImportDocument,
             )
         AppTab.STARRED ->
             StarredTabSlot(
@@ -798,6 +808,7 @@ private fun QueueTabSlot(
     isAudioPlaying: Boolean,
     onAction: (MainAction) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    onImportDocument: () -> Unit,
 ) {
     val state by stateFlow.collectAsStateWithLifecycle()
     QueueTabContent(
@@ -811,6 +822,7 @@ private fun QueueTabSlot(
         activeAudioEntryId = activeAudioEntryId,
         isAudioPlaying = isAudioPlaying,
         onOpenExternalUrl = onOpenExternalUrl,
+        onImportDocument = onImportDocument,
     )
 }
 

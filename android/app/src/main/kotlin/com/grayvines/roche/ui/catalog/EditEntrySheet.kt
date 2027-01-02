@@ -39,7 +39,7 @@ import com.grayvines.roche.core.SCHEME_ISBN
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.isHttpOrHttpsUrl
 import com.grayvines.roche.core.isHttpsUrl
-import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isLocalDocumentUrl
 import com.grayvines.roche.core.normalizeDoi
 import com.grayvines.roche.core.normalizeIsbn
 import com.grayvines.roche.core.parseCreatorsCsv
@@ -359,18 +359,7 @@ private fun EditEntryDateAndUrlFields(form: EditEntryFormState) {
             modifier = Modifier.weight(0.9f).testTag("edit_entry_year_input"),
         )
     }
-    RocheOutlinedTextField(
-        value = form.url.value,
-        onValueChange = {
-            form.url.value = it
-            form.error.value = null
-        },
-        label = { Text("Source URL") },
-        placeholder = { Text("https://…") },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-        modifier = Modifier.fillMaxWidth().testTag("edit_entry_url_input"),
-    )
+    EditEntrySourceUrlField(form)
     RocheOutlinedTextField(
         value = form.summary.value,
         onValueChange = {
@@ -381,6 +370,38 @@ private fun EditEntryDateAndUrlFields(form: EditEntryFormState) {
         minLines = 2,
         maxLines = 5,
         modifier = Modifier.fillMaxWidth().testTag("edit_entry_summary_input"),
+    )
+}
+
+@Composable
+private fun EditEntrySourceUrlField(form: EditEntryFormState) {
+    val isLocalDoc = isLocalDocumentUrl(form.initial.value.url)
+    RocheOutlinedTextField(
+        value = form.url.value,
+        onValueChange = {
+            if (!isLocalDoc) {
+                form.url.value = it
+                form.error.value = null
+            }
+        },
+        label = { Text("Source URL") },
+        placeholder =
+            if (isLocalDoc) {
+                null
+            } else {
+                { Text("https://…") }
+            },
+        supportingText =
+            if (isLocalDoc) {
+                { Text("Local document stored on this device") }
+            } else {
+                null
+            },
+        enabled = !isLocalDoc,
+        readOnly = isLocalDoc,
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        modifier = Modifier.fillMaxWidth().testTag("edit_entry_url_input"),
     )
 }
 
@@ -560,7 +581,13 @@ private fun buildValidatedUpdateInput(form: EditEntryFormState): Result<UpdateCa
             } else {
                 explicitYear ?: parsedDate?.releaseYear
             }
-        val cleanUrl = parseOptionalEditUrl(form.url.value)
+        val isLocalDoc = isLocalDocumentUrl(form.initial.value.url)
+        val cleanUrl =
+            if (isLocalDoc) {
+                form.initial.value.url.trim()
+            } else {
+                parseOptionalEditUrl(form.url.value)
+            }
         val (thumbPatchUrl, clearThumb) =
             resolveEditedThumbnailPatch(form.thumbnailUrl.value, form.initial.value.thumbnailUrl)
         val normDoi = parseOptionalIdent(form.doi.value, ::normalizeDoi, "Invalid DOI format")
@@ -573,7 +600,7 @@ private fun buildValidatedUpdateInput(form: EditEntryFormState): Result<UpdateCa
             title = cleanTitle,
             creators = creators,
             url = cleanUrl,
-            clearUrl = cleanUrl == null,
+            clearUrl = !isLocalDoc && cleanUrl == null,
             publishedAt = parsedDate?.publishedAt,
             clearPublishedAt = parsedDate?.publishedAt == null,
             releaseYear = parsedYear,
@@ -620,8 +647,8 @@ private fun parseOptionalEditYear(raw: String): Int? {
 internal fun parseOptionalEditUrl(raw: String): String? {
     val clean = raw.trim()
     if (clean.isEmpty()) return null
-    require(isHttpOrHttpsUrl(clean) || isLocalPdfUrl(clean)) {
-        "URL must start with http://, https://, or localpdf://"
+    require(isHttpOrHttpsUrl(clean) || isLocalDocumentUrl(clean)) {
+        "URL must start with http://, https://, localpdf://, or localepub://"
     }
     return clean
 }

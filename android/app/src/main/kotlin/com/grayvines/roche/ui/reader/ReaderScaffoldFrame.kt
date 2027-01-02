@@ -63,6 +63,8 @@ internal fun ReaderScaffoldFrame(
     toolbar: @Composable () -> Unit,
     modifier: Modifier = Modifier,
     isPdf: Boolean = false,
+    progressOverrideProvider: (() -> Double?)? = null,
+    subToolbar: (@Composable () -> Unit)? = null,
     footer: (@Composable () -> Unit)? = null,
     content: LazyListScope.(maxWidth: Dp, linkStyles: TextLinkStyles) -> Unit,
 ) {
@@ -71,7 +73,12 @@ internal fun ReaderScaffoldFrame(
     Column(modifier = modifier.fillMaxSize().background(colors.background)) {
         Column(modifier = Modifier.fillMaxWidth().zIndex(1f)) {
             toolbar()
-            ReaderScrollProgressBar(listState = listState, fallbackProgress = fallbackProgress)
+            ReaderScrollProgressBar(
+                listState = listState,
+                fallbackProgress = fallbackProgress,
+                progressOverrideProvider = progressOverrideProvider,
+            )
+            subToolbar?.invoke()
             ReaderTypographySection(
                 visible = showTypographyDrawer,
                 isPdf = isPdf,
@@ -192,13 +199,17 @@ private fun ReaderTypographyToggleButton(
 private fun ReaderScrollProgressBar(
     listState: LazyListState,
     fallbackProgress: Double,
+    progressOverrideProvider: (() -> Double?)? = null,
 ) {
     val colors = LocalRocheColors.current
     val scrollFraction by
-        remember(listState, fallbackProgress) {
+        remember(listState, fallbackProgress, progressOverrideProvider) {
             derivedStateOf {
-                val live = computeLazyListScrollFraction(listState)
-                (live ?: fallbackProgress).toFloat().coerceIn(MIN_PROGRESS, 1f)
+                val effective =
+                    progressOverrideProvider?.invoke()
+                        ?: computeLazyListScrollFraction(listState)
+                        ?: fallbackProgress
+                effective.toFloat().coerceIn(MIN_PROGRESS, 1f)
             }
         }
 

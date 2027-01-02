@@ -4,19 +4,22 @@ use roche_core::{
     UtcDateTime,
     crdt::{
         BoardItemStateSnapshot, CollectionEntryMergeSnapshot, EditMergeAuthority,
-        EntryBibliographicSnapshot, EntryStateSnapshot, FeedTitleMergeInput, FeedTitleMergeOutcome,
-        GeneratorMergeSnapshot, MAX_SYNC_BOARD_SNAPSHOT_ITEMS, MAX_SYNC_BOARDS,
-        MAX_SYNC_GENERATORS, MAX_SYNC_INLINE_HTML_BYTES, PollTelemetrySnapshot,
-        ResolvedConsumptionLogId, canonicalize_comparison_ordering, extract_entry_edited_hlc,
-        extract_user_edited_feed_settings, is_editable_ident_scheme, is_entry_user_edited,
-        is_pure_inbox_record, is_reserved_sync_ident_scheme, merge_entry_metadata_json_str,
-        merge_entry_state_for_duplicate_fold, normalize_incoming_board_item_state,
-        normalize_incoming_entry_state, pick_richer_text, resolve_edit_merge_authority,
-        resolve_incoming_consumption_log_id, resolve_merged_board_item_state,
-        resolve_merged_collection_entry, resolve_merged_entry_fields, resolve_merged_entry_state,
-        resolve_merged_feed_source_title, resolve_merged_poll_telemetry,
-        resolve_winning_generator_state, rewrite_ordering_after_merge, should_incoming_win_hlc,
-        stamp_entry_edited_hlc, stamp_user_edited_feed_settings, tombstone_beats_record,
+        EntryBibliographicSnapshot, EntryStateSnapshot, EpubReadingPosition, FeedTitleMergeInput,
+        FeedTitleMergeOutcome, GeneratorMergeSnapshot, MAX_SYNC_BOARD_SNAPSHOT_ITEMS,
+        MAX_SYNC_BOARDS, MAX_SYNC_GENERATORS, MAX_SYNC_INLINE_HTML_BYTES, PollTelemetrySnapshot,
+        ResolvedConsumptionLogId, canonicalize_comparison_ordering,
+        clamp_entry_metadata_epub_position_hlc_str, extract_entry_edited_hlc,
+        extract_epub_position, extract_user_edited_feed_settings, is_editable_ident_scheme,
+        is_entry_user_edited, is_pure_inbox_record, is_reserved_sync_ident_scheme,
+        merge_entry_metadata_json_str, merge_entry_state_for_duplicate_fold,
+        normalize_incoming_board_item_state, normalize_incoming_entry_state, pick_richer_text,
+        resolve_edit_merge_authority, resolve_incoming_consumption_log_id,
+        resolve_merged_board_item_state, resolve_merged_collection_entry,
+        resolve_merged_entry_fields, resolve_merged_entry_state, resolve_merged_feed_source_title,
+        resolve_merged_poll_telemetry, resolve_winning_generator_state,
+        rewrite_ordering_after_merge, should_incoming_win_hlc, stamp_entry_edited_hlc,
+        stamp_user_edited_feed_settings, tombstone_beats_record,
+        write_epub_position_into_metadata_json,
     },
     domain::{EntryKind, InboxState},
     fetch_error::{
@@ -603,6 +606,40 @@ pub fn metadata_merge_entry_json(
     incoming_wins: bool,
 ) -> String {
     merge_entry_metadata_json_str(&existing_json, incoming_json.as_deref(), incoming_wins)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn metadata_extract_epub_position(metadata_json: String) -> Option<EpubReadingPosition> {
+    extract_epub_position(&metadata_json)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn metadata_write_epub_position(
+    metadata_json: Option<String>,
+    pos: EpubReadingPosition,
+    hlc: String,
+) -> Option<String> {
+    let base = metadata_json.as_deref().unwrap_or("{}");
+    write_epub_position_into_metadata_json(base, &pos, &hlc)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn metadata_clamp_epub_position_hlc(
+    metadata_json: Option<String>,
+    fallback_hlc: String,
+    now_ms: i64,
+    peer_id: String,
+) -> Option<String> {
+    let raw = metadata_json?;
+    clamp_entry_metadata_epub_position_hlc_str(
+        &raw,
+        &fallback_hlc,
+        epoch_millis_to_utc(now_ms),
+        &peer_id,
+    )
 }
 
 #[uniffi::export]
@@ -1775,5 +1812,60 @@ mod tests {
             hlc_clamp_incoming_timestamp_iso(Some(s("not-a-timestamp")), now_ms).as_deref(),
             Some("not-a-timestamp")
         );
+    }
+
+    #[test]
+    fn ffi_metadata_epub_position_roundtrip_idempotency_and_hlc_clamp() {
+        let now_ms = 1_780_272_000_000_i64;
+        let hlc1 = s("001780272000000-0001-peer-a");
+        let hlc2 = s("001780272001000-0001-peer-b");
+        let pos1 = EpubReadingPosition {
+            spine_index: 3,
+            chapter_progress: 0.42,
+            fragment: Some(s("#prose-ch3")),
+            updated_hlc: None,
+        };
+        let written = metadata_write_epub_position(None, pos1.clone(), hlc1.clone())
+            .expect("first write succeeds");
+        let extracted = metadata_extract_epub_position(written.clone()).expect("extracts position");
+        assert_eq!(extracted.spine_index, 3);
+        assert!((extracted.chapter_progress - 0.42).abs() < 1e-9);
+        assert_eq!(extracted.fragment.as_deref(), Some("prose-ch3"));
+        assert_eq!(extracted.updated_hlc.as_deref(), Some(hlc1.as_str()));
+
+        // Identical position at newer HLC is a no-op (`None`) so sync_seq does not churn.
+        assert_eq!(metadata_write_epub_position(Some(written.clone()), pos1, hlc2), None);
+
+        // Older HLC regression is rejected.
+        let older_pos = EpubReadingPosition {
+            spine_index: 1,
+            chapter_progress: 0.1,
+            fragment: None,
+            updated_hlc: None,
+        };
+        assert_eq!(
+            metadata_write_epub_position(
+                Some(written),
+                older_pos,
+                s("001780271999000-0001-peer-a"),
+            ),
+            None
+        );
+
+        // Far-future rogue peer updated_hlc is drift-clamped near `now_ms`.
+        let rogue_meta = s(
+            r#"{"epub_position":{"spine_index":2,"chapter_progress":0.5,"updated_hlc":"009999999999999-0001-rogue"}}"#,
+        );
+        let clamped =
+            metadata_clamp_epub_position_hlc(Some(rogue_meta), hlc1, now_ms, s("local-peer"))
+                .expect("clamped json");
+        let clamped_pos = metadata_extract_epub_position(clamped).expect("clamped position");
+        assert_eq!(clamped_pos.spine_index, 2);
+        let clamped_hlc = clamped_pos.updated_hlc.expect("clamped updated_hlc");
+        assert!(
+            hlc_compare(Some(clamped_hlc), Some(s("009999999999999-0001-rogue"))) < 0,
+            "future-skewed updated_hlc must be clamped"
+        );
+        assert_eq!(metadata_extract_epub_position(s("{}")), None);
     }
 }

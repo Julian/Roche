@@ -2,6 +2,7 @@ package com.grayvines.roche.data.local
 
 import com.grayvines.roche.core.DEFAULT_LOCAL_HLC_NODE
 import com.grayvines.roche.core.ENTRY_KIND_ARTICLE
+import com.grayvines.roche.core.ENTRY_KIND_BOOK
 import com.grayvines.roche.core.ENTRY_KIND_PAPER
 import com.grayvines.roche.core.ENTRY_KIND_PODCAST_EPISODE
 import com.grayvines.roche.core.ENTRY_KIND_VIDEO
@@ -16,16 +17,19 @@ import com.grayvines.roche.core.clearEntryFetchError
 import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.core.encodeCreatorsJson
 import com.grayvines.roche.core.extractArxivIdentifier
+import com.grayvines.roche.core.extractEpubPosition
 import com.grayvines.roche.core.extractYearPrefix
-import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isLocalDocumentUrl
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.mergeEntryMetadataJson
 import com.grayvines.roche.core.nowUtcIso
 import com.grayvines.roche.core.parseMetadataJsonObject
 import com.grayvines.roche.core.resolveArticleDuration
+import com.grayvines.roche.core.writeEpubPositionIntoMetadata
 import com.grayvines.roche.data.boards.clearBoardDismissalsInTx
 import com.grayvines.roche.model.CollectionRole
 import com.grayvines.roche.model.ContentType
+import uniffi.roche_core.EpubReadingPosition
 
 internal const val SQLITE_DELETE_CHUNK_SIZE = 500
 internal const val MAX_SQLITE_SUMMARY_CHARS = 16_384
@@ -36,9 +40,11 @@ internal const val LIST_PREVIEW_TEXT_CHARS = 2_048
 internal const val LIST_PREVIEW_HTML_CHARS = 2_048
 internal const val CONTENT_TYPE_AUDIO = "audio"
 internal const val CONTENT_TYPE_VIDEO = "video"
+internal const val CONTENT_TYPE_EPUB = "epub"
 internal const val FEED_TYPE_RSS = "rss"
 internal const val FEED_TYPE_PODCAST = "podcast"
 private const val INBOX_STATE_DISMISSED = "dismissed"
+private const val INBOX_STATE_DELETED = "deleted"
 private const val INBOX_STATE_UNREAD = "unread"
 private const val INBOX_STATE_NONE = "none"
 private const val IDENT_SCHEME_URL = "url"
@@ -106,6 +112,7 @@ internal fun entryKindForItemWire(
             ENTRY_KIND_PODCAST_EPISODE
         contentType.equals("pdf", ignoreCase = true) ||
             contentType.equals("paper", ignoreCase = true) -> ENTRY_KIND_PAPER
+        contentType.equals(CONTENT_TYPE_EPUB, ignoreCase = true) -> ENTRY_KIND_BOOK
         contentType.equals(CONTENT_TYPE_VIDEO, ignoreCase = true) -> ENTRY_KIND_VIDEO
         else -> ENTRY_KIND_ARTICLE
     }
@@ -658,6 +665,95 @@ internal suspend fun RocheDao.setItemReadProgress(
     }
 }
 
+internal suspend fun RocheDao.updateEpubReadingPositionInTx(
+    entryId: String,
+    overallProgress: Double,
+    epubPosition: EpubReadingPosition,
+    markFinished: Boolean = false,
+    nodeId: String = DEFAULT_LOCAL_HLC_NODE,
+): Boolean {
+    val existingEntry = getEntryById(entryId) ?: return false
+    val existingState = getEntryStateById(entryId)
+    val isDeletedOrMerged =
+        !existingEntry.mergedIntoId.isNullOrBlank() ||
+            existingState?.inboxState.equals(INBOX_STATE_DELETED, ignoreCase = true)
+    if (isDeletedOrMerged) return false
+    val nowIso = nowUtcIso()
+    val isSyncable = isEntryUrlSyncableForDao(existingEntry.url)
+    val existingPositionHlc = extractEpubPosition(existingEntry.metadataJson)?.updatedHlc
+    val hlc =
+        PersistedHlcClock.witnessInTx(
+            dao = this,
+            nodeId = nodeId,
+            remoteHlcValues = listOf(existingPositionHlc, existingEntry.hlc, existingState?.hlc),
+        )
+    val nextMetadataJson =
+        writeEpubPositionIntoMetadata(
+            metadataJson = existingEntry.metadataJson,
+            position = epubPosition,
+            hlc = hlc,
+        )
+    if (nextMetadataJson != null && nextMetadataJson != existingEntry.metadataJson) {
+        upsertEntryPreservingMatchKey(
+            existingEntry.copy(
+                metadataJson = nextMetadataJson,
+                updatedAt = nowIso,
+                hlc = hlc,
+                isLocalDirty = isSyncable || existingEntry.isLocalDirty,
+            )
+        )
+    }
+    persistEpubReadingStateInTx(
+        entryId = entryId,
+        existingState = existingState,
+        overallProgress = overallProgress,
+        markFinished = markFinished,
+        nowIso = nowIso,
+        hlc = hlc,
+        isSyncable = isSyncable,
+    )
+    return true
+}
+
+private suspend fun RocheDao.persistEpubReadingStateInTx(
+    entryId: String,
+    existingState: EntryStateEntity?,
+    overallProgress: Double,
+    markFinished: Boolean,
+    nowIso: String,
+    hlc: String,
+    isSyncable: Boolean,
+) {
+    val targetState =
+        existingState
+            ?: EntryStateEntity(
+                entryId = entryId,
+                inboxState = INBOX_STATE_NONE,
+                updatedAt = nowIso,
+            )
+    val effectiveReadAt =
+        if (markFinished) {
+            targetState.readAt?.takeIf { it.isNotBlank() } ?: nowIso
+        } else {
+            targetState.readAt
+        }
+    upsertEntryState(
+        targetState.copy(
+            progress = overallProgress,
+            readAt = effectiveReadAt,
+            interactionUpdatedAt = nowIso,
+            updatedAt = nowIso,
+            hlc = hlc,
+            isLocalDirty = isSyncable || targetState.isLocalDirty,
+        )
+    )
+}
+
+private fun isEntryUrlSyncableForDao(rawUrl: String?): Boolean {
+    val trimmed = rawUrl?.trim().orEmpty()
+    return !isLocalDocumentUrl(trimmed) && (trimmed.isEmpty() || isSyncableItemUrl(trimmed))
+}
+
 internal suspend fun RocheDao.setItemFavorite(
     itemId: String,
     isFavorite: Boolean,
@@ -667,7 +763,7 @@ internal suspend fun RocheDao.setItemFavorite(
         ensureStarredSpecExists()
         val entry = getEntryById(itemId)
         if (entry != null) {
-            val isSyncable = !isLocalPdfUrl(entry.url)
+            val isSyncable = !isLocalDocumentUrl(entry.url)
             val nowIso = nowUtcIso()
             val hlc = PersistedHlcClock.tickInTx(this, nodeId)
             val natKey = collectionEntryNaturalKey(STARRED_COLLECTION_ID, itemId)

@@ -12,6 +12,7 @@ import com.grayvines.roche.core.collectionEntryNaturalKey
 import com.grayvines.roche.core.extractFoundInSources
 import com.grayvines.roche.core.extractHostTitle
 import com.grayvines.roche.core.extractYoutubeVideoId
+import com.grayvines.roche.core.isLocalEpubUrl
 import com.grayvines.roche.core.isLocalPdfUrl
 import com.grayvines.roche.core.isPlaceholderEntryTitle
 import com.grayvines.roche.core.isSyncableItemUrl
@@ -76,7 +77,13 @@ internal suspend fun saveWantToReadUrl(
     val normalizedUrl = ytVideoId?.let(::canonicalYoutubeWatchUrl) ?: rawNormalized
     val inferredType = forcedContentType ?: inferContentType(normalizedUrl)
     val isLocalPdf = isLocalPdfUrl(normalizedUrl)
-    val hostTitle = if (isLocalPdf) "Local PDF" else extractHostTitle(normalizedUrl)
+    val isLocalEpub = isLocalEpubUrl(normalizedUrl)
+    val hostTitle =
+        when {
+            isLocalPdf -> "Local PDF"
+            isLocalEpub -> "Local EPUB"
+            else -> extractHostTitle(normalizedUrl)
+        }
     val cleanTitleOverride = titleOverride?.trim()?.takeIf { it.isNotBlank() }
     val localEntity =
         createSavedItemEntity(
@@ -184,10 +191,10 @@ private fun resolveSavedItemTitle(
     inferredType: ContentType,
 ): String =
     cleanTitleOverride
-        ?: if (inferredType == ContentType.PDF) {
-            "$hostTitle — PDF"
-        } else {
-            "$hostTitle — Saved Entry"
+        ?: when (inferredType) {
+            ContentType.PDF -> "$hostTitle — PDF"
+            ContentType.EPUB -> "$hostTitle — EPUB"
+            else -> "$hostTitle — Saved Entry"
         }
 
 private suspend fun handleSharedPdfCacheAttachment(

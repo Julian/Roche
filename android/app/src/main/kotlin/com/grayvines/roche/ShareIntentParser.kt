@@ -2,6 +2,7 @@ package com.grayvines.roche
 
 import android.content.Intent
 import android.net.Uri
+import com.grayvines.roche.core.LOCAL_EPUB_SCHEME
 import com.grayvines.roche.core.LOCAL_PDF_SCHEME
 import com.grayvines.roche.core.cleanNonPlaceholderTitle
 import com.grayvines.roche.core.inferFeedTypeWireValue
@@ -22,7 +23,11 @@ data class SharedContentPayload(
     val forcedContentType: ContentType? = null,
     val pdfStreamUri: String? = null,
     val hintedFeedType: FeedType? = null,
-)
+    val epubStreamUri: String? = null,
+) {
+    val documentStreamUri: String?
+        get() = epubStreamUri ?: pdfStreamUri
+}
 
 internal data class MatchedShareUrl(
     val url: String,
@@ -54,7 +59,7 @@ fun extractSharedContent(
         )
     }
     if (!isSupportedShareMime(action, mimeType)) return null
-    val isPdfMime = normalizeShareMimeType(mimeType) == PDF_MIME_TYPE
+    val sharedDocumentType = resolveSharedDocumentType(mimeType)
     val shareUrlMatch =
         findShareUrlAcrossSources(
             extraText = extraText,
@@ -70,14 +75,21 @@ fun extractSharedContent(
             buildShareUrlPayload(
                 matched = shareUrlMatch.first,
                 inlinePrefixTitle = shareUrlMatch.second,
-                isPdfMime = isPdfMime,
+                sharedDocumentType = sharedDocumentType,
                 extraSubject = extraSubject,
                 extraTitle = extraTitle,
                 streamUri = streamUri,
                 streamDisplayName = streamDisplayName,
             )
-        isPdfMime && !streamUri.isNullOrBlank() ->
+        sharedDocumentType == ContentType.PDF && !streamUri.isNullOrBlank() ->
             buildPdfStreamPayload(
+                streamUri = streamUri,
+                streamDisplayName = streamDisplayName,
+                extraSubject = extraSubject,
+                extraTitle = extraTitle,
+            )
+        sharedDocumentType == ContentType.EPUB && !streamUri.isNullOrBlank() ->
+            buildEpubStreamPayload(
                 streamUri = streamUri,
                 streamDisplayName = streamDisplayName,
                 extraSubject = extraSubject,
@@ -90,7 +102,7 @@ fun extractSharedContent(
 private fun buildShareUrlPayload(
     matched: MatchedShareUrl,
     inlinePrefixTitle: String?,
-    isPdfMime: Boolean,
+    sharedDocumentType: ContentType?,
     extraSubject: String?,
     extraTitle: String?,
     streamUri: String?,
@@ -101,7 +113,7 @@ private fun buildShareUrlPayload(
                 extraSubject,
                 extraTitle,
                 inlinePrefixTitle,
-                stripPdfExtension(streamDisplayName),
+                stripDocumentExtension(streamDisplayName),
             )
             .firstNotNullOfOrNull { candidate ->
                 sanitizeCandidateTitle(candidate, matched.url, matched.rawUrl)
@@ -109,9 +121,12 @@ private fun buildShareUrlPayload(
     return SharedContentPayload(
         url = matched.url,
         title = cleanTitle,
-        forcedContentType = if (isPdfMime) ContentType.PDF else null,
-        pdfStreamUri = streamUri?.takeIf { isPdfMime && it.isNotBlank() },
+        forcedContentType = sharedDocumentType,
+        pdfStreamUri =
+            streamUri?.takeIf { sharedDocumentType == ContentType.PDF && it.isNotBlank() },
         hintedFeedType = matched.hintedFeedType,
+        epubStreamUri =
+            streamUri?.takeIf { sharedDocumentType == ContentType.EPUB && it.isNotBlank() },
     )
 }
 
@@ -265,10 +280,10 @@ private fun buildPdfStreamPayload(
         }
     val rawLabel =
         listOf(
-                stripPdfExtension(extraSubject),
-                stripPdfExtension(extraTitle),
-                stripPdfExtension(streamDisplayName),
-                stripPdfExtension(lastSeg),
+                stripDocumentExtension(extraSubject),
+                stripDocumentExtension(extraTitle),
+                stripDocumentExtension(streamDisplayName),
+                stripDocumentExtension(lastSeg),
             )
             .firstOrNull { !it.isNullOrBlank() }
             ?.trim()
@@ -284,13 +299,7 @@ private fun buildPdfStreamPayload(
         )
     }
     val streamKey = UUID.nameUUIDFromBytes(streamUri.toByteArray(Charsets.UTF_8)).toString()
-    val slug =
-        (rawLabel ?: "document")
-            .lowercase(Locale.ROOT)
-            .replace(NON_SLUG_CHARS_REGEX, "-")
-            .trim('-')
-            .take(MAX_PDF_SLUG_LEN)
-            .ifEmpty { "document" }
+    val slug = buildDocumentSlug(rawLabel)
     return SharedContentPayload(
         url = "$LOCAL_PDF_SCHEME$streamKey/$slug.pdf",
         title = rawLabel ?: "Shared PDF",
@@ -299,12 +308,48 @@ private fun buildPdfStreamPayload(
     )
 }
 
-private fun stripPdfExtension(raw: String?): String? {
+private fun buildEpubStreamPayload(
+    streamUri: String,
+    streamDisplayName: String?,
+    extraSubject: String?,
+    extraTitle: String?,
+): SharedContentPayload {
+    val lastSeg = streamUri.substringBefore('?').substringAfterLast('/')
+    val rawLabel =
+        listOf(
+                stripDocumentExtension(extraSubject),
+                stripDocumentExtension(extraTitle),
+                stripDocumentExtension(streamDisplayName),
+                stripDocumentExtension(lastSeg),
+            )
+            .firstOrNull { !it.isNullOrBlank() }
+            ?.trim()
+    val streamKey = UUID.nameUUIDFromBytes(streamUri.toByteArray(Charsets.UTF_8)).toString()
+    val slug = buildDocumentSlug(rawLabel)
+    return SharedContentPayload(
+        url = "$LOCAL_EPUB_SCHEME$streamKey/$slug.epub",
+        title = rawLabel ?: "Shared EPUB",
+        forcedContentType = ContentType.EPUB,
+        epubStreamUri = streamUri,
+    )
+}
+
+private fun buildDocumentSlug(rawLabel: String?): String =
+    (rawLabel ?: DEFAULT_DOCUMENT_SLUG)
+        .lowercase(Locale.ROOT)
+        .replace(NON_SLUG_CHARS_REGEX, "-")
+        .trim('-')
+        .take(MAX_PDF_SLUG_LEN)
+        .ifEmpty { DEFAULT_DOCUMENT_SLUG }
+
+private fun stripDocumentExtension(raw: String?): String? {
     val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    return if (trimmed.endsWith(".pdf", ignoreCase = true) && trimmed.length > PDF_EXT_LEN) {
-        trimmed.dropLast(PDF_EXT_LEN).trim()
-    } else {
-        trimmed
+    return when {
+        trimmed.endsWith(".pdf", ignoreCase = true) && trimmed.length > PDF_EXT_LEN ->
+            trimmed.dropLast(PDF_EXT_LEN).trim()
+        trimmed.endsWith(".epub", ignoreCase = true) && trimmed.length > EPUB_EXT_LEN ->
+            trimmed.dropLast(EPUB_EXT_LEN).trim()
+        else -> trimmed
     }
 }
 
@@ -385,9 +430,16 @@ private fun normalizeShareMimeType(mimeType: String?): String =
 internal fun isSupportedTextShareMime(action: String?, mimeType: String?): Boolean =
     action == Intent.ACTION_SEND && normalizeShareMimeType(mimeType).startsWith(TEXT_MIME_PREFIX)
 
+private fun resolveSharedDocumentType(mimeType: String?): ContentType? =
+    when (normalizeShareMimeType(mimeType)) {
+        PDF_MIME_TYPE -> ContentType.PDF
+        EPUB_MIME_TYPE -> ContentType.EPUB
+        else -> null
+    }
+
 private fun isSupportedShareMime(action: String?, mimeType: String?): Boolean =
     isSupportedTextShareMime(action, mimeType) ||
-        action == Intent.ACTION_SEND && normalizeShareMimeType(mimeType) == PDF_MIME_TYPE
+        action == Intent.ACTION_SEND && resolveSharedDocumentType(mimeType) != null
 
 internal fun cleanUrlToken(rawToken: String): String {
     var current = rawToken.trim().trimStart { it in LEADING_URL_WRAPPERS }
@@ -456,9 +508,12 @@ private fun sanitizeCandidateTitle(
 
 private const val TEXT_MIME_PREFIX = "text/"
 private const val PDF_MIME_TYPE = "application/pdf"
+private const val EPUB_MIME_TYPE = "application/epub+zip"
 private const val PDF_EXT_LEN = 4
+private const val EPUB_EXT_LEN = 5
 private const val MAX_PDF_SLUG_LEN = 48
 private const val MIN_DELIMITED_LENGTH = 2
+private const val DEFAULT_DOCUMENT_SLUG = "document"
 private val ALLOWED_HTTP_SCHEMES = setOf("http", "https")
 internal val DISALLOWED_SHARE_URI_SCHEMES =
     listOf(
@@ -473,6 +528,7 @@ internal val DISALLOWED_SHARE_URI_SCHEMES =
         "tel:",
         "intent:",
         "localpdf:",
+        "localepub:",
         "view-source:",
     )
 private val SHARE_URL_CANDIDATE_REGEX =

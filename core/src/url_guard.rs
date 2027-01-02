@@ -17,14 +17,29 @@ const TAILSCALE_ULA_PREFIX: [u8; 6] = [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0];
 /// Maximum allowed byte length for any URL exchanged over peer sync.
 pub const MAX_SYNC_URL_LEN: usize = 2048;
 
-/// Local-only Android PDF URI scheme that must never cross peer sync boundaries.
+/// Local-only Android document URI schemes that must never cross peer sync boundaries.
 const LOCAL_PDF_SCHEME: &str = "localpdf://";
+const LOCAL_EPUB_SCHEME: &str = "localepub://";
 
 /// Returns `true` when `raw` starts with the local-only `localpdf://` URI scheme
 /// (ASCII case-insensitive, leading/trailing whitespace ignored, zero allocation).
 #[must_use]
 fn is_local_pdf_url(raw: &str) -> bool {
     crate::document_meta::strip_prefix_ignore_ascii_case(raw.trim(), LOCAL_PDF_SCHEME).is_some()
+}
+
+/// Returns `true` when `raw` starts with the local-only `localepub://` URI scheme
+/// (ASCII case-insensitive, leading/trailing whitespace ignored, zero allocation).
+#[must_use]
+fn is_local_epub_url(raw: &str) -> bool {
+    crate::document_meta::strip_prefix_ignore_ascii_case(raw.trim(), LOCAL_EPUB_SCHEME).is_some()
+}
+
+/// Returns `true` when `raw` starts with any local-only Android document URI scheme
+/// (`localpdf://` or `localepub://`).
+#[must_use]
+fn is_local_document_url(raw: &str) -> bool {
+    is_local_pdf_url(raw) || is_local_epub_url(raw)
 }
 
 pub(crate) fn has_ascii_control_byte(s: &str) -> bool {
@@ -297,8 +312,9 @@ fn looks_like_board_url_source_key(raw: &str) -> bool {
 
 /// Returns `true` when a tombstone `(entity_type, natural_key)` is eligible to cross peer sync.
 ///
-/// Rejects empty keys, `localpdf://` URIs, non-public feed/board URLs, oversized URLs, embedded
-/// credentials, and malformed parser-differential URLs while preserving legacy bare UUID keys.
+/// Rejects empty keys, `localpdf://` / `localepub://` URIs, non-public feed/board URLs, oversized
+/// URLs, embedded credentials, and malformed parser-differential URLs while preserving legacy bare
+/// UUID keys.
 #[must_use]
 pub fn is_syncable_tombstone(entity_type: &str, natural_key: &str) -> bool {
     let key = natural_key.trim();
@@ -311,7 +327,7 @@ pub fn is_syncable_tombstone(entity_type: &str, natural_key: &str) -> bool {
             if key.contains(':') || key.contains('/') {
                 is_syncable_public_url(key)
             } else {
-                !is_local_pdf_url(key)
+                !is_local_document_url(key)
             }
         }
         "item" => match key.split_once('\0') {
@@ -323,17 +339,17 @@ pub fn is_syncable_tombstone(entity_type: &str, natural_key: &str) -> bool {
                     && is_syncable_public_url(feed_url)
                     && is_syncable_item_url(item_url)
             }
-            None if is_local_pdf_url(key) => false,
+            None if is_local_document_url(key) => false,
             None if key.contains(':') || key.contains('/') => is_syncable_item_url(key),
             None => true,
         },
         "board" => match key.split_once('\0') {
             Some((adapter, source_key)) => {
                 if adapter.trim().is_empty()
-                    || is_local_pdf_url(adapter)
+                    || is_local_document_url(adapter)
                     || source_key.trim().is_empty()
                     || source_key.contains('\0')
-                    || is_local_pdf_url(source_key)
+                    || is_local_document_url(source_key)
                 {
                     false
                 } else if looks_like_board_url_source_key(source_key) {
@@ -343,16 +359,16 @@ pub fn is_syncable_tombstone(entity_type: &str, natural_key: &str) -> bool {
                 }
             }
             None if key.contains(':') || key.contains('/') => is_syncable_public_url(key),
-            None => !is_local_pdf_url(key),
+            None => !is_local_document_url(key),
         },
         "collection_entry" => key.split_once('\0').is_some_and(|(col, entry)| {
             !col.trim().is_empty()
                 && !entry.trim().is_empty()
                 && !entry.contains('\0')
-                && !is_local_pdf_url(col)
-                && !is_local_pdf_url(entry)
+                && !is_local_document_url(col)
+                && !is_local_document_url(entry)
         }),
-        _ => !is_local_pdf_url(key),
+        _ => !is_local_document_url(key),
     }
 }
 
@@ -1147,6 +1163,15 @@ mod tests {
         assert!(!is_local_pdf_url("https://example.com/localpdf://doc"));
         assert!(!is_local_pdf_url(""));
 
+        assert!(is_local_epub_url("localepub://book-1"));
+        assert!(is_local_epub_url("  LOCALEPUB://book-2.epub  "));
+        assert!(!is_local_epub_url("localepub:/book-1"));
+        assert!(!is_local_epub_url("https://example.com/localepub://book"));
+        assert!(!is_local_epub_url(""));
+        assert!(is_local_document_url("localpdf://doc-1"));
+        assert!(is_local_document_url("localepub://book-1"));
+        assert!(!is_local_document_url("https://example.com/book.epub"));
+
         let prefix = "https://example.com/";
         let exact_2048 = format!("{prefix}{}", "a".repeat(MAX_SYNC_URL_LEN - prefix.len()));
         let over_2049 = format!("{prefix}{}", "a".repeat(MAX_SYNC_URL_LEN - prefix.len() + 1));
@@ -1169,6 +1194,8 @@ mod tests {
         assert!(!is_syncable_public_url("http://127.0.0.1/feed.xml"));
         assert!(!is_syncable_public_url("https://node.tail1234.ts.net/feed.xml"));
         assert!(!is_syncable_public_url("localpdf://doc-1"));
+        assert!(!is_syncable_public_url("localepub://book-1"));
+        assert!(!is_syncable_item_url("localepub://book-1"));
     }
 
     #[test]
@@ -1184,6 +1211,7 @@ mod tests {
         assert!(!is_syncable_tombstone("feed", "http://192.168.1.5/rss.xml"));
         assert!(!is_syncable_tombstone("feed", "https://node.tail1234.ts.net/rss.xml"));
         assert!(!is_syncable_tombstone("feed", "localpdf://doc-1"));
+        assert!(!is_syncable_tombstone("feed", "localepub://book-1"));
         assert!(!is_syncable_tombstone("feed", &over_2049));
         assert!(!is_syncable_tombstone("feed", "http:example.com/feed.xml"));
         assert!(!is_syncable_tombstone("feed", "http:127.0.0.1"));
@@ -1192,6 +1220,7 @@ mod tests {
         assert!(is_syncable_tombstone("item", "manual\0https://example.com/post"));
         assert!(is_syncable_tombstone("item", "manual\0http://192.168.1.5/post"));
         assert!(!is_syncable_tombstone("item", "manual\0localpdf://doc-1"));
+        assert!(!is_syncable_tombstone("item", "manual\0localepub://book-1"));
         assert!(!is_syncable_tombstone("item", "manual\0https://user:pass@example.com/post"));
         assert!(!is_syncable_tombstone("item", "manual\0https://example.com/post\0extra"));
         assert!(!is_syncable_tombstone("item", &format!("manual\0{over_2049}")));
@@ -1209,6 +1238,7 @@ mod tests {
         ));
         assert!(is_syncable_tombstone("item", "550e8400-e29b-41d4-a716-446655440000"));
         assert!(!is_syncable_tombstone("item", "localpdf://doc-1"));
+        assert!(!is_syncable_tombstone("item", "localepub://book-1"));
         assert!(!is_syncable_tombstone("item", "https://user:pass@example.com/post"));
         assert!(!is_syncable_tombstone("item", "http:127.0.0.1"));
         assert!(!is_syncable_tombstone("item", "https:user:pass@example.com"));
@@ -1225,18 +1255,24 @@ mod tests {
         assert!(!is_syncable_tombstone("board", "hacker_news\0   "));
         assert!(!is_syncable_tombstone("board", "http:127.0.0.1"));
         assert!(!is_syncable_tombstone("board", "localpdf://board"));
+        assert!(!is_syncable_tombstone("board", "localepub://doc\0top"));
+        assert!(!is_syncable_tombstone("board", "localepub://board"));
 
         assert!(is_syncable_tombstone("collection_entry", "col-1\0entry-1"));
         assert!(!is_syncable_tombstone("collection_entry", "col-1\0entry-1\0extra"));
         assert!(!is_syncable_tombstone("collection_entry", "col-1\0localpdf://doc-1"));
         assert!(!is_syncable_tombstone("collection_entry", "localpdf://col\0entry-1"));
+        assert!(!is_syncable_tombstone("collection_entry", "col-1\0localepub://book-1"));
+        assert!(!is_syncable_tombstone("collection_entry", "localepub://col\0entry-1"));
         assert!(!is_syncable_tombstone("collection_entry", "col-1\0   "));
         assert!(!is_syncable_tombstone("collection_entry", "col-1-no-sep"));
 
         assert!(is_syncable_tombstone("entry", "550e8400-e29b-41d4-a716-446655440000"));
         assert!(!is_syncable_tombstone("entry", "localpdf://doc-1"));
+        assert!(!is_syncable_tombstone("entry", "localepub://book-1"));
         assert!(is_syncable_tombstone("tag", "rust"));
         assert!(!is_syncable_tombstone("tag", "LOCALPDF://tag"));
+        assert!(!is_syncable_tombstone("tag", "LOCALEPUB://tag"));
     }
 
     #[test]

@@ -100,7 +100,7 @@ internal fun resolveSafeAnchorHref(rawHref: String, baseUrl: String?): String? =
 internal fun stripInlineHtmlToPlainText(htmlFragment: String): String =
     htmlStripInlineToPlainText(htmlFragment = htmlFragment)
 
-private fun CoreParsedArticleDocument.toAndroid(): ParsedArticleDocument =
+internal fun CoreParsedArticleDocument.toAndroid(): ParsedArticleDocument =
     ParsedArticleDocument(
         blocks = blocks.map { block -> block.toAndroid() },
         outlineHeadings = outlineHeadings,

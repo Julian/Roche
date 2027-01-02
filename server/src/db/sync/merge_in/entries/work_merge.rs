@@ -3,8 +3,8 @@ use std::collections::{HashMap, HashSet};
 use roche_core::UtcDateTime;
 use roche_core::{
     crdt::{
-        extract_entry_edited_hlc_from_value, is_pure_inbox_record, is_reserved_sync_ident_scheme,
-        merge_entry_metadata_json, tombstone_beats_record,
+        EditMergeAuthority, extract_entry_edited_hlc_from_value, is_pure_inbox_record,
+        is_reserved_sync_ident_scheme, merge_entry_metadata_json, tombstone_beats_record,
     },
     hlc::{
         clamp_incoming_timestamp, clamp_incoming_timestamp_opt, clamp_incoming_upper_timestamp,
@@ -32,6 +32,7 @@ use super::{
     ExistingEntryRow, Pass1bItem, SharedUrlPolicy, WorkMergeTarget, is_dedup_container_kind,
     metadata_json_matches_incoming, normalize_new_entry_identifiers,
     pass1b_cache::Pass1bCache,
+    work_reconcile::ContentMergePolicy,
 };
 use crate::db::{
     ActivityEntityType, CatalogRepo, DbResult as Result, EntryIdentifier, EntryKind, InboxState,
@@ -45,7 +46,16 @@ struct WorkUpsertOutcome {
     was_created_new: bool,
     db_created_new: bool,
     incoming_won_entry_hlc: bool,
+    authority: EditMergeAuthority,
     entry_row_clean: bool,
+}
+
+fn incoming_insert_authority(metadata: Option<&serde_json::Value>) -> EditMergeAuthority {
+    if extract_entry_edited_hlc_from_value(metadata).is_some() {
+        EditMergeAuthority::IncomingEdit
+    } else {
+        EditMergeAuthority::Unedited
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -274,8 +284,11 @@ impl SyncRepo<'_> {
                 tx.conn(),
                 &outcome.target_id,
                 prep,
-                outcome.incoming_won_entry_hlc,
-                outcome.db_created_new,
+                ContentMergePolicy {
+                    incoming_won_entry_hlc: outcome.incoming_won_entry_hlc,
+                    authority: outcome.authority,
+                    db_created_new: outcome.db_created_new,
+                },
                 ctx.now,
                 cache,
             )
@@ -345,7 +358,7 @@ impl SyncRepo<'_> {
                 ctx.echo(|s| s.entries.taint(existing_id.clone()));
                 return Ok(None);
             }
-            let (incoming_won_entry_hlc, merge_row_clean) =
+            let (incoming_won_entry_hlc, authority, merge_row_clean) =
                 Self::merge_into_existing_entry_row_in_tx(
                     tx.conn(),
                     &existing_id,
@@ -364,6 +377,7 @@ impl SyncRepo<'_> {
                 was_created_new: false,
                 db_created_new: false,
                 incoming_won_entry_hlc,
+                authority,
                 entry_row_clean,
             }))
         } else {
@@ -394,6 +408,7 @@ impl SyncRepo<'_> {
                 was_created_new: true,
                 db_created_new,
                 incoming_won_entry_hlc: true,
+                authority: incoming_insert_authority(rec.metadata.as_ref()),
                 entry_row_clean,
             }))
         }

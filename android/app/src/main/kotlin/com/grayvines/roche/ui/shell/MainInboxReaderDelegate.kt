@@ -1,7 +1,7 @@
 package com.grayvines.roche.ui.shell
 
 import com.grayvines.roche.core.WANT_TO_READ_TITLE
-import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isLocalDocumentUrl
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.core.stripInlineMathDelimiters
@@ -16,6 +16,7 @@ import com.grayvines.roche.data.feeds.normalizeUserSubmittedUrl
 import com.grayvines.roche.data.formatFeedSubscribeSuccessMessage
 import com.grayvines.roche.data.settings.clampPlaybackSpeed
 import com.grayvines.roche.media.OfflineCacheResult
+import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ItemStatus
 import com.grayvines.roche.ui.boards.BoardsFeatureModel
@@ -80,6 +81,10 @@ internal class MainInboxReaderDelegate(
         executePersisted: suspend (isStillCurrent: () -> Boolean, startedSeq: Long) -> Boolean,
     ): suspend () -> Unit =
         prepareOptimisticUnfinishOp(host, archiveCoordinator, entryId, executePersisted)
+
+    internal fun prepareOptimisticEpubProgress(
+        action: MainAction.UpdateEpubProgress
+    ): (suspend () -> Unit)? = prepareOptimisticEpubProgressOp(host, archiveCoordinator, action)
 
     internal suspend fun <T> withArchiveEntryLock(entryId: String, block: suspend () -> T): T =
         archiveCoordinator.withEntryLock(entryId, block)
@@ -197,6 +202,7 @@ internal class MainInboxReaderDelegate(
                     tagName = action.tagName,
                 )
             is MainAction.UpdateReadProgress -> updateReadProgress(action.entryId, action.progress)
+            is MainAction.UpdateEpubProgress -> executeUpdateEpubProgress(action)
             is MainAction.SaveUrlOrFeed -> performSaveUrl(action)
             is MainAction.ToggleArchive,
             is MainAction.DeleteEntry,
@@ -217,6 +223,9 @@ internal class MainInboxReaderDelegate(
         val isAudioActive = activePlayer.currentEntryId == entryId && activePlayer.hasActiveEpisode
         readerFeature.updateReadProgress(entryId, progress, isAudioActive)
     }
+
+    internal suspend fun executeUpdateEpubProgress(action: MainAction.UpdateEpubProgress) =
+        executeUpdateEpubProgressForHost(host, readerFeature, action)
 
     internal suspend fun executeQueueFeedAudioMutation(action: MainAction.QueueFeedAudioMutation) =
         dispatchQueueFeedAudioMutation(
@@ -450,13 +459,16 @@ internal class MainInboxReaderDelegate(
     ): String {
         val isAudio = entry?.isPlayableAudio == true
         val isPdf = entry != null && isPdfLikeEntry(entry)
+        val isEpub = entry?.contentType == ContentType.EPUB
         return when {
             outcome.isCached && isAudio -> "Downloaded audio for offline playback"
             outcome.isCached && isPdf -> "Downloaded PDF for offline reading"
+            outcome.isCached && isEpub -> "Downloaded EPUB for offline reading"
             outcome.isCached -> "Cached local copy"
             isAudio ->
                 formatDownloadFailureMessage("Failed to download episode", outcome.failureReason)
             isPdf -> formatDownloadFailureMessage("Failed to download PDF", outcome.failureReason)
+            isEpub -> formatDownloadFailureMessage("Failed to download EPUB", outcome.failureReason)
             else ->
                 formatDownloadFailureMessage("Failed to cache offline copy", outcome.failureReason)
         }
@@ -602,6 +614,23 @@ internal class MainInboxReaderDelegate(
     }
 }
 
+internal suspend fun executeUpdateEpubProgressForHost(
+    host: MainViewModel,
+    readerFeature: ReaderFeatureModel,
+    action: MainAction.UpdateEpubProgress,
+) {
+    val activePlayer = host.playerController.state.value
+    val isAudioActive =
+        activePlayer.currentEntryId == action.entryId && activePlayer.hasActiveEpisode
+    readerFeature.updateEpubProgress(
+        entryId = action.entryId,
+        overallProgress = action.overallProgress,
+        epubPosition = action.epubPosition,
+        markFinished = action.markFinished,
+        isAudioActiveForEntry = isAudioActive,
+    )
+}
+
 internal suspend fun executeAddSheetSaveUrl(
     host: MainViewModel,
     searchFeature: SearchFeatureModel,
@@ -651,7 +680,9 @@ private suspend fun executeAddSheetQueueSave(
 ) {
     runSuspendCatching {
         val cleanUrl = normalizeUserSubmittedUrl(rawInput = rawUrl, rewriteYoutubeFeedUrls = false)
-        require(cleanUrl.isNotBlank() && (isLocalPdfUrl(cleanUrl) || isSyncableItemUrl(cleanUrl))) {
+        require(
+            cleanUrl.isNotBlank() && (isLocalDocumentUrl(cleanUrl) || isSyncableItemUrl(cleanUrl))
+        ) {
             "Enter a valid http:// or https:// URL"
         }
         host.repository.feeds.addUrlToWantToRead(

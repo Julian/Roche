@@ -5,7 +5,7 @@ import com.grayvines.roche.core.TOMBSTONE_ENTITY_COLLECTION_ENTRY
 import com.grayvines.roche.core.TOMBSTONE_ENTITY_ENTRY
 import com.grayvines.roche.core.canonicalizeLegacyWantCollectionId
 import com.grayvines.roche.core.collectionEntryNaturalKey
-import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isLocalDocumentUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isSyncableTombstone
 import com.grayvines.roche.core.runSuspendCatching
@@ -1031,7 +1031,7 @@ internal fun isSyncableDigestRow(
     row: SyncCollectionMembershipDigestRow,
     nonPublicFeedIds: Set<String> = emptySet(),
 ): Boolean =
-    !isLocalPdfUrl(row.entryUrl) &&
+    !isLocalDocumentUrl(row.entryUrl) &&
         row.collectionId !in nonPublicFeedIds &&
         row.entryId !in nonPublicFeedIds
 

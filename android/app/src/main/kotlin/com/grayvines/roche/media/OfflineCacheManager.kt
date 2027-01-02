@@ -4,6 +4,7 @@ import com.grayvines.roche.core.RocheLog
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractEntryFetchError
 import com.grayvines.roche.core.hasFullPaperReaderHtml
+import com.grayvines.roche.core.isLocalDocumentUrl
 import com.grayvines.roche.core.isSyncableItemUrl
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.feeds.fetchAndCachePodcastChaptersIfNeeded
@@ -380,24 +381,18 @@ internal class OfflineCacheManager(
                 audioUrl = audioUrl,
                 flight = flight,
             )
-        val directPdfCached =
-            cachedPrimaryMediaCount == 0 &&
-                cacheDirectPdfFallbackIfNeeded(
-                    layout = layout,
-                    publicWebFetcher = publicWebFetcher,
-                    flightRegistry = flightRegistry,
-                    itemId = itemId,
-                    targetItem = hydrated ?: latest,
-                    normalizedType = normalizedType,
-                    flight = flight,
-                )
-        val effectivePrimaryMediaCount = if (directPdfCached) 1 else cachedPrimaryMediaCount
         val mediaReady =
-            isRequiredMediaCached(
-                contentType = normalizedType,
+            evaluateOfflinePrimaryMediaReady(
+                layout = layout,
+                publicWebFetcher = publicWebFetcher,
+                flightRegistry = flightRegistry,
+                itemId = itemId,
+                targetItem = hydrated ?: latest,
+                normalizedType = normalizedType,
                 hasAudioUrl = !audioUrl.isNullOrBlank(),
                 audioEnclosureCached = audioEnclosureCached,
-                cachedPrimaryMediaCount = effectivePrimaryMediaCount,
+                cachedPrimaryMediaCount = cachedPrimaryMediaCount,
+                flight = flight,
             )
         return finalizeOfflineCacheAttempt(itemId, flight, mediaReady)
     }
@@ -630,10 +625,10 @@ internal class OfflineCacheManager(
             if (totalBytes > maxOfflineCacheBytes) {
                 val cachedIds = entries.map { it.itemId }
                 val archivedIds = loadArchivedEntryIds(dao, cachedIds)
-                val localPdfIds = loadLocalPdfEntryIds(dao, cachedIds)
+                val localDocumentIds = loadLocalDocumentEntryIds(dao, cachedIds)
                 val protectedIds =
                     flightRegistry.activeEntryIdsSnapshot() +
-                        localPdfIds +
+                        localDocumentIds +
                         listOfNotNull(protectedItemId, currentActiveAudioEntryId())
                 val candidates = sortQuotaEvictionCandidates(entries, protectedIds, archivedIds)
                 evictCandidatesUntilUnderQuota(candidates, totalBytes)
@@ -734,7 +729,46 @@ internal suspend fun cacheServerAndExternalMedia(
     )
 }
 
-internal suspend fun cacheDirectPdfFallbackIfNeeded(
+@Suppress("LongParameterList")
+internal suspend fun evaluateOfflinePrimaryMediaReady(
+    layout: MediaStorageLayout,
+    publicWebFetcher: PublicWebFetcher,
+    flightRegistry: OfflineDownloadFlightRegistry,
+    itemId: String,
+    targetItem: InboxItemRow,
+    normalizedType: String,
+    hasAudioUrl: Boolean,
+    audioEnclosureCached: Boolean,
+    cachedPrimaryMediaCount: Int,
+    flight: DownloadFlight,
+): Boolean {
+    val isEpub = normalizedType == CONTENT_TYPE_EPUB
+    val existingEpubCached =
+        isEpub && withContext(Dispatchers.IO) { hasCachedEpubFileForEntry(layout, itemId) }
+    val needsDirectFallback = if (isEpub) !existingEpubCached else cachedPrimaryMediaCount == 0
+    val directDocCached =
+        needsDirectFallback &&
+            cacheDirectDocumentFallbackIfNeeded(
+                layout = layout,
+                publicWebFetcher = publicWebFetcher,
+                flightRegistry = flightRegistry,
+                itemId = itemId,
+                targetItem = targetItem,
+                normalizedType = normalizedType,
+                flight = flight,
+            )
+    val effectivePrimaryMediaCount = if (directDocCached) 1 else cachedPrimaryMediaCount
+    val epubFileCached = isEpub && (existingEpubCached || directDocCached)
+    return isRequiredMediaCached(
+        contentType = normalizedType,
+        hasAudioUrl = hasAudioUrl,
+        audioEnclosureCached = audioEnclosureCached,
+        cachedPrimaryMediaCount = effectivePrimaryMediaCount,
+        epubFileCached = epubFileCached,
+    )
+}
+
+internal suspend fun cacheDirectDocumentFallbackIfNeeded(
     layout: MediaStorageLayout,
     publicWebFetcher: PublicWebFetcher,
     flightRegistry: OfflineDownloadFlightRegistry,
@@ -742,29 +776,50 @@ internal suspend fun cacheDirectPdfFallbackIfNeeded(
     targetItem: InboxItemRow,
     normalizedType: String,
     flight: DownloadFlight,
-): Boolean {
-    if (!isDirectPdfFallbackType(normalizedType)) return false
-    return cacheDirectPublicPdfBestEffort(
-        item = targetItem,
-        normalizedType = normalizedType,
-        layout = layout,
-        publicWebFetcher = publicWebFetcher,
-        isFlightActive = { flightRegistry.isActive(itemId, flight) },
-        onProgress = { bytes, total ->
-            flightRegistry.updateProgress(itemId, flight, bytes, total)
-        },
-        onFailureReason = { reason ->
-            if (flight.failureReason == null) {
-                flight.failureReason = reason
-            }
-        },
-    )
-}
+): Boolean =
+    when {
+        isDirectPdfFallbackType(normalizedType) ->
+            cacheDirectPublicPdfBestEffort(
+                item = targetItem,
+                normalizedType = normalizedType,
+                layout = layout,
+                publicWebFetcher = publicWebFetcher,
+                isFlightActive = { flightRegistry.isActive(itemId, flight) },
+                onProgress = { bytes, total ->
+                    flightRegistry.updateProgress(itemId, flight, bytes, total)
+                },
+                onFailureReason = { reason ->
+                    if (flight.failureReason == null) {
+                        flight.failureReason = reason
+                    }
+                },
+            )
+        isDirectEpubFallbackType(normalizedType) ->
+            cacheDirectPublicEpubBestEffort(
+                item = targetItem,
+                normalizedType = normalizedType,
+                layout = layout,
+                publicWebFetcher = publicWebFetcher,
+                isFlightActive = { flightRegistry.isActive(itemId, flight) },
+                onProgress = { bytes, total ->
+                    flightRegistry.updateProgress(itemId, flight, bytes, total)
+                },
+                onFailureReason = { reason ->
+                    if (flight.failureReason == null) {
+                        flight.failureReason = reason
+                    }
+                },
+            )
+        else -> false
+    }
 
-internal fun needsReaderHtmlHydration(item: InboxItemRow): Boolean =
-    item.contentHtml.isNullOrBlank() ||
+internal fun needsReaderHtmlHydration(item: InboxItemRow): Boolean {
+    if (item.contentType.equals(CONTENT_TYPE_EPUB, ignoreCase = true)) return false
+    if (isLocalDocumentUrl(item.url)) return false
+    return item.contentHtml.isNullOrBlank() ||
         extractArxivIdentifier(item.url) != null &&
             !hasFullPaperReaderHtml(item.contentHtml, item.summary)
+}
 
 internal suspend fun hydrateReaderHtmlOnDeviceIfNeeded(
     dao: RocheDao,

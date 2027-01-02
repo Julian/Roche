@@ -205,6 +205,23 @@ internal data class HealthDiscoveryWireResponse(
     val version: String? = null,
 )
 
+@Serializable
+internal data class UploadedDocumentItemWire(
+    val id: String? = null,
+    val title: String? = null,
+    @SerialName("content_type") val contentType: String? = null,
+)
+
+@Serializable
+internal data class UploadedDocumentWireResponse(
+    val status: String? = null,
+    val id: String? = null,
+    val title: String? = null,
+    @SerialName("content_type") val contentType: String? = null,
+    @SerialName("was_newly_inserted") val wasNewlyInserted: Boolean? = null,
+    val item: UploadedDocumentItemWire? = null,
+)
+
 internal fun buildPairDevicePayload(code: String, deviceName: String): String =
     rocheJson.encodeToString(
         PairDeviceWireRequest.serializer(),
@@ -525,5 +542,32 @@ internal fun formatWireDuration(duration: JsonPrimitive?): String? {
     val seconds = raw.toLongOrNull() ?: return raw
     return formatDurationSecondsLabel(seconds)
 }
+
+internal fun parseUploadedDocumentJson(
+    raw: String,
+    statusCode: Int = HTTP_OK_START,
+): UploadedDocumentDto {
+    val parsed = rocheJson.decodeFromString(UploadedDocumentWireResponse.serializer(), raw)
+    val entryId =
+        parsed.item?.id.nullIfBlank()
+            ?: parsed.id.nullIfBlank()
+            ?: throw ApiProtocolException("Missing entry id in document upload response")
+    val title = parsed.item?.title.nullIfBlank() ?: parsed.title.nullIfBlank()
+    val contentType = parsed.item?.contentType.nullIfBlank() ?: parsed.contentType.nullIfBlank()
+    val inferredCreated = parsed.wasNewlyInserted ?: (statusCode == HTTP_CREATED_CODE)
+    val status =
+        parsed.status.nullIfBlank()
+            ?: if (inferredCreated) UPLOAD_STATUS_CREATED else UPLOAD_STATUS_EXISTING
+    return UploadedDocumentDto(
+        status = status,
+        entryId = entryId,
+        title = title,
+        contentType = contentType,
+    )
+}
+
+private const val HTTP_CREATED_CODE = 201
+private const val UPLOAD_STATUS_CREATED = "created"
+private const val UPLOAD_STATUS_EXISTING = "existing"
 
 internal fun String?.nullIfBlank(): String? = this?.takeIf { it.isNotBlank() }

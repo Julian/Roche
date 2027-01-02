@@ -39,6 +39,7 @@ internal data class CatalogCoverTileSpec(
     val fallbackThumbnailUrl: String? = null,
     val serverMediaId: String? = null,
     val offlineItemId: String? = null,
+    val includeLocalOfflineCover: Boolean = false,
     val onLongClickLabel: String = DEFAULT_COVER_LONG_CLICK_LABEL,
 )
 
@@ -78,6 +79,7 @@ internal fun CatalogCoverBookplateTile(
             secondaryFallbackThumbnailUrl = spec.fallbackThumbnailUrl,
             preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
             offlineItemId = spec.offlineItemId,
+            includeLocalOfflineCover = spec.includeLocalOfflineCover,
             contentScale = style.contentScale,
         )
     Column(
@@ -207,6 +209,7 @@ internal fun CatalogCoverGalleryTile(
             secondaryFallbackThumbnailUrl = spec.fallbackThumbnailUrl,
             preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
             offlineItemId = spec.offlineItemId,
+            includeLocalOfflineCover = spec.includeLocalOfflineCover,
             contentScale = ContentScale.Crop,
         )
     CoverArtworkFrame(

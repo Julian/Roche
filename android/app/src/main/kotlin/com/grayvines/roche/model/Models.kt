@@ -35,6 +35,7 @@ internal fun inferContentType(url: String): ContentType =
 enum class ContentType(val wireValue: String) {
     ARTICLE("article"),
     PDF("pdf"),
+    EPUB("epub"),
     VIDEO("video"),
     AUDIO("audio");
 
@@ -43,6 +44,7 @@ enum class ContentType(val wireValue: String) {
             when {
                 value.equals("paper", ignoreCase = true) ||
                     value.equals("pdf", ignoreCase = true) -> PDF
+                value.equals("epub", ignoreCase = true) -> EPUB
                 value.equals("video", ignoreCase = true) -> VIDEO
                 value.equals("audio", ignoreCase = true) ||
                     value.equals("podcast", ignoreCase = true) -> AUDIO
@@ -411,6 +413,7 @@ data class InboxEntry(
             when (contentType) {
                 ContentType.VIDEO -> duration ?: "Video"
                 ContentType.PDF -> duration ?: "PDF"
+                ContentType.EPUB -> duration ?: "EPUB"
                 ContentType.AUDIO -> formatAudioDurationEstimate(duration) ?: LABEL_AUDIO
                 ContentType.ARTICLE -> formatArticleReadEstimate(this)
             }

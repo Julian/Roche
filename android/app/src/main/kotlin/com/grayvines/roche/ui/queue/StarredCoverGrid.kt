@@ -12,6 +12,7 @@ import com.grayvines.roche.core.STARRED_COLLECTION_ID
 import com.grayvines.roche.core.parseDurationToSecondsLong
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.data.catalog.RankedCatalogEntry
+import com.grayvines.roche.model.ContentType
 import com.grayvines.roche.model.EntryKind
 import com.grayvines.roche.model.InboxEntry
 import com.grayvines.roche.model.ViewModeOverride
@@ -65,7 +66,8 @@ internal fun hasStarredRowValidArtwork(row: StarredDisplayRow): Boolean =
     when (row) {
         is StarredDisplayRow.ReaderRow ->
             !row.entry.thumbnailMediaId.isNullOrBlank() ||
-                hasValidArtworkUrl(resolveReaderPrimaryOrFallbackCoverUrl(row.entry))
+                hasValidArtworkUrl(resolveReaderPrimaryOrFallbackCoverUrl(row.entry)) ||
+                row.entry.contentType == ContentType.EPUB && row.entry.isCachedOffline
         is StarredDisplayRow.CatalogRow -> hasValidArtworkUrl(row.item.entry.thumbnailUrl)
     }
 
@@ -294,6 +296,14 @@ private fun StarredCatalogTileHost(
             resolveMatchedCoverUrls(entry.thumbnailUrl, matchedEntry)
         }
     val accessibilityLabel = remember(item) { buildStarredCatalogTileContentDescription(item) }
+    val isReadable = entry.id in state.readableEntryIds
+    val offlineItemId = matchedEntry?.id ?: entry.id.takeIf { isReadable }
+    val includeLocalOfflineCover =
+        com.grayvines.roche.ui.components.shouldIncludeLocalOfflineCover(
+            matchedEntry = matchedEntry,
+            isReadable = isReadable,
+            entryKind = entry.kind,
+        )
     val tileSpec =
         CatalogCoverTileSpec(
             testTag = "starred_catalog_tile_${entry.id}",
@@ -302,7 +312,8 @@ private fun StarredCatalogTileHost(
             thumbnailUrl = primaryThumb,
             fallbackThumbnailUrl = fallbackThumb,
             serverMediaId = matchedEntry?.thumbnailMediaId,
-            offlineItemId = matchedEntry?.id ?: entry.id.takeIf { it in state.readableEntryIds },
+            offlineItemId = offlineItemId,
+            includeLocalOfflineCover = includeLocalOfflineCover,
             accessibilityLabel = accessibilityLabel,
             url = entry.url,
         )

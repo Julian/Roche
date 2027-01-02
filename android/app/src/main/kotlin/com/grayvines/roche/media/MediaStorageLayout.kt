@@ -9,6 +9,8 @@ internal const val ITEM_IMAGES_SUBDIR = "images"
 internal const val LEGACY_THUMBNAILS_SUBDIR = "thumbnails"
 internal const val AUDIO_ENCLOSURE_FILE_NAME = "audio_enclosure"
 internal const val SHARED_PDF_FILENAME = "shared_document.pdf"
+internal const val SHARED_EPUB_FILENAME = "shared_document.epub"
+internal const val DIRECT_EPUB_FILENAME = "direct_document.epub"
 internal const val MEDIA_TMP_SUFFIX = ".tmp"
 
 /**
@@ -94,15 +96,45 @@ class MediaStorageLayout(val rootDir: File?) {
             createParent = createParent,
         )
 
-    internal fun sharedPdfFile(itemId: String, createParent: Boolean = false): File? = runCatching {
+    internal fun sharedDocumentFile(
+        itemId: String,
+        fileName: String,
+        createParent: Boolean = false,
+    ): File? = runCatching {
+        val cleanName = fileName.trim()
+        require(isSafeDocumentFileName(cleanName)) { "Invalid shared document file name" }
         val dir = strictItemDir(itemId, create = createParent) ?: return null
-        val target = File(dir, SHARED_PDF_FILENAME).canonicalFile
-        check(target.parentFile == dir.canonicalFile) {
-            "Resolved PDF path escapes item directory"
+        val dirCanonical = dir.canonicalFile
+        val target = File(dirCanonical, cleanName).canonicalFile
+        check(
+            target.parentFile == dirCanonical && target.toPath().startsWith(dirCanonical.toPath())
+        ) {
+            "Resolved document path escapes item directory"
         }
         target
     }
         .getOrNull()
+
+    internal fun sharedPdfFile(itemId: String, createParent: Boolean = false): File? =
+        sharedDocumentFile(
+            itemId = itemId,
+            fileName = SHARED_PDF_FILENAME,
+            createParent = createParent,
+        )
+
+    internal fun sharedEpubFile(itemId: String, createParent: Boolean = false): File? =
+        sharedDocumentFile(
+            itemId = itemId,
+            fileName = SHARED_EPUB_FILENAME,
+            createParent = createParent,
+        )
+
+    internal fun directEpubFile(itemId: String, createParent: Boolean = false): File? =
+        sharedDocumentFile(
+            itemId = itemId,
+            fileName = DIRECT_EPUB_FILENAME,
+            createParent = createParent,
+        )
 }
 
 /**
@@ -117,3 +149,8 @@ internal fun cleanupLegacyThumbnailCacheDir(offlineCacheRoot: File?): Boolean {
 
 /** Reference-counted per-key coroutine mutex map for media item/image keys. */
 internal typealias KeyedMutexMap = com.grayvines.roche.core.KeyedMutexMap<String>
+
+internal fun isSafeDocumentFileName(name: String): Boolean {
+    if (name.isEmpty() || name == "." || name == "..") return false
+    return '/' !in name && '\\' !in name && name.none { it.isISOControl() }
+}

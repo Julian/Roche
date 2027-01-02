@@ -1682,7 +1682,8 @@ private fun Modifier.inboxRowSurfaceModifier(
 internal fun InboxEntry.hasThumbnailSource(): Boolean =
     !thumbnailMediaId.isNullOrBlank() ||
         !effectiveThumbnailUrl.isNullOrBlank() ||
-        resolvePodcastFeedCoverFallback(this) != null
+        resolvePodcastFeedCoverFallback(this) != null ||
+        contentType == ContentType.EPUB && isCachedOffline
 
 @Composable
 private fun rememberHasThumbnailSource(entry: InboxEntry): Boolean =
@@ -1692,6 +1693,8 @@ private fun rememberHasThumbnailSource(entry: InboxEntry): Boolean =
         entry.contentHtml,
         entry.url,
         entry.entryKind,
+        entry.contentType,
+        entry.isCachedOffline,
         entry.feedThumbnailUrl,
     ) {
         entry.hasThumbnailSource()

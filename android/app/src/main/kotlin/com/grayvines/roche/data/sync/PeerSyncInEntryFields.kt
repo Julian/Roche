@@ -1,6 +1,7 @@
 package com.grayvines.roche.data.sync
 
 import com.grayvines.roche.core.METADATA_KEY_DISCUSSIONS
+import com.grayvines.roche.core.METADATA_KEY_EPUB_POSITION
 import com.grayvines.roche.core.METADATA_KEY_FETCH_ERROR
 import com.grayvines.roche.core.PROTECTED_SYSTEM_COLLECTION_IDS
 import com.grayvines.roche.core.SCHEME_ARXIV
@@ -14,6 +15,7 @@ import com.grayvines.roche.core.WANT_SLUG_PREFIX
 import com.grayvines.roche.core.WANT_TO_READ_COLLECTION_ID
 import com.grayvines.roche.core.WANT_TO_READ_SLUG
 import com.grayvines.roche.core.canonicalizeSyncUrl
+import com.grayvines.roche.core.clampEntryEpubPositionHlc
 import com.grayvines.roche.core.clearEntryFetchError
 import com.grayvines.roche.core.compareHlc
 import com.grayvines.roche.core.convergeEarlierCreatedAtIso
@@ -23,6 +25,7 @@ import com.grayvines.roche.core.encodeCreatorsJson
 import com.grayvines.roche.core.extractArxivIdentifier
 import com.grayvines.roche.core.extractDiscussionsForEntry
 import com.grayvines.roche.core.extractEntryEditedHlc
+import com.grayvines.roche.core.extractEpubPosition
 import com.grayvines.roche.core.extractFoundInSources
 import com.grayvines.roche.core.extractUserEditedFeedSettings
 import com.grayvines.roche.core.extractYearPrefix
@@ -30,6 +33,7 @@ import com.grayvines.roche.core.formatDurationSecondsLabel
 import com.grayvines.roche.core.hasDiscussionsInMetadata
 import com.grayvines.roche.core.isLegacyWantCollectionId
 import com.grayvines.roche.core.mayContainDiscussionsKey
+import com.grayvines.roche.core.mayContainEpubPositionKey
 import com.grayvines.roche.core.mayContainFoundInKey
 import com.grayvines.roche.core.mayContainUserEditedFeedSettingsKey
 import com.grayvines.roche.core.mergeEntryMetadataJson
@@ -227,7 +231,12 @@ internal fun buildMergedEntryOutcome(
     existingOmitsUrlIdentity: Boolean = false,
     existingHasHtml: Boolean = false,
 ): MergedEntryOutcome {
-    val sanitizedIncomingMeta = sanitizePodcastMetadataObject(rec.metadata as? JsonObject)
+    val sanitizedIncomingMeta =
+        clampIncomingEpubPositionMetadata(
+            incomingMeta = sanitizePodcastMetadataObject(rec.metadata as? JsonObject),
+            entryHlc = entryHlc,
+            txCtx = txCtx,
+        )
     val incomingEditedHlc = extractEntryEditedHlc(sanitizedIncomingMeta)
     val effectiveTitle =
         normalizeIncomingSyncTitle(
@@ -262,6 +271,27 @@ internal fun buildMergedEntryOutcome(
             existingHasHtml = existingHasHtml,
             txCtx = txCtx,
         )
+    }
+}
+
+private fun clampIncomingEpubPositionMetadata(
+    incomingMeta: JsonObject?,
+    entryHlc: String,
+    txCtx: SyncTransactionContext,
+): JsonObject? {
+    if (incomingMeta == null || METADATA_KEY_EPUB_POSITION !in incomingMeta) return incomingMeta
+    val rawJson = incomingMeta.toString()
+    val clamped =
+        clampEntryEpubPositionHlc(
+            metadataJson = rawJson,
+            fallbackHlc = entryHlc,
+            nowMs = txCtx.nowMs,
+            peerId = txCtx.serverNode.ifBlank { txCtx.localPeerId },
+        )
+    return if (clamped == null || clamped == rawJson) {
+        incomingMeta
+    } else {
+        parseMetadataJsonObject(clamped) ?: incomingMeta
     }
 }
 
@@ -490,17 +520,11 @@ private fun resolveMergedEntryDirtyFlag(
             mergedMetadataJson = metadataJson,
             incomingMeta = sanitizedIncomingMeta,
         )
-    val baseDirty =
-        when (merged.authority) {
-            EditMergeAuthority.INCOMING_EDIT -> false
-            EditMergeAuthority.EXISTING_EDIT -> existing.isLocalDirty
-            EditMergeAuthority.UNEDITED -> existing.isLocalDirty && !merged.metadataIncomingWins
-        }
+    val bookPromotedOverArticle = isUneditedBookPromotedOverArticle(merged, incomingSnap)
+    val baseDirty = resolveBaseMergedEntryDirty(existing, incomingSnap, merged)
+    if (growOnlyExtendsIncoming || bookPromotedOverArticle) return true
     val isEqualHlcCandidate =
-        baseDirty &&
-            !growOnlyExtendsIncoming &&
-            existing.hlc.isNotBlank() &&
-            compareHlc(incomingSnap.hlc, existing.hlc) == 0
+        baseDirty && existing.hlc.isNotBlank() && compareHlc(incomingSnap.hlc, existing.hlc) == 0
     val equalHlcConverged =
         isEqualHlcCandidate &&
             mergedEntryMatchesIncoming(
@@ -511,8 +535,29 @@ private fun resolveMergedEntryDirtyFlag(
                 sanitizedIncomingMeta = sanitizedIncomingMeta,
                 nowMs = nowMs,
             )
-    return growOnlyExtendsIncoming || baseDirty && !equalHlcConverged
+    return baseDirty && !equalHlcConverged
 }
+
+private fun isUneditedBookPromotedOverArticle(
+    merged: FfiMergedEntryFields,
+    incomingSnap: FfiEntryBibliographicSnapshot,
+): Boolean =
+    merged.authority == EditMergeAuthority.UNEDITED &&
+        merged.kind == EntryKind.BOOK.wireValue &&
+        incomingSnap.kind == EntryKind.ARTICLE.wireValue
+
+private fun resolveBaseMergedEntryDirty(
+    existing: EntryEntity,
+    incomingSnap: FfiEntryBibliographicSnapshot,
+    merged: FfiMergedEntryFields,
+): Boolean =
+    when (merged.authority) {
+        EditMergeAuthority.INCOMING_EDIT -> false
+        EditMergeAuthority.EXISTING_EDIT -> existing.isLocalDirty
+        EditMergeAuthority.UNEDITED ->
+            existing.isLocalDirty &&
+                (!merged.metadataIncomingWins || merged.kind != incomingSnap.kind)
+    }
 
 private fun growOnlyMetadataExtendsIncoming(
     existingMetadataJson: String,
@@ -522,7 +567,9 @@ private fun growOnlyMetadataExtendsIncoming(
     val checkFoundIn = mayContainFoundInKey(existingMetadataJson)
     val checkDiscussions = mayContainDiscussionsKey(existingMetadataJson)
     val checkEditedFeedSettings = mayContainUserEditedFeedSettingsKey(existingMetadataJson)
-    if (!checkFoundIn && !checkDiscussions && !checkEditedFeedSettings) return false
+    val checkEpubPosition = mayContainEpubPositionKey(existingMetadataJson)
+    val hasListGrowOnly = checkFoundIn || checkDiscussions || checkEditedFeedSettings
+    if (!hasListGrowOnly && !checkEpubPosition) return false
     val incomingMetaJson = incomingMeta?.toString()
     val foundInExtends =
         checkFoundIn && foundInExtendsIncoming(mergedMetadataJson, incomingMetaJson)
@@ -531,7 +578,18 @@ private fun growOnlyMetadataExtendsIncoming(
     val editedFeedSettingsExtend =
         checkEditedFeedSettings &&
             userEditedFeedSettingsExtendIncoming(mergedMetadataJson, incomingMetaJson)
-    return foundInExtends || discussionsExtend || editedFeedSettingsExtend
+    val listExtends = foundInExtends || discussionsExtend || editedFeedSettingsExtend
+    return listExtends ||
+        checkEpubPosition && epubPositionExtendsIncoming(mergedMetadataJson, incomingMetaJson)
+}
+
+private fun epubPositionExtendsIncoming(
+    mergedMetadataJson: String,
+    incomingMetaJson: String?,
+): Boolean {
+    val mergedPosition = extractEpubPosition(mergedMetadataJson) ?: return false
+    val incomingPosition = incomingMetaJson?.let(::extractEpubPosition)
+    return mergedPosition != incomingPosition
 }
 
 private fun userEditedFeedSettingsExtendIncoming(
@@ -780,12 +838,14 @@ internal fun buildMergedEntryContentEntity(
     contentDto: SyncEntryContentDto?,
     summary: String?,
     entryIncomingWins: Boolean,
+    authority: EditMergeAuthority = EditMergeAuthority.UNEDITED,
 ): EntryContentEntity? {
     if (contentDto == null) return null
     val richerHtml =
         pickRicherString(existingContent?.contentHtml, contentDto.contentHtml)
             ?.take(MAX_SQLITE_HTML_CHARS)
-    val rawType = resolveMergedContentType(existingContent, contentDto, entryIncomingWins)
+    val rawType =
+        resolveMergedContentType(existingContent, contentDto, entryIncomingWins, authority)
     val mergedAudio = resolveMergedAudioUrl(existingContent, contentDto, entryIncomingWins)
     val mergedVideo = resolveMergedVideoUrl(existingContent, contentDto, rawType, entryIncomingWins)
     val mergedDuration =
@@ -893,14 +953,27 @@ private fun resolveMergedContentType(
     existingContent: EntryContentEntity?,
     contentDto: SyncEntryContentDto,
     entryIncomingWins: Boolean,
+    authority: EditMergeAuthority,
 ): String {
     val incomingType = contentDto.contentType.takeIf { it.isNotBlank() }
     val existingType = existingContent?.contentType?.takeIf { it.isNotBlank() }
-    return if (existingContent == null || entryIncomingWins) {
-        incomingType ?: existingType ?: DEFAULT_CONTENT_TYPE
-    } else {
-        existingType ?: incomingType ?: DEFAULT_CONTENT_TYPE
+    val isMonotoneArticleToEpub =
+        authority == EditMergeAuthority.UNEDITED && isArticleEpubPair(existingType, incomingType)
+    return when {
+        isMonotoneArticleToEpub -> ContentType.EPUB.wireValue
+        existingContent == null || entryIncomingWins ->
+            incomingType ?: existingType ?: DEFAULT_CONTENT_TYPE
+        else -> existingType ?: incomingType ?: DEFAULT_CONTENT_TYPE
     }
+}
+
+private fun isArticleEpubPair(existingType: String?, incomingType: String?): Boolean {
+    val existingNorm = existingType?.trim()?.lowercase(Locale.ROOT)
+    val incomingNorm = incomingType?.trim()?.lowercase(Locale.ROOT)
+    val articleWire = ContentType.ARTICLE.wireValue
+    val epubWire = ContentType.EPUB.wireValue
+    return existingNorm == articleWire && incomingNorm == epubWire ||
+        existingNorm == epubWire && incomingNorm == articleWire
 }
 
 internal fun buildMergedEntryStateIfAccepted(

@@ -1489,6 +1489,24 @@ pub fn clamp_entry_metadata_epub_position_hlc<'a>(
     Some(std::borrow::Cow::Owned(cloned))
 }
 
+/// Drift-clamps incoming `metadata_json.epub_position.updated_hlc` in a serialized JSON string.
+///
+/// Returns `None` when `metadata_json` is not valid JSON or has no root object; otherwise returns
+/// the serialized JSON object with `epub_position.updated_hlc` clamped to `now + MAX_CLOCK_DRIFT_MS`
+/// (and removes malformed `epub_position` objects).
+#[must_use]
+pub fn clamp_entry_metadata_epub_position_hlc_str(
+    metadata_json: &str,
+    fallback_hlc: &str,
+    now: UtcDateTime,
+    peer_id: &str,
+) -> Option<String> {
+    let parsed = serde_json::from_str::<serde_json::Value>(metadata_json).ok()?;
+    let clamped =
+        clamp_entry_metadata_epub_position_hlc(Some(&parsed), fallback_hlc, now, peer_id)?;
+    Some(clamped.into_owned().to_string())
+}
+
 fn compare_epub_positions(a: &EpubReadingPosition, b: &EpubReadingPosition) -> std::cmp::Ordering {
     match (a.updated_hlc.as_deref(), b.updated_hlc.as_deref()) {
         (Some(ha), Some(hb)) => compare_hlc(ha, hb),
@@ -1510,6 +1528,14 @@ pub fn extract_epub_position_from_value(
         .and_then(serde_json::Value::as_object)
         .and_then(|obj| obj.get(ENTRY_EPUB_POSITION_META_KEY))?;
     serde_json::from_value::<EpubReadingPosition>(raw.clone()).ok()?.sanitized()
+}
+
+/// Extracts and validates an [`EpubReadingPosition`] from a serialized `entries.metadata_json`
+/// string.
+#[must_use]
+pub fn extract_epub_position(metadata_json: &str) -> Option<EpubReadingPosition> {
+    let parsed = serde_json::from_str::<serde_json::Value>(metadata_json).ok()?;
+    extract_epub_position_from_value(Some(&parsed))
 }
 
 /// Writes a validated [`EpubReadingPosition`] into `entries.metadata_json` without HLC regression.

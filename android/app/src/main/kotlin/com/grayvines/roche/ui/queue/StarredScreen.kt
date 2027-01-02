@@ -68,6 +68,7 @@ import com.grayvines.roche.ui.components.resolveCatalogEntryOpenAction
 import com.grayvines.roche.ui.components.resolveInboxEntryOpenAction
 import com.grayvines.roche.ui.components.resolveVideoOpenCallback
 import com.grayvines.roche.ui.components.rocheAnimateItem
+import com.grayvines.roche.ui.components.shouldIncludeLocalOfflineCover
 import com.grayvines.roche.ui.inbox.COMPACT_ROW_BREAKPOINT
 import com.grayvines.roche.ui.inbox.InboxEntryRowItem
 import com.grayvines.roche.ui.shell.MainAction
@@ -625,8 +626,20 @@ private fun StarredEntriesList(
                                         onAction(MainAction.FilterByFeed(feedId))
                                     },
                                 )
+                            val isReadable = catItem.entry.id in state.readableEntryIds
+                            val offlineItemId =
+                                inboxMatch?.id ?: catItem.entry.id.takeIf { isReadable }
+                            val includeLocalOfflineCover =
+                                shouldIncludeLocalOfflineCover(
+                                    matchedEntry = inboxMatch,
+                                    isReadable = isReadable,
+                                    entryKind = catItem.entry.kind,
+                                )
                             StarredCatalogEntryRow(
                                 item = catItem,
+                                serverMediaId = inboxMatch?.thumbnailMediaId,
+                                offlineItemId = offlineItemId,
+                                includeLocalOfflineCover = includeLocalOfflineCover,
                                 onOpen = onOpen,
                                 onUnstar = {
                                     onAction(
@@ -668,6 +681,9 @@ private fun StarredEntriesList(
 @Composable
 private fun StarredCatalogEntryRow(
     item: RankedCatalogEntry,
+    serverMediaId: String? = null,
+    offlineItemId: String? = null,
+    includeLocalOfflineCover: Boolean = false,
     onOpen: (() -> Unit)?,
     onUnstar: () -> Unit,
     onOpenContextSheet: () -> Unit,
@@ -701,6 +717,9 @@ private fun StarredCatalogEntryRow(
                 thumbnailUrl = deArrow.primaryThumbnailUrl,
                 fallbackThumbnailUrl = deArrow.fallbackThumbnailUrl,
                 preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
+                serverMediaId = serverMediaId,
+                offlineItemId = offlineItemId,
+                includeLocalOfflineCover = includeLocalOfflineCover,
                 kind = item.entry.kind,
                 size = 38.dp,
             )

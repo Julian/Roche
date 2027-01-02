@@ -229,13 +229,17 @@ class UxConsistencyTest {
     }
 
     @Test
-    fun `parseOptionalEditUrl validates localpdf scheme and emits accurate error`() {
+    fun `parseOptionalEditUrl validates local document schemes and emits accurate error`() {
         assertNull(parseOptionalEditUrl("   "))
         assertEquals("https://example.com/a", parseOptionalEditUrl("https://example.com/a"))
         assertEquals("localpdf://doc-42", parseOptionalEditUrl("localpdf://doc-42"))
+        assertEquals("localepub://book-7", parseOptionalEditUrl("localepub://book-7"))
 
         val err = runCatching { parseOptionalEditUrl("local-pdf://doc-42") }.exceptionOrNull()
-        assertEquals("URL must start with http://, https://, or localpdf://", err?.message)
+        assertEquals(
+            "URL must start with http://, https://, localpdf://, or localepub://",
+            err?.message,
+        )
     }
 
     @Test

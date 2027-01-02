@@ -33,7 +33,7 @@ import androidx.compose.ui.unit.sp
 import com.grayvines.roche.core.ResolvedFoundInLink
 import com.grayvines.roche.core.extractFoundInSources
 import com.grayvines.roche.core.formatInlineMathAnnotated
-import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isLocalDocumentUrl
 import com.grayvines.roche.core.sanitizeFoundInExternalUrl
 import com.grayvines.roche.core.stripInlineMathDelimiters
 import com.grayvines.roche.media.OfflineDownloadProgress
@@ -428,7 +428,7 @@ private fun ContextSheetActionsList(
     onOpenExternalUrl: (String) -> Unit,
 ) {
     val colors = LocalRocheColors.current
-    val isLocalPdf = isLocalPdfUrl(entry.url)
+    val isLocalPdf = isLocalDocumentUrl(entry.url)
     var confirmDeleteEntry by rememberSaveable(entry.id) { mutableStateOf(false) }
 
     val primaryGroup =
@@ -532,10 +532,8 @@ internal fun buildEntrySecondaryActions(
             )
         }
     }
-    if (!isLocalPdf) {
-        add(RocheSheetActionSpec(label = "Share…", onClick = onShare))
-    }
     if (!isLocalPdf && entry.url.isNotBlank()) {
+        add(RocheSheetActionSpec(label = "Share…", onClick = onShare))
         add(
             RocheSheetActionSpec(
                 label = "Open Original URL ↗",

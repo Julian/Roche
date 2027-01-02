@@ -2,11 +2,14 @@ package com.grayvines.roche.data.remote
 
 import com.grayvines.roche.core.HTTPS_URL_PREFIX
 import com.grayvines.roche.core.HTTP_URL_PREFIX
+import com.grayvines.roche.core.encodeQueryValue
 import com.grayvines.roche.core.runSuspendCatching
 import com.grayvines.roche.data.settings.tailscaleDiscoveryUrls
 import java.io.File
 import java.io.OutputStream
 import java.net.URI
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -182,6 +185,7 @@ internal constructor(
         serverUrl: String,
         token: String,
         mediaId: String,
+        maxBytes: Int = MAX_MEDIA_BYTES,
     ): ByteArray? = runSuspendCatching {
         val encodedId = encodePathSegment(mediaId)
         val response =
@@ -197,9 +201,46 @@ internal constructor(
             )
         if (response.statusCode !in HTTP_OK_START..HTTP_OK_END) return null
         val bytes = response.bodyBytes ?: response.body.toByteArray(Charsets.UTF_8)
-        bytes.takeIf { it.size in 1..MAX_MEDIA_BYTES }
+        bytes.takeIf { it.size in 1..maxBytes }
     }
         .getOrNull()
+
+    suspend fun uploadDocument(
+        serverUrl: String,
+        token: String,
+        file: File,
+        contentType: String,
+        filename: String? = null,
+        title: String? = null,
+        wantToRead: Boolean = true,
+    ): UploadedDocumentDto {
+        val base = serverUrl.trimEnd('/')
+        val request =
+            buildDocumentUploadRequest(
+                baseUrl = base,
+                token = token,
+                contentType = contentType,
+                filename = filename,
+                title = title,
+                wantToRead = wantToRead,
+            )
+        val streaming = streamingTransport
+        val response =
+            if (streaming != null) {
+                ensureServerEndpointIfNeeded(base)
+                streaming.executeFileUpload(
+                    request = request,
+                    file = file,
+                    contentType = contentType,
+                )
+            } else {
+                executeServerRequest(serverUrl = base, request = request)
+            }
+        ensureSuccess(response)
+        val serverTimeMs = parseHttpDateHeaderMs(response.headerValue(HEADER_DATE))
+        return parseUploadedDocumentJson(response.body, response.statusCode)
+            .copy(serverTimeMs = serverTimeMs)
+    }
 
     internal suspend fun streamMediaToFile(
         serverUrl: String,
@@ -517,16 +558,7 @@ internal constructor(
         val response =
             executeServerRequest(
                 serverUrl = base,
-                request =
-                    HttpRequest(
-                        method = METHOD_POST,
-                        url = "$base/api/v1/simulcast/scan",
-                        headers = authHeaders(token),
-                        body = buildSimulcastScanPayload(dryRun = dryRun, feedId = feedId),
-                        readTimeoutMs = SYNC_READ_TIMEOUT_MS,
-                        writeTimeoutMs = SYNC_WRITE_TIMEOUT_MS,
-                        callTimeoutMs = SYNC_CALL_TIMEOUT_MS,
-                    ),
+                request = buildSimulcastScanHttpRequest(base, token, dryRun, feedId),
             )
         if (isSyncEndpointUnsupported(response.statusCode)) return null
         ensureSuccess(response)
@@ -544,43 +576,12 @@ internal constructor(
         val response =
             executeServerRequest(
                 serverUrl = base,
-                request =
-                    HttpRequest(
-                        method = METHOD_POST,
-                        url = "$base/api/v1/rebroadcast/scan",
-                        headers = authHeaders(token),
-                        body =
-                            buildRebroadcastScanPayload(
-                                dryRun = dryRun,
-                                feedId = feedId,
-                                allFeeds = allFeeds,
-                            ),
-                        readTimeoutMs = SYNC_READ_TIMEOUT_MS,
-                        writeTimeoutMs = SYNC_WRITE_TIMEOUT_MS,
-                        callTimeoutMs = SYNC_CALL_TIMEOUT_MS,
-                    ),
+                request = buildRebroadcastScanHttpRequest(base, token, dryRun, feedId, allFeeds),
             )
         if (isSyncEndpointUnsupported(response.statusCode)) return null
         ensureSuccess(response)
         return parseRebroadcastScanSummaryJson(response.body)
     }
-
-    private fun buildSyncPeerHttpRequest(
-        serverUrl: String,
-        token: String,
-        payload: String?,
-        compressBodyGzip: Boolean,
-    ): HttpRequest =
-        HttpRequest(
-            method = METHOD_POST,
-            url = "${serverUrl.trimEnd('/')}$SYNC_PEER_PATH",
-            headers = authHeaders(token),
-            body = payload,
-            readTimeoutMs = SYNC_READ_TIMEOUT_MS,
-            writeTimeoutMs = SYNC_WRITE_TIMEOUT_MS,
-            callTimeoutMs = SYNC_CALL_TIMEOUT_MS,
-            compressBodyGzip = compressBodyGzip,
-        )
 
     private fun shouldAttemptGzip(originKey: String): Boolean =
         gzipSupportedOrigins[originKey] ?: optimisticGzip
@@ -602,37 +603,138 @@ internal constructor(
         }
     }
 
-    private fun normalizeOriginKey(serverUrl: String): String {
-        val parsedOrigin = runCatching {
-            val url = URI.create(serverUrl.trim().replace(" ", "%20")).toURL()
-            val scheme = url.protocol.lowercase(Locale.ROOT)
-            val host = url.host.lowercase(Locale.ROOT)
-            val port = url.port.takeIf { it != UNSPECIFIED_PORT } ?: url.defaultPort
-            if (host.isNotBlank() && port != UNSPECIFIED_PORT) {
-                "$scheme://$host:$port"
-            } else {
-                null
-            }
-        }
-            .getOrNull()
-        return parsedOrigin ?: serverUrl.trim().trimEnd('/').lowercase(Locale.ROOT)
-    }
-
     private fun itemPath(itemId: String): String = "$ITEMS_PATH/${encodePathSegment(itemId)}"
 
     private companion object {
         private const val ITEMS_PATH = "/api/v1/items"
-        private const val SYNC_PEER_PATH = "/api/v1/sync/peer"
         private const val MEMBERSHIPS_PATH = "/api/v1/sync/collection-memberships"
         private const val MEMBERSHIP_REPAIR_PATH = "/api/v1/sync/collection-memberships/repair"
+        private const val HEADER_DATE = "Date"
         private const val METHOD_GET = "GET"
-        private const val METHOD_POST = "POST"
         private const val HTTP_NOT_FOUND_CODE = 404
         private const val HTTP_METHOD_NOT_ALLOWED_CODE = 405
         private const val HTTP_UNSUPPORTED_MEDIA_TYPE_CODE = 415
-        private const val UNSPECIFIED_PORT = -1
         private const val GZIP_MIN_PAYLOAD_BYTES = 4_096
     }
 }
 
+internal fun buildSyncPeerHttpRequest(
+    serverUrl: String,
+    token: String,
+    payload: String?,
+    compressBodyGzip: Boolean,
+): HttpRequest =
+    HttpRequest(
+        method = METHOD_POST,
+        url = "${serverUrl.trimEnd('/')}$SYNC_PEER_PATH",
+        headers = authHeaders(token),
+        body = payload,
+        readTimeoutMs = SYNC_READ_TIMEOUT_MS,
+        writeTimeoutMs = SYNC_WRITE_TIMEOUT_MS,
+        callTimeoutMs = SYNC_CALL_TIMEOUT_MS,
+        compressBodyGzip = compressBodyGzip,
+    )
+
+internal fun buildSimulcastScanHttpRequest(
+    baseUrl: String,
+    token: String,
+    dryRun: Boolean,
+    feedId: String?,
+): HttpRequest =
+    HttpRequest(
+        method = METHOD_POST,
+        url = "$baseUrl/api/v1/simulcast/scan",
+        headers = authHeaders(token),
+        body = buildSimulcastScanPayload(dryRun = dryRun, feedId = feedId),
+        readTimeoutMs = SYNC_READ_TIMEOUT_MS,
+        writeTimeoutMs = SYNC_WRITE_TIMEOUT_MS,
+        callTimeoutMs = SYNC_CALL_TIMEOUT_MS,
+    )
+
+internal fun buildRebroadcastScanHttpRequest(
+    baseUrl: String,
+    token: String,
+    dryRun: Boolean,
+    feedId: String?,
+    allFeeds: Boolean,
+): HttpRequest =
+    HttpRequest(
+        method = METHOD_POST,
+        url = "$baseUrl/api/v1/rebroadcast/scan",
+        headers = authHeaders(token),
+        body = buildRebroadcastScanPayload(dryRun = dryRun, feedId = feedId, allFeeds = allFeeds),
+        readTimeoutMs = SYNC_READ_TIMEOUT_MS,
+        writeTimeoutMs = SYNC_WRITE_TIMEOUT_MS,
+        callTimeoutMs = SYNC_CALL_TIMEOUT_MS,
+    )
+
+internal fun buildDocumentUploadRequest(
+    baseUrl: String,
+    token: String,
+    contentType: String,
+    filename: String?,
+    title: String?,
+    wantToRead: Boolean,
+): HttpRequest =
+    HttpRequest(
+        method = METHOD_POST,
+        url = buildDocumentUploadUrl(baseUrl, filename, title, wantToRead),
+        headers = authHeaders(token) + (HEADER_CONTENT_TYPE to contentType),
+        readTimeoutMs = SYNC_READ_TIMEOUT_MS,
+        writeTimeoutMs = SYNC_WRITE_TIMEOUT_MS,
+        callTimeoutMs = SYNC_CALL_TIMEOUT_MS,
+    )
+
+private fun buildDocumentUploadUrl(
+    baseUrl: String,
+    filename: String?,
+    title: String?,
+    wantToRead: Boolean,
+): String {
+    val queryParams = buildList {
+        filename
+            ?.trim()
+            ?.take(MAX_UPLOAD_FILENAME_CHARS)
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { add("filename=${encodeQueryValue(it)}") }
+        title
+            ?.trim()
+            ?.take(MAX_UPLOAD_TITLE_CHARS)
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { add("title=${encodeQueryValue(it)}") }
+        add("want_to_read=$wantToRead")
+    }
+    return "$baseUrl$DOCUMENTS_UPLOAD_PATH?${queryParams.joinToString("&")}"
+}
+
+internal fun parseHttpDateHeaderMs(rawDate: String?): Long? {
+    val clean = rawDate?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return runCatching {
+        ZonedDateTime.parse(clean, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+    }
+        .getOrNull()
+}
+
+internal fun normalizeOriginKey(serverUrl: String): String {
+    val parsedOrigin = runCatching {
+        val url = URI.create(serverUrl.trim().replace(" ", "%20")).toURL()
+        val scheme = url.protocol.lowercase(Locale.ROOT)
+        val host = url.host.lowercase(Locale.ROOT)
+        val port = url.port.takeIf { it != UNSPECIFIED_ORIGIN_PORT } ?: url.defaultPort
+        if (host.isNotBlank() && port != UNSPECIFIED_ORIGIN_PORT) {
+            "$scheme://$host:$port"
+        } else {
+            null
+        }
+    }
+        .getOrNull()
+    return parsedOrigin ?: serverUrl.trim().trimEnd('/').lowercase(Locale.ROOT)
+}
+
+private const val SYNC_PEER_PATH = "/api/v1/sync/peer"
+private const val DOCUMENTS_UPLOAD_PATH = "/api/v1/documents/upload"
+private const val METHOD_POST = "POST"
+private const val MAX_UPLOAD_FILENAME_CHARS = 255
+private const val MAX_UPLOAD_TITLE_CHARS = 512
+private const val UNSPECIFIED_ORIGIN_PORT = -1
 internal const val DEFAULT_DISCOVERY_STAGGER_MS = 150L

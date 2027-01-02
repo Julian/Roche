@@ -69,8 +69,16 @@ import com.grayvines.roche.ui.theme.LocalReaderFontScale
 import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheShapes
 import com.grayvines.roche.ui.theme.currentHeadlineFontFamily
+import uniffi.roche_core_ffi.epubParseAssetPath
 
 internal val LocalOfflineEntryId = staticCompositionLocalOf<String?> { null }
+
+internal data class LocalEpubAssetSource(
+    val canonicalPath: String,
+    val fingerprint: String,
+)
+
+internal val LocalReaderEpubAssetSource = staticCompositionLocalOf<LocalEpubAssetSource?> { null }
 
 internal sealed interface InlineImageLoadState {
     data object Loading : InlineImageLoadState
@@ -101,9 +109,19 @@ internal fun RenderImageBlock(
 ) {
     val imageEngine = LocalRocheImageEngine.current
     val offlineEntryId = LocalOfflineEntryId.current
+    val epubAssetSource = LocalReaderEpubAssetSource.current
     val effectiveOnLinkTap = onLinkTap ?: LocalOnReaderLinkTap.current
-    var retryAttempt by remember(block.url, offlineEntryId) { mutableIntStateOf(0) }
-    when (val state = rememberInlineImageState(block.url, offlineEntryId, retryAttempt)) {
+    var retryAttempt by
+        remember(block.url, offlineEntryId, epubAssetSource) { mutableIntStateOf(0) }
+    when (
+        val state =
+            rememberInlineImageState(
+                imageUrl = block.url,
+                offlineItemId = offlineEntryId,
+                epubAssetSource = epubAssetSource,
+                retryAttempt = retryAttempt,
+            )
+    ) {
         is InlineImageLoadState.Success ->
             RenderLoadedInlineImage(
                 state = state,
@@ -421,18 +439,48 @@ private fun RenderImageCaption(
     )
 }
 
+internal fun resolveInlineImageModel(
+    imageUrl: String,
+    epubAssetSource: LocalEpubAssetSource?,
+    offlineItemId: String?,
+    retryAttempt: Int = 0,
+): RocheImageModel? {
+    val trimmed = imageUrl.trim()
+    return when {
+        epubAssetSource != null ->
+            epubParseAssetPath(trimmed)?.let { archivePath ->
+                RocheImageModel.EpubAssetImage(
+                    epubFilePath = epubAssetSource.canonicalPath,
+                    archivePath = archivePath,
+                    epubFingerprint = epubAssetSource.fingerprint,
+                    offlineItemId = offlineItemId,
+                    retryAttempt = retryAttempt,
+                )
+            }
+        trimmed.startsWith(EPUB_ASSET_URL_PREFIX, ignoreCase = true) -> null
+        else ->
+            resolveImageModel(
+                rawKey = trimmed,
+                allowServerMedia = false,
+                offlineItemId = offlineItemId,
+                retryAttempt = retryAttempt,
+            )
+    }
+}
+
 @Composable
 private fun rememberInlineImageState(
     imageUrl: String,
     offlineItemId: String?,
+    epubAssetSource: LocalEpubAssetSource?,
     retryAttempt: Int = 0,
 ): InlineImageLoadState {
     val imageEngine = LocalRocheImageEngine.current ?: return InlineImageLoadState.Error
     val model =
-        remember(imageUrl, offlineItemId, retryAttempt) {
-            resolveImageModel(
-                rawKey = imageUrl,
-                allowServerMedia = false,
+        remember(imageUrl, epubAssetSource, offlineItemId, retryAttempt) {
+            resolveInlineImageModel(
+                imageUrl = imageUrl,
+                epubAssetSource = epubAssetSource,
                 offlineItemId = offlineItemId,
                 retryAttempt = retryAttempt,
             )
@@ -446,6 +494,9 @@ private fun rememberInlineImageState(
                 .scale(Scale.FIT)
                 .precision(Precision.INEXACT)
                 .apply {
+                    if (model is RocheImageModel.EpubAssetImage) {
+                        diskCachePolicy(CachePolicy.DISABLED)
+                    }
                     if (retryAttempt > 0) {
                         memoryCachePolicy(CachePolicy.WRITE_ONLY)
                     }
@@ -505,3 +556,4 @@ private const val MIN_INLINE_ASPECT_RATIO = 0.25f
 private const val MAX_INLINE_ASPECT_RATIO = 5.0f
 private const val DEFAULT_INLINE_ASPECT_RATIO = 1.777f
 private const val READER_INLINE_IMAGE_TAG = "reader_inline_image"
+private const val EPUB_ASSET_URL_PREFIX = "epub-asset://"

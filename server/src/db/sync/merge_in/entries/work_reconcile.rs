@@ -28,6 +28,12 @@ use crate::db::{
     media::{EnclosureKind, EnclosureSpec},
 };
 
+pub(super) struct ContentMergePolicy {
+    pub(super) incoming_won_entry_hlc: bool,
+    pub(super) authority: EditMergeAuthority,
+    pub(super) db_created_new: bool,
+}
+
 struct ReconcileIdentContext<'a> {
     existing_id: &'a str,
     existing: &'a ExistingEntryRow,
@@ -45,8 +51,7 @@ impl SyncRepo<'_> {
         tx: &mut SqliteConnection,
         target_id: &str,
         prep: &PreparedSyncEntry,
-        incoming_won_entry_hlc: bool,
-        db_created_new: bool,
+        policy: ContentMergePolicy,
         now: UtcDateTime,
         cache: &mut Pass1bCache,
     ) -> Result<bool> {
@@ -55,6 +60,8 @@ impl SyncRepo<'_> {
             return Ok(true);
         }
 
+        let incoming_won_entry_hlc = policy.incoming_won_entry_hlc;
+        let db_created_new = policy.db_created_new;
         let existing_content = cache.get_existing_content_in_tx(tx, target_id).await?;
 
         let merged_html = existing_content.as_ref().map_or_else(
@@ -66,6 +73,16 @@ impl SyncRepo<'_> {
         );
         let merged_ct = match &existing_content {
             None => prep.resolved_content_type,
+            Some(ex)
+                if policy.authority == EditMergeAuthority::Unedited
+                    && matches!(
+                        (ex.content_type, prep.resolved_content_type),
+                        (ContentType::Article, ContentType::Epub)
+                            | (ContentType::Epub, ContentType::Article)
+                    ) =>
+            {
+                ContentType::Epub
+            }
             Some(_) if incoming_won_entry_hlc && rec.content.is_some() => {
                 prep.resolved_content_type
             }
@@ -325,9 +342,9 @@ impl SyncRepo<'_> {
         target: &WorkMergeTarget<'_>,
         cache: &mut Pass1bCache,
         since_seq: i64,
-    ) -> Result<(bool, bool)> {
+    ) -> Result<(bool, EditMergeAuthority, bool)> {
         let Some(existing) = cache.get_existing_entry_in_tx(tx, existing_id).await? else {
-            return Ok((false, false));
+            return Ok((false, EditMergeAuthority::Unedited, false));
         };
         cache.ensure_owned_idents_loaded_in_tx(tx, existing_id).await?;
 
@@ -424,7 +441,7 @@ impl SyncRepo<'_> {
             && merged.hlc == target.entry_hlc
             && metadata_json_matches_incoming(&merged.metadata_json, rec.metadata.as_ref())
             && idents_clean;
-        Ok((content_incoming_wins, row_matches_incoming))
+        Ok((content_incoming_wins, authority, row_matches_incoming))
     }
 
     async fn reconcile_existing_entry_identifiers_in_tx(

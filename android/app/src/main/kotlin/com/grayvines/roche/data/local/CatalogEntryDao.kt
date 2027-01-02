@@ -323,6 +323,17 @@ interface CatalogEntryDao {
     suspend fun getEntryIdByIdentifier(scheme: String, value: String): String?
 
     @Query(
+        "SELECT ei.entryId FROM entry_identifiers ei " +
+            "INNER JOIN entries e ON e.id = ei.entryId " +
+            "LEFT JOIN entry_state es ON es.entryId = e.id " +
+            "WHERE ei.scheme = :scheme AND ei.value = :value " +
+            "AND COALESCE(e.mergedIntoId, '') = '' " +
+            "AND COALESCE(es.inboxState, 'none') != 'deleted' " +
+            "LIMIT 1"
+    )
+    suspend fun findLiveEntryIdByIdentifier(scheme: String, value: String): String?
+
+    @Query(
         "SELECT * FROM entry_identifiers " +
             "WHERE scheme = 'arxiv' " +
             "AND (value = :exact OR value = :base OR LOWER(value) LIKE :versionedLike ESCAPE '\\')"

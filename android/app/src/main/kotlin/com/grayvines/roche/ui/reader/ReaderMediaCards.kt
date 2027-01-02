@@ -78,14 +78,24 @@ import com.grayvines.roche.ui.theme.LocalRocheColors
 import com.grayvines.roche.ui.theme.RocheCornerRadius
 import com.grayvines.roche.ui.theme.RocheShapes
 
-internal fun isPdfLikeEntry(entry: InboxEntry): Boolean {
-    if (entry.contentType == ContentType.PDF) return true
-    val cleanUrl = entry.url.trim()
-    if (cleanUrl.isEmpty()) return false
-    if (isLocalPdfUrl(cleanUrl) || isArxivPaperUrl(cleanUrl)) return true
-    val pathWithoutQuery = cleanUrl.substringBefore('?').substringBefore('#')
-    return pathWithoutQuery.endsWith(".pdf", ignoreCase = true)
-}
+internal fun isPdfLikeEntry(entry: InboxEntry): Boolean =
+    when (entry.contentType) {
+        ContentType.PDF -> {
+            true
+        }
+        ContentType.EPUB -> {
+            false
+        }
+        else -> {
+            val cleanUrl = entry.url.trim()
+            val pathWithoutQuery = cleanUrl.substringBefore('?').substringBefore('#')
+            val hasPdfUrl =
+                isLocalPdfUrl(cleanUrl) ||
+                    isArxivPaperUrl(cleanUrl) ||
+                    pathWithoutQuery.endsWith(".pdf", ignoreCase = true)
+            cleanUrl.isNotEmpty() && hasPdfUrl
+        }
+    }
 
 internal fun resolveVideoHeroThumbnailUrl(entry: InboxEntry): String? =
     entry.effectiveThumbnailUrl ?: youtubeFallbackThumbnailUrl(entry.url)

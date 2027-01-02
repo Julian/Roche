@@ -98,6 +98,9 @@ internal sealed interface PreviewRoute {
     data class Fetchable(val canonicalUrl: String, val host: String) : PreviewRoute
 }
 
+private val NON_HTML_PREVIEW_CONTENT_TYPES =
+    setOf(ContentType.PDF, ContentType.EPUB, ContentType.AUDIO, ContentType.VIDEO)
+
 internal fun routePreviewUrl(rawUrl: String?): PreviewRoute {
     val canon = canonicalizePreviewUrl(rawUrl) ?: return PreviewRoute.Immediate(null)
     val httpUrl = canon.toHttpUrlOrNull() ?: return PreviewRoute.Immediate(null)
@@ -105,10 +108,7 @@ internal fun routePreviewUrl(rawUrl: String?): PreviewRoute {
     val path = httpUrl.encodedPath.trimEnd('/')
     val ytThumb = youtubeThumbnailUrl(canon)
     val contentType = inferContentType(canon)
-    val isNonHtmlMedia =
-        contentType == ContentType.PDF ||
-            contentType == ContentType.AUDIO ||
-            contentType == ContentType.VIDEO
+    val isNonHtmlMedia = contentType in NON_HTML_PREVIEW_CONTENT_TYPES
     return when {
         host.isEmpty() -> PreviewRoute.Immediate(null)
         host == HN_HOST && path.equals(HN_ITEM_PATH, ignoreCase = true) ->

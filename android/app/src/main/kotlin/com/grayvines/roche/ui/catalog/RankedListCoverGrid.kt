@@ -44,6 +44,7 @@ import com.grayvines.roche.ui.components.TierBadgePill
 import com.grayvines.roche.ui.components.ViewModePresentation
 import com.grayvines.roche.ui.components.buildCatalogSleeveKicker
 import com.grayvines.roche.ui.components.rocheAnimateItem
+import com.grayvines.roche.ui.components.shouldIncludeLocalOfflineCover
 import com.grayvines.roche.ui.inbox.resolveInboxCoverThumbnailUrls
 import com.grayvines.roche.ui.shell.MainAction
 
@@ -375,25 +376,12 @@ private fun RankedCoverGridTileHost(
     val onTap = actions.onOpen ?: actions.onOpenContextSheet
     val entry = item.entry
     val matchedEntry = entryById[entry.id]
-    val (primaryThumb, fallbackThumb) =
-        remember(entry.thumbnailUrl, matchedEntry) {
-            resolveMatchedCoverUrls(entry.thumbnailUrl, matchedEntry)
-        }
-    val accessibilityLabel =
-        remember(item, showQualityMeta) {
-            buildCatalogTileContentDescription(item, showQualityMeta)
-        }
     val tileSpec =
-        CatalogCoverTileSpec(
-            testTag = "ranked_entry_tile_${entry.id}",
-            title = entry.title,
-            kind = entry.kind,
-            thumbnailUrl = primaryThumb,
-            fallbackThumbnailUrl = fallbackThumb,
-            serverMediaId = matchedEntry?.thumbnailMediaId,
-            offlineItemId = matchedEntry?.id ?: entry.id.takeIf { it in readableIds },
-            accessibilityLabel = accessibilityLabel,
-            url = entry.url,
+        rememberRankedCoverTileSpec(
+            item = item,
+            matchedEntry = matchedEntry,
+            isReadable = entry.id in readableIds,
+            showQualityMeta = showQualityMeta,
         )
     if (presentation.config.isCoverWall) {
         val sleeveKicker =
@@ -459,6 +447,39 @@ private fun RankedBookplateTile(
             } else {
                 null
             },
+    )
+}
+
+@Composable
+private fun rememberRankedCoverTileSpec(
+    item: RankedCatalogEntry,
+    matchedEntry: InboxEntry?,
+    isReadable: Boolean,
+    showQualityMeta: Boolean,
+): CatalogCoverTileSpec {
+    val entry = item.entry
+    val (primaryThumb, fallbackThumb) =
+        remember(entry.thumbnailUrl, matchedEntry) {
+            resolveMatchedCoverUrls(entry.thumbnailUrl, matchedEntry)
+        }
+    val accessibilityLabel =
+        remember(item, showQualityMeta) {
+            buildCatalogTileContentDescription(item, showQualityMeta)
+        }
+    val offlineItemId = matchedEntry?.id ?: entry.id.takeIf { isReadable }
+    val includeLocalOfflineCover =
+        shouldIncludeLocalOfflineCover(matchedEntry, isReadable, entry.kind)
+    return CatalogCoverTileSpec(
+        testTag = "ranked_entry_tile_${entry.id}",
+        title = entry.title,
+        kind = entry.kind,
+        thumbnailUrl = primaryThumb,
+        fallbackThumbnailUrl = fallbackThumb,
+        serverMediaId = matchedEntry?.thumbnailMediaId,
+        offlineItemId = offlineItemId,
+        includeLocalOfflineCover = includeLocalOfflineCover,
+        accessibilityLabel = accessibilityLabel,
+        url = entry.url,
     )
 }
 

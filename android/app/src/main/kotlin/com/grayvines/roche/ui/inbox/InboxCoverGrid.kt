@@ -276,6 +276,7 @@ private fun rememberReaderCoverArtwork(
             secondaryFallbackThumbnailUrl = fallbackThumb,
             preferPrimaryPublicUrl = deArrow.isDeArrowThumbnail,
             offlineItemId = entry.id,
+            includeLocalOfflineCover = entry.contentType == ContentType.EPUB,
             contentScale = contentScale,
         )
     return ReaderCoverArtwork(

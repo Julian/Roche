@@ -9,7 +9,7 @@ import com.grayvines.roche.core.containsFoundInSource
 import com.grayvines.roche.core.extractCleanDomain
 import com.grayvines.roche.core.extractYoutubeVideoId
 import com.grayvines.roche.core.isLikelyFeedUrl
-import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isLocalDocumentUrl
 import com.grayvines.roche.core.isSelfFoundInReference
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isYoutubeChannelOrFeed
@@ -52,9 +52,9 @@ data class ReaderLinkOrigin(
         )
 
     fun allNonLocalSelfUrls(): List<String> = buildList {
-        url?.trim()?.takeIf { it.isNotEmpty() && !isLocalPdfUrl(it) }?.let(::add)
+        url?.trim()?.takeIf { it.isNotEmpty() && !isLocalDocumentUrl(it) }?.let(::add)
         for (raw in selfUrls) {
-            raw.trim().takeIf { it.isNotEmpty() && !isLocalPdfUrl(it) }?.let(::add)
+            raw.trim().takeIf { it.isNotEmpty() && !isLocalDocumentUrl(it) }?.let(::add)
         }
     }
 }
@@ -64,44 +64,19 @@ internal fun buildReaderLinkOrigin(
     simulcastBundle: ReaderSimulcastBundle? = null,
     rebroadcastBundle: ReaderRebroadcastBundle? = null,
 ): ReaderLinkOrigin {
-    val cleanUrl = entry.url.trim().takeIf { it.isNotEmpty() && !isLocalPdfUrl(it) }
+    val cleanUrl = entry.url.trim().takeIf { it.isNotEmpty() && !isLocalDocumentUrl(it) }
     val selfIds = LinkedHashSet<String>()
     val selfUrlSet = LinkedHashSet<String>()
     fun addId(raw: String?) {
         raw?.trim()?.takeIf { it.isNotEmpty() }?.let(selfIds::add)
     }
     fun addUrl(raw: String?) {
-        raw?.trim()?.takeIf { it.isNotEmpty() && !isLocalPdfUrl(it) }?.let(selfUrlSet::add)
+        raw?.trim()?.takeIf { it.isNotEmpty() && !isLocalDocumentUrl(it) }?.let(selfUrlSet::add)
     }
     addId(entry.id)
     addUrl(cleanUrl)
-    simulcastBundle?.let { sim ->
-        addId(sim.entryId)
-        sim.linkedSources.forEach { src ->
-            addId(src.entryId)
-            addUrl(src.url)
-        }
-        addId(sim.audioEntry?.id)
-        addUrl(sim.audioEntry?.url)
-        addId(sim.videoEntry?.id)
-        addUrl(sim.videoEntry?.url)
-        addId(sim.richerProseEntryId)
-        addUrl(sim.richerProseBaseUrl)
-    }
-    rebroadcastBundle?.let { reb ->
-        addId(reb.requestedEntryId)
-        addId(reb.resolvedEntryId)
-        reb.editions.forEach { ed -> addId(ed.entryId) }
-        addId(reb.richerProseEntryId)
-        addUrl(reb.richerProseBaseUrl)
-    }
-    val originNoun =
-        when {
-            entry.isVideo -> "video"
-            entry.isPodcastEpisode || entry.isPlayableAudio -> "episode"
-            entry.entryKind == EntryKind.PAPER -> "paper"
-            else -> DEFAULT_ORIGIN_NOUN
-        }
+    collectSimulcastSelfRefs(simulcastBundle, ::addId, ::addUrl)
+    collectRebroadcastSelfRefs(rebroadcastBundle, ::addId, ::addUrl)
     return ReaderLinkOrigin(
         entryId = entry.id,
         title = entry.title,
@@ -109,9 +84,50 @@ internal fun buildReaderLinkOrigin(
         sourceName = cleanFoundInSourceName(entry.feedTitle),
         selfEntryIds = selfIds,
         selfUrls = selfUrlSet,
-        originNoun = originNoun,
+        originNoun = resolveReaderOriginNoun(entry),
     )
 }
+
+private fun collectSimulcastSelfRefs(
+    simulcastBundle: ReaderSimulcastBundle?,
+    addId: (String?) -> Unit,
+    addUrl: (String?) -> Unit,
+) {
+    val sim = simulcastBundle ?: return
+    addId(sim.entryId)
+    sim.linkedSources.forEach { src ->
+        addId(src.entryId)
+        addUrl(src.url)
+    }
+    addId(sim.audioEntry?.id)
+    addUrl(sim.audioEntry?.url)
+    addId(sim.videoEntry?.id)
+    addUrl(sim.videoEntry?.url)
+    addId(sim.richerProseEntryId)
+    addUrl(sim.richerProseBaseUrl)
+}
+
+private fun collectRebroadcastSelfRefs(
+    rebroadcastBundle: ReaderRebroadcastBundle?,
+    addId: (String?) -> Unit,
+    addUrl: (String?) -> Unit,
+) {
+    val reb = rebroadcastBundle ?: return
+    addId(reb.requestedEntryId)
+    addId(reb.resolvedEntryId)
+    reb.editions.forEach { ed -> addId(ed.entryId) }
+    addId(reb.richerProseEntryId)
+    addUrl(reb.richerProseBaseUrl)
+}
+
+private fun resolveReaderOriginNoun(entry: InboxEntry): String =
+    when {
+        entry.contentType == ContentType.EPUB || entry.entryKind == EntryKind.BOOK -> "book"
+        entry.isVideo -> "video"
+        entry.isPodcastEpisode || entry.isPlayableAudio -> "episode"
+        entry.entryKind == EntryKind.PAPER -> "paper"
+        else -> DEFAULT_ORIGIN_NOUN
+    }
 
 enum class ReaderLinkTargetState {
     LOADING,

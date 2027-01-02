@@ -46,6 +46,7 @@ private const val INBOX_STATE_DISMISSED = "dismissed"
 private const val IDENT_SCHEME_URL = "url"
 private const val IDENT_SCHEME_ARXIV = "arxiv"
 private const val CONTENT_TYPE_PDF = "pdf"
+private const val CONTENT_TYPE_EPUB = "epub"
 private const val RANK_CONSUMED_FEED = 0
 private const val RANK_CONSUMED_MANUAL = 1
 private const val RANK_UNREAD_FEED = 2
@@ -327,7 +328,8 @@ private suspend fun hasReadableContentOrMediaInDao(dao: RocheDao, entry: EntryEn
                 !content.contentText.isNullOrBlank() ||
                 !content.audioUrl.isNullOrBlank() ||
                 !content.videoUrl.isNullOrBlank() ||
-                content.contentType.equals(CONTENT_TYPE_PDF, ignoreCase = true))
+                content.contentType.equals(CONTENT_TYPE_PDF, ignoreCase = true) ||
+                content.contentType.equals(CONTENT_TYPE_EPUB, ignoreCase = true))
     if (hasDirectMedia) return true
     val state = dao.getEntryStateById(entry.id)
     return state?.isCachedOffline == true && EntryKind.fromWireValue(entry.kind).isReaderOpenable

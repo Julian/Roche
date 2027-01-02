@@ -2,7 +2,7 @@ package com.grayvines.roche.data.sync
 
 import com.grayvines.roche.core.PROTECTED_SYSTEM_COLLECTION_IDS
 import com.grayvines.roche.core.compareHlc
-import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isLocalDocumentUrl
 import com.grayvines.roche.data.catalog.isGeneratorEligible
 import com.grayvines.roche.data.local.CollectionEntryEntity
 import com.grayvines.roche.data.local.CollectionGeneratorEntity
@@ -42,10 +42,10 @@ internal fun prepareOutgoingSlices(
 ): PreparedOutgoingSlices {
     val isInitial = config.isInitialFullSync
     val unsyncedFeedIds = snap.unsyncedFeedIds
-    val localOnlyPdfIds = collectLocalOnlyPdfIds(snap)
-    val catalogRefIds = snap.catalogRefIds - localOnlyPdfIds
+    val localOnlyDocumentIds = collectLocalOnlyDocumentIds(snap)
+    val catalogRefIds = snap.catalogRefIds - localOnlyDocumentIds
     val unsyncedInboxOnlyIds =
-        collectUnsyncedInboxOnlyIds(snap, catalogRefIds, caches) + localOnlyPdfIds
+        collectUnsyncedInboxOnlyIds(snap, catalogRefIds, caches) + localOnlyDocumentIds
     val excludedGraphRefIds = unsyncedInboxOnlyIds + unsyncedFeedIds
 
     val memSel = selectOutgoingMemberships(snap, excludedGraphRefIds, isInitial)
@@ -151,8 +151,8 @@ private fun buildPreparedOutgoingSlices(
             ),
     )
 
-private fun collectLocalOnlyPdfIds(snap: OutgoingGraphSnapshot): Set<String> =
-    snap.entries.filter { isLocalPdfUrl(it.url) }.mapTo(HashSet()) { it.id }
+private fun collectLocalOnlyDocumentIds(snap: OutgoingGraphSnapshot): Set<String> =
+    snap.entries.filter { isLocalDocumentUrl(it.url) }.mapTo(HashSet()) { it.id }
 
 @Suppress("LongParameterList")
 private fun resolveOutgoingChildRefs(
@@ -186,8 +186,8 @@ internal fun hasBadSyncItemUrl(
     caches: OutgoingBatchCaches,
 ): Boolean {
     val isInbox = state != null && state.inboxState != "none"
-    val isLocalPdf = isLocalPdfUrl(entry.url)
-    return (isInbox || isLocalPdf) && !caches.isEntryUrlSyncable(entry)
+    val isLocalDoc = isLocalDocumentUrl(entry.url)
+    return (isInbox || isLocalDoc) && !caches.isEntryUrlSyncable(entry)
 }
 
 private fun collectUnsyncedInboxOnlyIds(

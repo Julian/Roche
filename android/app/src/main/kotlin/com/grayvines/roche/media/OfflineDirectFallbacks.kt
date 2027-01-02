@@ -9,7 +9,7 @@ import com.grayvines.roche.core.extractPlainTextFromHtml
 import com.grayvines.roche.core.formatArticleFetchFailureMessage
 import com.grayvines.roche.core.hasFullPaperReaderHtml
 import com.grayvines.roche.core.isDirectAudioUrl
-import com.grayvines.roche.core.isLocalPdfUrl
+import com.grayvines.roche.core.isLocalDocumentUrl
 import com.grayvines.roche.core.isSyncablePublicUrl
 import com.grayvines.roche.core.isYoutubeUrl
 import com.grayvines.roche.core.moveFileAtomically
@@ -26,6 +26,7 @@ import com.grayvines.roche.data.local.MAX_SQLITE_TEXT_CHARS
 import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.recordEntryFetchError
 import com.grayvines.roche.data.local.saveFetchedArticleInTx
+import com.grayvines.roche.data.remote.MAX_EPUB_MEDIA_BYTES
 import com.grayvines.roche.data.remote.PublicWebFetcher
 import com.grayvines.roche.data.remote.StreamProgressListener
 import com.grayvines.roche.data.remote.StreamToFileResult
@@ -40,12 +41,12 @@ import uniffi.roche_core_ffi.urlParse
 
 internal fun isExtractableArticleUrl(rawUrl: String, contentType: String): Boolean {
     val url = rawUrl.trim()
-    if (url.isEmpty() || isLocalPdfUrl(url) || !isSyncablePublicUrl(url)) return false
+    if (url.isEmpty() || isLocalDocumentUrl(url) || !isSyncablePublicUrl(url)) return false
     val normalizedType = contentType.trim().lowercase(Locale.ROOT)
-    return normalizedType !in NON_ARTICLE_CONTENT_TYPES &&
-        !isDirectAudioUrl(url) &&
-        !isYoutubeUrl(url) &&
-        !isDirectPdfPath(url)
+    if (normalizedType in NON_ARTICLE_CONTENT_TYPES) return false
+    val isDirectMediaUrl = isDirectAudioUrl(url) || isYoutubeUrl(url)
+    val isDirectDocPath = isDirectPdfPath(url) || isDirectEpubPath(url)
+    return !isDirectMediaUrl && !isDirectDocPath
 }
 
 internal fun isExtractableArticleForReader(item: InboxItemRow): Boolean =
@@ -53,7 +54,7 @@ internal fun isExtractableArticleForReader(item: InboxItemRow): Boolean =
 
 internal fun isFetchableFullReaderUrl(rawUrl: String, contentType: String): Boolean {
     val url = rawUrl.trim()
-    if (url.isEmpty() || isLocalPdfUrl(url) || !isSyncablePublicUrl(url)) return false
+    if (url.isEmpty() || isLocalDocumentUrl(url) || !isSyncablePublicUrl(url)) return false
     return isExtractableArticleUrl(url, contentType) || extractArxivIdentifier(url) != null
 }
 
@@ -391,9 +392,12 @@ private suspend fun extractArticleBodyOnDevice(
 internal fun isDirectPdfFallbackType(normalizedType: String): Boolean =
     normalizedType == CONTENT_TYPE_PDF || normalizedType == CONTENT_TYPE_PAPER
 
+internal fun isDirectEpubFallbackType(normalizedType: String): Boolean =
+    normalizedType == CONTENT_TYPE_EPUB
+
 internal fun resolveDirectPublicPdfUrl(rawUrl: String, contentType: String = ""): String? {
     val url = rawUrl.trim()
-    if (url.isEmpty() || isLocalPdfUrl(url) || !isSyncablePublicUrl(url)) return null
+    if (url.isEmpty() || isLocalDocumentUrl(url) || !isSyncablePublicUrl(url)) return null
     val arxivId = extractArxivIdentifier(url)
     val path = extractLowercaseUrlPath(url)
     val isPdfType = contentType.trim().equals(CONTENT_TYPE_PDF, ignoreCase = true)
@@ -404,6 +408,79 @@ internal fun resolveDirectPublicPdfUrl(rawUrl: String, contentType: String = "")
     }
 }
 
+internal fun resolveDirectPublicEpubUrl(rawUrl: String, contentType: String = ""): String? {
+    val url = rawUrl.trim()
+    if (url.isEmpty() || isLocalDocumentUrl(url) || !isSyncablePublicUrl(url)) return null
+    val isEpubType = contentType.trim().equals(CONTENT_TYPE_EPUB, ignoreCase = true)
+    return if (isDirectEpubPath(url) || isEpubType) url else null
+}
+
+private class DirectDocumentSpec(
+    val fileName: String,
+    val maxBytes: Long,
+    val missingUrlReason: String,
+    val invalidFileReason: String,
+    val isAlreadyCached: (MediaStorageLayout, String) -> Boolean,
+    val resolveUrl: (String, String) -> String?,
+    val resolveTargetFile: (MediaStorageLayout, String) -> File?,
+    val validateFile: (File) -> Boolean,
+)
+
+private val DIRECT_PDF_SPEC =
+    DirectDocumentSpec(
+        fileName = DIRECT_PDF_FILENAME,
+        maxBytes = MAX_OFFLINE_MEDIA_BYTES,
+        missingUrlReason = "no PDF URL",
+        invalidFileReason = "not a valid PDF",
+        isAlreadyCached = { layout, itemId ->
+            val cacheDir = layout.rootDir
+            cacheDir != null && findCachedPdfFileForEntry(cacheDir, itemId) != null
+        },
+        resolveUrl = ::resolveDirectPublicPdfUrl,
+        resolveTargetFile = { layout, itemId ->
+            layout.itemMediaFile(
+                itemId = itemId,
+                fileName = DIRECT_PDF_FILENAME,
+                createParent = true,
+            )
+        },
+        validateFile = ::isValidPdfFile,
+    )
+
+private val DIRECT_EPUB_SPEC =
+    DirectDocumentSpec(
+        fileName = DIRECT_EPUB_FILENAME,
+        maxBytes = MAX_EPUB_MEDIA_BYTES.toLong(),
+        missingUrlReason = "no EPUB URL",
+        invalidFileReason = "not a valid EPUB",
+        isAlreadyCached = ::hasCachedEpubFileForEntry,
+        resolveUrl = ::resolveDirectPublicEpubUrl,
+        resolveTargetFile = { layout, itemId ->
+            layout.directEpubFile(itemId = itemId, createParent = true)
+        },
+        validateFile = ::isValidCachedEpubFile,
+    )
+
+internal suspend fun cacheDirectPublicEpubBestEffort(
+    item: InboxItemRow,
+    normalizedType: String,
+    layout: MediaStorageLayout,
+    publicWebFetcher: PublicWebFetcher,
+    isFlightActive: () -> Boolean,
+    onProgress: StreamProgressListener? = null,
+    onFailureReason: ((String) -> Unit)? = null,
+): Boolean =
+    cacheDirectPublicDocumentBestEffort(
+        spec = DIRECT_EPUB_SPEC,
+        item = item,
+        normalizedType = normalizedType,
+        layout = layout,
+        publicWebFetcher = publicWebFetcher,
+        isFlightActive = isFlightActive,
+        onProgress = onProgress,
+        onFailureReason = onFailureReason,
+    )
+
 internal suspend fun cacheDirectPublicPdfBestEffort(
     item: InboxItemRow,
     normalizedType: String,
@@ -412,15 +489,35 @@ internal suspend fun cacheDirectPublicPdfBestEffort(
     isFlightActive: () -> Boolean,
     onProgress: StreamProgressListener? = null,
     onFailureReason: ((String) -> Unit)? = null,
+): Boolean =
+    cacheDirectPublicDocumentBestEffort(
+        spec = DIRECT_PDF_SPEC,
+        item = item,
+        normalizedType = normalizedType,
+        layout = layout,
+        publicWebFetcher = publicWebFetcher,
+        isFlightActive = isFlightActive,
+        onProgress = onProgress,
+        onFailureReason = onFailureReason,
+    )
+
+private suspend fun cacheDirectPublicDocumentBestEffort(
+    spec: DirectDocumentSpec,
+    item: InboxItemRow,
+    normalizedType: String,
+    layout: MediaStorageLayout,
+    publicWebFetcher: PublicWebFetcher,
+    isFlightActive: () -> Boolean,
+    onProgress: StreamProgressListener? = null,
+    onFailureReason: ((String) -> Unit)? = null,
 ): Boolean {
-    val cacheDir = layout.rootDir ?: return false
-    if (!isFlightActive()) return false
-    val alreadyCached =
-        withContext(Dispatchers.IO) { findCachedPdfFileForEntry(cacheDir, item.id) != null }
+    if (layout.rootDir == null || !isFlightActive()) return false
+    val alreadyCached = withContext(Dispatchers.IO) { spec.isAlreadyCached(layout, item.id) }
     return if (alreadyCached) {
         true
     } else {
-        downloadDirectPublicPdf(
+        downloadDirectPublicDocument(
+            spec = spec,
             item = item,
             normalizedType = normalizedType,
             layout = layout,
@@ -432,7 +529,8 @@ internal suspend fun cacheDirectPublicPdfBestEffort(
     }
 }
 
-private suspend fun downloadDirectPublicPdf(
+private suspend fun downloadDirectPublicDocument(
+    spec: DirectDocumentSpec,
     item: InboxItemRow,
     normalizedType: String,
     layout: MediaStorageLayout,
@@ -441,34 +539,37 @@ private suspend fun downloadDirectPublicPdf(
     onProgress: StreamProgressListener? = null,
     onFailureReason: ((String) -> Unit)? = null,
 ): Boolean {
-    val directPdfUrl = resolveDirectPublicPdfUrl(item.url, normalizedType)
-    if (directPdfUrl == null) {
-        if (isFlightActive()) {
-            onFailureReason?.invoke("no PDF URL")
-        }
-        return false
-    }
-    if (!isFlightActive()) return false
+    val directUrl = spec.resolveUrl(item.url, normalizedType)
     val targetFile =
-        withContext(Dispatchers.IO) {
-            layout.itemMediaFile(
-                itemId = item.id,
-                fileName = DIRECT_PDF_FILENAME,
-                createParent = true,
+        if (directUrl != null && isFlightActive()) {
+            withContext(Dispatchers.IO) { spec.resolveTargetFile(layout, item.id) }
+        } else {
+            null
+        }
+    return when {
+        directUrl == null -> {
+            if (isFlightActive()) onFailureReason?.invoke(spec.missingUrlReason)
+            false
+        }
+        !isFlightActive() -> {
+            false
+        }
+        targetFile == null -> {
+            onFailureReason?.invoke(FAILURE_STORAGE_ERROR)
+            false
+        }
+        else -> {
+            streamAndValidateDirectDocument(
+                spec = spec,
+                directUrl = directUrl,
+                targetFile = targetFile,
+                publicWebFetcher = publicWebFetcher,
+                isFlightActive = isFlightActive,
+                onProgress = onProgress,
+                onFailureReason = onFailureReason,
             )
         }
-    if (targetFile == null) {
-        onFailureReason?.invoke("storage error")
-        return false
     }
-    return streamAndValidateDirectPdf(
-        directPdfUrl = directPdfUrl,
-        targetFile = targetFile,
-        publicWebFetcher = publicWebFetcher,
-        isFlightActive = isFlightActive,
-        onProgress = onProgress,
-        onFailureReason = onFailureReason,
-    )
 }
 
 @Suppress("LongParameterList")
@@ -572,8 +673,9 @@ private fun shouldApplyExtractedHtml(
     return newLen > curLen
 }
 
-private suspend fun streamAndValidateDirectPdf(
-    directPdfUrl: String,
+private suspend fun streamAndValidateDirectDocument(
+    spec: DirectDocumentSpec,
+    directUrl: String,
     targetFile: File,
     publicWebFetcher: PublicWebFetcher,
     isFlightActive: () -> Boolean,
@@ -581,36 +683,37 @@ private suspend fun streamAndValidateDirectPdf(
     onFailureReason: ((String) -> Unit)? = null,
 ): Boolean {
     val stagingFile =
-        File(targetFile.parentFile, "$DIRECT_PDF_FILENAME.${System.nanoTime()}$MEDIA_TMP_SUFFIX")
+        File(targetFile.parentFile, "${spec.fileName}.${System.nanoTime()}$MEDIA_TMP_SUFFIX")
     return try {
         val streamResult =
             publicWebFetcher.streamBinaryToFileDetailed(
-                fileUrl = directPdfUrl,
+                fileUrl = directUrl,
                 targetFile = stagingFile,
-                maxBytes = MAX_OFFLINE_MEDIA_BYTES,
+                maxBytes = spec.maxBytes,
                 onProgress = onProgress,
                 rejectMarkupPayload = true,
             )
         if (streamResult is StreamToFileResult.Failure) {
             onFailureReason?.invoke(formatStreamFailureReason(streamResult))
-            return false
-        }
-        val active = isFlightActive()
-        val valid = active && withContext(Dispatchers.IO) { isValidPdfFile(stagingFile) }
-        if (active && !valid) {
-            onFailureReason?.invoke("not a valid PDF")
-        }
-        if (valid && isFlightActive()) {
-            promoteStagedDirectPdf(stagingFile, targetFile, isFlightActive)
-        } else {
             false
+        } else {
+            val active = isFlightActive()
+            val valid = active && withContext(Dispatchers.IO) { spec.validateFile(stagingFile) }
+            if (active && !valid) {
+                onFailureReason?.invoke(spec.invalidFileReason)
+            }
+            if (valid && isFlightActive()) {
+                promoteStagedDirectDocument(stagingFile, targetFile, isFlightActive)
+            } else {
+                false
+            }
         }
     } finally {
         withContext(NonCancellable + Dispatchers.IO) { runCatching { stagingFile.delete() } }
     }
 }
 
-private suspend fun promoteStagedDirectPdf(
+private suspend fun promoteStagedDirectDocument(
     stagingFile: File,
     targetFile: File,
     isFlightActive: () -> Boolean,
@@ -633,6 +736,9 @@ private fun isDirectPdfPath(url: String): Boolean {
         path.endsWith(PDF_PATH_SUFFIX)
 }
 
+private fun isDirectEpubPath(url: String): Boolean =
+    extractLowercaseUrlPath(url).endsWith(EPUB_FILE_EXTENSION)
+
 private fun extractLowercaseUrlPath(url: String): String =
     urlParse(url.trim())?.path.orEmpty().lowercase(Locale.ROOT)
 
@@ -640,9 +746,11 @@ internal const val DIRECT_PDF_FILENAME = "direct_document.pdf"
 private const val CONTENT_TYPE_PDF = "pdf"
 private const val CONTENT_TYPE_PAPER = "paper"
 private const val PDF_FILE_EXTENSION = ".pdf"
+private const val EPUB_FILE_EXTENSION = ".epub"
 private const val PDF_PATH_PREFIX = "/pdf/"
 private const val PDF_PATH_SUFFIX = "/pdf"
 private const val ARXIV_PDF_URL_PREFIX = "https://arxiv.org/pdf/"
 private const val DIRECT_FALLBACK_LOG_TAG = "OfflineDirectFallbacks"
+private const val FAILURE_STORAGE_ERROR = "storage error"
 private val NON_ARTICLE_CONTENT_TYPES =
-    setOf("audio", "podcast", "video", CONTENT_TYPE_PDF, CONTENT_TYPE_PAPER)
+    setOf("audio", "podcast", "video", CONTENT_TYPE_PDF, CONTENT_TYPE_PAPER, CONTENT_TYPE_EPUB)

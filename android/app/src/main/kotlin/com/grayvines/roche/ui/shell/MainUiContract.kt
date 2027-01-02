@@ -40,6 +40,7 @@ import com.grayvines.roche.ui.feeds.FeedTypeFilter
 import com.grayvines.roche.ui.feeds.FeedsFilterState
 import com.grayvines.roche.ui.settings.ConfigSaveFeedback
 import java.io.File
+import uniffi.roche_core.EpubReadingPosition
 
 sealed interface InProgressItem {
     val entryId: String
@@ -422,6 +423,13 @@ sealed interface MainAction {
     data class ToggleTagOnEntry(val entryId: String, val tagName: String) : EntryMutation
 
     data class UpdateReadProgress(val entryId: String, val progress: Double) : EntryMutation
+
+    data class UpdateEpubProgress(
+        val entryId: String,
+        val overallProgress: Double,
+        val epubPosition: EpubReadingPosition,
+        val markFinished: Boolean = false,
+    ) : EntryMutation
 
     data class SaveUrlOrFeed(
         val url: String,

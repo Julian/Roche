@@ -79,7 +79,7 @@ internal constructor(
     private val publicWebFetcher: PublicWebFetcher,
     private val settings: SettingsRepository,
     private val catalog: CatalogStore,
-    private val offlineCacheManager: OfflineCacheManager,
+    internal val offlineCacheManager: OfflineCacheManager,
     private val syncManager: SyncManager,
     private val mutationNotifier: LocalMutationNotifier = syncManager,
     private val cacheDir: File? = null,

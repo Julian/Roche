@@ -330,6 +330,7 @@ internal fun resolveBoardStoryKindBadge(item: BoardItemView): String? =
         item.isSelfPost -> "Self"
         isArxivPaperUrl(item.url) -> "Paper"
         inferContentType(item.url) == ContentType.PDF -> "PDF"
+        inferContentType(item.url) == ContentType.EPUB -> "EPUB"
         inferContentType(item.url) == ContentType.VIDEO -> "Video"
         else -> null
     }
