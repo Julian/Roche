@@ -24,8 +24,10 @@
     hasVisibleToc: boolean;
     fontSizeIdx: number;
     onAdjustFont: (delta: number) => void;
-    tocItems: TocHeading[];
-    activeTocId: string | null;
+    tocItems?: TocHeading[];
+    activeTocId?: string | null;
+    tocContent?: Snippet;
+    tocCount?: number;
     crumbMeta?: Snippet;
     title: Snippet;
     metaItems?: Snippet;
@@ -54,8 +56,10 @@
     hasVisibleToc,
     fontSizeIdx,
     onAdjustFont,
-    tocItems,
-    activeTocId,
+    tocItems = [],
+    activeTocId = null,
+    tocContent,
+    tocCount,
     crumbMeta,
     title,
     metaItems,
@@ -63,6 +67,21 @@
     compactToolsExtra,
     headingEl = $bindable<HTMLElement | null>(null),
   }: Props = $props();
+
+  let compactTocEl = $state<HTMLDetailsElement | null>(null);
+
+  $effect(() => {
+    const detailsEl = compactTocEl;
+    if (!detailsEl) return undefined;
+    const handleClick = (e: MouseEvent) => {
+      const target = e.target as Element | null;
+      if (target?.closest('a, button')) {
+        detailsEl.open = false;
+      }
+    };
+    detailsEl.addEventListener('click', handleClick);
+    return () => detailsEl.removeEventListener('click', handleClick);
+  });
 </script>
 
 <div class="reader-crumb-row">
@@ -128,9 +147,13 @@
     {@render compactToolsExtra?.()}
 
     {#if hasVisibleToc}
-      <details class="reader-compact-toc">
-        <summary>Contents ({tocItems.length})</summary>
-        <ReaderTocList items={tocItems} activeId={activeTocId} />
+      <details bind:this={compactTocEl} class="reader-compact-toc">
+        <summary>Contents ({tocCount ?? tocItems.length})</summary>
+        {#if tocContent}
+          {@render tocContent()}
+        {:else}
+          <ReaderTocList items={tocItems} activeId={activeTocId} />
+        {/if}
       </details>
     {/if}
   </div>

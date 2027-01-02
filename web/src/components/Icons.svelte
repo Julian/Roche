@@ -7,7 +7,11 @@
   import BookmarkCheck from '@lucide/svelte/icons/bookmark-check';
   import BookmarkPlus from '@lucide/svelte/icons/bookmark-plus';
   import Cast from '@lucide/svelte/icons/cast';
+  import ChevronLeft from '@lucide/svelte/icons/chevron-left';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import Clock from '@lucide/svelte/icons/clock';
+  import CornerUpLeft from '@lucide/svelte/icons/corner-up-left';
+  import Download from '@lucide/svelte/icons/download';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import EyeOff from '@lucide/svelte/icons/eye-off';
@@ -27,6 +31,7 @@
   import Rss from '@lucide/svelte/icons/rss';
   import Search from '@lucide/svelte/icons/search';
   import Sun from '@lucide/svelte/icons/sun';
+  import Upload from '@lucide/svelte/icons/upload';
   import X from '@lucide/svelte/icons/x';
   import type { LucideProps } from '@lucide/svelte';
 
@@ -60,6 +65,11 @@
     cast: Cast,
     tv: Monitor,
     eye_off: EyeOff,
+    chevron_left: ChevronLeft,
+    chevron_right: ChevronRight,
+    download: Download,
+    upload: Upload,
+    jump_back: CornerUpLeft,
   } satisfies Record<string, Component<LucideProps>>;
 
   export type IconName = keyof typeof LUCIDE_ICONS | 'spotify_mark' | 'wiki_mark' | 'dearrow';

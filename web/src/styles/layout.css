@@ -237,6 +237,8 @@
   border: 1px solid var(--rule);
   border-radius: 2px;
   padding: 0.5rem 0.75rem;
+  max-height: min(60dvh, 24rem);
+  overflow-y: auto;
 }
 
 .reader-compact-toc[open] > summary {
@@ -249,7 +251,8 @@
   font-size: 0.85rem;
 }
 
-.reader-compact-toc .reader-toc a {
+.reader-compact-toc .reader-toc a,
+.reader-compact-toc .reader-toc button {
   display: flex;
   align-items: center;
   min-height: 2rem;

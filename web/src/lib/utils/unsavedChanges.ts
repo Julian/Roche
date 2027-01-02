@@ -235,6 +235,22 @@ export function isQuickSaveUrlDraftDirty(draft: QuickSaveUrlFormDraft): boolean 
   );
 }
 
+export interface UploadDocumentDraft {
+  hasFile: boolean;
+  title: string;
+  tags: string;
+  kind: string;
+}
+
+export function isUploadDocumentDraftDirty(draft: UploadDocumentDraft): boolean {
+  return (
+    Boolean(draft.hasFile) ||
+    trimmedText(draft.title).length > 0 ||
+    trimmedText(draft.tags).length > 0 ||
+    trimmedText(draft.kind).length > 0
+  );
+}
+
 export interface CastPairingDraft {
   pairingCode: string;
   deviceName: string;

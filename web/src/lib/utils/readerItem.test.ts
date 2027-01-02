@@ -1166,4 +1166,30 @@ describe('simulcast unified reader metadata and payloads', () => {
       'https://i.ytimg.com/vi/9bZkp7q19f0/hqdefault.jpg',
     );
   });
+
+  it('flags EPUB items accurately and disables article full-fetch, resume-scroll, and article scroll tracking', () => {
+    const epubPayload = makePayload({
+      epub_media_id: 'media-epub-99',
+      detail: makeDetail({
+        entry_kind: 'book',
+        content_type: 'epub',
+        url: 'https://example.org/book.epub',
+        read_progress: 0.4,
+      }),
+    });
+
+    const epubMeta = deriveReaderItemMeta(epubPayload);
+    expect(epubMeta.isEpub).toBe(true);
+    expect(epubMeta.canFetchFullArticle).toBe(false);
+    expect(epubMeta.canResumeScroll).toBe(false);
+    expect(
+      canAutoTrackReaderScroll({
+        data: epubPayload,
+        fetchingFull: false,
+        directVideoUrl: null,
+        pdfMode: null,
+        isAudioPlaying: false,
+      }),
+    ).toBe(false);
+  });
 });

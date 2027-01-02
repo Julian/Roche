@@ -38,6 +38,7 @@ import { isValidYouTubeVideoId } from './youtubeEmbed';
 export interface ReaderItemMeta {
   isFinished: boolean;
   isDismissed: boolean;
+  isEpub: boolean;
   isPaper: boolean;
   isVideo: boolean;
   isYouTubeVideo: boolean;
@@ -316,12 +317,14 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
 
   const chapters = data?.chapters ?? [];
   const podcastTranscriptHref = safeHttpHref(data?.podcast_transcript_url);
+  const isEpub = Boolean(data && (data.epub_media_id || data.detail.content_type === 'epub'));
   const isPaper = isPaperReaderPayload(data);
   const isArxivPaper = Boolean(data && isArxivPaperUrl(data.detail.url));
   const isArticleOrPaper =
     data?.detail.content_type === 'article' || data?.detail.content_type === 'paper';
   const canFetchFullArticle = Boolean(
     data &&
+    !isEpub &&
     itemHref &&
     !isVideo &&
     !hasSelfPlayableAudio &&
@@ -340,6 +343,7 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
   const fetchErrorNotice = resolveReaderFetchErrorNotice(data?.fetch_error);
   const canResumeScroll = Boolean(
     data &&
+    !isEpub &&
     isArticleOrPaper &&
     data.detail.read_progress >= 0.05 &&
     data.detail.read_progress < 0.95,
@@ -355,6 +359,7 @@ export function deriveReaderItemMeta(data: ItemReaderPayload | null): ReaderItem
   return {
     isFinished,
     isDismissed,
+    isEpub,
     isPaper,
     isVideo,
     isYouTubeVideo,
@@ -499,6 +504,8 @@ export function canAutoTrackReaderScroll(params: {
   const hasReadablePaperBody = !isPaper || Boolean(data?.content_html?.trim());
   return Boolean(
     data &&
+    !data.epub_media_id &&
+    data.detail.content_type !== 'epub' &&
     !fetchingFull &&
     (data.detail.content_type === 'article' || data.detail.content_type === 'paper' || isPaper) &&
     hasReadablePaperBody &&

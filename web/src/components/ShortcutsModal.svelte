@@ -21,7 +21,7 @@
         </div>
         <div>
           <dt><kbd>c</kbd></dt>
-          <dd>Quick Log / Save URL (except Rank)</dd>
+          <dd>Quick Log, Save URL, or Upload (except Rank)</dd>
         </div>
         <div>
           <dt><kbd>v</kbd></dt>
@@ -78,6 +78,14 @@
         <div>
           <dt><kbd>[</kbd> / <kbd>]</kbd></dt>
           <dd>Smaller / larger text</dd>
+        </div>
+        <div>
+          <dt><kbd>p</kbd> / <kbd>n</kbd></dt>
+          <dd>Previous / next EPUB chapter</dd>
+        </div>
+        <div>
+          <dt><kbd>f</kbd></dt>
+          <dd>Search inside EPUB</dd>
         </div>
         <div>
           <dt><kbd>s</kbd> / <kbd>q</kbd> / <kbd>e</kbd></dt>

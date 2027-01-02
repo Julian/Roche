@@ -1,7 +1,8 @@
 import { onDestroy, tick } from 'svelte';
-import { apiErrorMessage, sendProgressBeacon } from '../api/client';
+import { apiErrorMessage, sendEpubProgressBeacon, sendProgressBeacon } from '../api/client';
 import { endpoints } from '../api/endpoints';
 import type {
+  EpubReadingPosition,
   FetchFullContentRequest,
   ItemDetail,
   ItemReaderPayload,
@@ -53,6 +54,10 @@ export interface ReaderControllerHooks {
   scrollToTop?: () => void;
   /** Injectable progress beacon sender for unit tests; defaults to `sendProgressBeacon`. */
   sendProgress?: ProgressSender;
+  /** Injectable EPUB progress beacon sender for unit tests; defaults to `sendEpubProgressBeacon`. */
+  sendEpubProgress?: typeof sendEpubProgressBeacon;
+  /** Optional barrier awaited before triage mutations (`finish`, `unfinish`, `dismiss`). */
+  onBeforeTriage?: () => void | Promise<void>;
 }
 
 function defaultScrollToTop(): void {
@@ -128,6 +133,15 @@ export class ReaderController {
     return this.#autoFinish.triggered;
   }
 
+  #trackProgressPromise(promise: Promise<void>): void {
+    this.#pendingProgressBeacon = promise;
+    void promise.finally(() => {
+      if (this.#pendingProgressBeacon === promise) {
+        this.#pendingProgressBeacon = null;
+      }
+    });
+  }
+
   #sendTrackedProgress = (
     itemId: string,
     progress: number,
@@ -135,14 +149,25 @@ export class ReaderController {
     keepalive: boolean,
   ): void => {
     const sender = this.#hooks.sendProgress ?? sendProgressBeacon;
-    const promise = Promise.resolve(sender(itemId, progress, source, keepalive));
-    this.#pendingProgressBeacon = promise;
-    void promise.finally(() => {
-      if (this.#pendingProgressBeacon === promise) {
-        this.#pendingProgressBeacon = null;
-      }
-    });
+    this.#trackProgressPromise(Promise.resolve(sender(itemId, progress, source, keepalive)));
   };
+
+  #sendTrackedEpubProgress(
+    itemId: string,
+    progress: number,
+    position: EpubReadingPosition,
+    keepalive: boolean,
+  ): void {
+    const sender = this.#hooks.sendEpubProgress ?? sendEpubProgressBeacon;
+    this.#trackProgressPromise(Promise.resolve(sender(itemId, progress, position, keepalive)));
+  }
+
+  async #waitForPendingProgress(): Promise<void> {
+    await this.#hooks.onBeforeTriage?.();
+    if (this.#pendingProgressBeacon) {
+      await this.#pendingProgressBeacon;
+    }
+  }
 
   resetForNavigation(): void {
     this.#autoFinish.resetForNavigation();
@@ -184,30 +209,58 @@ export class ReaderController {
     }
   };
 
-  triggerScrollAutoFinish = (): void => {
+  #triggerReaderAutoFinish(opts: {
+    extraCanTrigger: () => boolean;
+    commit: (itemId: string) => void;
+  }): void {
     const itemId = this.data?.detail.id;
     const snapGen = this.#fetchGen;
     void this.#autoFinish.trigger({
       canTrigger: () =>
         !this.#readerFetch.destroyed &&
         Boolean(this.data) &&
-        !this.fetchingFull &&
+        opts.extraCanTrigger() &&
         this.data?.triage_state !== 'finished' &&
         this.data?.triage_state !== 'dismissed',
       fromQueue: Boolean(this.data?.detail.in_want_to_read),
       commitFinish: () => {
         if (!this.data || !itemId) return null;
-        this.#readerProgress.force(itemId, 1, true);
-        this.data = markReaderPayloadFinished(this.data);
+        opts.commit(itemId);
         return itemId;
       },
       requeueOnUndo: true,
       isStale: () => this.#fetchGen !== snapGen,
       isDestroyed: () => this.#readerFetch.destroyed,
+      onBeforeUndo: () => this.#waitForPendingProgress(),
       onUndoApplied: (updated) => {
         if (this.data && this.data.detail.id === itemId) {
           this.data = markReaderPayloadUnfinished(this.data, updated);
         }
+      },
+    });
+  }
+
+  triggerScrollAutoFinish = (): void => {
+    this.#triggerReaderAutoFinish({
+      extraCanTrigger: () => !this.fetchingFull,
+      commit: (itemId) => {
+        if (!this.data) return;
+        this.#readerProgress.force(itemId, 1, true);
+        this.data = markReaderPayloadFinished(this.data);
+      },
+    });
+  };
+
+  triggerEpubAutoFinish = (finalPosition: EpubReadingPosition): void => {
+    this.#triggerReaderAutoFinish({
+      extraCanTrigger: () => Boolean(this.data?.epub_media_id) && !this.triageBusy,
+      commit: (itemId) => {
+        if (!this.data) return;
+        this.#sendTrackedEpubProgress(itemId, 1, finalPosition, true);
+        this.data = {
+          ...markReaderPayloadFinished(this.data),
+          epub_position: finalPosition,
+        };
       },
     });
   };
@@ -493,6 +546,10 @@ export class ReaderController {
     this.triageBusy = true;
     this.#autoFinish.dismissToast();
     try {
+      await this.#waitForPendingProgress();
+      if (this.#readerFetch.destroyed || !this.data || this.data.detail.id !== targetItemId) {
+        return;
+      }
       if (wasFinished) {
         const updated = await endpoints.items.unfinish(targetItemId, { requeue: true });
         void audioQueue.load(true);
@@ -546,6 +603,10 @@ export class ReaderController {
     this.triageBusy = true;
     this.#autoFinish.dismissToast();
     try {
+      await this.#waitForPendingProgress();
+      if (this.#readerFetch.destroyed || !this.data || this.data.detail.id !== targetItemId) {
+        return;
+      }
       if (wasDismissed) {
         const updated = await endpoints.items.markNew(targetItemId);
         if (this.#readerFetch.destroyed || !this.data || this.data.detail.id !== targetItemId) {

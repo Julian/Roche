@@ -289,7 +289,9 @@ describe('ReaderController', () => {
 
     ctrl.triggerScrollAutoFinish();
     expect(capturedUndo).toBeDefined();
-    await capturedUndo!();
+    const undoPromise = Promise.resolve(capturedUndo!());
+    resolveBeacon!();
+    await undoPromise;
 
     expect(unfinishSpy).toHaveBeenCalledWith('item-1', { requeue: true });
     expect(ctrl.data.triage_state).toBe('new');
@@ -1303,6 +1305,70 @@ describe('ReaderController', () => {
     const dismissIds = Array.from(stopSpy.mock.calls[0]![0] as Iterable<string>);
     expect(dismissIds).toContain('art-1');
     expect(dismissIds).toContain('pod-1');
+    ctrl.destroy();
+  });
+
+  it('tracks EPUB auto-finish beacon ordering before Undo and awaits onBeforeTriage on finish/dismiss', async () => {
+    const order: string[] = [];
+    let resolveBeacon!: () => void;
+    const beaconPromise = new Promise<void>((resolve) => {
+      resolveBeacon = () => {
+        order.push('beacon-done');
+        resolve();
+      };
+    });
+
+    const onBeforeTriage = vi.fn(async () => {
+      order.push('before-triage');
+    });
+    const sendEpubProgress = vi.fn(() => beaconPromise);
+    const ctrl = new ReaderController({ sendEpubProgress, onBeforeTriage });
+    ctrl.data = makePayload({
+      epub_media_id: 'epub-media-1',
+      detail: makeDetail({ id: 'book-1', entry_kind: 'book', content_type: 'epub' }),
+    });
+
+    let undoCb: (() => void | Promise<void>) | undefined;
+    vi.spyOn(toast, 'show').mockImplementation((_msg, opts) => {
+      undoCb = opts?.onUndo;
+      return 1;
+    });
+    const unfinishSpy = vi.spyOn(endpoints.items, 'unfinish').mockImplementation(async () => {
+      order.push('unfinish');
+      return makeDetail({
+        id: 'book-1',
+        entry_kind: 'book',
+        content_type: 'epub',
+        is_finished: false,
+      });
+    });
+
+    ctrl.triggerEpubAutoFinish({ spine_index: 2, chapter_progress: 1, fragment: null });
+    expect(ctrl.data.triage_state).toBe('finished');
+    expect(sendEpubProgress).toHaveBeenCalledWith(
+      'book-1',
+      1,
+      { spine_index: 2, chapter_progress: 1, fragment: null },
+      true,
+    );
+    expect(undoCb).toBeDefined();
+
+    // Clicking Undo while beacon is still in flight must wait for the beacon BEFORE calling unfinish
+    const undoPromise = Promise.resolve(undoCb!());
+    await Promise.resolve();
+    expect(unfinishSpy).not.toHaveBeenCalled();
+
+    resolveBeacon();
+    await undoPromise;
+    expect(order).toEqual(['before-triage', 'beacon-done', 'unfinish']);
+    expect(ctrl.suppressAutoFinish).toBe(true);
+    expect(ctrl.data.triage_state).toBe('new');
+
+    // Subsequent auto-finish attempt while suppressed must be ignored
+    sendEpubProgress.mockClear();
+    ctrl.triggerEpubAutoFinish({ spine_index: 2, chapter_progress: 1, fragment: null });
+    expect(sendEpubProgress).not.toHaveBeenCalled();
+
     ctrl.destroy();
   });
 });

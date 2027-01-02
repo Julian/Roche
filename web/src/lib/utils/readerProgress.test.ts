@@ -144,4 +144,49 @@ describe('readerProgress utilities', () => {
     expect(handleReaderKeyDown(makeKeyEvent('s', { closestMatch: true }), baseCtx)).toBe(false);
     expect(onStar).toHaveBeenCalledTimes(1);
   });
+
+  it('routes optional EPUB chapter navigation, search shortcut, and Escape closing search panel first', () => {
+    const onPrevChapter = vi.fn();
+    const onNextChapter = vi.fn();
+    const onOpenSearch = vi.fn();
+    const onBack = vi.fn();
+    let searchOpen = true;
+
+    const epubCtx = {
+      modalOpen: false,
+      showProseTools: true,
+      adjustFont: vi.fn(),
+      onStar: vi.fn(),
+      onQueue: vi.fn(),
+      onDismiss: vi.fn(),
+      getDiscussionHref: () => null,
+      onBack,
+      onPrevChapter,
+      onNextChapter,
+      onOpenSearch,
+      closeSearchPanel: () => {
+        if (!searchOpen) return false;
+        searchOpen = false;
+        return true;
+      },
+      closeOpenDetails: () => false,
+    };
+
+    expect(handleReaderKeyDown(makeKeyEvent('p'), epubCtx)).toBe(true);
+    expect(onPrevChapter).toHaveBeenCalledTimes(1);
+
+    expect(handleReaderKeyDown(makeKeyEvent('n'), epubCtx)).toBe(true);
+    expect(onNextChapter).toHaveBeenCalledTimes(1);
+
+    expect(handleReaderKeyDown(makeKeyEvent('f'), epubCtx)).toBe(true);
+    expect(onOpenSearch).toHaveBeenCalledTimes(1);
+
+    // First Escape closes search panel instead of navigating back
+    expect(handleReaderKeyDown(makeKeyEvent('Escape'), epubCtx)).toBe(true);
+    expect(onBack).not.toHaveBeenCalled();
+
+    // Second Escape navigates back
+    expect(handleReaderKeyDown(makeKeyEvent('Escape'), epubCtx)).toBe(true);
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
 });

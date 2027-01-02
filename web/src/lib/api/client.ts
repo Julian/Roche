@@ -1,7 +1,7 @@
 // Typed fetch wrapper with automatic X-Roche-Csrf header injection,
 // RFC 9457 Problem Details error handling, and single-retry CSRF recovery.
 
-import type { ProgressSource } from './types';
+import type { EpubReadingPosition, ProgressSource } from './types';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -200,6 +200,43 @@ export function sendProgressBeacon(
   if (source) {
     payload.progress_source = source;
   }
+  return api
+    .patch(`/api/v1/items/${encodeURIComponent(itemId)}`, payload, {
+      keepalive,
+      skipUnauthorizedHandler: true,
+    })
+    .then(
+      () => {},
+      () => {},
+    );
+}
+
+export function sendEpubProgressBeacon(
+  itemId: string,
+  progress: number,
+  epubPosition: Pick<EpubReadingPosition, 'spine_index' | 'chapter_progress' | 'fragment'>,
+  keepalive = false,
+): Promise<void> {
+  if (
+    !itemId ||
+    !Number.isFinite(progress) ||
+    !Number.isInteger(epubPosition.spine_index) ||
+    epubPosition.spine_index < 0 ||
+    !Number.isFinite(epubPosition.chapter_progress)
+  ) {
+    return Promise.resolve();
+  }
+  const clampedOverall = Math.max(0, Math.min(1, progress));
+  const clampedChapter = Math.max(0, Math.min(1, epubPosition.chapter_progress));
+  const payload = {
+    read_progress: Number(clampedOverall.toFixed(4)),
+    progress_source: 'reader' as ProgressSource,
+    epub_position: {
+      spine_index: epubPosition.spine_index,
+      chapter_progress: Number(clampedChapter.toFixed(4)),
+      fragment: epubPosition.fragment ?? null,
+    },
+  };
   return api
     .patch(`/api/v1/items/${encodeURIComponent(itemId)}`, payload, {
       keepalive,

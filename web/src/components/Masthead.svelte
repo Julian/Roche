@@ -123,7 +123,7 @@
         type="button"
         id="roche-quick-log-btn"
         class="util-btn masthead-quick-log"
-        title="Quick Log or Save URL (c)"
+        title="Quick Log, Save URL, or Upload EPUB / PDF (c)"
         onclick={() => modals.openQuickLog('media')}
       >
         <span>+ Log</span>

@@ -76,14 +76,35 @@
 }
 
 .reader-prose sup a,
-.reader-prose a[href^='#prose-'] {
+.reader-prose a[href^='#prose-'],
+.reader-prose a.epub-noteref,
+.reader-prose a.epub-backlink {
   text-decoration: none;
   padding: 0 0.1em;
 }
 
 .reader-prose sup a:hover,
-.reader-prose a[href^='#prose-']:hover {
+.reader-prose a[href^='#prose-']:hover,
+.reader-prose a.epub-noteref:hover,
+.reader-prose a.epub-backlink:hover {
   text-decoration: underline;
+}
+
+.reader-prose a.epub-noteref {
+  font-family: var(--mono);
+}
+
+.reader-prose :not(sup) > a.epub-noteref {
+  font-size: 0.78em;
+  vertical-align: super;
+  line-height: 0;
+}
+
+.reader-prose a.epub-backlink {
+  font-size: 0.88em;
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 0.14em;
 }
 
 .reader-prose small {

@@ -2,7 +2,7 @@ import { smartTube } from '../cast/smarttube.svelte';
 import { confirmDialog } from './confirm.svelte';
 import { player } from './player.svelte';
 
-export type QuickLogTab = 'media' | 'url';
+export type QuickLogTab = 'media' | 'url' | 'upload';
 
 class ModalsStore {
   quickLogOpen = $state(false);

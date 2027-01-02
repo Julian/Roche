@@ -94,6 +94,10 @@ export interface ReaderKeyDownContext {
   onDismiss: () => void;
   getDiscussionHref: () => string | null;
   onBack: () => void;
+  onPrevChapter?: () => void;
+  onNextChapter?: () => void;
+  onOpenSearch?: () => void;
+  closeSearchPanel?: () => boolean;
   openExternal?: (href: string) => void;
   closeOpenDetails?: () => boolean;
 }
@@ -112,6 +116,21 @@ export function handleReaderKeyDown(
   if (e.key === ']' && ctx.showProseTools) {
     e.preventDefault();
     ctx.adjustFont(1);
+    return true;
+  }
+  if (e.key === 'p' && ctx.onPrevChapter) {
+    e.preventDefault();
+    ctx.onPrevChapter();
+    return true;
+  }
+  if (e.key === 'n' && ctx.onNextChapter) {
+    e.preventDefault();
+    ctx.onNextChapter();
+    return true;
+  }
+  if (e.key === 'f' && ctx.onOpenSearch) {
+    e.preventDefault();
+    ctx.onOpenSearch();
     return true;
   }
   if (e.key === 's') {
@@ -143,6 +162,9 @@ export function handleReaderKeyDown(
     return false;
   }
   if (e.key === 'Escape') {
+    if (ctx.closeSearchPanel?.()) {
+      return true;
+    }
     const closedDetails = ctx.closeOpenDetails
       ? ctx.closeOpenDetails()
       : (() => {

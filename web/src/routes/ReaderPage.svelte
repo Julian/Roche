@@ -5,8 +5,10 @@
   import { router } from '../lib/router.svelte';
   import { audioQueue } from '../lib/stores/audioQueue.svelte';
   import { feedPrefs } from '../lib/stores/feedPrefs.svelte';
+  import { modals } from '../lib/stores/modals.svelte';
   import { player } from '../lib/stores/player.svelte';
   import { refresh } from '../lib/stores/refresh.svelte';
+  import { createEpubReaderController } from '../lib/utils/epubController.svelte';
   import { createFallbackImageState } from '../lib/utils/fallbackImage.svelte';
   import { safeHttpHref, safeImageSrc } from '../lib/utils/format';
   import { createReaderController } from '../lib/utils/readerController.svelte';
@@ -18,6 +20,7 @@
     resolveVideoPodcastPlayback,
   } from '../lib/utils/readerItem';
   import { watchDataRevision } from '../lib/utils/routeFetch.svelte';
+  import { resolveLocalThumbnailUrl } from '../lib/utils/thumbnails';
   import { createVideoHeroController } from '../lib/utils/videoHero.svelte';
   import EpisodeChapters from '../components/EpisodeChapters.svelte';
   import FallbackImg from '../components/FallbackImg.svelte';
@@ -26,6 +29,11 @@
   import ReaderVideoPlayer from '../components/ReaderVideoPlayer.svelte';
   import LinkEntryModal from '../components/reader/LinkEntryModal.svelte';
   import ReaderArticleWorkspace from '../components/reader/ReaderArticleWorkspace.svelte';
+  import ReaderEpubSearchPanel from '../components/reader/ReaderEpubSearchPanel.svelte';
+  import ReaderEpubTocList from '../components/reader/ReaderEpubTocList.svelte';
+  import ReaderEpubToolbar from '../components/reader/ReaderEpubToolbar.svelte';
+  import ReaderEpubWorkspace from '../components/reader/ReaderEpubWorkspace.svelte';
+  import ReaderFallbackCard from '../components/reader/ReaderFallbackCard.svelte';
   import ReaderFeedPrefsControls from '../components/reader/ReaderFeedPrefsControls.svelte';
   import ReaderFooterActions from '../components/reader/ReaderFooterActions.svelte';
   import ReaderItemHeader from '../components/reader/ReaderItemHeader.svelte';
@@ -43,13 +51,18 @@
 
   let proseEl = $state<HTMLElement | null>(null);
   let fallbackSummaryEl = $state<HTMLElement | null>(null);
+  let epubProseEl = $state<HTMLElement | null>(null);
+  let epubChapterRegionEl = $state<HTMLElement | null>(null);
+  let epubSearchBtnEl = $state<HTMLButtonElement | null>(null);
   let videoPlayerRef = $state<ReturnType<typeof ReaderVideoPlayer> | null>(null);
   let linkModalOpen = $state(false);
   let linkModalMode = $state<'simulcast' | 'rebroadcast'>('simulcast');
   let linkModalTriggerEl = $state<HTMLElement | null>(null);
+  let loadedEpubKey: string | null = null;
 
   const ctrl = createReaderController({
     onBeforeLoad: () => reader.clearShortDwell(),
+    onBeforeTriage: () => epub.waitForPendingPersist(),
     onAfterLoad: () => {
       reader.recomputeReadPct();
       reader.scheduleShortDwell();
@@ -62,6 +75,39 @@
 
   let data = $derived(ctrl.data);
   let meta = $derived(ctrl.meta);
+  let hasEpubMedia = $derived(Boolean(data?.epub_media_id));
+  const epub = createEpubReaderController({
+    canPersistProgress: () =>
+      Boolean(ctrl.data && ctrl.data.triage_state === 'new' && !ctrl.triageBusy),
+    canAutoFinish: () =>
+      Boolean(
+        ctrl.data &&
+        ctrl.data.triage_state === 'new' &&
+        !ctrl.triageBusy &&
+        !ctrl.suppressAutoFinish,
+      ),
+    onAutoFinish: (position) => ctrl.triggerEpubAutoFinish(position),
+    onFocusChapter: () => epubChapterRegionEl?.focus({ preventScroll: true }),
+  });
+  let hasLoadedEpub = $derived(Boolean(hasEpubMedia && epub.pkg));
+  let epubCoverUrl = $derived(
+    hasEpubMedia
+      ? resolveLocalThumbnailUrl(epub.coverMediaId ?? data?.detail.thumbnail_media_id)
+      : null,
+  );
+  let epubBookMetaLine = $derived.by(() => {
+    const md = epub.pkg?.metadata;
+    if (!hasLoadedEpub || !md) return null;
+    const parts: string[] = [];
+    if (md.series_name?.trim()) {
+      const idx = md.series_index?.trim();
+      parts.push(idx ? `${md.series_name.trim()} #${idx}` : md.series_name.trim());
+    }
+    if (md.publisher?.trim()) {
+      parts.push(md.publisher.trim());
+    }
+    return parts.length > 0 ? parts.join(' · ') : null;
+  });
   const videoHero = createVideoHeroController({
     getSource: () => {
       if (!data) return null;
@@ -166,7 +212,11 @@
       ctrl.videoPlaying ||
       (isAudioLoaded && isPlayingAudio),
   );
-  let showProseTools = $derived(Boolean(data?.content_html?.trim()) && ctrl.pdfMode !== 'pdf');
+  let showProseTools = $derived(
+    Boolean(
+      hasLoadedEpub || (!hasEpubMedia && data?.content_html?.trim() && ctrl.pdfMode !== 'pdf'),
+    ),
+  );
   let editionParam = $derived(router.route.query.get('edition'));
   let readerHeadingEl = $state<HTMLElement | null>(null);
 
@@ -174,16 +224,43 @@
     showProseTools: () => showProseTools,
     canAutoTrackScroll: ctrl.canAutoTrackScroll,
     hasDwellContent: () =>
-      Boolean(data && (data.content_html?.trim() || (!meta.isPaper && data.summary_html?.trim()))),
+      Boolean(
+        data &&
+        !hasEpubMedia &&
+        !meta.isEpub &&
+        (data.content_html?.trim() || (!meta.isPaper && data.summary_html?.trim())),
+      ),
     onAutoFinish: ctrl.triggerScrollAutoFinish,
+    onScrollSnapshot: (snap) => {
+      if (hasEpubMedia) {
+        epub.handleScrollSnapshot(snap);
+      }
+    },
     onScrollFraction: ctrl.handleScrollFraction,
-    onFlushProgress: ctrl.flushProgress,
+    onFlushProgress: (keepalive) => {
+      if (hasEpubMedia) {
+        epub.flushProgress(keepalive);
+      } else {
+        ctrl.flushProgress(keepalive);
+      }
+    },
     onStar: ctrl.toggleStar,
     onQueue: ctrl.toggleQueue,
     onDismiss: ctrl.toggleDismiss,
     getDiscussionHref: () =>
       data?.discussions.map((d) => safeHttpHref(d.url)).find(Boolean) ?? null,
     onBack: () => router.navigate(ctrl.returnTo),
+    hasChapterNav: () => hasLoadedEpub,
+    onPrevChapter: () => epub.goToPrevChapter(),
+    onNextChapter: () => epub.goToNextChapter(),
+    onOpenSearch: () => epub.openSearch(),
+    closeSearchPanel: () => {
+      const closed = epub.closeSearch();
+      if (closed) {
+        epubSearchBtnEl?.focus();
+      }
+      return closed;
+    },
     onProseVideoPlay: () => {
       videoPlayerRef?.pause();
       videoHero.pause();
@@ -197,13 +274,26 @@
         ? data.summary_html
         : null,
   );
-  let linksProseEl = $derived(proseEl ?? fallbackSummaryEl);
-  let proseLinksKey = $derived(data && proseHtml ? `${data.detail.id}:${proseHtml}` : null);
-  let hasVisibleToc = $derived(reader.tocItems.length > 0 && ctrl.pdfMode !== 'pdf');
+  let linksProseEl = $derived(hasEpubMedia ? epubProseEl : (proseEl ?? fallbackSummaryEl));
+  let proseLinksKey = $derived(
+    hasEpubMedia
+      ? data && epub.chapter
+        ? `${data.detail.id}:epub:${epub.chapter.spine_index}`
+        : null
+      : data && proseHtml
+        ? `${data.detail.id}:${proseHtml}`
+        : null,
+  );
+  let hasVisibleToc = $derived(
+    hasEpubMedia ? epub.toc.length > 0 : reader.tocItems.length > 0 && ctrl.pdfMode !== 'pdf',
+  );
 
   const revisionWatcher = watchDataRevision(() => {
     readerLinks.clearCache();
     if (!ctrl.fetchingFull) {
+      if (hasEpubMedia && (epub.errorMsg || epub.chapterError)) {
+        loadedEpubKey = null;
+      }
       void ctrl.loadReader(id, ctrl.pdfMode, editionParam);
     }
   });
@@ -237,11 +327,27 @@
   });
 
   $effect(() =>
-    reader.bindProse(proseEl, proseHtml, {
+    reader.bindProse(hasEpubMedia ? null : proseEl, hasEpubMedia ? null : proseHtml, {
       idPrefix: 'sec',
       getFallbackTitle: () => data?.title_plain ?? null,
     }),
   );
+
+  $effect(() => {
+    const itemId = data?.detail.id ?? null;
+    const epubMediaId = data?.epub_media_id ?? null;
+    const nextKey = itemId && epubMediaId ? `${itemId}:${epubMediaId}` : null;
+    if (nextKey === loadedEpubKey) return;
+    loadedEpubKey = nextKey;
+    if (!nextKey || !itemId) {
+      untrack(() => epub.reset());
+      return;
+    }
+    const savedPos = untrack(() => data?.epub_position ?? null);
+    untrack(() => {
+      void epub.loadPackage(itemId, savedPos);
+    });
+  });
 
   $effect(() => {
     const el = linksProseEl;
@@ -261,6 +367,8 @@
     linkModalOpen = false;
     linkModalTriggerEl = null;
     untrack(() => {
+      loadedEpubKey = null;
+      epub.reset();
       readerLinks.close();
       readerLinks.clearCache();
       ctrl.resetForNavigation();
@@ -273,6 +381,15 @@
   });
 
   onMount(() => player.onAudioAutoFinished(ctrl.handleAudioAutoFinished));
+
+  function handleCloseEpubSearch(): void {
+    epub.closeSearch();
+    epubSearchBtnEl?.focus();
+  }
+
+  function openDocumentUploadModal(): void {
+    modals.openQuickLog('upload');
+  }
 
   function openLinkModal(
     triggerEl: HTMLElement | null,
@@ -358,6 +475,25 @@
   }
 </script>
 
+{#snippet epubTocContent()}
+  <ReaderEpubTocList
+    entries={epub.toc}
+    activeIndex={epub.activeTocIndex}
+    onSelect={epub.selectTocEntry}
+  />
+{/snippet}
+
+{#snippet missingEpubActions()}
+  <button type="button" class="btn btn-primary" onclick={openDocumentUploadModal}>
+    Upload EPUB…
+  </button>
+  {#if meta.itemHref}
+    <a class="btn btn-ghost" href={meta.itemHref} target="_blank" rel="noopener noreferrer">
+      Open Original ↗<span class="sr-only">(opens in new tab)</span>
+    </a>
+  {/if}
+{/snippet}
+
 {#snippet railLinksExtra()}
   {#if meta.canLinkMoreSources}
     <button
@@ -396,12 +532,12 @@
   ready={Boolean(data)}
   loadingLabel="Loading reader…"
   errorMsg={ctrl.errorMsg}
-  showProgressBar={ctrl.canAutoTrackScroll()}
-  readPct={reader.readPct}
+  showProgressBar={hasEpubMedia ? hasLoadedEpub : ctrl.canAutoTrackScroll()}
+  readPct={hasEpubMedia ? epub.bookProgressPct : reader.readPct}
   fontSizeIdx={reader.fontSizeIdx}
   {hasVisibleToc}
   articleItemId={data?.detail.id ?? ''}
-  pdfMode={ctrl.pdfMode}
+  pdfMode={hasEpubMedia ? null : ctrl.pdfMode}
 >
   {#if data}
     <ReaderItemHeader
@@ -411,6 +547,14 @@
       {reader}
       {showProseTools}
       {hasVisibleToc}
+      tocContent={hasEpubMedia && epub.toc.length > 0 ? epubTocContent : undefined}
+      tocCount={hasEpubMedia ? epub.toc.length : undefined}
+      readingTimeLabel={
+        hasEpubMedia && epub.chapter?.reading_minutes
+          ? `${epub.chapter.reading_minutes} min chapter`
+          : null
+      }
+      bookMetaLine={epubBookMetaLine}
       dearrow={{
         titlePlain: videoHero.displayTitlePlain,
         titleHtml: videoHero.displayTitleHtml,
@@ -455,7 +599,30 @@
       />
     {/if}
 
-    {#if data.pdf_media_id}
+    {#if hasEpubMedia && data.epub_media_id && hasLoadedEpub}
+      <ReaderEpubToolbar
+        bind:searchBtnEl={epubSearchBtnEl}
+        epubMediaId={data.epub_media_id}
+        chapterTitle={epub.chapterTitle}
+        linearPosition={epub.linearPosition}
+        bookProgressPct={epub.bookProgressPct}
+        remainingMinutes={epub.remainingMinutes}
+        canGoPrev={epub.prevSpineIndex !== null}
+        canGoNext={epub.nextSpineIndex !== null}
+        canGoBack={epub.canGoBack}
+        lastJumpLabel={epub.lastJumpLabel}
+        searchOpen={epub.searchOpen}
+        loading={epub.loading || epub.chapterLoading}
+        onPrev={epub.goToPrevChapter}
+        onNext={epub.goToNextChapter}
+        onGoBack={epub.goBackJump}
+        onToggleSearch={epub.toggleSearch}
+      />
+
+      {#if epub.searchOpen}
+        <ReaderEpubSearchPanel {epub} onClose={handleCloseEpubSearch} />
+      {/if}
+    {:else if !hasEpubMedia && data.pdf_media_id}
       <ReaderPdfToolbar
         pdfMediaId={data.pdf_media_id}
         pdfMode={ctrl.pdfMode}
@@ -557,34 +724,58 @@
       />
     {/if}
 
-    <ReaderArticleWorkspace
-      bind:proseEl
-      bind:fallbackSummaryEl
-      contentHtml={data.content_html}
-      summaryHtml={data.summary_html}
-      pdfMediaId={data.pdf_media_id}
-      pdfIframeLoaded={ctrl.pdfIframeLoaded}
-      titlePlain={data.title_plain}
-      thumbnailUrl={
-        !meta.videoSrc && !meta.hasVideoHero && !showAudioCoverHero
-          ? meta.articleLeadThumbnailUrl
-          : null
-      }
-      fallbackThumbnailUrl={
-        !meta.videoSrc && !meta.hasVideoHero && !showAudioCoverHero
-          ? meta.articleLeadFallbackThumbnailUrl
-          : null
-      }
-      hasVideoSrc={Boolean(meta.videoSrc)}
-      isPaper={meta.isPaper}
-      isVideo={meta.isVideo}
-      fetchErrorNotice={meta.fetchErrorNotice}
-      itemHref={meta.itemHref}
-      canFetchFullArticle={meta.canFetchFullArticle}
-      fetchingFull={ctrl.fetchingFull}
-      triageBusy={ctrl.triageBusy}
-      onRetryFetch={ctrl.handleFetchFullArticle}
-    />
+    {#if hasEpubMedia}
+      <ReaderEpubWorkspace
+        {epub}
+        onReupload={openDocumentUploadModal}
+        bind:proseEl={epubProseEl}
+        bind:chapterRegionEl={epubChapterRegionEl}
+      />
+    {:else if meta.isEpub}
+      <ReaderFallbackCard
+        class="reader-fetch-fallback"
+        ariaLabel="Missing EPUB file"
+        thumbnailUrl={meta.articleLeadThumbnailUrl}
+        fallbackThumbnailUrl={meta.articleLeadFallbackThumbnailUrl}
+        kicker="EPUB book"
+        message={
+          meta.fetchErrorNotice?.message ??
+          'The EPUB archive for this book is not stored on this server. Upload the DRM-free .epub file to read it here.'
+        }
+        summaryHtml={data.summary_html?.trim() ? data.summary_html : null}
+        bind:summaryEl={fallbackSummaryEl}
+        actions={missingEpubActions}
+      />
+    {:else}
+      <ReaderArticleWorkspace
+        bind:proseEl
+        bind:fallbackSummaryEl
+        contentHtml={data.content_html}
+        summaryHtml={data.summary_html}
+        pdfMediaId={data.pdf_media_id}
+        pdfIframeLoaded={ctrl.pdfIframeLoaded}
+        titlePlain={data.title_plain}
+        thumbnailUrl={
+          !meta.videoSrc && !meta.hasVideoHero && !showAudioCoverHero
+            ? meta.articleLeadThumbnailUrl
+            : null
+        }
+        fallbackThumbnailUrl={
+          !meta.videoSrc && !meta.hasVideoHero && !showAudioCoverHero
+            ? meta.articleLeadFallbackThumbnailUrl
+            : null
+        }
+        hasVideoSrc={Boolean(meta.videoSrc)}
+        isPaper={meta.isPaper}
+        isVideo={meta.isVideo}
+        fetchErrorNotice={meta.fetchErrorNotice}
+        itemHref={meta.itemHref}
+        canFetchFullArticle={meta.canFetchFullArticle}
+        fetchingFull={ctrl.fetchingFull}
+        triageBusy={ctrl.triageBusy}
+        onRetryFetch={ctrl.handleFetchFullArticle}
+      />
+    {/if}
 
     <ReaderFooterActions
       isFinished={meta.isFinished}
@@ -592,7 +783,14 @@
       finishedLabel={meta.isVideo ? '✓ Watched' : '✓ Finished'}
       markFinishedLabel={meta.isVideo ? 'Mark Watched' : 'Mark Finished'}
       restoreLabel="Put Back to Inbox"
-      endPrompt={meta.isVideo && !meta.isFinished ? 'Finished watching?' : null}
+      endPrompt={
+        meta.isVideo && !meta.isFinished
+          ? 'Finished watching?'
+          : hasLoadedEpub && epub.isLastLinearChapter && !meta.isFinished
+            ? 'Finished reading this book?'
+            : null
+      }
+      subdueFinish={Boolean(hasLoadedEpub && !epub.isLastLinearChapter)}
       triageDisabled={ctrl.triageBusy || ctrl.fetchingFull}
       canRank={Boolean(data.can_rank)}
       compareHref={meta.compareHref}
@@ -627,6 +825,9 @@
         {hasVisibleToc}
         tocItems={reader.tocItems}
         activeTocId={reader.activeTocId}
+        tocContent={hasEpubMedia && epub.toc.length > 0 ? epubTocContent : undefined}
+        coverUrl={epubCoverUrl}
+        coverAlt={data.title_plain ? `Cover of ${data.title_plain}` : ''}
         {showProseTools}
         fontSizeIdx={reader.fontSizeIdx}
         onAdjustFont={reader.adjustFont}

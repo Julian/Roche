@@ -41,6 +41,7 @@
   import { createScopedViewMode } from '../lib/utils/viewModeController.svelte';
   import { completeWantToastMessage } from '../lib/utils/wantEntry';
   import AudioQueueList from '../components/AudioQueueList.svelte';
+  import Icons from '../components/Icons.svelte';
   import InProgressCatalogRow from '../components/InProgressCatalogRow.svelte';
   import ItemRow from '../components/ItemRow.svelte';
   import QuickLogForm from '../components/QuickLogForm.svelte';
@@ -509,8 +510,8 @@
       <p class="empty">Loading queue…</p>
     {:else if data && !hasAnyContent && !audioQueue.error}
       <p class="empty">
-        Your queue is empty. Save a URL, add a book, movie, or album on the right, or use Play Next
-        / Add to Up Next from any podcast episode’s ⋯ menu.
+        Your queue is empty. Save a URL, upload an EPUB or PDF, add a book, movie, or album on the
+        right, or use Play Next / Add to Up Next from any podcast episode’s ⋯ menu.
       </p>
     {:else if data && hasWantContent}
       <div class="queue-controls-bar">
@@ -779,6 +780,21 @@
     </section>
 
     <section class="rail-block rail-card">
+      <h3 class="mt-0">Upload EPUB or PDF</h3>
+      <p class="rail-upload-hint">
+        Add DRM-free EPUB books or PDF documents directly to your library.
+      </p>
+      <button
+        type="button"
+        class="btn btn-small btn-ghost"
+        onclick={() => modals.openQuickLog('upload')}
+      >
+        <Icons name="upload" size={14} />
+        <span>Upload EPUB / PDF…</span>
+      </button>
+    </section>
+
+    <section class="rail-block rail-card">
       <details class="editorial-panel rail-editorial-panel" open data-default-open>
         <summary>+ Add to Queue or Log</summary>
         <QuickLogForm
@@ -888,6 +904,13 @@
     list-style: none;
     padding: 0;
     margin: 0;
+  }
+
+  .rail-upload-hint {
+    margin: 0 0 0.65rem;
+    font-size: 0.84rem;
+    line-height: 1.45;
+    color: var(--ink-soft);
   }
 
   @media (pointer: coarse) {

@@ -7,8 +7,11 @@
 
   interface Props {
     hasVisibleToc: boolean;
-    tocItems: TocHeading[];
-    activeTocId: string | null;
+    tocItems?: TocHeading[];
+    activeTocId?: string | null;
+    tocContent?: Snippet;
+    coverUrl?: string | null;
+    coverAlt?: string;
     showProseTools: boolean;
     fontSizeIdx: number;
     onAdjustFont: (delta: number) => void;
@@ -25,8 +28,11 @@
 
   let {
     hasVisibleToc,
-    tocItems,
-    activeTocId,
+    tocItems = [],
+    activeTocId = null,
+    tocContent,
+    coverUrl = null,
+    coverAlt = '',
     showProseTools,
     fontSizeIdx,
     onAdjustFont,
@@ -40,13 +46,38 @@
     compareHref = null,
     railLinksExtra,
   }: Props = $props();
+
+  let coverFailed = $state(false);
+  $effect(() => {
+    void coverUrl;
+    coverFailed = false;
+  });
 </script>
 
 <aside class="reader-rail" aria-label="Reader tools">
+  {#if coverUrl && !coverFailed}
+    <div class="reader-rail-group reader-rail-cover-group">
+      <img
+        class="reader-rail-cover"
+        src={coverUrl}
+        alt={coverAlt}
+        loading="lazy"
+        decoding="async"
+        onerror={() => {
+          coverFailed = true;
+        }}
+      />
+    </div>
+  {/if}
+
   {#if hasVisibleToc}
     <div class="reader-rail-group">
       <div class="reader-rail-title">Contents</div>
-      <ReaderTocList items={tocItems} activeId={activeTocId} />
+      {#if tocContent}
+        {@render tocContent()}
+      {:else}
+        <ReaderTocList items={tocItems} activeId={activeTocId} />
+      {/if}
     </div>
   {/if}
 
@@ -128,6 +159,17 @@
 
   .reader-rail-group + .reader-rail-group {
     margin-top: 1.25rem;
+  }
+
+  .reader-rail-cover {
+    display: block;
+    width: 100%;
+    max-width: 9rem;
+    height: auto;
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    box-shadow: 0 4px 14px var(--shadow-art);
+    background: var(--paper-deep);
   }
 
   .reader-rail-title {

@@ -14,6 +14,7 @@ import {
   isFeedEditDraftDirty,
   isQuickLogDraftDirty,
   isQuickSaveUrlDraftDirty,
+  isUploadDocumentDraftDirty,
   registerUnsavedSurface,
   shouldIgnoreEscapeKey,
 } from './unsavedChanges';
@@ -353,6 +354,20 @@ describe('unsavedChanges helpers', () => {
     expect(isCastPairingDraftDirty({ pairingCode: '', deviceName: ' ' })).toBe(false);
     expect(isCastPairingDraftDirty({ pairingCode: '123 456', deviceName: '' })).toBe(true);
     expect(isCastPairingDraftDirty({ pairingCode: '', deviceName: 'Living Room' })).toBe(true);
+
+    expect(isUploadDocumentDraftDirty({ hasFile: false, title: '', tags: ' ', kind: '' })).toBe(
+      false,
+    );
+    expect(isUploadDocumentDraftDirty({ hasFile: true, title: '', tags: '', kind: '' })).toBe(true);
+    expect(
+      isUploadDocumentDraftDirty({ hasFile: false, title: 'Custom Title', tags: '', kind: '' }),
+    ).toBe(true);
+    expect(
+      isUploadDocumentDraftDirty({ hasFile: false, title: '', tags: 'classics', kind: '' }),
+    ).toBe(true);
+    expect(isUploadDocumentDraftDirty({ hasFile: false, title: '', tags: '', kind: 'book' })).toBe(
+      true,
+    );
   });
 
   it('distinguishes dialog backdrop hits from inside/scrollbar clicks and guards Escape keys', () => {

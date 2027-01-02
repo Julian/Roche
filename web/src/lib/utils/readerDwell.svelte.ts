@@ -19,6 +19,7 @@ export interface ReaderDwellOptions {
   canAutoTrackScroll: () => boolean;
   hasDwellContent: () => boolean;
   onAutoFinish: () => void | Promise<void>;
+  onScrollSnapshot?: (snap: ScrollProgressSnapshot) => void;
   onScrollFraction?: (frac: number, maxScroll: number) => void;
   onFlushProgress?: (keepalive: boolean) => void;
   onStar: () => void | Promise<void>;
@@ -26,6 +27,11 @@ export interface ReaderDwellOptions {
   onDismiss: () => void | Promise<void>;
   getDiscussionHref?: () => string | null;
   onBack: () => void;
+  hasChapterNav?: () => boolean;
+  onPrevChapter?: () => void;
+  onNextChapter?: () => void;
+  onOpenSearch?: () => void;
+  closeSearchPanel?: () => boolean;
   onProseVideoPlay?: () => void;
   /** Injectable viewport metrics for unit tests; defaults to `window`/`document`. */
   getScrollSnapshot?: () => ScrollProgressSnapshot;
@@ -98,7 +104,10 @@ export class ReaderDwellController {
 
   handleScroll = (): void => {
     const snap = this.#getScrollSnapshot();
-    this.readPct = snap.pct;
+    if (!this.#options.hasChapterNav?.()) {
+      this.readPct = snap.pct;
+    }
+    this.#options.onScrollSnapshot?.(snap);
     if (!this.#options.canAutoTrackScroll() || snap.isShortPage) return;
     if (snap.frac >= READER_AUTO_FINISH_FRAC) {
       void this.#options.onAutoFinish();
@@ -112,6 +121,7 @@ export class ReaderDwellController {
   };
 
   handleKeyDown = (e: KeyboardEvent): void => {
+    const chapterNavEnabled = this.#options.hasChapterNav?.() ?? false;
     handleReaderKeyDown(e, {
       modalOpen: modals.anyOpen,
       showProseTools: this.#options.showProseTools(),
@@ -121,6 +131,10 @@ export class ReaderDwellController {
       onDismiss: () => void this.#options.onDismiss(),
       getDiscussionHref: () => this.#options.getDiscussionHref?.() ?? null,
       onBack: () => this.#options.onBack(),
+      onPrevChapter: chapterNavEnabled ? this.#options.onPrevChapter : undefined,
+      onNextChapter: chapterNavEnabled ? this.#options.onNextChapter : undefined,
+      onOpenSearch: chapterNavEnabled ? this.#options.onOpenSearch : undefined,
+      closeSearchPanel: chapterNavEnabled ? this.#options.closeSearchPanel : undefined,
     });
   };
 

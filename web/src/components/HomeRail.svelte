@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { HomePayload } from '../lib/api/types';
+  import { modals } from '../lib/stores/modals.svelte';
   import { resolveCatalogEntryPresentation } from '../lib/utils/catalogEntryPresentation';
   import { consumptionStatusLabel, formatMonthDay, statusBadgeClass } from '../lib/utils/format';
   import { externalOnlyVideoHref } from '../lib/utils/video';
@@ -67,6 +68,15 @@
       submitLabel="Save"
       onSaved={() => onWidgetsChanged?.()}
     />
+    <div class="home-queue-upload-row">
+      <button
+        type="button"
+        class="link-btn home-queue-upload-btn"
+        onclick={() => modals.openQuickLog('upload')}
+      >
+        + Upload EPUB / PDF…
+      </button>
+    </div>
 
     {#if data.queue_items.length === 0}
       {#if data.queue_total > 0 && data.in_progress.length > 0}
@@ -203,6 +213,19 @@
     list-style: none;
     padding: 0;
     margin: 0.35rem 0 0;
+  }
+
+  .home-queue-upload-row {
+    margin: -0.15rem 0 0.45rem;
+  }
+
+  .home-queue-upload-btn {
+    font-size: 0.78rem;
+    color: var(--ink-soft);
+  }
+
+  .home-queue-upload-btn:hover {
+    color: var(--link);
   }
 
   .home-diary-row {

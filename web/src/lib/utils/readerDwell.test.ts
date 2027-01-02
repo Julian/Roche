@@ -109,4 +109,66 @@ describe('ReaderDwellController', () => {
     ctrl.adjustFont(-10);
     expect(ctrl.fontSizeIdx).toBe(0);
   });
+
+  it('gates EPUB chapter shortcuts behind hasChapterNav and skips readPct mutation during EPUB scroll', () => {
+    let epubActive = false;
+    const onScrollSnapshot = vi.fn();
+    const onPrevChapter = vi.fn();
+    const onNextChapter = vi.fn();
+    const onOpenSearch = vi.fn();
+    const ctrl = new ReaderDwellController({
+      showProseTools: () => true,
+      canAutoTrackScroll: () => !epubActive,
+      hasDwellContent: () => false,
+      onAutoFinish: vi.fn(),
+      onScrollSnapshot,
+      onStar: vi.fn(),
+      onQueue: vi.fn(),
+      onDismiss: vi.fn(),
+      onBack: vi.fn(),
+      hasChapterNav: () => epubActive,
+      onPrevChapter,
+      onNextChapter,
+      onOpenSearch,
+      getScrollSnapshot: () => ({ maxScroll: 1000, frac: 0.6, pct: 60, isShortPage: false }),
+      isDocumentVisible: () => true,
+    });
+
+    const makeEv = (key: string) =>
+      ({
+        key,
+        metaKey: false,
+        ctrlKey: false,
+        altKey: false,
+        target: { closest: () => null },
+        preventDefault: vi.fn(),
+      }) as unknown as KeyboardEvent;
+
+    // When hasChapterNav is false, p/n/f must not fire
+    ctrl.handleKeyDown(makeEv('n'));
+    ctrl.handleKeyDown(makeEv('p'));
+    ctrl.handleKeyDown(makeEv('f'));
+    expect(onNextChapter).not.toHaveBeenCalled();
+    expect(onPrevChapter).not.toHaveBeenCalled();
+    expect(onOpenSearch).not.toHaveBeenCalled();
+
+    // When hasChapterNav is true, p/n/f route cleanly and scroll forwards snapshot without mutating readPct
+    epubActive = true;
+    ctrl.handleKeyDown(makeEv('n'));
+    ctrl.handleKeyDown(makeEv('p'));
+    ctrl.handleKeyDown(makeEv('f'));
+    expect(onNextChapter).toHaveBeenCalledTimes(1);
+    expect(onPrevChapter).toHaveBeenCalledTimes(1);
+    expect(onOpenSearch).toHaveBeenCalledTimes(1);
+
+    ctrl.readPct = 12;
+    ctrl.handleScroll();
+    expect(ctrl.readPct).toBe(12);
+    expect(onScrollSnapshot).toHaveBeenCalledWith({
+      maxScroll: 1000,
+      frac: 0.6,
+      pct: 60,
+      isShortPage: false,
+    });
+  });
 });

@@ -48,6 +48,9 @@ import type {
   EntryQueueToggleOutcome,
   EntryQueueToggleRequest,
   EntryRebroadcastResponse,
+  EpubPackageResponse,
+  EpubRenderedChapter,
+  EpubSearchResponse,
   Feed,
   FeedBackfillRequest,
   FeedBackfillResponse,
@@ -118,6 +121,7 @@ import type {
   UpdateEntryRequest,
   UpdateFeedRequest,
   UpdateItemRequest,
+  UploadDocumentQuery,
   UpsertEntryInput,
   UpsertEntryResponse,
   WantCompleteRequest,
@@ -214,6 +218,20 @@ export const endpoints = {
     },
   },
 
+  documents: {
+    upload(
+      file: Blob | ArrayBuffer | ArrayBufferView,
+      query?: UploadDocumentQuery,
+      opts?: { signal?: AbortSignal; contentType?: string },
+    ): Promise<SaveItemResponse> {
+      const qs = query ? buildQuery(query) : '';
+      return api.post<SaveItemResponse>(`/api/v1/documents/upload${qs}`, file, {
+        contentType: opts?.contentType ?? 'application/octet-stream',
+        signal: opts?.signal,
+      });
+    },
+  },
+
   items: {
     inbox(params: InboxQueryParams, signal?: AbortSignal): Promise<InboxPagePayload> {
       return getJson<InboxPagePayload>(`/api/v1/items/inbox${queryString(params)}`, signal);
@@ -242,6 +260,29 @@ export const endpoints = {
       const qs =
         opts?.view || opts?.edition ? buildQuery({ view: opts.view, edition: opts.edition }) : '';
       return getJson<ItemReaderPayload>(`/api/v1/items/${enc(id)}/reader${qs}`, signal);
+    },
+    epubPackage(id: string, signal?: AbortSignal): Promise<EpubPackageResponse> {
+      return getJson<EpubPackageResponse>(`/api/v1/items/${enc(id)}/epub/package`, signal);
+    },
+    epubChapter(
+      id: string,
+      spineIndex: number,
+      signal?: AbortSignal,
+    ): Promise<EpubRenderedChapter> {
+      const safeIdx = Number.isFinite(spineIndex) ? Math.max(0, Math.trunc(spineIndex)) : 0;
+      return getJson<EpubRenderedChapter>(
+        `/api/v1/items/${enc(id)}/epub/chapters/${safeIdx}`,
+        signal,
+      );
+    },
+    epubSearch(
+      id: string,
+      q: string,
+      limit?: number | null,
+      signal?: AbortSignal,
+    ): Promise<EpubSearchResponse> {
+      const qs = buildQuery({ q, limit });
+      return getJson<EpubSearchResponse>(`/api/v1/items/${enc(id)}/epub/search${qs}`, signal);
     },
     audioUrl(id: string): string {
       return `/api/v1/items/${enc(id)}/audio`;

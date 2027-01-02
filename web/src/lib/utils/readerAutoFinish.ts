@@ -31,6 +31,8 @@ export interface TriggerAutoFinishOptions {
   isStale?: () => boolean;
   /** Checked before/after async work and before surfacing errors (defaults to `false`). */
   isDestroyed?: () => boolean;
+  /** Optional async barrier awaited right before `endpoints.items.unfinish` during Undo. */
+  onBeforeUndo?: () => void | Promise<void>;
   /** Called after `endpoints.items.unfinish` succeeds and the attempt is still current. */
   onUndoApplied: (updated: ItemDetail, entryId: string) => void;
 }
@@ -165,6 +167,13 @@ export class ReaderAutoFinishController {
             return;
           }
           try {
+            const beforeUndo = opts.onBeforeUndo?.();
+            if (isPromiseLike(beforeUndo)) {
+              await beforeUndo;
+              if (!isCurrent()) {
+                return;
+              }
+            }
             const updated = await endpoints.items.unfinish(entryId, {
               requeue: opts.requeueOnUndo,
             });

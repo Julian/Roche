@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import type { ItemReaderPayload } from '../../lib/api/types';
   import { router } from '../../lib/router.svelte';
   import type { DeArrowOverrideScope } from '../../lib/stores/dearrow.svelte';
@@ -44,6 +45,10 @@
     reader: ReaderDwellController;
     showProseTools: boolean;
     hasVisibleToc: boolean;
+    tocContent?: Snippet;
+    tocCount?: number;
+    readingTimeLabel?: string | null;
+    bookMetaLine?: string | null;
     dearrow?: ReaderHeaderDeArrow;
     audio: ReaderHeaderAudio;
     cast: ReaderHeaderCast;
@@ -58,6 +63,10 @@
     reader,
     showProseTools,
     hasVisibleToc,
+    tocContent,
+    tocCount,
+    readingTimeLabel = null,
+    bookMetaLine = null,
     dearrow,
     audio,
     cast,
@@ -131,12 +140,16 @@
   onAdjustFont={reader.adjustFont}
   tocItems={reader.tocItems}
   activeTocId={reader.activeTocId}
+  {tocContent}
+  {tocCount}
   compactToolsExtra={
     data.feed || meta.canLinkMoreSources || canLinkRebroadcast ? compactToolsExtra : undefined
   }
 >
   {#snippet crumbMeta()}
-    {#if data.reading_minutes && !meta.isVideo}
+    {#if readingTimeLabel}
+      <span>{readingTimeLabel}</span>
+    {:else if data.reading_minutes && !meta.isVideo}
       <span>{data.reading_minutes} min read</span>
     {/if}
     {#if meta.durationDisplay && !meta.isVideo}
@@ -214,6 +227,9 @@
       <span>{formatShortDate(data.detail.published_at)}</span>
     {:else if data.entry_release_year}
       <span>{data.entry_release_year}</span>
+    {/if}
+    {#if bookMetaLine}
+      <span>{bookMetaLine}</span>
     {/if}
     {#each foundInLinks as src (src.key)}
       {@const chipTitle = formatFoundInTooltip([src])}

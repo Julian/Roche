@@ -12,6 +12,7 @@
     markFinishedLabel?: string;
     restoreLabel?: string;
     endPrompt?: string | null;
+    subdueFinish?: boolean;
     triageDisabled?: boolean;
     canRank?: boolean;
     compareHref?: string | null;
@@ -30,6 +31,7 @@
     markFinishedLabel = 'Mark Finished',
     restoreLabel = 'Put Back to Inbox',
     endPrompt = null,
+    subdueFinish = false,
     triageDisabled = false,
     canRank = false,
     compareHref = null,
@@ -83,8 +85,8 @@
     <button
       type="button"
       class="btn"
-      class:btn-primary={!isFinished}
-      class:btn-ghost={isFinished}
+      class:btn-primary={!isFinished && !subdueFinish}
+      class:btn-ghost={isFinished || subdueFinish}
       class:is-done={isFinished}
       aria-pressed={isFinished}
       disabled={triageDisabled}
