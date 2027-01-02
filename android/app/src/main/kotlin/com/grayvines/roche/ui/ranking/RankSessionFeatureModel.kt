@@ -49,6 +49,7 @@ internal class RankSessionFeatureModel(
     private val _session = MutableStateFlow<ActiveRankSessionUiState?>(null)
     val session: StateFlow<ActiveRankSessionUiState?> = _session.asStateFlow()
     private var nextSessionId: Long = 1L
+    private val sessionJobsLock = Any()
     private val sessionJobs = ArrayList<Job>()
 
     fun dispatch(action: RankSessionAction) {
@@ -60,8 +61,8 @@ internal class RankSessionFeatureModel(
     }
 
     fun closeSession() {
-        cancelSessionBackgroundJobs()
         _session.value = null
+        cancelSessionBackgroundJobs()
     }
 
     fun dismissInlineNotice() {
@@ -69,15 +70,22 @@ internal class RankSessionFeatureModel(
     }
 
     private fun cancelSessionBackgroundJobs() {
-        for (job in sessionJobs) {
-            job.cancel()
-        }
-        sessionJobs.clear()
+        val jobsToCancel =
+            synchronized(sessionJobsLock) { sessionJobs.toList().also { sessionJobs.clear() } }
+        jobsToCancel.forEach(Job::cancel)
     }
 
-    private fun trackSessionJob(job: Job) {
-        sessionJobs.removeAll { it.isCompleted }
-        sessionJobs.add(job)
+    private fun trackSessionJob(sessionId: Long, job: Job) {
+        val stale =
+            synchronized(sessionJobsLock) {
+                val active = _session.value?.sessionId == sessionId
+                if (active) {
+                    sessionJobs.removeAll { it.isCompleted }
+                    sessionJobs.add(job)
+                }
+                !active
+            }
+        if (stale) job.cancel()
     }
 
     private fun startEntriesRefreshObserver(sessionId: Long) {
@@ -93,7 +101,7 @@ internal class RankSessionFeatureModel(
                 }
             }
         }
-        trackSessionJob(job)
+        trackSessionJob(sessionId, job)
     }
 
     suspend fun startSession(
@@ -366,8 +374,8 @@ internal class RankSessionFeatureModel(
             }
             _session.value?.let(::scheduleMetadataEnrichment)
         } else {
-            cancelSessionBackgroundJobs()
             _session.value = null
+            cancelSessionBackgroundJobs()
         }
     }
 
@@ -502,8 +510,8 @@ internal class RankSessionFeatureModel(
             }
             _session.value?.let(::scheduleMetadataEnrichment)
         } else {
-            cancelSessionBackgroundJobs()
             _session.value = null
+            cancelSessionBackgroundJobs()
             onShowStatusMessage("Rankings settled for ${session.collectionTitle}")
         }
     }
@@ -541,7 +549,7 @@ internal class RankSessionFeatureModel(
                 }
             }
         }
-        trackSessionJob(job)
+        trackSessionJob(expectedSessionId, job)
     }
 
     private suspend fun refreshActiveSessionMetadata(

@@ -1235,16 +1235,25 @@ class PlaybackReliabilityAuditFixesTest {
         runTest {
             val testDispatcher = UnconfinedTestDispatcher()
             Dispatchers.setMain(testDispatcher)
-            val env =
-                TestRocheEnv(
-                    tempDir = tempDir,
-                    prefsFileName = "fix10_sync_del.preferences_pb",
-                    dispatchers = testDispatchers(testDispatcher),
-                )
-            val backend = RecordingTestBackend()
-            val vm = MainViewModel(env.repository, env.settings, playerBackend = backend)
+            var env: TestRocheEnv? = null
+            var vm: MainViewModel? = null
             try {
-                env.database
+                val createdEnv =
+                    TestRocheEnv(
+                        tempDir = tempDir,
+                        prefsFileName = "fix10_sync_del.preferences_pb",
+                        dispatchers = testDispatchers(testDispatcher),
+                    )
+                env = createdEnv
+                val backend = RecordingTestBackend()
+                val createdVm =
+                    MainViewModel(
+                        createdEnv.repository,
+                        createdEnv.settings,
+                        playerBackend = backend,
+                    )
+                vm = createdVm
+                createdEnv.database
                     .dao()
                     .upsertFeed(
                         FeedRow(
@@ -1254,7 +1263,7 @@ class PlaybackReliabilityAuditFixesTest {
                             feedType = "podcast",
                         )
                     )
-                env.database
+                createdEnv.database
                     .dao()
                     .upsertItem(
                         sampleAudioItemRow(
@@ -1266,27 +1275,32 @@ class PlaybackReliabilityAuditFixesTest {
                             duration = "20:00",
                         )
                     )
-                vm.dispatch(MainAction.PlayAudioEntry("ep-remote-del", openFullscreen = true))
-                vm.playerState.first {
+                createdVm.dispatch(
+                    MainAction.PlayAudioEntry("ep-remote-del", openFullscreen = true)
+                )
+                createdVm.playerState.first {
                     it.currentEntryId == "ep-remote-del" && !it.isBuffering
                 }
-                vm.playerController.cancelAutoTickerForTest()
-                vm.navBackStack.first { it.isPlayerFullscreenOpen }
-                vm.dispatch(MainAction.SelectPlayerDrawerTab(PlayerDrawerTab.UP_NEXT))
-                assertTrue(vm.transientState.value.activeModal is ActiveModalSheet.PlayerDrawer)
+                createdVm.navBackStack.first { it.isPlayerFullscreenOpen }
+                createdVm.playerController.cancelAutoTickerForTest()
+                createdVm.dispatch(MainAction.SelectPlayerDrawerTab(PlayerDrawerTab.UP_NEXT))
+                assertTrue(
+                    createdVm.transientState.value.activeModal is ActiveModalSheet.PlayerDrawer
+                )
 
                 // Simulate remote PeerSync deleting the entry in Room
-                env.database.dao().deleteEntryCascade("ep-remote-del")
+                createdEnv.database.dao().deleteEntryCascade("ep-remote-del")
 
-                vm.playerState.first { !it.hasActiveEpisode }
-                vm.navBackStack.first { !it.isPlayerFullscreenOpen }
-                assertNull(vm.playerState.value.currentEntryId)
-                assertFalse(vm.navBackStack.value.isPlayerFullscreenOpen)
-                assertNull(vm.transientState.value.activeModal)
+                createdVm.playerState.first { !it.hasActiveEpisode }
+                createdVm.navBackStack.first { !it.isPlayerFullscreenOpen }
+                createdVm.transientState.first { it.activeModal == null }
+                assertNull(createdVm.playerState.value.currentEntryId)
+                assertFalse(createdVm.navBackStack.value.isPlayerFullscreenOpen)
+                assertNull(createdVm.transientState.value.activeModal)
             } finally {
-                vm.playerController.releaseController()
-                vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
-                env.close()
+                vm?.playerController?.releaseController()
+                vm?.viewModelScope?.coroutineContext?.get(Job)?.cancelAndJoin()
+                env?.close()
                 Dispatchers.resetMain()
             }
         }

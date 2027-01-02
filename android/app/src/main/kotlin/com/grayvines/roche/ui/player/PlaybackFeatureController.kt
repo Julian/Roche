@@ -215,9 +215,9 @@ internal class PlaybackFeatureController(
             forceReload = forceReload,
             onPlaybackStarted = {
                 if (openFullscreen) {
+                    callbacks.onClearAllModals()
                     callbacks.onCloseReaderForPlayback(entryId)
                     callbacks.onOpenFullscreenPlayer(entryId, true)
-                    callbacks.onClearAllModals()
                 }
             },
         )
@@ -254,10 +254,10 @@ internal class PlaybackFeatureController(
     }
 
     private fun performDismissMiniPlayer() {
+        callbacks.onClearPlayerModals()
         playerController.flushCurrentProgressIfNeeded()
         playerController.stopAndClear()
         callbacks.onCloseFullscreenPlayer()
-        callbacks.onClearPlayerModals()
     }
 
     private suspend fun performSkipToNextQueuedAudio() {
@@ -296,10 +296,10 @@ internal class PlaybackFeatureController(
             playerController = playerController,
             onPlaybackStarted = {
                 if (wasIdle) {
+                    callbacks.onClearPlayerModals()
                     playerController.state.value.currentEntryId?.let { activeId ->
                         callbacks.onOpenFullscreenPlayer(activeId, false)
                     }
-                    callbacks.onClearPlayerModals()
                 }
             },
         )

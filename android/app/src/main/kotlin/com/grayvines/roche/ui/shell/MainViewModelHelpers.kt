@@ -559,6 +559,7 @@ internal fun createCastControllerForHost(
                     )
             host.playerController.sendCastBridgeCommand(CastBridgeCommand.PREPARE_CAST_STOP)
             if (localMatchesCast) {
+                host.updateActiveModal { it.clearIfPlayerSheet() }
                 host.playerController.flushCurrentProgressIfNeeded()
                 host.playerController.stopAndClear()
                 host.navController.closeFullscreenPlayer()
@@ -682,9 +683,13 @@ internal suspend fun observeRemovedActiveReaderNarrow(host: MainViewModel) {
         }
         .collect { (openReaderId, stillExists) ->
             if (!stillExists) {
+                val wasActiveReader =
+                    host.navController.current().selectedReaderEntryId == openReaderId
                 host.readerFeature.pruneMissingReader(openReaderId)
                 host.navController.closeReaderIfMatches(openReaderId)
-                syncReaderFeatureWithBackStackForHost(host)
+                if (wasActiveReader) {
+                    syncReaderFeatureWithBackStackForHost(host)
+                }
             }
         }
 }
@@ -705,11 +710,11 @@ internal suspend fun observeRemovedActivePlayerNarrow(host: MainViewModel) {
         }
         .collect { (activeEntryId, stillExists) ->
             if (!stillExists && host.playerController.state.value.currentEntryId == activeEntryId) {
+                host.updateActiveModal { it.clearIfPlayerSheet() }
                 host.playerController.stopAndClear()
                 if (host.navController.current().isPlayerFullscreenOpen) {
                     host.navController.closeFullscreenPlayer()
                 }
-                host.updateActiveModal { it.clearIfPlayerSheet() }
             }
         }
 }
@@ -723,7 +728,6 @@ internal suspend fun observeRemovedScopedFeedNarrow(host: MainViewModel) {
         watchedFeedIdFlow = host.navController.backStack.map { it.selectedFeedId },
     ) { scopedFeedId ->
         if (host.navController.current().selectedFeedId == scopedFeedId) {
-            host.navController.clearDeletedFeedScope(scopedFeedId)
             host.updateTransient { current ->
                 current.copy(
                     activeModal = current.activeModal.clearFeedContextIfMatching(scopedFeedId),
@@ -735,6 +739,7 @@ internal suspend fun observeRemovedScopedFeedNarrow(host: MainViewModel) {
                     messageSequence = current.messageSequence + 1,
                 )
             }
+            host.navController.clearDeletedFeedScope(scopedFeedId)
         }
     }
 }
@@ -854,6 +859,9 @@ internal suspend fun cleanupRemovedEntriesForHost(
     }
     if (closeUiForIds.isEmpty()) return
     val clearingActivePlayer = host.playerController.state.value.currentEntryId in closeUiForIds
+    host.updateActiveModal { modal ->
+        modal.clearForRemovedEntries(closeUiForIds, clearingActivePlayer)
+    }
     if (clearingActivePlayer) {
         host.playerController.stopAndClear()
     }
@@ -866,9 +874,6 @@ internal suspend fun cleanupRemovedEntriesForHost(
     )
     if (affectedActiveReader) {
         syncReaderFeatureWithBackStackForHost(host)
-    }
-    host.updateActiveModal { modal ->
-        modal.clearForRemovedEntries(closeUiForIds, clearingActivePlayer)
     }
 }
 

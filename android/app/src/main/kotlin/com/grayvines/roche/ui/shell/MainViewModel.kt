@@ -359,15 +359,8 @@ internal constructor(
     }
 
     private fun handleActivePlayerCleared() {
+        updateActiveModal { it.clearIfPlayerSheet() }
         navController.closeFullscreenPlayer()
-        transientState.update { current ->
-            val nextModal = current.activeModal.clearIfPlayerSheet()
-            if (nextModal !== current.activeModal) {
-                current.copy(activeModal = nextModal)
-            } else {
-                current
-            }
-        }
     }
 
     internal fun currentSavedNavigationState(): SavedNavigationUiState =
