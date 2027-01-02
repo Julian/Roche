@@ -1,0 +1,37 @@
+name: Stop Android build daemons
+description: >-
+  Stops Gradle (and AAPT2 workers) plus any lingering Kotlin compiler daemons
+  before launching a managed Android emulator, and logs JVM, RAM, and /tmp status.
+
+runs:
+  using: composite
+  steps:
+    - name: Stop Gradle and Kotlin compiler daemons before emulator launch
+      shell: bash
+      run: |
+        set -euo pipefail
+        # Release Gradle, AAPT2, and Kotlin compiler daemon memory before booting QEMU so
+        # compilation RSS does not overlap with Pixel 10 Pro + SwiftShader and trigger OOM.
+        ./android/gradlew -p android --stop
+        # Use jps rather than pkill -f because KotlinCompileDaemon's long -cp argument can
+        # exceed Linux's 4096-byte /proc/<pid>/cmdline match buffer before the main class name.
+        list_kotlin_pids() {
+          (jps -l 2>/dev/null || true) | awk '/KotlinCompileDaemon/{print $1}'
+        }
+        kotlin_pids="$(list_kotlin_pids)"
+        if [ -n "$kotlin_pids" ]; then
+          for pid in $kotlin_pids; do
+            kill "$pid" 2>/dev/null || true
+          done
+          for _ in 1 2 3 4 5; do
+            [ -z "$(list_kotlin_pids)" ] && break
+            sleep 1
+          done
+          kotlin_pids="$(list_kotlin_pids)"
+          for pid in $kotlin_pids; do
+            kill -9 "$pid" 2>/dev/null || true
+          done
+        fi
+        jps -l || true
+        free -h
+        df -h /tmp

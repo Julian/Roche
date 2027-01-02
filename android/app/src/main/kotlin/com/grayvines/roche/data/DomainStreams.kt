@@ -252,6 +252,8 @@ internal constructor(
     internal val boardsProjectionLoadCount = AtomicInteger(0)
     internal val catalogOverviewLoadCount = AtomicInteger(0)
     internal val feedContextModalLoadCount = AtomicInteger(0)
+    internal val latestFeedContextModalSettledStamp =
+        MutableStateFlow<Pair<String, FeedsStamp>?>(null)
 
     private val throttledStampFlow: Flow<RepositoryStampRow> =
         buildSharedThrottledStampFlow(
@@ -644,9 +646,11 @@ internal constructor(
             .map { it.toFeedsStamp() }
             .distinctUntilChanged()
             .conflate()
-            .map {
+            .map { stamp ->
                 feedContextModalLoadCount.incrementAndGet()
-                loadFeedContextModalDataFromDao(dao, feedId, feedStatsCache)
+                loadFeedContextModalDataFromDao(dao, feedId, feedStatsCache).also {
+                    latestFeedContextModalSettledStamp.value = feedId to stamp
+                }
             }
             .flowOn(dispatchers.default)
 

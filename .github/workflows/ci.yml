@@ -117,7 +117,7 @@ jobs:
           while IFS= read -r path; do
             [ -n "$path" ] || continue
             case "$path" in
-              .github/workflows/ci.yml|.pre-commit-config.yaml|testdata/*)
+              .github/workflows/ci.yml|.github/actions/*|.pre-commit-config.yaml|testdata/*)
                 emit true true true true true true "shared config/testdata changed: $path"
                 ;;
               .cargo/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|core/*|core-ffi/*)
@@ -985,11 +985,18 @@ jobs:
             extra_flags="--refresh-dependencies"
             sleep 5
           done
+      - name: Build debug and androidTest APKs
+        run: >
+          ./android/gradlew -p android
+          :app:assembleDebug :app:assembleDebugAndroidTest
+          -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android"
+      - uses: $/.github/actions/stop-android-build-daemons
       - name: Run instrumented tests on the managed device
         env:
           SHARD_INDEX: ${{ matrix.shard }}
         run: >
           ./android/gradlew -p android :app:pixel10ProApi37DebugAndroidTest
+          -Dorg.gradle.jvmargs=-Xmx2g
           -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect
           -Pandroid.testInstrumentationRunnerArguments.numShards=5
           -Pandroid.testInstrumentationRunnerArguments.shardIndex="$SHARD_INDEX"
@@ -1075,8 +1082,18 @@ jobs:
             extra_flags="--refresh-dependencies"
             sleep 5
           done
+      - name: Build non-minified release and baseline profile APKs
+        run: >
+          ./android/gradlew -p android
+          :app:assembleNonMinifiedRelease :baselineprofile:assembleNonMinifiedRelease
+          -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android"
+      - uses: $/.github/actions/stop-android-build-daemons
       - name: Record the profile on the managed AOSP emulator
-        run: ./android/gradlew -p android :app:generateReleaseBaselineProfile -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android"
+        run: >
+          ./android/gradlew -p android :app:generateReleaseBaselineProfile
+          -Dorg.gradle.jvmargs=-Xmx2g
+          -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect
+          -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android"
       - name: Upload baseline profile test report on failure
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1186,14 +1203,20 @@ jobs:
           test -x "$apksigner" || { echo "::error::apksigner not found in ANDROID_HOME/build-tools"; exit 1; }
           "$apksigner" verify --verbose android/app/build/outputs/apk/release/app-release.apk
           sha256sum android/app/build/outputs/apk/release/app-release.apk > "$RUNNER_TEMP/app-release.apk.sha256"
+      - name: Build release smoke-test APK
+        env:
+          ORG_GRADLE_PROJECT_rocheStoreFile: ${{ runner.temp }}/release.p12
+          ORG_GRADLE_PROJECT_rocheStorePassword: ${{ secrets.ROCHE_RELEASE_KEY_PASSWORD }}
+          ORG_GRADLE_PROJECT_rocheVersionName: ${{ github.ref_name }}
+        run: ./android/gradlew -p android :releasesmoke:assembleRelease -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android"
+      - uses: $/.github/actions/stop-android-build-daemons
       - name: Smoke-test the signed release APK on the managed device
         env:
           ORG_GRADLE_PROJECT_rocheStoreFile: ${{ runner.temp }}/release.p12
           ORG_GRADLE_PROJECT_rocheStorePassword: ${{ secrets.ROCHE_RELEASE_KEY_PASSWORD }}
           ORG_GRADLE_PROJECT_rocheVersionName: ${{ github.ref_name }}
         run: |
-          ./android/gradlew -p android --stop
-          ./android/gradlew -p android :releasesmoke:pixel10ProApi37ReleaseAndroidTest -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android"
+          ./android/gradlew -p android :releasesmoke:pixel10ProApi37ReleaseAndroidTest -Dorg.gradle.jvmargs=-Xmx2g -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect -ProchePrebuiltFfiDir="$RUNNER_TEMP/roche-core-ffi-android"
           sha256sum -c "$RUNNER_TEMP/app-release.apk.sha256"
       - name: Remove the signing key
         if: always()

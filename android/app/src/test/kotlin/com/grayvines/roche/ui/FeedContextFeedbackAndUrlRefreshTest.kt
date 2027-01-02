@@ -8,6 +8,7 @@ import com.grayvines.roche.data.RocheRepository
 import com.grayvines.roche.data.collectInBackground
 import com.grayvines.roche.data.local.FeedRow
 import com.grayvines.roche.data.local.InboxItemRow
+import com.grayvines.roche.data.local.RocheDao
 import com.grayvines.roche.data.local.RocheDatabase
 import com.grayvines.roche.data.local.upsertFeed
 import com.grayvines.roche.data.local.upsertItem
@@ -15,6 +16,7 @@ import com.grayvines.roche.data.mockRepository
 import com.grayvines.roche.data.remote.HttpRequest
 import com.grayvines.roche.data.remote.HttpResponse
 import com.grayvines.roche.data.settings.SettingsRepository
+import com.grayvines.roche.data.toFeedsStamp
 import com.grayvines.roche.model.AppTab
 import com.grayvines.roche.model.FeedType
 import com.grayvines.roche.model.PodcastFeedSettings
@@ -131,6 +133,7 @@ class FeedContextFeedbackAndUrlRefreshTest {
 
             vm.dispatch(MainAction.OpenFeedContextSheet("feed-rss"))
             vm.modalState.first { it.contextSheetFeed?.id == "feed-rss" }
+            awaitFeedContextModalSettled(dao, repo, "feed-rss")
             val modalLoadsAfterOpen = repo.domainStreams.feedContextModalLoadCount.get()
 
             // Invalid URL update -> inline error feedback + FAILED draft settlement, ZERO DB
@@ -219,6 +222,10 @@ class FeedContextFeedbackAndUrlRefreshTest {
                     !it.isContextFeedRefreshing
             }
             assertNull(vm.shellState.value.statusBanner)
+
+            // Wait for every prior mutation and RefreshFeed's Room stamp to settle in
+            // feedContextModal before verifying ClearFeedContextFeedback restarts nothing.
+            awaitFeedContextModalSettled(dao, repo, "feed-rss")
 
             // Manual dismiss clears inline feedback without restarting Room queries.
             val loadsBeforeClear = repo.domainStreams.feedContextModalLoadCount.get()
@@ -310,6 +317,13 @@ class FeedContextFeedbackAndUrlRefreshTest {
             vm.dispatch(MainAction.OpenFeedContextSheet("feed-a"))
             val overSearch = vm.modalState.first { it.contextSheetFeed?.id == "feed-a" }
             assertFalse(overSearch.isViewingContextFeed)
+
+            // Wait for OpenReader("entry-a1")'s background setReadState commit and its resulting
+            // feedContextModal reload to settle before snapshotting the load count below.
+            repo.domainStreams.liveEntryExistenceStamp.first {
+                db.dao().getItemStateById("entry-a1")?.readAt != null
+            }
+            awaitFeedContextModalSettled(db.dao(), repo, "feed-a")
 
             // Live refreshingFeedIds transition while sheet is open does NOT restart Room queries.
             val loadsBeforeRefresh = repo.domainStreams.feedContextModalLoadCount.get()
@@ -648,6 +662,17 @@ class FeedContextFeedbackAndUrlRefreshTest {
             thumbnailMediaId = null,
             duration = null,
         )
+
+    private suspend fun awaitFeedContextModalSettled(
+        dao: RocheDao,
+        repo: RocheRepository,
+        feedId: String,
+    ) {
+        val targetStamp = dao.getRepositoryStamp().toFeedsStamp()
+        repo.domainStreams.latestFeedContextModalSettledStamp.first {
+            it == feedId to targetStamp
+        }
+    }
 
     private fun createViewModel(
         repo: RocheRepository,
